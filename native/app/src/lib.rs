@@ -8,7 +8,7 @@ mod cube3d;
 mod devices;
 mod diagram;
 mod gallery;
-mod glass;
+mod surface;
 mod help;
 mod icon;
 mod page;
@@ -49,6 +49,8 @@ enum BleIn {
 
 #[derive(Debug, Clone)]
 enum Message {
+    /// The system's light or dark mode, at start and whenever it changes.
+    SystemTheme(iced::theme::Mode),
     Live(LiveIn),
     Ble(BleIn),
     Devices(devices::Msg),
@@ -109,6 +111,7 @@ struct App {
 impl App {
     fn new() -> (Self, Task<Message>) {
         let store = Store::open(&qbix_core::store::default_dir());
+        theme::apply_settings(&store.settings);
         let language = if store.settings.language.is_empty() { qbix_core::i18n::system_language().to_string() } else { store.settings.language.clone() };
         qbix_core::i18n::set_language(&language);
         let ctx = Ctx::new(store);
@@ -165,13 +168,19 @@ impl App {
             Section::Challenges => app.challenges.enter(&app.ctx).map(Message::Challenges),
             _ => Task::none(),
         };
-        (app, Task::batch([task.map(Message::Timer), first, Task::done(Message::SyncTick)]))
+        (app, Task::batch([task.map(Message::Timer), first, Task::done(Message::SyncTick), iced::system::theme().map(Message::SystemTheme)]))
     }
 
     fn springs(&mut self) -> [&mut Spring; 4] { [&mut self.drawer, &mut self.content, &mut self.enter, &mut self.toast] }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let before = theme::revision();
         let task = match message {
+            Message::SystemTheme(mode) => {
+                theme::set_system_dark(mode == iced::theme::Mode::Dark);
+                theme::apply_settings(&self.ctx.store.settings);
+                Task::none()
+            }
             Message::Gallery(m) => {
                 if let Some(g) = &mut self.gallery { g.update(m) }
                 Task::none()
@@ -336,6 +345,12 @@ impl App {
                 Task::none()
             }
         };
+        // A new theme: the drawings kept in the old colours are drawn again.
+        if theme::revision() != before {
+            self.timer.restyle();
+            self.profile.restyle();
+            self.devices.restyle();
+        }
         self.after();
         Task::batch([task, self.sync()])
     }
@@ -496,7 +511,7 @@ impl App {
             iced::Event::Window(window::Event::FileDropped(p)) => Some(Message::Dropped(p)),
             _ => None,
         });
-        let mut subs = vec![dropped, keyboard::listen().map(Message::Key), window::resize_events().map(|(_, s)| Message::Resized(s)), Subscription::run(ticks)];
+        let mut subs = vec![dropped, iced::system::theme_changes().map(Message::SystemTheme), keyboard::listen().map(Message::Key), window::resize_events().map(|(_, s)| Message::Resized(s)), Subscription::run(ticks)];
         if self.moving {
             #[cfg(not(target_os = "android"))]
             subs.push(window::frames().map(Message::Frame));
@@ -598,6 +613,20 @@ fn android_main(app: iced_winit::android::AndroidApp) {
         // SAFETY: set once, before any other thread starts.
         unsafe { std::env::set_var("QBIX_DATA_DIR", dir) };
     }
+    // The system's dark mode: read at start, then watched (Android tells winit, which does not pass it on).
+    let watched = app.clone();
+    std::thread::spawn(move || {
+        use winit::platform::android::activity::ndk::configuration::UiModeNight;
+        let mut last = None;
+        loop {
+            let dark = watched.config().ui_mode_night() == UiModeNight::Yes;
+            if last != Some(dark) {
+                last = Some(dark);
+                iced_winit::android::set_system_theme(if dark { iced::theme::Mode::Dark } else { iced::theme::Mode::Light });
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
     iced_winit::android::init(app.clone(), Keyboard(app));
     let _ = run();
 }

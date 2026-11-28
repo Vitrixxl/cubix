@@ -1,7 +1,6 @@
 //! Everything you can press: one widget whose hover and press are springs, so each button answers the pointer at
 //! once and settles smoothly; it lifts under the pointer, sinks a little when pressed, and says when it cannot be
 //! pressed. `Switch` is the on/off toggle.
-use crate::glass::{self, Material};
 use crate::spring::Spring;
 use crate::theme::*;
 use iced::advanced::layout::{self, Layout};
@@ -12,21 +11,25 @@ use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
-    /// The one main action of a screen: accent glass.
+    /// The one main action of a screen: the accent, filled, a lighter top and a darker edge.
     Primary,
-    /// The main action, ready to go: green glass.
+    /// The main action, ready to go: green, filled.
     Ready,
-    /// A secondary action that matters: accent tint.
+    /// A secondary action that matters: a tint of the accent, its text in the accent.
     Tonal,
-    /// A quiet control on the sheet: soft fill.
+    /// A plain action: a white button with a border, slightly raised.
     Soft,
-    /// Nothing until the pointer comes.
+    /// Nothing until the pointer comes, then the track's grey.
     Ghost,
-    /// A tab or option that can be the chosen one.
+    /// A segment among others in a track: the chosen one raised on its own thumb.
     Tab { on: bool },
-    /// The rail's sections: the current one is a lens of glass.
+    /// A section in the rail: the chosen one on a panel of its own.
     Nav { on: bool },
-    /// A destructive action, quiet until hovered.
+    /// A filter among others: outlined, the chosen one tinted with the accent.
+    Chip { on: bool },
+    /// A control over the content: as `Soft`.
+    Float,
+    /// A destructive action: a red tint.
     Danger,
 }
 
@@ -46,7 +49,7 @@ pub struct Press<'a, Message> {
 }
 
 pub fn press<'a, Message>(look: Look, content: impl Into<Element<'a, Message>>) -> Press<'a, Message> {
-    Press { content: content.into(), on_press: None, on_down: None, on_up: None, look, padding: Padding::from([0, 16]), width: Length::Shrink, height: Length::Fixed(40.0), radius: 99.0, forced: None, opacity: 1.0 }
+    Press { content: content.into(), on_press: None, on_down: None, on_up: None, look, padding: Padding::from([0, 16]), width: Length::Shrink, height: Length::Fixed(40.0), radius: 12.0, forced: None, opacity: 1.0 }
 }
 
 impl<'a, Message: Clone> Press<'a, Message> {
@@ -107,25 +110,33 @@ impl Default for State {
     fn default() -> Self { Self { hover: Spring::quick(0.0), press: Spring::quick(0.0), down: false, touch: None, touched: None, last: None } }
 }
 
-/// The resting, hovered and pressed fills of a look drawn as a quad; None for the glass looks.
-fn fills(look: Look) -> Option<(Color, Color, Color)> {
-    Some(match look {
-        // Veils of ink or accent rather than fixed pastels: they keep their contrast on glass of any tint.
-        Look::Tonal => (fade(ACC, 0.11), fade(ACC, 0.17), fade(ACC, 0.24)),
-        Look::Soft => (fade(INK, 0.055), fade(INK, 0.09), fade(INK, 0.14)),
-        Look::Ghost | Look::Nav { on: false } => (fade(INK, 0.0), fade(INK, 0.065), fade(INK, 0.11)),
-        Look::Tab { on: true } => (fade(ACC, 0.12), fade(ACC, 0.16), fade(ACC, 0.22)),
-        Look::Tab { on: false } => (fade(INK, 0.0), fade(INK, 0.055), fade(INK, 0.10)),
-        Look::Danger => (fade(BAD, 0.0), fade(BAD, 0.10), fade(BAD, 0.16)),
-        Look::Primary | Look::Ready | Look::Nav { on: true } => return None,
-    })
+/// The resting, hovered and pressed fills of a look.
+fn fills(look: Look) -> (Color, Color, Color) {
+    match look {
+        Look::Primary => (acc(), acc_hi(), acc_lo()),
+        Look::Ready => (ok(), mix(ok(), Color::WHITE, 0.08), mix(ok(), Color::BLACK, 0.14)),
+        Look::Tonal => (acc_tint(), acc_tint2(), acc_tint2()),
+        Look::Soft | Look::Float => (raised(), raised(), sunken()),
+        Look::Ghost => (fade(track(), 0.0), track(), line()),
+        Look::Tab { on: false } => (fade(ink(), 0.0), fade(ink(), 0.05), fade(ink(), 0.08)),
+        Look::Tab { on: true } => (raised(), raised(), raised()),
+        Look::Nav { on: false } => (fade(ink(), 0.0), fade(ink(), 0.05), fade(ink(), 0.08)),
+        Look::Nav { on: true } => (sheet(), sheet(), sunken()),
+        Look::Chip { on: false } => (fade(track(), 0.0), track(), line()),
+        Look::Chip { on: true } => (acc_tint(), acc_tint2(), acc_tint2()),
+        Look::Danger => (bad_soft(), bad_soft2(), bad_soft2()),
+    }
 }
 
-fn material(look: Look) -> Material {
+/// The border of a look at rest and under the pointer (none if transparent).
+fn edge(look: Look) -> (Color, Color) {
     match look {
-        Look::Ready => READY_GLASS,
-        Look::Nav { .. } => DISC_GLASS,
-        _ => ACCENT_GLASS,
+        Look::Primary => (acc_edge(), acc_edge()),
+        Look::Ready => (mix(ok(), Color::BLACK, 0.18), mix(ok(), Color::BLACK, 0.18)),
+        Look::Soft | Look::Float => (line2(), ink4()),
+        Look::Chip { on: false } => (line2(), line2()),
+        Look::Nav { on: true } | Look::Tab { on: true } if is_dark() => (line2(), line2()),
+        _ => (Color::TRANSPARENT, Color::TRANSPARENT),
     }
 }
 
@@ -207,32 +218,51 @@ impl<'a, Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for Press<
         let (h, p) = self.forced.unwrap_or((state.hover.value, state.press.value));
         let b = layout.bounds();
         // Pressed, the button sinks: 3% smaller around its centre.
-        let s = 1.0 - 0.03 * p;
+        let s = 1.0 - 0.02 * p;
         let c = b.center();
         let scaled = Rectangle { x: c.x - b.width * s / 2.0, y: c.y - b.height * s / 2.0, width: b.width * s, height: b.height * s };
-        let radius = self.radius.min(b.height / 2.0) * s;
+        // Taller buttons round a little more, as G's large ones (14 at 48).
+        let radius = (if self.radius == 12.0 && b.height >= 46.0 { 14.0 } else if self.radius == 12.0 && b.height <= 34.0 { 10.0 } else { self.radius }).min(b.height / 2.0) * s;
         // What cannot be pressed says so: half its strength, and no answer to the pointer.
         let disabled = !self.enabled() && self.forced.is_none();
         let strength = if disabled { 0.45 } else { 1.0 } * self.opacity;
-        match fills(self.look) {
-            None => {
-                let m = Material { radius, ..material(self.look) };
-                glass::draw_pane(renderer, &m, scaled, cursor, h, p, strength);
+        let (rest, hover, pressed) = fills(self.look);
+        let fill = fade(mix(mix(rest, hover, h), pressed, p), strength);
+        // The main action has a lighter top, until pressed.
+        let background = match self.look {
+            Look::Primary | Look::Ready if !disabled => {
+                let top = mix(mix(if self.look == Look::Primary { acc_hi() } else { mix(ok(), Color::WHITE, 0.1) }, mix(rest, Color::WHITE, 0.16), h), pressed, p);
+                Background::Gradient(iced::Gradient::Linear(iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, fade(top, strength)).add_stop(1.0, fill)))
             }
-            Some((rest, hover, pressed)) => {
-                let fill = fade(mix(mix(rest, hover, h), pressed, p), strength);
-                if fill.a > 0.001 {
-                    renderer.fill_quad(renderer::Quad { bounds: scaled, border: Border { radius: radius.into(), ..Border::default() }, shadow: Shadow::default(), snap: false }, Background::Color(fill));
-                }
-            }
+            _ if disabled && !matches!(self.look, Look::Ghost | Look::Tab { on: false } | Look::Nav { on: false } | Look::Chip { .. }) => Background::Color(fade(track(), self.opacity)),
+            _ => Background::Color(fill),
+        };
+        // What stands above the page has a short shadow: the main action, a plain button, the chosen segment.
+        let lift = (1.0 - p) * strength;
+        let shadow = match self.look {
+            Look::Primary if !disabled => Shadow { color: fade(acc_lo(), 0.28 * lift), offset: Vector::new(0.0, 2.0), blur_radius: 5.0 },
+            Look::Ready if !disabled => Shadow { color: fade(ok(), 0.28 * lift), offset: Vector::new(0.0, 2.0), blur_radius: 5.0 },
+            Look::Soft | Look::Float | Look::Tab { on: true } | Look::Nav { on: true } if !disabled => Shadow { color: fade(shade(), if is_dark() { 0.45 } else { 0.10 } * lift), offset: Vector::new(0.0, 1.0), blur_radius: 2.0 },
+            _ => Shadow::default(),
+        };
+        let (e0, e1) = edge(self.look);
+        let border_colour = if disabled { Color::TRANSPARENT } else { fade(mix(mix(e0, e1, h), e0, p), strength) };
+        let border = Border { radius: radius.into(), width: if border_colour.a > 0.001 { 1.0 } else { 0.0 }, color: border_colour };
+        if fill.a > 0.001 || shadow.color.a > 0.001 || border.width > 0.0 || !matches!(background, Background::Color(_)) {
+            renderer.fill_quad(renderer::Quad { bounds: scaled, border, shadow, snap: false }, background);
         }
         let t = Transformation::translate(c.x, c.y) * Transformation::scale(s) * Transformation::translate(-c.x, -c.y);
         let content = layout.children().next().unwrap();
         renderer.with_layer(*viewport, |r| {
             r.with_transformation(t, |r| {
-                let style = if disabled { renderer::Style { text_color: fade(INK3, 0.6) } } else { *style };
+                let style = if disabled { renderer::Style { text_color: ink4() } } else { *style };
                 self.content.as_widget().draw(&tree.children[0], r, theme, &style, content, cursor, viewport)
-            })
+            });
+            // What cannot be pressed is washed out by its own fill (or the panel's, if it has none).
+            if disabled {
+                let veil = match background { Background::Color(c) if c.a > 0.5 => c, _ => sheet() };
+                r.fill_quad(renderer::Quad { bounds: scaled, border: Border { radius: radius.into(), ..Border::default() }, ..renderer::Quad::default() }, Background::Color(fade(veil, 0.55 * self.opacity)));
+            }
         });
     }
 }
@@ -300,8 +330,8 @@ impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for Switch<Mes
         let state = tree.state.downcast_ref::<SwitchState>();
         let (k, h) = (state.knob.value, state.hover.value);
         let b = layout.bounds();
-        // Off, a veil of ink that reads on any glass; on, the accent.
-        let track = mix(fade(INK, 0.14 + 0.06 * h), mix(ACC, ACC_INK, 0.25 * h), k);
+        // Off, a veil of ink that reads on any surface; on, the accent.
+        let track = mix(fade(ink(), 0.14 + 0.06 * h), mix(acc(), acc_ink(), 0.25 * h), k);
         renderer.fill_quad(renderer::Quad { bounds: b, border: Border { radius: 14.0.into(), ..Border::default() }, ..renderer::Quad::default() }, Background::Color(track));
         let d = 22.0;
         let x = b.x + 3.0 + (b.width - d - 6.0) * k;
@@ -309,10 +339,10 @@ impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for Switch<Mes
             renderer::Quad {
                 bounds: Rectangle { x, y: b.y + 3.0, width: d, height: d },
                 border: Border { radius: (d / 2.0).into(), ..Border::default() },
-                shadow: Shadow { color: Color { a: 0.22, ..INK }, offset: Vector::new(0.0, 1.5), blur_radius: 4.0 },
+                shadow: Shadow { color: Color { a: 0.22, ..shade() }, offset: Vector::new(0.0, 1.5), blur_radius: 4.0 },
                 snap: false,
             },
-            Background::Color(SHEET),
+            Background::Color(sheet()),
         );
     }
 }

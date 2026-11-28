@@ -531,7 +531,7 @@ impl Page {
             let per = events.len().div_ceil(2);
             let item = |e: &qbix_core::puzzles::Event| {
                 let on = e.id == event;
-                press(Look::Tab { on }, tx(t(&e.label), 15.0, if on { 650 } else { 550 }, if on { ACC_INK } else { INK })).width(Length::Fill).height(38).radius(13.0).padding([0, 13]).on_press(Msg::Event(e.id.clone())).into()
+                press(Look::Tab { on }, tx(t(&e.label), 15.0, if on { 650 } else { 550 }, if on { acc_ink() } else { ink() })).width(Length::Fill).height(38).radius(13.0).padding([0, 13]).on_press(Msg::Event(e.id.clone())).into()
             };
             let grid = row![column(events[..per].iter().map(|e| item(e))).spacing(2).width(210), column(events[per..].iter().map(|e| item(e))).spacing(2).width(210)].spacing(6);
             let right = if ctx.phone { 16.0 } else { 14.0 + (392.0 + 12.0) * ctx.drawer + 36.0 };
@@ -549,7 +549,7 @@ impl Page {
     fn time_big<'a>(&'a self, ctx: &Ctx, rest: String) -> Element<'a, Msg> {
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
         let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { rest };
-        text(digits).size(if ctx.phone { 84.0 } else { 128.0 }).font(display(400)).color(mix(mix(INK, WARN, self.hold.value), OK, self.ready.value)).line_height(1.1).into()
+        text(digits).size(if ctx.phone { 84.0 } else { 128.0 }).font(display(400)).color(mix(mix(ink(), warn(), self.hold.value), ok(), self.ready.value)).line_height(1.1).into()
     }
 
     fn go<'a>(&'a self, ctx: &Ctx, label: String, enabled: bool) -> Element<'a, Msg> {
@@ -559,7 +559,7 @@ impl Page {
             Phase::Running => t("Stop"),
             _ => label,
         };
-        let b = press(if self.timer.phase == Phase::Ready { Look::Ready } else { Look::Primary }, tx(label, 18.5, 650, SHEET)).height(60).width(if ctx.phone { Length::Fill } else { Length::Fixed(248.0) });
+        let b = press(if self.timer.phase == Phase::Ready { Look::Ready } else { Look::Primary }, tx(label, 18.5, 650, on_acc())).height(60).width(if ctx.phone { Length::Fill } else { Length::Fixed(248.0) });
         if enabled { b.on_hold(Msg::Press, Msg::Release).into() } else { b.into() }
     }
 
@@ -571,7 +571,7 @@ impl Page {
                 let records = Self::records(ctx);
                 let (w, l) = (records.iter().filter(|r| r.result == "win").count(), records.iter().filter(|r| r.result == "loss").count());
                 let me = ctx.username();
-                let vs = row![ui::avatar(&me, 72.0), tx("vs", 20.0, 650, INK3), container(icon(icon::USER, 30.0, INK3)).width(72).height(72).center(72).style(|_| container::Style { background: Some(fade(INK, 0.06).into()), border: iced::border::rounded(99), ..Default::default() })].spacing(22).align_y(Alignment::Center);
+                let vs = row![ui::avatar(&me, 72.0), tx("vs", 20.0, 650, ink3()), container(icon(icon::USER, 30.0, ink3())).width(72).height(72).center(72).style(|_| container::Style { background: Some(fade(ink(), 0.06).into()), border: iced::border::rounded(99), ..Default::default() })].spacing(22).align_y(Alignment::Center);
                 let last = records.first().map(|r| {
                     let mine = r.mine.iter().filter(|x| x.is_some()).count();
                     let _ = mine;
@@ -579,17 +579,17 @@ impl Page {
                 });
                 let mut col = column![
                     vs,
-                    row![ui::stat(level.map_or("–".into(), |l| fmt_time(Some(l))), t("your level"), 26.0, INK), ui::stat(format!("{w} – {l}"), t("won – lost"), 26.0, INK)].spacing(48),
+                    row![ui::stat(level.map_or("–".into(), |l| fmt_time(Some(l))), t("your level"), 26.0, ink()), ui::stat(format!("{w} – {l}"), t("won – lost"), 26.0, ink())].spacing(48),
                     ui::small(t("Race someone at your level on the same five scrambles: the better average of five wins.")).align_x(Alignment::Center),
                 ]
                 .spacing(24)
                 .align_x(Alignment::Center)
                 .max_width(520);
                 if let Some(l) = last { col = col.push(container(l).width(Length::Fill)) }
-                if self.lobby_count > 0 { col = col.push(ui::chip(qbix_core::i18n::plural(self.lobby_count as usize, "{0} cuber searching", "{0} cubers searching"), OK, OK_SOFT)) }
+                if self.lobby_count > 0 { col = col.push(ui::chip(qbix_core::i18n::plural(self.lobby_count as usize, "{0} cuber searching", "{0} cubers searching"), ok(), ok_soft())) }
                 column![
                     container(col).center(Length::Fill),
-                    column![press(Look::Primary, row![icon(icon::SWORDS, 19.0, SHEET), tx(t("Face off"), 18.5, 650, SHEET)].spacing(10).align_y(Alignment::Center)).height(60).width(if ctx.phone { Length::Fill } else { Length::Fixed(248.0) }).on_press(Msg::FaceOff), ui::small(if ctx.live.is_some() { t("finds an opponent in a few seconds") } else { t("Connecting…") })].spacing(12).align_x(Alignment::Center).width(Length::Fill),
+                    column![press(Look::Primary, row![icon(icon::SWORDS, 19.0, on_acc()), tx(t("Face off"), 18.5, 650, on_acc())].spacing(10).align_y(Alignment::Center)).height(60).width(if ctx.phone { Length::Fill } else { Length::Fixed(248.0) }).on_press(Msg::FaceOff), ui::small(if ctx.live.is_some() { t("finds an opponent in a few seconds") } else { t("Connecting…") })].spacing(12).align_x(Alignment::Center).width(Length::Fill),
                 ]
                 .height(Length::Fill)
                 .into()
@@ -597,8 +597,8 @@ impl Page {
             Duel::Searching { since, searching } => {
                 let gone = (self.now - *since).as_secs();
                 column![
-                    container(column![container(icon(icon::SWORDS, 30.0, ACC)).width(84).height(84).center(84).style(|_| container::Style { background: Some(fade(ACC, 0.1).into()), border: iced::border::rounded(99), ..Default::default() }), ui::h2(t("Looking for an opponent…")), ui::small(format!("{}:{:02} · {}", gone / 60, gone % 60, qbix_core::i18n::plural(*searching as usize, "{0} other cuber searching", "{0} other cubers searching")))].spacing(14).align_x(Alignment::Center)).center(Length::Fill),
-                    container(press(Look::Soft, tx(t("Cancel"), 16.0, 600, INK2)).height(52).width(200).on_press(Msg::Leave)).width(Length::Fill).center_x(Length::Fill),
+                    container(column![container(icon(icon::SWORDS, 30.0, acc())).width(84).height(84).center(84).style(|_| container::Style { background: Some(fade(acc(), 0.1).into()), border: iced::border::rounded(99), ..Default::default() }), ui::h2(t("Looking for an opponent…")), ui::small(format!("{}:{:02} · {}", gone / 60, gone % 60, qbix_core::i18n::plural(*searching as usize, "{0} other cuber searching", "{0} other cubers searching")))].spacing(14).align_x(Alignment::Center)).center(Length::Fill),
+                    container(press(Look::Soft, tx(t("Cancel"), 16.0, 600, ink2())).height(52).width(200).on_press(Msg::Leave)).width(Length::Fill).center_x(Length::Fill),
                 ]
                 .height(Length::Fill)
                 .into()
@@ -614,12 +614,12 @@ impl Page {
                         let ours = r.values(me).get(i).copied().flatten();
                         let theirs = r.values(1 - me).get(i).copied().flatten();
                         let better = v.is_some() && r.results[1 - seat].get(i).copied().flatten().is_some() && if seat == me { ours < theirs || theirs.is_none() } else { theirs < ours || ours.is_none() };
-                        container(tx(label, 15.0, 650, if better { OK } else { INK })).width(Length::Fill).height(38).center(Length::Fill).style(move |_| container::Style { background: Some(fade(if better { OK } else { INK }, 0.06).into()), border: iced::border::rounded(12), ..Default::default() }).into()
+                        container(tx(label, 15.0, 650, if better { ok() } else { ink() })).width(Length::Fill).height(38).center(Length::Fill).style(move |_| container::Style { background: Some(fade(if better { ok() } else { ink() }, 0.06).into()), border: iced::border::rounded(12), ..Default::default() }).into()
                     }))
                     .spacing(6);
                     let name = r.players.get(seat).cloned().unwrap_or_default();
                     let state = if seat != me { match r.other_phase.as_str() { "running" => t("solving"), "holding" | "ready" => t("about to start"), _ => String::new() } } else { String::new() };
-                    column![row![ui::avatar(&name, 32.0), tx(name.clone(), 16.0, 700, INK), ui::small(state), Space::new().width(Length::Fill), tx(fmt_time(last_average(&values, 5).or(average_of(&values)).filter(|_| values.iter().all(Option::is_some))), 18.0, 700, ACC_INK)].spacing(10).align_y(Alignment::Center), cells].spacing(10)
+                    column![row![ui::avatar(&name, 32.0), tx(name.clone(), 16.0, 700, ink()), ui::small(state), Space::new().width(Length::Fill), tx(fmt_time(last_average(&values, 5).or(average_of(&values)).filter(|_| values.iter().all(Option::is_some))), 18.0, 700, acc_ink())].spacing(10).align_y(Alignment::Center), cells].spacing(10)
                 };
                 let scramble = r.scrambles.get(round.min(4)).cloned().unwrap_or_else(|| t("Waiting for the scrambles…"));
                 let over = r.over();
@@ -636,25 +636,25 @@ impl Page {
                 } else {
                     let last = r.results[me].get(round.saturating_sub(1)).copied().flatten().filter(|_| round > 0 && self.timer.phase != Phase::Running);
                     column![
-                        tx(tf("Solve {0} of 5", &[&(round + 1).min(5)]), 14.0, 650, INK3),
-                        text(scramble).size(if ctx.phone { 18.0 } else { 22.0 }).font(crate::theme::text(500)).color(fade(INK2, a)).align_x(Alignment::Center).width(Length::Fill),
+                        tx(tf("Solve {0} of 5", &[&(round + 1).min(5)]), 14.0, 650, ink3()),
+                        text(scramble).size(if ctx.phone { 18.0 } else { 22.0 }).font(crate::theme::text(500)).color(fade(ink2(), a)).align_x(Alignment::Center).width(Length::Fill),
                         self.time_big(ctx, last.map_or("0.00".into(), |(ms, p)| fmt_solve(ms as u64, p))),
-                        if last.is_some() { Element::from(row![press(Look::Tab { on: last.is_some_and(|l| l.1 == Penalty::Plus2) }, tx("+2", 14.5, 600, INK2)).height(34).on_press(Msg::DuelPenalty(Penalty::Plus2)), press(Look::Tab { on: last.is_some_and(|l| l.1 == Penalty::Dnf) }, tx("DNF", 14.5, 600, INK2)).height(34).on_press(Msg::DuelPenalty(Penalty::Dnf))].spacing(4)) } else { Space::new().height(34).into() },
+                        if last.is_some() { Element::from(row![press(Look::Tab { on: last.is_some_and(|l| l.1 == Penalty::Plus2) }, tx("+2", 14.5, 600, ink2())).height(34).on_press(Msg::DuelPenalty(Penalty::Plus2)), press(Look::Tab { on: last.is_some_and(|l| l.1 == Penalty::Dnf) }, tx("DNF", 14.5, 600, ink2())).height(34).on_press(Msg::DuelPenalty(Penalty::Dnf))].spacing(4)) } else { Space::new().height(34).into() },
                     ]
                     .spacing(10)
                     .align_x(Alignment::Center)
                     .into()
                 };
                 let chat = column![
-                    column(r.chat.iter().rev().take(4).rev().map(|(s, m)| row![tx(r.players.get(*s).cloned().unwrap_or_default(), 13.5, 700, if *s == me { ACC_INK } else { INK }), tx(m.clone(), 13.5, 500, INK2)].spacing(8).into())).spacing(4),
-                    row![ui::field(&t("Say something"), &self.chat, Msg::Chat).on_submit(Msg::SendChat).width(Length::Fill).padding([7, 12]).size(14.0), press(Look::Soft, icon(icon::SEND, 16.0, INK2)).width(38).height(36).padding(0).on_press(Msg::SendChat)].spacing(6).align_y(Alignment::Center),
+                    column(r.chat.iter().rev().take(4).rev().map(|(s, m)| row![tx(r.players.get(*s).cloned().unwrap_or_default(), 13.5, 700, if *s == me { acc_ink() } else { ink() }), tx(m.clone(), 13.5, 500, ink2())].spacing(8).into())).spacing(4),
+                    row![ui::field(&t("Say something"), &self.chat, Msg::Chat).on_submit(Msg::SendChat).width(Length::Fill).padding([7, 12]).size(14.0), press(Look::Soft, icon(icon::SEND, 16.0, ink2())).width(38).height(36).padding(0).on_press(Msg::SendChat)].spacing(6).align_y(Alignment::Center),
                 ]
                 .spacing(8)
                 .max_width(520);
                 let foot: Element<'a, Msg> = if over {
-                    row![press(Look::Soft, tx(t("Leave"), 16.0, 600, INK2)).height(52).width(160).on_press(Msg::Leave), press(Look::Primary, tx(if r.rematch[me] { t("Waiting…") } else { t("Rematch") }, 18.0, 650, SHEET)).height(58).width(220).on_press_maybe((!r.rematch[me] && r.present[1 - me]).then_some(Msg::Rematch))].spacing(12).align_y(Alignment::Center).into()
+                    row![press(Look::Soft, tx(t("Leave"), 16.0, 600, ink2())).height(52).width(160).on_press(Msg::Leave), press(Look::Primary, tx(if r.rematch[me] { t("Waiting…") } else { t("Rematch") }, 18.0, 650, on_acc())).height(58).width(220).on_press_maybe((!r.rematch[me] && r.present[1 - me]).then_some(Msg::Rematch))].spacing(12).align_y(Alignment::Center).into()
                 } else {
-                    column![self.go(ctx, t("Start"), !r.scrambles.is_empty()), press(Look::Ghost, tx(t("Leave the race"), 13.5, 550, INK3)).height(30).on_press(Msg::Leave)].spacing(8).align_x(Alignment::Center).into()
+                    column![self.go(ctx, t("Start"), !r.scrambles.is_empty()), press(Look::Ghost, tx(t("Leave the race"), 13.5, 550, ink3())).height(30).on_press(Msg::Leave)].spacing(8).align_x(Alignment::Center).into()
                 };
                 let stage = mouse_area(container(centre).width(Length::Fill).height(Length::Fill).center(Length::Fill)).on_press(Msg::Press).on_release(Msg::Release);
                 column![row![container(side(me)).width(Length::Fill), container(side(1 - me)).width(Length::Fill)].spacing(28), stage, container(chat).width(Length::Fill).center_x(Length::Fill), container(foot).width(Length::Fill).center_x(Length::Fill).padding(ui::padding_top(10.0))].spacing(14).height(Length::Fill).into()
@@ -674,7 +674,7 @@ impl Page {
                 let place = b.mine.as_ref().or(b.placed.as_ref());
                 let bars = histogram(b, place.and_then(|p| effective(p.time_ms as u64, p.penalty)));
                 let mine: Element<'a, Msg> = match place {
-                    Some(p) => row![ui::stat(fmt_solve(p.time_ms as u64, p.penalty), if b.mine.is_some() { t("your ranked time") } else { t("this attempt") }, 22.0, ACC_INK), ui::stat(format!("{} / {}", p.rank, b.total.max(p.rank)), t("rank"), 22.0, INK), ui::stat(format!("{}", p.beats), t("beaten"), 22.0, INK)].spacing(40).into(),
+                    Some(p) => row![ui::stat(fmt_solve(p.time_ms as u64, p.penalty), if b.mine.is_some() { t("your ranked time") } else { t("this attempt") }, 22.0, acc_ink()), ui::stat(format!("{} / {}", p.rank, b.total.max(p.rank)), t("rank"), 22.0, ink()), ui::stat(format!("{}", p.beats), t("beaten"), 22.0, ink())].spacing(40).into(),
                     None if ctx.store.signed_in() => ui::small(t("Your first attempt of the day is ranked.")).into(),
                     None => ui::small(t("Sign in to be ranked; your attempts are placed among the field.")).into(),
                 };
@@ -682,9 +682,9 @@ impl Page {
             }
         };
         let history: Element<'a, Msg> = if self.daily_history.is_empty() { Space::new().into() } else {
-            column![ui::label(t("Your days")), row(self.daily_history.iter().rev().take(7).rev().map(|d| column![tx(fmt_solve(d.time_ms as u64, d.penalty), 15.0, 650, INK), ui::small(format!("#{} · {}", d.rank, &d.day[5..]))].spacing(2).align_x(Alignment::Center).width(Length::Fill).into())).spacing(6)].spacing(10).into()
+            column![ui::label(t("Your days")), row(self.daily_history.iter().rev().take(7).rev().map(|d| column![tx(fmt_solve(d.time_ms as u64, d.penalty), 15.0, 650, ink()), ui::small(format!("#{} · {}", d.rank, &d.day[5..]))].spacing(2).align_x(Alignment::Center).width(Length::Fill).into())).spacing(6)].spacing(10).into()
         };
-        let stage = mouse_area(container(column![tx(tf("Daily scramble · {0}", &[&day]), 14.0, 650, fade(INK3, a)), text(scramble).size(if ctx.phone { 18.0 } else { 23.0 }).font(crate::theme::text(500)).color(fade(INK2, a)).align_x(Alignment::Center).width(Length::Fill), self.time_big(ctx, self.daily_last.map_or("0.00".into(), |s| fmt_solve(s.ms, s.penalty)))].spacing(10).align_x(Alignment::Center).max_width(820)).width(Length::Fill).height(Length::Fill).center(Length::Fill)).on_press(Msg::Press).on_release(Msg::Release);
+        let stage = mouse_area(container(column![tx(tf("Daily scramble · {0}", &[&day]), 14.0, 650, fade(ink3(), a)), text(scramble).size(if ctx.phone { 18.0 } else { 23.0 }).font(crate::theme::text(500)).color(fade(ink2(), a)).align_x(Alignment::Center).width(Length::Fill), self.time_big(ctx, self.daily_last.map_or("0.00".into(), |s| fmt_solve(s.ms, s.penalty)))].spacing(10).align_x(Alignment::Center).max_width(820)).width(Length::Fill).height(Length::Fill).center(Length::Fill)).on_press(Msg::Press).on_release(Msg::Release);
         column![stage, container(column![board, history].spacing(20).max_width(820)).width(Length::Fill).center_x(Length::Fill), ui::gap(16.0), container(self.go(ctx, t("Start"), true)).width(Length::Fill).center_x(Length::Fill)].height(Length::Fill).into()
     }
 
@@ -710,7 +710,7 @@ impl Page {
         let event = qbix_core::puzzles::event(&Self::event(ctx)).map_or("333", |e| e.id.as_str()).to_string();
         let flag = |c: &str| -> String { if c.len() == 2 && c.chars().all(|x| x.is_ascii_uppercase()) { c.chars().map(|x| char::from_u32(0x1f1a5 + x as u32).unwrap_or(' ')).collect() } else { String::new() } };
         let person_row = |id: String, name: String, country: String, right: String, left: String| -> Element<'a, Msg> {
-            press(Look::Ghost, row![tx(left, 14.0, 600, INK3).width(46), tx(format!("{} {name}", flag(&country)), 15.0, 600, INK).width(Length::Fill), tx(right, 15.5, 700, INK)].spacing(12).align_y(Alignment::Center)).width(Length::Fill).height(44).radius(12.0).padding([0, 10]).on_press(Msg::WcaOpen(format!("wca/persons/{id}"))).into()
+            press(Look::Ghost, row![tx(left, 14.0, 600, ink3()).width(46), tx(format!("{} {name}", flag(&country)), 15.0, 600, ink()).width(Length::Fill), tx(right, 15.5, 700, ink())].spacing(12).align_y(Alignment::Center)).width(Length::Fill).height(44).radius(12.0).padding([0, 10]).on_press(Msg::WcaOpen(format!("wca/persons/{id}"))).into()
         };
         let s = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let n = |x: &Value, k: &str| x.get(k).and_then(Value::as_i64).unwrap_or(0);
@@ -720,7 +720,7 @@ impl Page {
                 let pages = n(v, "pages");
                 column![
                     column(rows.iter().map(|r| person_row(s(r, "id"), s(r, "name"), s(r, "country"), wca_result(&event, self.wca_kind, n(r, "best")), n(r, "rank").to_string()))).spacing(2),
-                    row![press(Look::Soft, icon(icon::CHEVRON_LEFT, 16.0, INK2)).width(40).padding(0).on_press_maybe((self.wca_page > 1).then(|| Msg::WcaPage(self.wca_page - 1))), ui::small(tf("Page {0} of {1}", &[&self.wca_page, &pages])), press(Look::Soft, icon(icon::CHEVRON_RIGHT, 16.0, INK2)).width(40).padding(0).on_press_maybe((self.wca_page < pages).then(|| Msg::WcaPage(self.wca_page + 1)))].spacing(10).align_y(Alignment::Center),
+                    row![press(Look::Soft, icon(icon::CHEVRON_LEFT, 16.0, ink2())).width(40).padding(0).on_press_maybe((self.wca_page > 1).then(|| Msg::WcaPage(self.wca_page - 1))), ui::small(tf("Page {0} of {1}", &[&self.wca_page, &pages])), press(Look::Soft, icon(icon::CHEVRON_RIGHT, 16.0, ink2())).width(40).padding(0).on_press_maybe((self.wca_page < pages).then(|| Msg::WcaPage(self.wca_page + 1)))].spacing(10).align_y(Alignment::Center),
                 ]
                 .spacing(14)
                 .into()
@@ -728,8 +728,8 @@ impl Page {
             WcaTab::Records => column(v.as_array().cloned().unwrap_or_default().into_iter().map(|r| {
                 let ev = s(&r, "event");
                 let held = |k: &str| r.get(k).map(|h| (wca_result(&ev, k, n(h, "best")), h["holders"].as_array().map(|a| a.iter().map(|x| s(x, "name")).collect::<Vec<_>>().join(", ")).unwrap_or_default()));
-                let cell = |x: Option<(String, String)>| -> Element<'a, Msg> { x.map_or_else(|| Element::from(Space::new().width(Length::Fill)), |(v, who)| column![tx(v, 16.0, 700, INK), ui::small(who)].spacing(2).width(Length::Fill).into()) };
-                row![tx(label_of(&ev), 15.0, 650, INK2).width(180), cell(held("single")), cell(held("average"))].spacing(16).align_y(Alignment::Center).into()
+                let cell = |x: Option<(String, String)>| -> Element<'a, Msg> { x.map_or_else(|| Element::from(Space::new().width(Length::Fill)), |(v, who)| column![tx(v, 16.0, 700, ink()), ui::small(who)].spacing(2).width(Length::Fill).into()) };
+                row![tx(label_of(&ev), 15.0, 650, ink2()).width(180), cell(held("single")), cell(held("average"))].spacing(16).align_y(Alignment::Center).into()
             }))
             .spacing(16)
             .into(),
@@ -750,12 +750,12 @@ impl Page {
                     for ev in qbix_core::puzzles::events().iter().map(|e| e.id.as_str()).chain(["333bf", "333fm", "333mbf"]) {
                         let Some(r) = map.get(ev) else { continue };
                         let best = |k: &str| r.get(k).and_then(|x| x.get("best")).and_then(Value::as_i64).map_or("–".into(), |b| wca_result(ev, k, b));
-                        rows = rows.push(row![tx(label_of(ev), 14.5, 600, INK).width(Length::Fill), tx(best("single"), 14.5, 700, INK).width(90), tx(best("average"), 14.5, 700, INK).width(90)].align_y(Alignment::Center));
+                        rows = rows.push(row![tx(label_of(ev), 14.5, 600, ink()).width(Length::Fill), tx(best("single"), 14.5, 700, ink()).width(90), tx(best("average"), 14.5, 700, ink()).width(90)].align_y(Alignment::Center));
                     }
                 }
                 let medals = &v["medals"];
                 let n = |x: &Value, k: &str| x.get(k).and_then(Value::as_i64).unwrap_or(0);
-                (s(v, "name"), column![ui::small(format!("{} · {} · {}", s(v, "id"), s(v, "countryName"), tf("{0} competitions", &[&n(v, "competitions")]))), row![ui::stat(n(medals, "gold").to_string(), t("gold"), 20.0, WARN), ui::stat(n(medals, "silver").to_string(), t("silver"), 20.0, INK2), ui::stat(n(medals, "bronze").to_string(), t("bronze"), 20.0, INK2)].spacing(30), ui::scroll(rows).height(Length::Fill)].spacing(20).height(Length::Fill).into())
+                (s(v, "name"), column![ui::small(format!("{} · {} · {}", s(v, "id"), s(v, "countryName"), tf("{0} competitions", &[&n(v, "competitions")]))), row![ui::stat(n(medals, "gold").to_string(), t("gold"), 20.0, warn()), ui::stat(n(medals, "silver").to_string(), t("silver"), 20.0, ink2()), ui::stat(n(medals, "bronze").to_string(), t("bronze"), 20.0, ink2())].spacing(30), ui::scroll(rows).height(Length::Fill)].spacing(20).height(Length::Fill).into())
             }
             Some(Ok(v)) => {
                 let events = v["events"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(label_of).collect::<Vec<_>>().join(", ")).unwrap_or_default();
@@ -791,7 +791,7 @@ fn histogram<'a>(b: &Board, mine: Option<f64>) -> Element<'a, Msg> {
     let at = mine.map(|m| (((m - b.buckets.from) / b.buckets.width.max(1.0)).floor().max(0.0) as usize).min(counts.len() - 1));
     row(counts.iter().enumerate().map(|(i, c)| {
         let h = 8.0 + 72.0 * *c as f32 / most.max(1.0);
-        let colour: Color = if Some(i) == at { ACC } else { fade(INK, 0.12) };
+        let colour: Color = if Some(i) == at { acc() } else { fade(ink(), 0.12) };
         column![Space::new().height(Length::Fill), container(Space::new()).width(Length::Fill).height(h).style(move |_| container::Style { background: Some(colour.into()), border: iced::border::rounded(5), ..Default::default() })].width(Length::Fill).height(84).into()
     }))
     .spacing(3)

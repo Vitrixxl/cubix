@@ -28,7 +28,8 @@ pub fn cache_of(key: &str) -> &'static Cache {
     thread_local! {
         static CACHES: std::cell::RefCell<HashMap<String, &'static Cache>> = std::cell::RefCell::new(HashMap::new());
     }
-    CACHES.with(|c| *c.borrow_mut().entry(key.to_string()).or_insert_with(|| Box::leak(Box::new(Cache::new()))))
+    // Drawn in the theme's colours: a new theme draws anew (the old ones stay, a few thousand small caches at most).
+    CACHES.with(|c| *c.borrow_mut().entry(format!("{key}#{}", crate::theme::revision())).or_insert_with(|| Box::leak(Box::new(Cache::new()))))
 }
 
 struct CaseProgram<'a> {
@@ -56,7 +57,7 @@ pub fn case<'a, M: 'a>(c: &'a Case, size: f32, cache: &'a Cache) -> Element<'a, 
         Some(n) => canvas::Canvas::new(CaseProgram { setup: &c.setup, n, stage: &c.stage, cache }).width(size).height(size).into(),
         None => match picture(c) {
             Some(h) => image(h).width(size).height(size).content_fit(iced::ContentFit::Contain).into(),
-            None => container(crate::icon::icon(crate::icon::BOX, size * 0.4, crate::theme::INK3)).width(size).height(size).center(size).into(),
+            None => container(crate::icon::icon(crate::icon::BOX, size * 0.4, crate::theme::ink3())).width(size).height(size).center(size).into(),
         },
     }
 }

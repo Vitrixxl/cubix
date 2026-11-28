@@ -64,6 +64,9 @@ pub struct Page {
 }
 
 impl Page {
+    /// Draws its charts again, in the theme's new colours.
+    pub fn restyle(&mut self) { self.history.clear(); self.heat.clear(); }
+
     pub fn new() -> Self {
         Self { config: None, name: String::new(), busy: false, error: None, menu: Spring::smooth(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, history: canvas::Cache::new(), heat: canvas::Cache::new() }
     }
@@ -194,15 +197,15 @@ impl Page {
 
     fn sign_in<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let dev = self.config.as_ref().is_some_and(|c| c.dev);
-        let mut col = column![row![icon(icon::CLOUD, 22.0, ACC_INK), ui::h3(t("Sign in to keep your times everywhere"))].spacing(12).align_y(Alignment::Center), ui::small(t("Your solves stay on this device until then; signing in sends them up and brings back those of your other devices."))].spacing(12);
+        let mut col = column![row![icon(icon::CLOUD, 22.0, acc_ink()), ui::h3(t("Sign in to keep your times everywhere"))].spacing(12).align_y(Alignment::Center), ui::small(t("Your solves stay on this device until then; signing in sends them up and brings back those of your other devices."))].spacing(12);
         if dev {
-            col = col.push(row![ui::field(&t("Username"), &self.name, Msg::Name).on_submit(Msg::SignIn).width(Length::Fill), press(Look::Primary, tx(if self.busy { t("Signing in…") } else { t("Sign in") }, 15.5, 650, SHEET)).height(46).padding([0, 24]).on_press_maybe((self.name.len() >= 3 && !self.busy).then_some(Msg::SignIn))].spacing(10).align_y(Alignment::Center));
+            col = col.push(row![ui::field(&t("Username"), &self.name, Msg::Name).on_submit(Msg::SignIn).width(Length::Fill), press(Look::Primary, tx(if self.busy { t("Signing in…") } else { t("Sign in") }, 15.5, 650, on_acc())).height(46).padding([0, 24]).on_press_maybe((self.name.len() >= 3 && !self.busy).then_some(Msg::SignIn))].spacing(10).align_y(Alignment::Center));
         } else if self.config.is_some() {
             col = col.push(ui::small(t("To sign in, open Qbix on the web, then come back: this server signs in with Google or the WCA there.")));
         } else {
             col = col.push(ui::small(tf("Connecting to {0}…", &[&ctx.store.settings.server])));
         }
-        if let Some(e) = &self.error { col = col.push(tx(e.clone(), 14.0, 600, BAD)) }
+        if let Some(e) = &self.error { col = col.push(tx(e.clone(), 14.0, 600, bad())) }
         ui::well(col).padding(22).width(Length::Fill).into()
     }
 
@@ -215,9 +218,9 @@ impl Page {
         let who = row![
             ui::avatar(&name, if ctx.phone { 58.0 } else { 74.0 }),
             column![
-                tx(name.clone(), if ctx.phone { 24.0 } else { 30.0 }, 700, INK),
-                row![tx(tf("Level {0}", &[&lvl]), 15.0, 650, ACC_INK), icon(icon::FLAME, 15.0, if current > 0 { WARN } else { INK3 }), tx(if current > 0 { tf("{0}-day streak", &[&current]) } else { tf("Longest streak {0} days", &[&longest]) }, 15.0, 550, INK2)].spacing(8).align_y(Alignment::Center),
-                container(ui::bar(into as f32 / span as f32, ACC, 6.0)).width(220),
+                tx(name.clone(), if ctx.phone { 24.0 } else { 30.0 }, 700, ink()),
+                row![tx(tf("Level {0}", &[&lvl]), 15.0, 650, acc_ink()), icon(icon::FLAME, 15.0, if current > 0 { warn() } else { ink3() }), tx(if current > 0 { tf("{0}-day streak", &[&current]) } else { tf("Longest streak {0} days", &[&longest]) }, 15.0, 550, ink2())].spacing(8).align_y(Alignment::Center),
+                container(ui::bar(into as f32 / span as f32, acc(), 6.0)).width(220),
             ]
             .spacing(6),
         ]
@@ -228,7 +231,7 @@ impl Page {
         let c = ctx.store.settings.context.clone();
         let standard: Vec<Option<f64>> = ctx.store.solves_in(&Context::new(&c.puzzle, &c.solve_mode, "normal")).filter(|s| s.case_id.is_none()).map(Solve::value).collect();
         let best_of = |n: usize| rolling(&standard, n).into_iter().flatten().reduce(f64::min);
-        let records = row![ui::stat(fmt_time(best(&standard)), t("best single"), 27.0, OK), ui::stat(fmt_time(best_of(5)), t("best ao5"), 27.0, INK), ui::stat(fmt_time(best_of(12)), t("best ao12"), 27.0, INK), ui::stat(standard.len().to_string(), t("solves"), 27.0, INK)].spacing(if ctx.phone { 26 } else { 56 });
+        let records = row![ui::stat(fmt_time(best(&standard)), t("best single"), 27.0, ok()), ui::stat(fmt_time(best_of(5)), t("best ao5"), 27.0, ink()), ui::stat(fmt_time(best_of(12)), t("best ao12"), 27.0, ink()), ui::stat(standard.len().to_string(), t("solves"), 27.0, ink())].spacing(if ctx.phone { 26 } else { 56 });
 
         let mut days: HashMap<i64, usize> = HashMap::new();
         for s in &ctx.store.solves {
@@ -260,9 +263,9 @@ impl Page {
     }
 
     fn award_row<'a>(&'a self, a: &'a Award) -> Element<'a, Msg> {
-        let colour = if a.unlocked { ACC } else { INK3 };
+        let colour = if a.unlocked { acc() } else { ink3() };
         let badge = container(stack_ring(a.ratio as f32, colour, a.badge.clone(), a.unlocked)).width(48).height(48);
-        press(Look::Ghost, row![badge, column![tx(a.title.clone(), 15.0, 650, if a.unlocked { INK } else { INK2 }), ui::small(a.detail.clone())].spacing(2).width(Length::Fill), tx(format!("{} XP", a.xp), 13.0, 650, if a.unlocked { ACC_INK } else { INK3 })].spacing(14).align_y(Alignment::Center)).width(Length::Fill).height(64).radius(18.0).padding([0, 10]).on_press(Msg::Award(a.id.clone())).into()
+        press(Look::Ghost, row![badge, column![tx(a.title.clone(), 15.0, 650, if a.unlocked { ink() } else { ink2() }), ui::small(a.detail.clone())].spacing(2).width(Length::Fill), tx(format!("{} XP", a.xp), 13.0, 650, if a.unlocked { acc_ink() } else { ink3() })].spacing(14).align_y(Alignment::Center)).width(Length::Fill).height(64).radius(18.0).padding([0, 10]).on_press(Msg::Award(a.id.clone())).into()
     }
 
     fn statistics<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
@@ -273,9 +276,9 @@ impl Page {
         let best_of = |n: usize| rolling(&values, n).into_iter().flatten().reduce(f64::min);
         let cell = |v: String, l: String, colour: Color| container(ui::stat(v, l, 24.0, colour)).width(Length::Fill).center_x(Length::Fill);
         let grid = column![
-            row![cell(values.len().to_string(), t("solves"), INK), cell(fmt_time(best(&values)), t("best single"), OK), cell(fmt_time(mean(&values)), t("mean"), INK), cell(fmt_time(values.iter().flatten().copied().reduce(f64::max)), t("worst"), INK)],
-            row![cell(fmt_time(best_of(5)), t("best ao5"), INK), cell(fmt_time(best_of(12)), t("best ao12"), INK), cell(fmt_time(best_of(50)), t("best ao50"), INK), cell(fmt_time(best_of(100)), t("best ao100"), INK)],
-            row![cell(fmt_time(last_average(&values, 5)), t("current ao5"), INK2), cell(fmt_time(last_average(&values, 12)), t("current ao12"), INK2), cell(fmt_time(last_average(&values, 100)), t("current ao100"), INK2), cell(values.iter().filter(|v| v.is_none()).count().to_string(), "DNF".into(), BAD)],
+            row![cell(values.len().to_string(), t("solves"), ink()), cell(fmt_time(best(&values)), t("best single"), ok()), cell(fmt_time(mean(&values)), t("mean"), ink()), cell(fmt_time(values.iter().flatten().copied().reduce(f64::max)), t("worst"), ink())],
+            row![cell(fmt_time(best_of(5)), t("best ao5"), ink()), cell(fmt_time(best_of(12)), t("best ao12"), ink()), cell(fmt_time(best_of(50)), t("best ao50"), ink()), cell(fmt_time(best_of(100)), t("best ao100"), ink())],
+            row![cell(fmt_time(last_average(&values, 5)), t("current ao5"), ink2()), cell(fmt_time(last_average(&values, 12)), t("current ao12"), ink2()), cell(fmt_time(last_average(&values, 100)), t("current ao100"), ink2()), cell(values.iter().filter(|v| v.is_none()).count().to_string(), "DNF".into(), bad())],
         ]
         .spacing(22);
         let n = values.len();
@@ -294,11 +297,11 @@ impl Page {
             let v: Vec<Option<f64>> = list.iter().map(|s| s.value()).collect();
             let ao5 = rolling(&v, 5).into_iter().flatten().reduce(f64::min);
             row![
-                column![tx(crate::timer::session_title(&ctx.store, Some(id)), 15.0, 650, INK), ui::small(date::short(list[0].at()))].spacing(2).width(Length::Fill),
-                ui::stat(list.len().to_string(), t("solves"), 17.0, INK2),
-                container(ui::stat(fmt_time(best(&v)), t("best"), 17.0, OK)).width(90),
-                container(ui::stat(fmt_time(ao5), t("best ao5"), 17.0, INK)).width(90),
-                container(ui::stat(fmt_time(mean(&v)), t("mean"), 17.0, INK)).width(90),
+                column![tx(crate::timer::session_title(&ctx.store, Some(id)), 15.0, 650, ink()), ui::small(date::short(list[0].at()))].spacing(2).width(Length::Fill),
+                ui::stat(list.len().to_string(), t("solves"), 17.0, ink2()),
+                container(ui::stat(fmt_time(best(&v)), t("best"), 17.0, ok())).width(90),
+                container(ui::stat(fmt_time(ao5), t("best ao5"), 17.0, ink())).width(90),
+                container(ui::stat(fmt_time(mean(&v)), t("mean"), 17.0, ink())).width(90),
             ]
             .spacing(16)
             .align_y(Alignment::Center)
@@ -323,9 +326,9 @@ impl Page {
                 let means: Vec<Option<f64>> = trained.iter().map(|x| x.mean).collect();
                 col = col.push(
                     row![
-                        column![tx(t(&s.label), 15.0, 650, INK), ui::small(if attempts > 0 { tf("{0} attempts · mean {1}", &[&attempts, &fmt_time(mean(&means))]) } else { t("Not trained yet") })].spacing(2).width(Length::FillPortion(3)),
-                        container(ui::bar(learned as f32 / ids.len().max(1) as f32, if learned == ids.len() { OK } else { ACC }, 8.0)).width(Length::FillPortion(3)),
-                        tx(format!("{learned}/{}", ids.len()), 14.5, 650, INK2).width(70),
+                        column![tx(t(&s.label), 15.0, 650, ink()), ui::small(if attempts > 0 { tf("{0} attempts · mean {1}", &[&attempts, &fmt_time(mean(&means))]) } else { t("Not trained yet") })].spacing(2).width(Length::FillPortion(3)),
+                        container(ui::bar(learned as f32 / ids.len().max(1) as f32, if learned == ids.len() { ok() } else { acc() }, 8.0)).width(Length::FillPortion(3)),
+                        tx(format!("{learned}/{}", ids.len()), 14.5, 650, ink2()).width(70),
                     ]
                     .spacing(18)
                     .align_y(Alignment::Center)
@@ -341,7 +344,7 @@ impl Page {
         let (lvl, into, span) = achievements::level(summary.xp);
         let cats: [(&'static str, &str); 5] = [("speed", "Speed"), ("average", "Average"), ("volume", "Volume"), ("knowledge", "Knowledge"), ("dedication", "Dedication")];
         let head = row![
-            column![tx(tf("Level {0}", &[&lvl]), 22.0, 700, INK), ui::small(tf("{0} XP · {1} to the next level", &[&summary.xp, &(span - into)]))].spacing(2),
+            column![tx(tf("Level {0}", &[&lvl]), 22.0, 700, ink()), ui::small(tf("{0} XP · {1} to the next level", &[&summary.xp, &(span - into)]))].spacing(2),
             Space::new().width(Length::Fill),
             ui::pills(cats.iter().map(|(id, name)| (t(name), Msg::Category(id), *id == self.category)).collect()),
         ]
@@ -359,8 +362,8 @@ impl Page {
             let done = list.iter().filter(|a| a.unlocked).count();
             col = col.push(row![ui::label(group), ui::small(format!("{done}/{}", list.len()))].spacing(10).align_y(Alignment::Center));
             col = col.push(row(list.into_iter().map(|a| {
-                let colour = if a.unlocked { ACC } else { INK3 };
-                press(Look::Ghost, column![container(stack_ring(a.ratio as f32, colour, a.badge.clone(), a.unlocked)).width(64).height(64), tx(a.title.clone(), 13.0, 600, if a.unlocked { INK } else { INK3 }).align_x(Alignment::Center)].spacing(6).align_x(Alignment::Center).width(104)).height(Length::Shrink).padding([10, 4]).radius(18.0).on_press(Msg::Award(a.id.clone())).into()
+                let colour = if a.unlocked { acc() } else { ink3() };
+                press(Look::Ghost, column![container(stack_ring(a.ratio as f32, colour, a.badge.clone(), a.unlocked)).width(64).height(64), tx(a.title.clone(), 13.0, 600, if a.unlocked { ink() } else { ink3() }).align_x(Alignment::Center)].spacing(6).align_x(Alignment::Center).width(104)).height(Length::Shrink).padding([10, 4]).radius(18.0).on_press(Msg::Award(a.id.clone())).into()
             })).spacing(4).wrap().vertical_spacing(4));
         }
         let _ = ctx;
@@ -378,17 +381,17 @@ impl Page {
         let means = row(names.iter().map(|n| {
             let ms: Vec<Option<f64>> = solves.iter().map(|(_, st)| st.iter().find(|x| x.name == *n).and_then(|x| x.ms).map(|m| m as f64)).collect();
             let turns: Vec<f64> = solves.iter().filter_map(|(_, st)| st.iter().find(|x| x.name == *n).map(|x| x.turns as f64)).collect();
-            container(column![ui::stat(fmt_time(mean(&ms)), t(n), 20.0, INK), ui::small(tf("{0} turns", &[&format!("{:.1}", turns.iter().sum::<f64>() / turns.len().max(1) as f64)]))].spacing(2).align_x(Alignment::Center)).width(Length::Fill).center_x(Length::Fill).into()
+            container(column![ui::stat(fmt_time(mean(&ms)), t(n), 20.0, ink()), ui::small(tf("{0} turns", &[&format!("{:.1}", turns.iter().sum::<f64>() / turns.len().max(1) as f64)]))].spacing(2).align_x(Alignment::Center)).width(Length::Fill).center_x(Length::Fill).into()
         }));
         let list = column(solves.iter().take(40).map(|(s, steps)| {
             let total = s.time_ms.max(1) as f32;
             let bars = row(steps.iter().map(|st| {
                 let w = st.ms.unwrap_or(0) as f32 / total;
-                let colour = match st.name.as_str() { "Cross" => ACC, "OLL" => WARN, "PLL" => OK, _ => ACC_INK };
+                let colour = match st.name.as_str() { "Cross" => acc(), "OLL" => warn(), "PLL" => ok(), _ => acc_ink() };
                 container(Space::new()).width(Length::FillPortion((w * 1000.0) as u16 + 1)).height(10).style(move |_| container::Style { background: Some(fade(colour, 0.75).into()), border: iced::border::rounded(4), ..Default::default() }).into()
             })).spacing(2);
             let tps = steps.iter().map(|x| x.turns).sum::<usize>() as f64 / (s.time_ms.max(1) as f64 / 1000.0);
-            column![row![tx(crate::timer::fmt_solve_of(s), 15.5, 700, INK), ui::small(date::with_time(s.at())), Space::new().width(Length::Fill), ui::small(tf("{0} TPS", &[&format!("{tps:.1}")]))].spacing(10).align_y(Alignment::Center), bars, ui::small(steps.iter().map(|x| format!("{} {}", t(&x.name), fmt_time(x.ms.map(|m| m as f64)))).collect::<Vec<_>>().join(" · "))].spacing(6).into()
+            column![row![tx(crate::timer::fmt_solve_of(s), 15.5, 700, ink()), ui::small(date::with_time(s.at())), Space::new().width(Length::Fill), ui::small(tf("{0} TPS", &[&format!("{tps:.1}")]))].spacing(10).align_y(Alignment::Center), bars, ui::small(steps.iter().map(|x| format!("{} {}", t(&x.name), fmt_time(x.ms.map(|m| m as f64)))).collect::<Vec<_>>().join(" · "))].spacing(6).into()
         }))
         .spacing(18);
         let col = column![ui::label(qbix_core::i18n::plural(solves.len(), "{0} smart cube solve", "{0} smart cube solves")), means, ui::label(t("Latest smart cube solves")), list].spacing(20).max_width(1000);
@@ -400,30 +403,30 @@ impl Page {
         if list.is_empty() { return container(ui::empty(icon::SWORDS, t("No race yet"), t("Face someone in Challenges: your races show here."))).center(Length::Fill).into() }
         let (w, l) = (list.iter().filter(|r| r.result == "win").count(), list.iter().filter(|r| r.result == "loss").count());
         let rows = column(list.into_iter().map(|r| {
-            let colour = match r.result.as_str() { "win" => OK, "loss" => BAD, _ => INK2 };
+            let colour = match r.result.as_str() { "win" => ok(), "loss" => bad(), _ => ink2() };
             let mark = match r.result.as_str() { "win" => "W", "loss" => "L", _ => "D" };
             row![
-                container(tx(mark, 14.0, 700, SHEET)).width(30).height(30).center(30).style(move |_| container::Style { background: Some(colour.into()), border: iced::border::rounded(99), ..Default::default() }),
+                container(tx(mark, 14.0, 700, on_acc())).width(30).height(30).center(30).style(move |_| container::Style { background: Some(colour.into()), border: iced::border::rounded(99), ..Default::default() }),
                 ui::avatar(&r.opponent, 34.0),
-                column![tx(r.opponent.clone(), 15.0, 650, INK), ui::small(format!("{} · {}", crate::challenges::label_of(&r.event), date::with_time(r.at)))].spacing(2).width(Length::Fill),
-                tx(format!("{} – {}", fmt_time(qbix_core::time::average_of(&r.mine)), fmt_time(qbix_core::time::average_of(&r.theirs))), 16.0, 700, INK2),
+                column![tx(r.opponent.clone(), 15.0, 650, ink()), ui::small(format!("{} · {}", crate::challenges::label_of(&r.event), date::with_time(r.at)))].spacing(2).width(Length::Fill),
+                tx(format!("{} – {}", fmt_time(qbix_core::time::average_of(&r.mine)), fmt_time(qbix_core::time::average_of(&r.theirs))), 16.0, 700, ink2()),
             ]
             .spacing(12)
             .align_y(Alignment::Center)
             .into()
         }))
         .spacing(12);
-        let col = column![row![ui::stat(w.to_string(), t("won"), 26.0, OK), ui::stat(l.to_string(), t("lost"), 26.0, BAD)].spacing(48), rows].spacing(24).max_width(800).align_x(Alignment::Center);
+        let col = column![row![ui::stat(w.to_string(), t("won"), 26.0, ok()), ui::stat(l.to_string(), t("lost"), 26.0, bad())].spacing(48), rows].spacing(24).max_width(800).align_x(Alignment::Center);
         ui::scroll(container(col).width(Length::Fill).center_x(Length::Fill).padding(Padding { top: 8.0, right: 12.0, bottom: 24.0, left: 0.0 })).height(Length::Fill).into()
     }
 }
 
 /// A badge: its progress as a ring, the goal it reads inside.
 fn stack_ring<'a>(ratio: f32, colour: Color, badge: String, unlocked: bool) -> Element<'a, Msg> {
-    let inside = container(tx(badge, 13.5, 700, if unlocked { SHEET } else { INK2 })).width(Length::Fill).height(Length::Fill).center(Length::Fill).padding(8);
+    let inside = container(tx(badge, 13.5, 700, if unlocked { on_acc() } else { ink2() })).width(Length::Fill).height(Length::Fill).center(Length::Fill).padding(8);
     iced::widget::stack![
         canvas(Ring { ratio, colour }).width(Length::Fill).height(Length::Fill),
-        container(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some((if unlocked { colour } else { fade(INK, 0.05) }).into()), border: iced::border::rounded(99), ..Default::default() })).padding(8).width(Length::Fill).height(Length::Fill),
+        container(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some((if unlocked { colour } else { fade(ink(), 0.05) }).into()), border: iced::border::rounded(99), ..Default::default() })).padding(8).width(Length::Fill).height(Length::Fill),
         inside,
     ]
     .into()
@@ -431,11 +434,11 @@ fn stack_ring<'a>(ratio: f32, colour: Color, badge: String, unlocked: bool) -> E
 
 fn award_detail<'a>(a: &'a Award) -> Element<'a, Msg> {
     column![
-        container(container(stack_ring(a.ratio as f32, if a.unlocked { ACC } else { INK3 }, a.badge.clone(), a.unlocked)).width(110).height(110)).width(Length::Fill).center_x(Length::Fill),
+        container(container(stack_ring(a.ratio as f32, if a.unlocked { acc() } else { ink3() }, a.badge.clone(), a.unlocked)).width(110).height(110)).width(Length::Fill).center_x(Length::Fill),
         ui::body(a.description.clone()),
         ui::small(a.detail.clone()),
-        tx(if a.unlocked { a.unlocked_at.map_or_else(|| t("Unlocked"), |at| tf("Unlocked on {0}", &[&date::short(at)])) } else { tf("{0}% of the way", &[&((a.ratio * 100.0).round() as i32)]) }, 15.0, 650, if a.unlocked { OK } else { INK2 }),
-        tx(format!("{} XP", a.xp), 15.0, 650, ACC_INK),
+        tx(if a.unlocked { a.unlocked_at.map_or_else(|| t("Unlocked"), |at| tf("Unlocked on {0}", &[&date::short(at)])) } else { tf("{0}% of the way", &[&((a.ratio * 100.0).round() as i32)]) }, 15.0, 650, if a.unlocked { ok() } else { ink2() }),
+        tx(format!("{} XP", a.xp), 15.0, 650, acc_ink()),
     ]
     .spacing(16)
     .into()

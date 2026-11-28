@@ -10,7 +10,7 @@ use qbix_core::t;
 
 /// The button that opens the menu, naming what is chosen.
 pub fn button<'a, M: Clone + 'a>(label: String, open: bool, a: f32, on: M) -> Element<'a, M> {
-    press(if open { Look::Tab { on: true } } else { Look::Soft }, row![tx(label, 15.5, 600, fade(INK, a)), icon(if open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 16.0, fade(INK3, a))].spacing(8).align_y(Alignment::Center)).padding([0, 15]).opacity(a).on_press(on).into()
+    press(if open { Look::Tab { on: true } } else { Look::Float }, row![tx(label, 15.5, 600, fade(ink(), a)), icon(if open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 16.0, fade(ink3(), a))].spacing(8).align_y(Alignment::Center)).padding([0, 15]).opacity(a).on_press(on).into()
 }
 
 pub fn menu<'a, M: Clone + 'a>(current: &Context, pick: impl Fn(Context) -> M + 'a) -> Element<'a, M> {
@@ -22,7 +22,7 @@ pub fn menu<'a, M: Clone + 'a>(current: &Context, pick: impl Fn(Context) -> M + 
         next.puzzle = p.id.clone();
         if !puzzles::modes_of(&p.id).contains(&next.solve_mode.as_str()) { next.solve_mode = "standard".into() }
         if !qbix_core::scramble::timer_types(&p.id, &next.solve_mode).contains(&next.scramble_type) { next.scramble_type = "normal".into() }
-        press(Look::Tab { on }, row![tx(t(&p.label), 15.0, if on { 650 } else { 550 }, if on { ACC_INK } else { INK }), Space::new().width(Length::Fill), icon(icon::CHECK, 15.0, if on { ACC_INK } else { fade(ACC_INK, 0.0) })].align_y(Alignment::Center)).width(Length::Fill).height(38).radius(13.0).padding([0, 13]).on_press(pick(next)).into()
+        press(Look::Tab { on }, row![tx(t(&p.label), 15.0, if on { 650 } else { 550 }, if on { acc_ink() } else { ink() }), Space::new().width(Length::Fill), icon(icon::CHECK, 15.0, if on { acc_ink() } else { fade(acc_ink(), 0.0) })].align_y(Alignment::Center)).width(Length::Fill).height(38).radius(13.0).padding([0, 13]).on_press(pick(next)).into()
     };
     let cols = 3;
     let per = puzzles.len().div_ceil(cols);

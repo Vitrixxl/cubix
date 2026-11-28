@@ -31,7 +31,7 @@ impl<Message> canvas::Program<Message> for Trend<'_> {
             for (i, t) in self.times.iter().enumerate() {
                 let Some(t) = t else { continue };
                 if Some(i) == best { continue }
-                frame.fill(&Path::circle(Point::new(x(i), y(*t)), 2.0), fade(ACC, 0.22));
+                frame.fill(&Path::circle(Point::new(x(i), y(*t)), 2.0), fade(acc(), 0.22));
             }
             let line = Path::new(|p| {
                 let mut started = false;
@@ -42,11 +42,11 @@ impl<Message> canvas::Program<Message> for Trend<'_> {
                     started = true;
                 }
             });
-            frame.stroke(&line, Stroke::default().with_color(ACC).with_width(2.6).with_line_cap(canvas::LineCap::Round).with_line_join(canvas::LineJoin::Round));
+            frame.stroke(&line, Stroke::default().with_color(acc()).with_width(2.6).with_line_cap(canvas::LineCap::Round).with_line_join(canvas::LineJoin::Round));
             if let Some(i) = best {
                 let at = Point::new(x(i), y(self.times[i].unwrap()));
-                frame.fill(&Path::circle(at, 6.5), fade(OK, 0.18));
-                frame.fill(&Path::circle(at, 3.6), OK);
+                frame.fill(&Path::circle(at, 6.5), fade(ok(), 0.18));
+                frame.fill(&Path::circle(at, 3.6), ok());
             }
         })]
     }
@@ -93,7 +93,7 @@ impl<Message> canvas::Program<Message> for Net<'_> {
                     let s = Size::new(cell - 2.0 * inset, cell - 2.0 * inset);
                     let path = Path::rounded_rectangle(p, s, (cell * 0.22).into());
                     frame.fill(&path, sticker(*c));
-                    if *c == 0 { frame.stroke(&path, Stroke::default().with_color(fade(INK3, 0.28)).with_width(0.8)) }
+                    if *c == 0 { frame.stroke(&path, Stroke::default().with_color(fade(ink3(), 0.28)).with_width(0.8)) }
                 }
             }
         })]
@@ -125,7 +125,7 @@ impl<Message> canvas::Program<Message> for Heat<'_> {
                     let day = last_monday - 7 * (self.weeks - 1 - w) as i64 + d as i64;
                     if day > self.today { continue }
                     let n = self.days.get(&day).copied().unwrap_or(0) as f32;
-                    let colour = if n == 0.0 { fade(INK, 0.06) } else { fade(ACC, 0.25 + 0.75 * (n / most).sqrt()) };
+                    let colour = if n == 0.0 { fade(ink(), 0.06) } else { fade(acc(), 0.25 + 0.75 * (n / most).sqrt()) };
                     let p = Point::new(w as f32 * (cell + gap), d as f32 * (cell + gap));
                     frame.fill(&Path::rounded_rectangle(p, Size::new(cell, cell), (cell * 0.28).into()), colour);
                 }
@@ -147,7 +147,7 @@ impl<Message> canvas::Program<Message> for Ring {
         let mut frame = Frame::new(renderer, bounds.size());
         let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
         let r = bounds.width.min(bounds.height) / 2.0 - 3.0;
-        frame.stroke(&Path::circle(c, r), Stroke::default().with_color(fade(INK, 0.08)).with_width(4.0));
+        frame.stroke(&Path::circle(c, r), Stroke::default().with_color(fade(ink(), 0.08)).with_width(4.0));
         if self.ratio > 0.0 {
             let arc = Path::new(|b| {
                 b.arc(canvas::path::Arc { center: c, radius: r, start_angle: iced::Radians(-std::f32::consts::FRAC_PI_2), end_angle: iced::Radians(-std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * self.ratio.min(1.0)) });

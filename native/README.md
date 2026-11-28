@@ -10,7 +10,7 @@ The app in Rust, one code for the desktop (Linux, Wayland or X11) and Android: [
   spaced repetition, blindfolded memo (Speffz), the analysis of smart cube solves (CFOP steps), other timers' exports,
   and the smart cubes' protocols (GAN, MoYu, QiYi, Giiker, GoCube), tested on captures of real cubes.
 - `app/`: the interface. The shell (rail, sheet, drawer; tab bar and bottom sheet on a phone), the pages (Timer,
-  Training, Algs, Challenges, Social, Profile, Settings, Guides, Smart cubes), the liquid glass (`glass.wgsl`), the 3D
+  Training, Algs, Challenges, Social, Profile, Settings, Guides, Smart cubes), the ground and its surfaces (`surface.rs`, `scene.wgsl`), the light or dark theme and its accents (`theme.rs`), the 3D
   cube and the case diagrams, the Bluetooth radio (btleplug).
 - `core/data/`: the methods and the guides exported from `src/` (`bun native/core/data/export-methods.ts`,
   `export-guides.ts`); the interface's translations are read from `src/client/i18n`.

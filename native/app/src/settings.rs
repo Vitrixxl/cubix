@@ -17,6 +17,8 @@ use qbix_core::{account, i18n, t, tf};
 #[derive(Debug, Clone)]
 pub enum Msg {
     Language(String),
+    Mode(&'static str),
+    Accent(&'static str),
     Inspection,
     HideRunning,
     Hold(u64),
@@ -56,6 +58,16 @@ impl Page {
             Msg::Language(l) => {
                 i18n::set_language(&l);
                 ctx.store.settings.language = l;
+                ctx.changed();
+            }
+            Msg::Mode(m) => {
+                ctx.store.settings.set_pref("theme.mode", m);
+                crate::theme::apply_settings(&ctx.store.settings);
+                ctx.changed();
+            }
+            Msg::Accent(a) => {
+                ctx.store.settings.set_pref("theme.accent", a);
+                crate::theme::apply_settings(&ctx.store.settings);
                 ctx.changed();
             }
             Msg::Inspection => {
@@ -173,49 +185,66 @@ impl Page {
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let s = &ctx.store.settings;
-        let line = |title: String, sub: String, control: Element<'a, Msg>| -> Element<'a, Msg> { row![column![tx(title, 16.0, 600, INK), ui::small(sub)].spacing(3).width(Length::Fill), control].spacing(16).align_y(Alignment::Center).into() };
+        let line = |title: String, sub: String, control: Element<'a, Msg>| -> Element<'a, Msg> { row![column![tx(title, 16.0, 600, ink()), ui::small(sub)].spacing(3).width(Length::Fill), control].spacing(16).align_y(Alignment::Center).into() };
         let section = |title: String, items: Vec<Element<'a, Msg>>| -> Element<'a, Msg> { column![ui::h3(title), ui::well(column(items).spacing(20)).padding(20).width(Length::Fill)].spacing(12).into() };
 
         let account: Element<'a, Msg> = if ctx.store.signed_in() {
             let name = self.username.clone().unwrap_or_else(|| ctx.username());
             section(t("Account"), vec![
-                line(tf("Signed in as {0}", &[&ctx.username()]), t("Your solves, learned cases and settings follow you on every device."), press(Look::Soft, row![icon(icon::LOG_OUT, 16.0, INK2), tx(t("Sign out"), 14.5, 600, INK2)].spacing(8).align_y(Alignment::Center)).height(40).on_press(Msg::SignOut).into()),
-                row![ui::field(&t("Username"), &name, Msg::Username).on_submit(Msg::SaveUsername).width(Length::Fill), press(Look::Tonal, tx(t("Change"), 14.5, 650, ACC_INK)).height(44).on_press_maybe(self.username.as_ref().filter(|n| n.len() >= 3).map(|_| Msg::SaveUsername))].spacing(10).align_y(Alignment::Center).into(),
-                line(t("Delete the account"), t("Every solve and mark, for good, on every device."), press(Look::Danger, tx(t("Delete…"), 14.5, 650, BAD)).height(40).on_press(Msg::AskDelete(true)).into()),
+                line(tf("Signed in as {0}", &[&ctx.username()]), t("Your solves, learned cases and settings follow you on every device."), press(Look::Soft, row![icon(icon::LOG_OUT, 16.0, ink2()), tx(t("Sign out"), 14.5, 600, ink2())].spacing(8).align_y(Alignment::Center)).height(40).on_press(Msg::SignOut).into()),
+                row![ui::field(&t("Username"), &name, Msg::Username).on_submit(Msg::SaveUsername).width(Length::Fill), press(Look::Tonal, tx(t("Change"), 14.5, 650, acc_ink())).height(44).on_press_maybe(self.username.as_ref().filter(|n| n.len() >= 3).map(|_| Msg::SaveUsername))].spacing(10).align_y(Alignment::Center).into(),
+                line(t("Delete the account"), t("Every solve and mark, for good, on every device."), press(Look::Danger, tx(t("Delete…"), 14.5, 650, bad_ink())).height(40).on_press(Msg::AskDelete(true)).into()),
             ])
         } else {
             section(t("Account"), vec![line(t("Not signed in"), t("Your solves stay on this device. Sign in from the profile to keep them everywhere."), Space::new().into())])
         };
         let server = self.server.clone().unwrap_or_else(|| s.server.clone());
-        let server_row = row![ui::field("https://", &server, Msg::Server).on_submit(Msg::SaveServer).width(Length::Fill), press(Look::Tonal, tx(t("Use"), 14.5, 650, ACC_INK)).height(44).on_press_maybe(self.server.as_ref().map(|_| Msg::SaveServer))].spacing(10).align_y(Alignment::Center);
+        let server_row = row![ui::field("https://", &server, Msg::Server).on_submit(Msg::SaveServer).width(Length::Fill), press(Look::Tonal, tx(t("Use"), 14.5, 650, acc_ink())).height(44).on_press_maybe(self.server.as_ref().map(|_| Msg::SaveServer))].spacing(10).align_y(Alignment::Center);
 
         let languages = ui::pills(i18n::LANGUAGES.iter().map(|(id, name)| (name.to_string(), Msg::Language(id.to_string()), i18n::language() == *id)).collect());
+        // The theme: the mode, and the accent each shown by its colour.
+        let mode = s.pref("theme.mode").unwrap_or("system");
+        let modes = ui::pills(crate::theme::MODES.iter().map(|(id, name)| (t(name), Msg::Mode(id), mode == *id)).collect());
+        let accent = s.pref("theme.accent").unwrap_or("periwinkle");
+        let accents = row(crate::theme::ACCENTS.iter().map(|(id, name, _, _)| {
+            let on = accent == *id;
+            let colour = crate::theme::swatch(id);
+            let dot = container(Space::new()).width(16).height(16).style(move |_| container::Style { background: Some(colour.into()), border: iced::border::rounded(8), ..Default::default() });
+            press(Look::Tab { on }, row![dot, tx(t(name), 14.5, if on { 650 } else { 550 }, if on { ink() } else { ink2() })].spacing(8).align_y(Alignment::Center)).height(36).padding([0, 13]).on_press(Msg::Accent(id)).into()
+        }))
+        .spacing(4)
+        .wrap()
+        .vertical_spacing(4);
         let holds = ui::pills([0u64, 150, 300, 550].iter().map(|ms| (if *ms == 0 { t("None") } else { format!("{:.2} s", *ms as f64 / 1000.0) }, Msg::Hold(*ms), s.hold_ms == *ms)).collect());
 
         let mut col = column![
             account,
+            section(t("Appearance"), vec![
+                column![tx(t("Mode"), 16.0, 600, ink()), modes].spacing(8).into(),
+                column![tx(t("Colour"), 16.0, 600, ink()), accents].spacing(8).into(),
+            ]),
             section(t("Language"), vec![languages]),
             section(t("Timer"), vec![
                 line(t("WCA inspection"), t("15 seconds before each solve, +2 past 15, DNF past 17"), switch(s.inspection, Msg::Inspection).into()),
                 line(t("Hide the time while solving"), t("The time shows once the solve is over"), switch(s.hide_running, Msg::HideRunning).into()),
-                column![tx(t("Hold before the start"), 16.0, 600, INK), ui::small(t("How long Space or a touch is held before the timer is ready")), holds].spacing(8).into(),
-                column![tx(t("Phases"), 16.0, 600, INK), ui::small(t("Time a solve in parts: each press before the last ends a phase (cross, F2L, last layer…)")), ui::pills((1u8..=4).map(|n| (if n == 1 { t("One") } else { n.to_string() }, Msg::Phases(n), s.pref("timer.phases").unwrap_or("1") == n.to_string())).collect())].spacing(8).into(),
+                column![tx(t("Hold before the start"), 16.0, 600, ink()), ui::small(t("How long Space or a touch is held before the timer is ready")), holds].spacing(8).into(),
+                column![tx(t("Phases"), 16.0, 600, ink()), ui::small(t("Time a solve in parts: each press before the last ends a phase (cross, F2L, last layer…)")), ui::pills((1u8..=4).map(|n| (if n == 1 { t("One") } else { n.to_string() }, Msg::Phases(n), s.pref("timer.phases").unwrap_or("1") == n.to_string())).collect())].spacing(8).into(),
             ]),
             section(t("Training"), vec![line(t("Random AUF"), t("A random turn of the top before each case"), switch(s.pref("training.auf") != Some("off"), Msg::RandomAuf).into())]),
             section(t("Data"), vec![
-                line(t("Export every solve"), qbix_core::i18n::plural(ctx.store.solves.len(), "{0} solve", "{0} solves"), row![press(Look::Soft, tx("CSV", 14.5, 650, INK2)).height(40).on_press(Msg::Export("csv")), press(Look::Soft, tx("JSON", 14.5, 650, INK2)).height(40).on_press(Msg::Export("json"))].spacing(6).into()),
-                column![tx(t("Import times"), 16.0, 600, INK), ui::small(tf("From {0}, or a Qbix export: drop the file on the window, or give its path.", &[&qbix_core::import::APPS.join(", ")])), row![ui::field("/home/…/cstimer.txt", &self.import_path, Msg::ImportPath).on_submit(Msg::Import).width(Length::Fill), press(Look::Tonal, tx(t("Import"), 14.5, 650, ACC_INK)).height(44).on_press_maybe((!self.import_path.trim().is_empty()).then_some(Msg::Import))].spacing(10).align_y(Alignment::Center)].spacing(8).into(),
-                column![tx(t("Server"), 16.0, 600, INK), ui::small(t("Where your account lives")), server_row].spacing(8).into(),
+                line(t("Export every solve"), qbix_core::i18n::plural(ctx.store.solves.len(), "{0} solve", "{0} solves"), row![press(Look::Soft, tx("CSV", 14.5, 650, ink2())).height(40).on_press(Msg::Export("csv")), press(Look::Soft, tx("JSON", 14.5, 650, ink2())).height(40).on_press(Msg::Export("json"))].spacing(6).into()),
+                column![tx(t("Import times"), 16.0, 600, ink()), ui::small(tf("From {0}, or a Qbix export: drop the file on the window, or give its path.", &[&qbix_core::import::APPS.join(", ")])), row![ui::field("/home/…/cstimer.txt", &self.import_path, Msg::ImportPath).on_submit(Msg::Import).width(Length::Fill), press(Look::Tonal, tx(t("Import"), 14.5, 650, acc_ink())).height(44).on_press_maybe((!self.import_path.trim().is_empty()).then_some(Msg::Import))].spacing(10).align_y(Alignment::Center)].spacing(8).into(),
+                column![tx(t("Server"), 16.0, 600, ink()), ui::small(t("Where your account lives")), server_row].spacing(8).into(),
             ]),
-            section(t("About"), vec![line(format!("Qbix {}", env!("CARGO_PKG_VERSION")), t("Bricolage Grotesque (OFL) and Lucide icons (ISC)."), Space::new().into())]),
+            section(t("About"), vec![line(format!("Qbix {}", env!("CARGO_PKG_VERSION")), t("Golos Text and Gabarito (OFL), Lucide icons (ISC)."), Space::new().into())]),
         ]
         .spacing(30)
         .max_width(760);
-        if let Some(e) = &self.error { col = col.push(tx(e.clone(), 14.0, 600, BAD)) }
+        if let Some(e) = &self.error { col = col.push(tx(e.clone(), 14.0, 600, bad())) }
         let body = ui::scroll(container(col).width(Length::Fill).center_x(Length::Fill).padding(Padding { top: 6.0, right: 14.0, bottom: 30.0, left: 0.0 })).height(Length::Fill);
         let mut view = View::new(t("Settings"), body);
         if self.confirm.value > 0.002 {
-            let content = column![ui::h2(t("Delete your account?")), ui::body(t("Every solve, learned case and message goes, on every device. This cannot be undone.")), row![Space::new().width(Length::Fill), press(Look::Soft, tx(t("Cancel"), 15.0, 600, INK2)).height(44).on_press(Msg::AskDelete(false)), press(Look::Danger, tx(t("Delete for good"), 15.0, 650, BAD)).height(44).on_press(Msg::Delete)].spacing(8)].spacing(18);
+            let content = column![ui::h2(t("Delete your account?")), ui::body(t("Every solve, learned case and message goes, on every device. This cannot be undone.")), row![Space::new().width(Length::Fill), press(Look::Soft, tx(t("Cancel"), 15.0, 600, ink2())).height(44).on_press(Msg::AskDelete(false)), press(Look::Danger, tx(t("Delete for good"), 15.0, 650, bad_ink())).height(44).on_press(Msg::Delete)].spacing(8)].spacing(18);
             view.overlay = Some(shell::dialog(content, self.confirm.value, Msg::AskDelete(false), 460.0));
         }
         view

@@ -178,11 +178,11 @@ impl Play {
     pub fn busy(&self) -> bool { self.timer.needs_ticks() }
 
     pub fn view<'a, M: Clone + 'a>(&'a self, ctx: &'a Ctx, press_m: M, release_m: M, penalty_m: impl Fn(Penalty) -> M, forfeit: M, close: M) -> Element<'a, M> {
-        let Some(m) = &self.state else { return container(column![ui::small(self.error.clone().unwrap_or_else(|| t("Joining the match…"))), press(Look::Soft, tx(t("Back"), 15.0, 600, INK2)).height(44).on_press(close)].spacing(16).align_x(Alignment::Center)).center(Length::Fill).into() };
+        let Some(m) = &self.state else { return container(column![ui::small(self.error.clone().unwrap_or_else(|| t("Joining the match…"))), press(Look::Soft, tx(t("Back"), 15.0, 600, ink2())).height(44).on_press(close)].spacing(16).align_x(Alignment::Center)).center(Length::Fill).into() };
         let players: Vec<String> = (0..2).map(|i| m["players"][i]["username"].as_str().unwrap_or("?").to_string()).collect();
         let score = &m["score"];
         let side = |i: usize| {
-            column![ui::avatar(&players[i], 54.0), tx(players[i].clone(), 17.0, 700, INK), row![ui::stat(score["sets"][i].as_i64().unwrap_or(0).to_string(), t("sets"), 24.0, ACC_INK), ui::stat(score["points"][i].as_i64().unwrap_or(0).to_string(), t("points"), 24.0, INK)].spacing(24), ui::small(if Some(i) != self.seat && self.other == "running" { t("solving") } else { String::new() })].spacing(8).align_x(Alignment::Center).width(Length::Fill)
+            column![ui::avatar(&players[i], 54.0), tx(players[i].clone(), 17.0, 700, ink()), row![ui::stat(score["sets"][i].as_i64().unwrap_or(0).to_string(), t("sets"), 24.0, acc_ink()), ui::stat(score["points"][i].as_i64().unwrap_or(0).to_string(), t("points"), 24.0, ink())].spacing(24), ui::small(if Some(i) != self.seat && self.other == "running" { t("solving") } else { String::new() })].spacing(8).align_x(Alignment::Center).width(Length::Fill)
         };
         let status = m["status"].as_str().unwrap_or("");
         let solves = self.solves();
@@ -199,10 +199,10 @@ impl Play {
             }
             _ if self.seat.is_none() => ui::small(t("You are watching this match.")).into(),
             _ => column![
-                tx(tf("Solve {0}", &[&solves.len().max(1)]), 14.0, 650, INK3),
-                text(if scramble.is_empty() { t("Waiting for the next scramble…") } else { scramble }).size(22.0).font(crate::theme::text(500)).color(INK2).align_x(Alignment::Center).width(Length::Fill),
-                text(shown).size(if ctx.phone { 84.0 } else { 120.0 }).font(display(400)).color(mix(mix(INK, WARN, self.hold.value), OK, self.ready.value)),
-                if mine.is_some() && current.is_some() { Element::from(row![press(Look::Soft, tx("+2", 14.5, 600, INK2)).height(34).on_press(penalty_m(Penalty::Plus2)), press(Look::Soft, tx("DNF", 14.5, 600, INK2)).height(34).on_press(penalty_m(Penalty::Dnf))].spacing(4)) } else { Space::new().height(34).into() },
+                tx(tf("Solve {0}", &[&solves.len().max(1)]), 14.0, 650, ink3()),
+                text(if scramble.is_empty() { t("Waiting for the next scramble…") } else { scramble }).size(22.0).font(crate::theme::text(500)).color(ink2()).align_x(Alignment::Center).width(Length::Fill),
+                text(shown).size(if ctx.phone { 84.0 } else { 120.0 }).font(display(400)).color(mix(mix(ink(), warn(), self.hold.value), ok(), self.ready.value)),
+                if mine.is_some() && current.is_some() { Element::from(row![press(Look::Soft, tx("+2", 14.5, 600, ink2())).height(34).on_press(penalty_m(Penalty::Plus2)), press(Look::Soft, tx("DNF", 14.5, 600, ink2())).height(34).on_press(penalty_m(Penalty::Dnf))].spacing(4)) } else { Space::new().height(34).into() },
             ]
             .spacing(10)
             .align_x(Alignment::Center)
@@ -211,7 +211,7 @@ impl Play {
         let history = row(solves.iter().rev().take(10).rev().map(|x| {
             let w = x["winner"].as_i64();
             let cell = |i: usize| x["results"][i].as_object().map_or("·".into(), |r| fmt_solve(r.get("ms").and_then(Value::as_f64).unwrap_or(0.0) as u64, serde_json::from_value(r.get("penalty").cloned().unwrap_or(json!("none"))).unwrap_or_default()));
-            column![tx(cell(0), 13.5, if w == Some(0) { 700 } else { 500 }, if w == Some(0) { OK } else { INK2 }), tx(cell(1), 13.5, if w == Some(1) { 700 } else { 500 }, if w == Some(1) { OK } else { INK2 })].spacing(4).align_x(Alignment::Center).width(64).into()
+            column![tx(cell(0), 13.5, if w == Some(0) { 700 } else { 500 }, if w == Some(0) { ok() } else { ink2() }), tx(cell(1), 13.5, if w == Some(1) { 700 } else { 500 }, if w == Some(1) { ok() } else { ink2() })].spacing(4).align_x(Alignment::Center).width(64).into()
         }))
         .spacing(4);
         let stage = mouse_area(container(centre).width(Length::Fill).height(Length::Fill).center(Length::Fill)).on_press(press_m.clone()).on_release(release_m.clone());
@@ -223,18 +223,18 @@ impl Play {
         };
         let can = self.seat.is_some() && (current.is_some_and(|c| !c.1) || running);
         let foot = row![
-            press(Look::Ghost, row![icon(icon::BACK, 15.0, INK3), tx(t("Back"), 14.0, 600, INK3)].spacing(6).align_y(Alignment::Center)).height(40).on_press(close),
+            press(Look::Ghost, row![icon(icon::BACK, 15.0, ink3()), tx(t("Back"), 14.0, 600, ink3())].spacing(6).align_y(Alignment::Center)).height(40).on_press(close),
             Space::new().width(Length::Fill),
             {
-                let b = press(if self.timer.phase == Phase::Ready { Look::Ready } else { Look::Primary }, tx(label, 18.0, 650, SHEET)).height(58).width(240);
+                let b = press(if self.timer.phase == Phase::Ready { Look::Ready } else { Look::Primary }, tx(label, 18.0, 650, on_acc())).height(58).width(240);
                 Element::from(if can { b.on_hold(press_m, release_m) } else { b })
             },
             Space::new().width(Length::Fill),
-            if self.seat.is_some() && matches!(status, "ready" | "live") { Element::from(press(Look::Danger, tx(t("Forfeit"), 14.0, 600, BAD)).height(40).on_press(forfeit)) } else { Space::new().width(80).into() },
+            if self.seat.is_some() && matches!(status, "ready" | "live") { Element::from(press(Look::Danger, tx(t("Forfeit"), 14.0, 600, bad_ink())).height(40).on_press(forfeit)) } else { Space::new().width(80).into() },
         ]
         .align_y(Alignment::Center);
-        let mut col = column![row![side(0), container(tx(format!("{} · {}", crate::challenges::label_of(&s(m, "event")), tf("first to {0}", &[&n(m, "points")])), 14.0, 600, INK3)).center_y(120), side(1)].align_y(Alignment::Center), stage, container(history).width(Length::Fill).center_x(Length::Fill), foot].spacing(14).height(Length::Fill);
-        if let Some(e) = &self.error { col = col.push(tx(e.clone(), 13.5, 600, BAD)) }
+        let mut col = column![row![side(0), container(tx(format!("{} · {}", crate::challenges::label_of(&s(m, "event")), tf("first to {0}", &[&n(m, "points")])), 14.0, 600, ink3())).center_y(120), side(1)].align_y(Alignment::Center), stage, container(history).width(Length::Fill).center_x(Length::Fill), foot].spacing(14).height(Length::Fill);
+        if let Some(e) = &self.error { col = col.push(tx(e.clone(), 13.5, 600, bad())) }
         col.into()
     }
 }
@@ -345,7 +345,7 @@ impl Page {
                             let sub = format!("{} · {} · {}", crate::challenges::label_of(&s(x, "event")), qbix_core::i18n::plural(n(x, "players") as usize, "{0} player", "{0} players"), if status == "open" { tf("starts {0}", &[&date::with_time(n(x, "startsAt"))]) } else if status == "running" { tf("round {0} of {1}", &[&n(x, "round"), &n(x, "rounds")]) } else { x["winner"]["username"].as_str().map_or_else(String::new, |w| tf("won by {0}", &[&w])) });
                             col = col.push(row![
                                 container(ui::item(Some(icon::TROPHY), s(x, "name"), Some(sub), Some(Msg::Open(n(x, "id"))))).width(Length::Fill),
-                                if let Some(m) = mine { Element::from(press(Look::Primary, tx(t("Play your match"), 14.5, 650, SHEET)).height(42).on_press(Msg::Play(m))) } else if x["registered"].as_bool() == Some(true) { ui::chip(t("Registered"), OK, OK_SOFT) } else { Space::new().into() },
+                                if let Some(m) = mine { Element::from(press(Look::Primary, tx(t("Play your match"), 14.5, 650, on_acc())).height(42).on_press(Msg::Play(m))) } else if x["registered"].as_bool() == Some(true) { ui::chip(t("Registered"), ok(), ok_soft()) } else { Space::new().into() },
                             ].spacing(10).align_y(Alignment::Center));
                         }
                     }
@@ -376,18 +376,18 @@ impl Page {
         ]
         .spacing(14);
         if status == "open" {
-            col = col.push(press(if registered { Look::Soft } else { Look::Tonal }, tx(if registered { t("Cancel my registration") } else { t("Register") }, 15.0, 650, if registered { INK2 } else { ACC_INK })).width(Length::Fill).height(48).on_press_maybe((!self.busy).then_some(Msg::Register(id, !registered))));
+            col = col.push(press(if registered { Look::Soft } else { Look::Tonal }, tx(if registered { t("Cancel my registration") } else { t("Register") }, 15.0, 650, if registered { ink2() } else { acc_ink() })).width(Length::Fill).height(48).on_press_maybe((!self.busy).then_some(Msg::Register(id, !registered))));
         } else if status == "running" && registered {
-            col = col.push(press(Look::Danger, tx(t("Withdraw"), 14.5, 600, BAD)).height(40).on_press(Msg::Withdraw(id)));
+            col = col.push(press(Look::Danger, tx(t("Withdraw"), 14.5, 600, bad_ink())).height(40).on_press(Msg::Withdraw(id)));
         }
         col = col.push(ui::label(qbix_core::i18n::plural(entrants.len(), "{0} player", "{0} players")));
-        col = col.push(row(entrants.iter().take(40).map(|e| column![ui::avatar(&s(e, "username"), 34.0), tx(s(e, "username"), 11.5, 600, INK2)].spacing(4).align_x(Alignment::Center).width(64).into())).spacing(4).wrap().vertical_spacing(8));
+        col = col.push(row(entrants.iter().take(40).map(|e| column![ui::avatar(&s(e, "username"), 34.0), tx(s(e, "username"), 11.5, 600, ink2())].spacing(4).align_x(Alignment::Center).width(64).into())).spacing(4).wrap().vertical_spacing(8));
         if !matches.is_empty() {
             col = col.push(ui::label(t("Matches")));
             for m in matches.iter().rev().take(30) {
                 let p = |i: usize| m["players"][i]["username"].as_str().unwrap_or("—").to_string();
                 let sc = &m["score"]["sets"];
-                col = col.push(press(Look::Ghost, row![tx(format!("{} {}", t("Round"), n(m, "round")), 12.5, 600, INK3).width(64), tx(p(0), 14.0, 600, INK).width(Length::Fill), tx(format!("{} – {}", sc[0].as_i64().unwrap_or(0), sc[1].as_i64().unwrap_or(0)), 14.0, 700, INK2), tx(p(1), 14.0, 600, INK).width(Length::Fill).align_x(Alignment::End)].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(40).radius(12.0).padding([0, 8]).on_press(Msg::Play(n(m, "id"))));
+                col = col.push(press(Look::Ghost, row![tx(format!("{} {}", t("Round"), n(m, "round")), 12.5, 600, ink3()).width(64), tx(p(0), 14.0, 600, ink()).width(Length::Fill), tx(format!("{} – {}", sc[0].as_i64().unwrap_or(0), sc[1].as_i64().unwrap_or(0)), 14.0, 700, ink2()), tx(p(1), 14.0, 600, ink()).width(Length::Fill).align_x(Alignment::End)].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(40).radius(12.0).padding([0, 8]).on_press(Msg::Play(n(m, "id"))));
             }
         }
         ui::scroll(col).height(Length::Fill).into()

@@ -222,7 +222,7 @@ impl Page {
         }
         view.tools = vec![
             crate::picker::button(label, self.menu_open, 1.0, Msg::Menu(!self.menu_open)),
-            press(if self.open { Look::Tab { on: true } } else { Look::Soft }, icon(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, 18.0, if self.open { ACC_INK } else { INK2 })).width(40).padding(0).on_press_maybe(self.case.as_ref().map(|_| Msg::Drawer(if self.open { None } else { Some(Pane::Case) }))).into(),
+            press(Look::Float, icon(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, 18.0, if self.open { acc_ink() } else { ink2() })).width(40).padding(0).on_press_maybe(self.case.as_ref().map(|_| Msg::Drawer(if self.open { None } else { Some(Pane::Case) }))).into(),
         ];
         view.drawer = self.drawer(ctx);
         if self.menu.value > 0.002 {
@@ -236,14 +236,14 @@ impl Page {
         let puzzles = qbix_core::puzzles::puzzles().iter().filter(|p| p.relay.is_empty() && !methods::of(&p.id).is_empty());
         let left = column(puzzles.map(|p| {
             let on = p.id == puzzle;
-            press(Look::Tab { on }, row![tx(t(&p.label), 15.0, if on { 650 } else { 550 }, if on { ACC_INK } else { INK }), Space::new().width(Length::Fill)]).width(Length::Fill).height(38).radius(13.0).padding([0, 13]).on_press(Msg::Puzzle(p.id.clone())).into()
+            press(Look::Tab { on }, row![tx(t(&p.label), 15.0, if on { 650 } else { 550 }, if on { acc_ink() } else { ink() }), Space::new().width(Length::Fill)]).width(Length::Fill).height(38).radius(13.0).padding([0, 13]).on_press(Msg::Puzzle(p.id.clone())).into()
         }))
         .spacing(2)
         .width(170);
         let current = Self::method(ctx).map(|m| m.id.clone());
         let right = column(methods::of(puzzle).into_iter().map(|m| {
             let on = current.as_deref() == Some(&m.id);
-            press(Look::Tab { on }, column![tx(t(&m.name), 15.0, if on { 650 } else { 600 }, if on { ACC_INK } else { INK }), tx(t(&m.level), 12.5, 500, INK3)].spacing(1).width(Length::Fill)).width(Length::Fill).height(50).radius(14.0).padding([0, 13]).on_press(Msg::Method(m.id.clone())).into()
+            press(Look::Tab { on }, column![tx(t(&m.name), 15.0, if on { 650 } else { 600 }, if on { acc_ink() } else { ink() }), tx(t(&m.level), 12.5, 500, ink3())].spacing(1).width(Length::Fill)).width(Length::Fill).height(50).radius(14.0).padding([0, 13]).on_press(Msg::Method(m.id.clone())).into()
         }))
         .spacing(2)
         .width(230);
@@ -254,8 +254,8 @@ impl Page {
         let learned = ctx.store.is_learned(&c.id);
         let on = self.open && self.case.as_deref() == Some(c.id.as_str());
         let picture = diagram::case(c, size, diagram::cache_of(&format!("case:{}", c.id)));
-        let name = row![tx(c.title().to_string(), 13.5, 650, if on { ACC_INK } else { INK }), if learned { Element::from(icon(icon::CHECK, 13.0, OK)) } else { Space::new().into() }].spacing(4).align_y(Alignment::Center);
-        let detail = c.detail().map_or_else(|| Element::from(Space::new().height(0)), |d| tx(d.to_string(), 12.0, 500, INK3).into());
+        let name = row![tx(c.title().to_string(), 13.5, 650, if on { acc_ink() } else { ink() }), if learned { Element::from(icon(icon::CHECK, 13.0, ok())) } else { Space::new().into() }].spacing(4).align_y(Alignment::Center);
+        let detail = c.detail().map_or_else(|| Element::from(Space::new().height(0)), |d| tx(d.to_string(), 12.0, 500, ink3()).into());
         press(Look::Tab { on }, column![picture, name, detail].spacing(6).align_x(Alignment::Center).width(size + 16.0)).height(Length::Shrink).padding([10, 6]).radius(20.0).on_press(Msg::Case(c.id.clone())).into()
     }
 
@@ -283,7 +283,7 @@ impl Page {
         let learning: Vec<String> = ids.iter().filter(|id| ctx.store.is_learned(id)).cloned().collect();
         let label = catalog().set(&set).map_or_else(String::new, |s| t(&s.label));
         let (train, what) = if learning.is_empty() { (ids, tf("all {0} cases, in a round", &[&catalog().cases_of_set(&set).count()])) } else { (learning, t("the cases you learned, in a round")) };
-        col = col.push(column![press(Look::Primary, tx(tf("Train {0}", &[&label]), 18.0, 650, SHEET)).height(58).width(if ctx.phone { Length::Fill } else { Length::Fixed(260.0) }).on_press(Msg::Train(train)), ui::small(what)].spacing(10).align_x(Alignment::Center).width(Length::Fill));
+        col = col.push(column![press(Look::Primary, tx(tf("Train {0}", &[&label]), 18.0, 650, on_acc())).height(58).width(if ctx.phone { Length::Fill } else { Length::Fixed(260.0) }).on_press(Msg::Train(train)), ui::small(what)].spacing(10).align_x(Alignment::Center).width(Length::Fill));
         col.height(Length::Fill).into()
     }
 
@@ -307,12 +307,12 @@ impl Page {
                 }
                 None => Space::new().width(0).into(),
             };
-            let mut words = column![tx(t(&a.name), 15.5, 650, INK), tx(a.alg.clone(), 16.0, 600, ACC_INK)].spacing(4).width(Length::Fill);
+            let mut words = column![tx(t(&a.name), 15.5, 650, ink()), tx(a.alg.clone(), 16.0, 600, acc_ink())].spacing(4).width(Length::Fill);
             if let Some(note) = &a.note { words = words.push(ui::small(t(note))) }
             if !a.alternatives.is_empty() { words = words.push(ui::small(format!("{} {}", t("Also:"), a.alternatives.join(" · ")))) }
             ui::well(row![picture, words].spacing(16).align_y(Alignment::Center)).width(Length::Fill).into()
         };
-        let mut col = column![text(t(&step.text)).size(16.0).font(crate::theme::text(500)).color(INK2).line_height(1.45)].spacing(16).max_width(860);
+        let mut col = column![text(t(&step.text)).size(16.0).font(crate::theme::text(500)).color(ink2()).line_height(1.45)].spacing(16).max_width(860);
         if !step.algs.is_empty() {
             col = col.push(ui::h3(t("Algorithms")));
             for (i, a) in step.algs.iter().enumerate() {
@@ -328,7 +328,7 @@ impl Page {
         if !step.tips.is_empty() {
             col = col.push(ui::h3(t("Tips")));
             for tip in &step.tips {
-                col = col.push(row![icon(icon::SPARKLES, 15.0, ACC), text(t(tip)).size(15.0).font(crate::theme::text(500)).color(INK2)].spacing(10));
+                col = col.push(row![icon(icon::SPARKLES, 15.0, acc()), text(t(tip)).size(15.0).font(crate::theme::text(500)).color(ink2())].spacing(10));
             }
         }
         if let Some(m) = &step.missing { col = col.push(ui::small(t(m))) }
@@ -337,7 +337,7 @@ impl Page {
         col = col.push(ui::item(Some(if mastered { icon::DONE } else { icon::CIRCLE }), if mastered { t("Mastered") } else { t("Not mastered yet") }, Some(if mastered { t("Press to unmark it") } else { t("Mark it once you do it without thinking") }), Some(Msg::Mastered(key, !mastered))));
         let mut page = column![ui::scroll(container(col).width(Length::Fill).center_x(Length::Fill).padding(Padding { right: 14.0, bottom: 24.0, ..Padding::ZERO })).height(Length::Fill)].spacing(14);
         if step.train.as_deref() == Some("cross") {
-            page = page.push(container(press(Look::Primary, tx(tf("Practise the {0}", &[&t(&step.title).to_lowercase()]), 18.0, 650, SHEET)).height(58).width(260).on_press(Msg::TrainSteps("cross-5".into()))).center_x(Length::Fill));
+            page = page.push(container(press(Look::Primary, tx(tf("Practise the {0}", &[&t(&step.title).to_lowercase()]), 18.0, 650, on_acc())).height(58).width(260).on_press(Msg::TrainSteps("cross-5".into()))).center_x(Length::Fill));
         }
         page.height(Length::Fill).into()
     }
@@ -361,15 +361,15 @@ impl Page {
         };
         let controls: Element<'a, Msg> = match &self.player {
             Some(p) => {
-                let b = |g, m: Msg| press(Look::Soft, icon(g, 17.0, INK2)).width(42).height(42).padding(0).on_press(m);
+                let b = |g, m: Msg| press(Look::Soft, icon(g, 17.0, ink2())).width(42).height(42).padding(0).on_press(m);
                 let speed = format!("{}×", p.speed);
-                row![b(icon::RESET, Msg::Restart), b(icon::PREVIOUS, Msg::Back), press(Look::Primary, icon(if p.playing { icon::PAUSE } else { icon::PLAY }, 19.0, SHEET)).width(54).height(46).padding(0).on_press(Msg::Play), b(icon::NEXT, Msg::Forward), press(Look::Soft, tx(speed, 13.5, 650, INK2)).width(48).height(42).padding(0).on_press(Msg::Speed)].spacing(6).align_y(Alignment::Center).into()
+                row![b(icon::RESET, Msg::Restart), b(icon::PREVIOUS, Msg::Back), press(Look::Primary, icon(if p.playing { icon::PAUSE } else { icon::PLAY }, 19.0, on_acc())).width(54).height(46).padding(0).on_press(Msg::Play), b(icon::NEXT, Msg::Forward), press(Look::Soft, tx(speed, 13.5, 650, ink2())).width(48).height(42).padding(0).on_press(Msg::Speed)].spacing(6).align_y(Alignment::Center).into()
             }
             None => Space::new().into(),
         };
         let moves: Element<'a, Msg> = match &self.player {
-            Some(p) => row(p.moves.iter().enumerate().map(|(i, m)| tx(m.clone(), 20.0, 650, if i < p.at { ACC_INK } else if i == p.at && p.playing { INK } else { INK2 }).into())).spacing(7).wrap().vertical_spacing(4).into(),
-            None => tx(alg.clone(), 20.0, 650, INK).into(),
+            Some(p) => row(p.moves.iter().enumerate().map(|(i, m)| tx(m.clone(), 20.0, 650, if i < p.at { acc_ink() } else if i == p.at && p.playing { ink() } else { ink2() }).into())).spacing(7).wrap().vertical_spacing(4).into(),
+            None => tx(alg.clone(), 20.0, 650, ink()).into(),
         };
         let mut info = column![].spacing(4);
         if let Some(p) = &c.probability { info = info.push(ui::small(tf("Probability {0}", &[p]))) }
@@ -386,7 +386,7 @@ impl Page {
             ]
             .spacing(2),
             ui::fill(),
-            press(Look::Tonal, row![icon(icon::TARGET, 17.0, ACC_INK), tx(t("Train this case"), 15.5, 650, ACC_INK)].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(52).on_press(Msg::Train(vec![c.id.clone()])),
+            press(Look::Tonal, row![icon(icon::TARGET, 17.0, acc_ink()), tx(t("Train this case"), 15.5, 650, acc_ink())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(52).on_press(Msg::Train(vec![c.id.clone()])),
         ]
         .spacing(14)
         .height(Length::Fill)
@@ -401,7 +401,7 @@ impl Page {
             if let Some(v) = a.votes { meta.push(tf("{0} votes", &[&v])) }
             meta.push(tf("{0} moves", &[&qbix_core::alg::move_count(&a.alg)]));
             if let Some(g) = &a.generator { meta.push(g.clone()) }
-            press(Look::Tab { on }, row![column![tx(a.display(), 16.0, 650, if on { ACC_INK } else { INK }), ui::small(meta.join(" · "))].spacing(3).width(Length::Fill), if on { Element::from(icon(icon::CHECK, 16.0, ACC_INK)) } else { Space::new().into() }].align_y(Alignment::Center))
+            press(Look::Tab { on }, row![column![tx(a.display(), 16.0, 650, if on { acc_ink() } else { ink() }), ui::small(meta.join(" · "))].spacing(3).width(Length::Fill), if on { Element::from(icon(icon::CHECK, 16.0, acc_ink())) } else { Space::new().into() }].align_y(Alignment::Center))
                 .width(Length::Fill)
                 .height(Length::Shrink)
                 .padding([10, 14])

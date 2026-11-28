@@ -19,3 +19,8 @@ codegen-units = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# android-activity kept here (vendor/android-activity, 0.6.1) for one change: the process ends when Android destroys the
+# activity, which winit never lets its native thread do (vendor/android-activity/src/native_activity/glue.rs).
+[patch.crates-io]
+android-activity = { path = "vendor/android-activity" }

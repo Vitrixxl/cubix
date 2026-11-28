@@ -110,6 +110,9 @@ pub struct Page {
 fn seed() -> u64 { qbix_core::store::now_ms().rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15 }
 
 impl Page {
+    /// Draws its charts again, in the theme's new colours.
+    pub fn restyle(&mut self) { self.trend.clear(); self.net.clear(); }
+
     pub fn new(ctx: &Ctx) -> (Self, Task<Msg>) {
         let mut timer = Timer::new(ctx.store.settings.inspection);
         timer.hold = Duration::from_millis(ctx.store.settings.hold_ms);
@@ -536,7 +539,7 @@ impl Page {
         let drawer_on = self.open;
         let tools: Vec<Element<'a, Msg>> = vec![
             picker::button(c.label(), self.menu_open, a, Msg::Menu(!self.menu_open)),
-            ui::hint(press(if drawer_on { Look::Tab { on: true } } else { Look::Soft }, icon(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, 18.0, fade(if drawer_on { ACC_INK } else { INK2 }, a))).width(40).padding(0).opacity(a).on_press(Msg::Drawer(Some(Pane::Session))), t("Session"), iced::widget::tooltip::Position::Bottom),
+            ui::hint(press(Look::Float, icon(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, 18.0, fade(if drawer_on { acc_ink() } else { ink2() }, a))).width(40).padding(0).opacity(a).on_press(Msg::Drawer(Some(Pane::Session))), t("Session"), iced::widget::tooltip::Position::Bottom),
         ];
         let comp = ctx.store.settings.pref("timer.tab") == Some("comp") && !Self::attempt_mode(ctx);
         let body: Element<'a, Msg> = if Self::attempt_mode(ctx) { self.fewest_moves(ctx) } else if comp { self.comp_view(ctx) } else { self.stage(ctx) };
@@ -564,7 +567,7 @@ impl Page {
             return container(column![
                 ui::empty(icon::TROPHY, t("A round, as in competition"), tf("{0} attempts with the WCA's inspection, then your result: {1}.", &[&count, &format])),
                 ui::small(tf("Your record: {0}", &[&fmt_time(record)])),
-                press(Look::Primary, tx(t("Start the round"), 18.0, 650, SHEET)).height(58).width(260).on_press(Msg::StartRound),
+                press(Look::Primary, tx(t("Start the round"), 18.0, 650, on_acc())).height(58).width(260).on_press(Msg::StartRound),
             ].spacing(22).align_x(Alignment::Center)).center(Length::Fill).into();
         };
         let solves: Vec<&Solve> = ctx.store.solves_of(session).collect();
@@ -572,7 +575,7 @@ impl Page {
         let cells = row((0..count).map(|i| {
             let v = solves.get(i).map_or("·".into(), |s| fmt_solve_of(s));
             let on = i == solves.len();
-            container(column![ui::small(tf("Attempt {0}", &[&(i + 1)])), tx(v, 18.0, 700, if on { ACC_INK } else { INK })].spacing(2).align_x(Alignment::Center)).width(Length::Fill).padding(10).style(move |_| container::Style { background: Some(fade(if on { ACC } else { INK }, if on { 0.08 } else { 0.04 }).into()), border: iced::border::rounded(16), ..Default::default() }).into()
+            container(column![ui::small(tf("Attempt {0}", &[&(i + 1)])), tx(v, 18.0, 700, if on { acc_ink() } else { ink() })].spacing(2).align_x(Alignment::Center)).width(Length::Fill).padding(10).style(move |_| container::Style { background: Some(fade(if on { acc() } else { ink() }, if on { 0.08 } else { 0.04 }).into()), border: iced::border::rounded(16), ..Default::default() }).into()
         }))
         .spacing(8);
         if solves.len() >= count {
@@ -581,14 +584,14 @@ impl Page {
             let earlier: Vec<Option<f64>> = ctx.store.solves_in(Self::context(ctx)).filter(|s| s.session_id != Some(session)).map(Solve::value).collect();
             let record = if format == "ao5" { rolling(&earlier, 5).into_iter().flatten().reduce(f64::min) } else { best(&earlier) };
             let versus = match (result, record) {
-                (Some(r), Some(rec)) if r < rec => (tf("{0} faster than your record", &[&fmt_time(Some(rec - r))]), OK),
-                (Some(r), Some(rec)) => (tf("{0} slower than your record", &[&fmt_time(Some(r - rec))]), INK3),
-                _ => (String::new(), INK3),
+                (Some(r), Some(rec)) if r < rec => (tf("{0} faster than your record", &[&fmt_time(Some(rec - r))]), ok()),
+                (Some(r), Some(rec)) => (tf("{0} slower than your record", &[&fmt_time(Some(r - rec))]), ink3()),
+                _ => (String::new(), ink3()),
             };
             return column![
                 cells,
-                container(column![ui::small(t(if format == "bo3" { "Best" } else if format == "ao5" { "Average of 5" } else { "Mean of 3" })), text(fmt_time(result)).size(110.0).font(display(400)).color(INK), tx(versus.0, 16.0, 650, versus.1), ui::small(tf("Best single {0}", &[&fmt_time(best(&values))]))].spacing(8).align_x(Alignment::Center)).center(Length::Fill),
-                row![press(Look::Soft, tx(t("Back to practice"), 15.5, 600, INK2)).height(52).padding([0, 22]).on_press(Msg::Comp(false)), press(Look::Primary, tx(t("Another round"), 17.0, 650, SHEET)).height(58).width(240).on_press(Msg::StartRound)].spacing(12).align_y(Alignment::Center),
+                container(column![ui::small(t(if format == "bo3" { "Best" } else if format == "ao5" { "Average of 5" } else { "Mean of 3" })), text(fmt_time(result)).size(110.0).font(display(400)).color(ink()), tx(versus.0, 16.0, 650, versus.1), ui::small(tf("Best single {0}", &[&fmt_time(best(&values))]))].spacing(8).align_x(Alignment::Center)).center(Length::Fill),
+                row![press(Look::Soft, tx(t("Back to practice"), 15.5, 600, ink2())).height(52).padding([0, 22]).on_press(Msg::Comp(false)), press(Look::Primary, tx(t("Another round"), 17.0, 650, on_acc())).height(58).width(240).on_press(Msg::StartRound)].spacing(12).align_y(Alignment::Center),
             ]
             .spacing(16)
             .align_x(Alignment::Center)
@@ -600,14 +603,15 @@ impl Page {
 
     fn stage<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         // The whole stage is the timer's pad, its foot included (its buttons keep their own presses).
-        let stage = column![container(self.centre(ctx)).width(Length::Fill).height(Length::Fill).center(Length::Fill), self.foot(ctx)].height(Length::Fill);
+        let stage = column![container(self.centre(ctx)).width(Length::Fill).height(Length::Fill).center_x(Length::Fill), self.foot(ctx)].spacing(10).height(Length::Fill);
         mouse_area(stage).on_press(Msg::Press).on_release(Msg::Release).into()
     }
 
     fn scramble_text<'a>(&self, s: &str, alpha: f32, ctx: &Ctx) -> Element<'a, Msg> {
         let long = s.len() > 180;
         let size = if ctx.phone { if long { 13.5 } else { 19.5 } } else if long { 16.0 } else if s.len() > 90 { 20.0 } else { 24.0 };
-        text(s.to_string()).size(size).font(crate::theme::text(500)).color(fade(INK2, alpha)).align_x(Alignment::Center).width(Length::Fill).into()
+        // Moves stand apart on the desktop, where the line is long enough.
+        text(if ctx.phone { s.to_string() } else { s.replace(' ', "\u{2002}") }).size(size).font(crate::theme::text(600)).color(fade(ink(), alpha)).align_x(Alignment::Center).width(Length::Fill).into()
     }
 
     fn centre<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
@@ -616,70 +620,68 @@ impl Page {
         let multi = Self::mode(ctx) == "multi-blind";
         let scrambles: Element<'a, Msg> = if multi {
             let n = self.scramble.lines().count();
-            column![tx(tf("{0} cubes, {0} scrambles", &[&n]), 18.0, 600, fade(INK2, a)), tx(t("The scrambles are in the session drawer."), 14.0, 500, fade(INK3, a))].spacing(4).align_x(Alignment::Center).into()
+            column![tx(tf("{0} cubes, {0} scrambles", &[&n]), 18.0, 600, fade(ink2(), a)), tx(t("The scrambles are in the session drawer."), 14.0, 500, fade(ink3(), a))].spacing(4).align_x(Alignment::Center).into()
         } else {
-            stack![float(self.scramble_text(&self.previous, (1.0 - s) * a, ctx)).translate(move |_, _| Vector::new(0.0, -10.0 * s)), float(self.scramble_text(&self.scramble, s * a, ctx)).translate(move |_, _| Vector::new(0.0, 12.0 * (1.0 - s)))].into()
+            // The current scramble first: a stack takes the size of its first layer.
+            stack![float(self.scramble_text(&self.scramble, s * a, ctx)).translate(move |_, _| Vector::new(0.0, 12.0 * (1.0 - s))), float(self.scramble_text(&self.previous, (1.0 - s) * a, ctx)).translate(move |_, _| Vector::new(0.0, -10.0 * s))].into()
         };
-        let scrambles = container(scrambles).max_width(820).height(if ctx.phone { 120 } else { 110 }).align_y(Alignment::Center);
+        let scrambles = container(scrambles).max_width(820).height(if ctx.phone { 112 } else { 104 }).align_y(Alignment::Center);
 
         // The time: the running time, the inspection's countdown, or the last solve.
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
         let (digits, colour) = match self.timer.inspection_elapsed(self.now) {
             Some(gone) => {
                 let left = INSPECTION.as_secs() as i64 - gone.as_secs() as i64;
-                (if left > 0 { left.to_string() } else if left > -2 { "+2".into() } else { "DNF".into() }, if left > 3 { INK } else { WARN })
+                (if left > 0 { left.to_string() } else if left > -2 { "+2".into() } else { "DNF".into() }, if left > 3 { ink() } else { warn() })
             }
-            None if self.timer.phase == Phase::Running && ctx.store.settings.hide_running => (t("Solving"), INK),
-            None if running => (fmt_time(Some(self.timer.elapsed(self.now) as f64)), INK),
-            None => (self.last(&ctx.store).map_or("0.00".into(), |l| fmt_solve(l.time_ms, l.penalty)), INK),
+            None if self.timer.phase == Phase::Running && ctx.store.settings.hide_running => (t("Solving"), ink()),
+            None if running => (fmt_time(Some(self.timer.elapsed(self.now) as f64)), ink()),
+            None => (self.last(&ctx.store).map_or("0.00".into(), |l| fmt_solve(l.time_ms, l.penalty)), ink()),
         };
-        let colour = mix(mix(colour, WARN, self.hold.value), OK, self.ready.value);
-        let size = if ctx.phone { 104.0 } else { 176.0 };
-        let time = text(digits).size(size).font(display(400)).color(colour).line_height(1.1);
+        // Held, the time turns red; ready, green.
+        let colour = mix(mix(colour, bad(), self.hold.value), ok(), self.ready.value);
+        let size = if ctx.phone { 104.0 } else { 184.0 };
+        let time = text(digits).size(size).font(display(700)).color(colour).line_height(1.0);
         let memo: Element<'a, Msg> = match (self.memo, Self::mode(ctx) == "blindfolded" && self.timer.phase == Phase::Running) {
-            (Some(m), true) => tx(tf("Memorised in {0}", &[&fmt_time(Some(m as f64))]), 15.0, 600, OK).into(),
-            (None, true) => tx(t("Any key when memorised"), 15.0, 600, INK3).into(),
-            _ if self.timer.phase == Phase::Running && !self.splits.is_empty() => tx(self.splits.iter().enumerate().map(|(i, s)| format!("{} {}", tf("Phase {0}", &[&(i + 1)]), fmt_time(Some(*s as f64)))).collect::<Vec<_>>().join(" · "), 15.0, 600, INK3).into(),
+            (Some(m), true) => tx(tf("Memorised in {0}", &[&fmt_time(Some(m as f64))]), 15.0, 600, ok()).into(),
+            (None, true) => tx(t("Any key when memorised"), 15.0, 600, ink3()).into(),
+            _ if self.timer.phase == Phase::Running && !self.splits.is_empty() => tx(self.splits.iter().enumerate().map(|(i, s)| format!("{} {}", tf("Phase {0}", &[&(i + 1)]), fmt_time(Some(*s as f64)))).collect::<Vec<_>>().join(" · "), 15.0, 600, ink3()).into(),
             _ => Space::new().height(0).into(),
         };
 
         let values = self.values(&ctx.store);
         let format = qbix_core::puzzles::round_format(&Self::context(ctx).event_id());
-        let numbers: Vec<(String, Option<f64>, Color)> = if format == "ao5" { vec![("ao5".into(), last_average(&values, 5), INK), ("ao12".into(), last_average(&values, 12), INK), (t("best"), best(&values), OK)] } else { vec![("mo3".into(), mo3(&values), INK), (t("mean"), mean(&values), INK), (t("best"), best(&values), OK)] };
-        let stats = row(numbers.into_iter().map(|(label, v, c)| ui::stat(fmt_time(v), label, if ctx.phone { 23.0 } else { 27.0 }, fade(c, a)))).spacing(if ctx.phone { 38 } else { 64 });
+        let numbers: Vec<(String, Option<f64>, Color)> = if format == "ao5" { vec![("ao5".into(), last_average(&values, 5), ink()), ("ao12".into(), last_average(&values, 12), ink()), ("ao100".into(), last_average(&values, 100), ink()), (t("best"), best(&values), acc_ink())] } else { vec![("mo3".into(), mo3(&values), ink()), (t("mean"), mean(&values), ink()), (t("best"), best(&values), acc_ink())] };
+        let stats = row(numbers.into_iter().map(|(label, v, c)| column![tx(label, 12.0, 500, fade(ink3(), a)), text(fmt_time(v)).size(if ctx.phone { 19.0 } else { 22.0 }).font(display(600)).color(fade(c, a))].spacing(3).align_x(Alignment::Center).width(Length::Fill).into())).width(if ctx.phone { Length::Fill } else { Length::Fixed(560.0) });
 
         // Corrections of the last solve, while it is the one shown.
         let last = self.last(&ctx.store).filter(|_| matches!(self.timer.phase, Phase::Idle | Phase::Stopped));
         let actions: Element<'a, Msg> = match last {
-            Some(l) if self.multi.is_none() => {
-                let fix = |label: &'static str, p: Penalty| {
-                    let on = l.penalty == p;
-                    press(Look::Tab { on }, tx(label, 14.5, if on { 650 } else { 550 }, fade(if on { ACC_INK } else { INK2 }, a))).height(34).padding([0, 14]).opacity(a).on_press(Msg::Penalty(l.id, p))
-                };
-                row![
-                    fix("+2", Penalty::Plus2),
-                    fix("DNF", Penalty::Dnf),
-                    press(Look::Ghost, row![icon(icon::PENCIL, 15.0, fade(INK2, a)), tx(t("Note"), 14.5, 550, fade(INK2, a))].spacing(6).align_y(Alignment::Center)).height(34).padding([0, 14]).opacity(a).on_press(Msg::Drawer(Some(Pane::Solve(l.id)))),
-                    press(Look::Danger, row![icon(icon::TRASH, 15.0, fade(BAD, a)), tx(t("Delete"), 14.5, 550, fade(BAD, a))].spacing(6).align_y(Alignment::Center)).height(34).padding([0, 14]).opacity(a).on_press(Msg::Delete(l.id))
-                ]
-                .spacing(4)
-                .into()
-            }
-            _ => Space::new().height(34).into(),
+            Some(l) if self.multi.is_none() => row![
+                verdict(l.id, l.penalty, a, 34.0),
+                press(Look::Soft, row![icon(icon::PENCIL, 15.0, fade(ink(), a)), tx(t("Note"), 14.0, 600, fade(ink(), a))].spacing(7).align_y(Alignment::Center)).height(40).padding([0, 14]).opacity(a).on_press(Msg::Drawer(Some(Pane::Solve(l.id)))),
+                ui::hint(press(Look::Ghost, icon(icon::TRASH, 17.0, fade(bad_ink(), a))).width(40).height(40).padding(0).opacity(a).on_press(Msg::Delete(l.id)), t("Delete"), iced::widget::tooltip::Position::Bottom),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+            _ => Space::new().height(40).into(),
         };
         if let Some(stop) = self.multi {
             let attempted = self.scramble.lines().count();
             let ok = self.solved.parse::<usize>().is_ok_and(|s| s <= attempted);
             let ask = column![
-                text(fmt_time(Some(stop.ms as f64))).size(size * 0.7).font(display(400)).color(INK),
+                text(fmt_time(Some(stop.ms as f64))).size(size * 0.7).font(display(400)).color(ink()),
                 ui::body(tf("How many of the {0} cubes are solved?", &[&attempted])),
-                row![ui::field("0", &self.solved, Msg::Solved).on_submit(Msg::SaveMulti).width(90), press(Look::Primary, tx(t("Save"), 16.0, 650, SHEET)).height(46).padding([0, 26]).on_press_maybe(ok.then_some(Msg::SaveMulti))].spacing(10).align_y(Alignment::Center),
+                row![ui::field("0", &self.solved, Msg::Solved).on_submit(Msg::SaveMulti).width(90), press(Look::Primary, tx(t("Save"), 16.0, 650, on_acc())).height(46).padding([0, 26]).on_press_maybe(ok.then_some(Msg::SaveMulti))].spacing(10).align_y(Alignment::Center),
             ]
             .spacing(16)
             .align_x(Alignment::Center);
             return ask.into();
         }
-        column![scrambles, time, memo, actions, Space::new().height(if ctx.phone { 18 } else { 28 }), stats].align_x(Alignment::Center).into()
+        // The pad: a well under the scramble holding the time and its verdict; the whole stage answers the hold.
+        let pad = container(column![time, memo, Space::new().height(if ctx.phone { 14 } else { 18 }), actions].align_x(Alignment::Center)).width(Length::Fill).height(Length::Fill).center(Length::Fill).style(|_| container::Style { background: Some(sunken().into()), border: iced::border::rounded(18), ..Default::default() });
+        column![scrambles, pad, Space::new().height(if ctx.phone { 12 } else { 14 }), stats].align_x(Alignment::Center).height(Length::Fill).into()
     }
 
     fn foot<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
@@ -697,10 +699,11 @@ impl Page {
             _ if ctx.phone => t("Hold, then release to start"),
             _ => t("Hold Space, release to start"),
         };
-        let mut line = row![tx(hint, 13.5, 500, fade(INK3, a))].spacing(10).align_y(Alignment::Center);
-        line = line.push(press(Look::Ghost, row![icon(icon::REFRESH, 15.0, fade(INK3, a)), tx(t("New scramble"), 13.5, 550, fade(INK3, a))].spacing(6).align_y(Alignment::Center)).height(30).padding([0, 12]).opacity(a).on_press_maybe((a > 0.5).then_some(Msg::Next)));
+        let mut line = row![tx(hint, 13.0, 500, fade(ink3(), a))].spacing(10).align_y(Alignment::Center);
+        let next: Element<'a, Msg> = if ctx.phone { icon(icon::REFRESH, 16.0, fade(ink3(), a)).into() } else { row![icon(icon::REFRESH, 15.0, fade(ink3(), a)), tx(t("New scramble"), 13.5, 550, fade(ink3(), a))].spacing(6).align_y(Alignment::Center).into() };
+        line = line.push(press(Look::Ghost, next).height(32).padding([0, if ctx.phone { 8 } else { 12 }]).opacity(a).on_press_maybe((a > 0.5).then_some(Msg::Next)));
         if Self::mode(ctx) == "multi-blind" && !matches!(phase, Phase::Running) {
-            line = line.push(row![tx(t("Cubes"), 13.5, 550, fade(INK3, a)), ui::field("2", &self.cubes, Msg::Cubes).width(64).padding([5, 10])].spacing(6).align_y(Alignment::Center));
+            line = line.push(row![tx(t("Cubes"), 13.5, 550, fade(ink3(), a)), ui::field("2", &self.cubes, Msg::Cubes).width(64).padding([5, 10])].spacing(6).align_y(Alignment::Center));
         }
         if matches!(phase, Phase::Idle | Phase::Stopped) && !ctx.phone {
             line = line.push(ui::field(&t("Type a time"), &self.typed, Msg::Typed).on_submit(Msg::SaveTyped).width(130).padding([5, 12]).size(13.5));
@@ -714,18 +717,18 @@ impl Page {
         match self.fmc {
             None => {
                 let values = self.values(&ctx.store);
-                let stats = row![ui::stat(fmt_moves(mean_moves(&values)), t("mean"), 27.0, INK), ui::stat(fmt_moves(best(&values)), t("best"), 27.0, OK)].spacing(64);
+                let stats = row![ui::stat(fmt_moves(mean_moves(&values)), t("mean"), 27.0, ink()), ui::stat(fmt_moves(best(&values)), t("best"), 27.0, ok())].spacing(64);
                 column![
                     ui::fill(),
                     scramble,
                     ui::gap(18.0),
-                    ui::body(t("One hour to find the shortest solution, written in the outer turns, wide turns and rotations.")).color(INK3).align_x(Alignment::Center),
+                    ui::body(t("One hour to find the shortest solution, written in the outer turns, wide turns and rotations.")).color(ink3()).align_x(Alignment::Center),
                     ui::gap(26.0),
                     stats,
                     ui::fill(),
-                    press(Look::Primary, tx(t("Start the attempt"), 18.5, 650, SHEET)).height(60).width(280).on_press(Msg::StartAttempt),
+                    press(Look::Primary, tx(t("Start the attempt"), 18.5, 650, on_acc())).height(60).width(280).on_press(Msg::StartAttempt),
                     ui::gap(12.0),
-                    press(Look::Ghost, row![icon(icon::REFRESH, 15.0, INK3), tx(t("New scramble"), 13.5, 550, INK3)].spacing(6).align_y(Alignment::Center)).height(30).padding([0, 12]).on_press(Msg::Next),
+                    press(Look::Ghost, row![icon(icon::REFRESH, 15.0, ink3()), tx(t("New scramble"), 13.5, 550, ink3())].spacing(6).align_y(Alignment::Center)).height(30).padding([0, 12]).on_press(Msg::Next),
                 ]
                 .align_x(Alignment::Center)
                 .width(Length::Fill)
@@ -736,18 +739,18 @@ impl Page {
                 let left = 3600i64 - (self.now - start).as_secs() as i64;
                 let moves = fmc_count(&self.scramble, &self.solution);
                 let state: (String, Color) = match moves {
-                    Some(n) => (tf("{0} moves · solves the cube", &[&n]), OK),
-                    None if self.solution.trim().is_empty() => (t("Write your solution"), INK3),
-                    None => (t("This does not solve the cube yet"), WARN),
+                    Some(n) => (tf("{0} moves · solves the cube", &[&n]), ok()),
+                    None if self.solution.trim().is_empty() => (t("Write your solution"), ink3()),
+                    None => (t("This does not solve the cube yet"), warn()),
                 };
                 column![
-                    tx(format!("{}:{:02}", left.max(0) / 60, left.max(0) % 60), 64.0, 400, if left < 300 { WARN } else { INK }).font(display(400)),
+                    tx(format!("{}:{:02}", left.max(0) / 60, left.max(0) % 60), 64.0, 400, if left < 300 { warn() } else { ink() }).font(display(400)),
                     scramble,
                     ui::gap(20.0),
                     ui::field(&t("Your solution: R U R' F…"), &self.solution, Msg::Solution).on_submit(Msg::Submit).width(Length::Fixed(620.0)).size(19.0),
                     tx(state.0, 15.0, 600, state.1),
                     ui::fill(),
-                    row![press(Look::Danger, tx(t("Give up (DNF)"), 15.0, 600, BAD)).height(44).padding([0, 18]).on_press(Msg::GiveUp), press(Look::Primary, tx(t("Submit"), 18.0, 650, SHEET)).height(56).width(220).on_press_maybe(moves.map(|_| Msg::Submit))].spacing(14).align_y(Alignment::Center),
+                    row![press(Look::Danger, tx(t("Give up (DNF)"), 15.0, 600, bad_ink())).height(44).padding([0, 18]).on_press(Msg::GiveUp), press(Look::Primary, tx(t("Submit"), 18.0, 650, on_acc())).height(56).width(220).on_press_maybe(moves.map(|_| Msg::Submit))].spacing(14).align_y(Alignment::Center),
                 ]
                 .spacing(12)
                 .align_x(Alignment::Center)
@@ -773,15 +776,15 @@ impl Page {
     fn session_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let values = self.values(&ctx.store);
         let n = values.len();
-        let stat = |label: &'static str, v: Option<f64>| container(ui::stat(fmt_time(v), t(label), 22.0, INK)).width(Length::Fill).center_x(Length::Fill);
+        let stat = |label: &'static str, v: Option<f64>| container(ui::stat(fmt_time(v), t(label), 22.0, ink())).width(Length::Fill).center_x(Length::Fill);
         let best_value = best(&values);
         let solves: Vec<&Solve> = self.current_session(&ctx.store).map_or_else(Vec::new, |s| ctx.store.solves_of(s).rev().take(8).collect());
         let chip = |s: &Solve| {
             let (bg, fg) = match s.penalty {
-                Penalty::Dnf => (BAD_SOFT, BAD),
-                Penalty::Plus2 => (WARN_SOFT, WARN),
-                _ if s.value() == best_value => (OK_SOFT, OK),
-                _ => (fade(INK, 0.055), INK),
+                Penalty::Dnf => (bad_soft(), bad()),
+                Penalty::Plus2 => (warn_soft(), warn()),
+                _ if s.value() == best_value => (ok_soft(), ok()),
+                _ => (fade(ink(), 0.055), ink()),
             };
             press(Look::Ghost, container(tx(fmt_solve_of(s), 15.0, 550, fg)).width(Length::Fill).height(38).center(Length::Fill).style(move |_| container::Style { background: Some(bg.into()), border: iced::border::rounded(99), ..Default::default() })).width(Length::Fill).height(38).padding(0).on_press(Msg::Drawer(Some(Pane::Solve(s.id))))
         };
@@ -797,7 +800,7 @@ impl Page {
                 cube.apply(&self.scramble);
                 canvas(OwnedNet { faces: cube.net(), n: size, cache: &self.net }).width(220).height(140).into()
             }
-            _ if Self::mode(ctx) == "multi-blind" => ui::scroll(column(self.scramble.lines().enumerate().map(|(i, l)| row![tx(format!("{}", i + 1), 13.5, 600, INK3).width(26), tx(l.to_string(), 13.5, 500, INK2)].into())).spacing(6)).height(140).into(),
+            _ if Self::mode(ctx) == "multi-blind" => ui::scroll(column(self.scramble.lines().enumerate().map(|(i, l)| row![tx(format!("{}", i + 1), 13.5, 600, ink3()).width(26), tx(l.to_string(), 13.5, 500, ink2())].into())).spacing(6)).height(140).into(),
             _ => ui::small(t("No preview for this puzzle yet")).into(),
         };
         let three = if qbix_core::puzzles::round_format(&Self::context(ctx).event_id()) == "ao5" { row![stat("ao50", last_average(&values, 50)), stat("ao100", last_average(&values, 100)), stat("mean", mean(&values))] } else { row![stat("best", best_value), stat("mean", mean(&values)), stat("solves", Some(n as f64 * 1000.0)).width(Length::Fill)] };
@@ -808,8 +811,8 @@ impl Page {
             column![ui::label(t("Scramble")), container(net).width(Length::Fill).height(140).center_x(Length::Fill)].spacing(10),
             ui::fill(),
             row![
-                press(Look::Soft, row![icon(icon::LAYERS, 16.0, INK2), tx(t("Sessions"), 15.0, 600, INK2)].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(50).on_press(Msg::Drawer(Some(Pane::Sessions))),
-                press(Look::Tonal, row![icon(icon::LIST, 17.0, ACC_INK), tx(t("All solves"), 15.0, 650, ACC_INK)].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(50).on_press(Msg::Drawer(Some(Pane::Solves))),
+                press(Look::Soft, row![icon(icon::LAYERS, 16.0, ink2()), tx(t("Sessions"), 15.0, 600, ink2())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(50).on_press(Msg::Drawer(Some(Pane::Sessions))),
+                press(Look::Tonal, row![icon(icon::LIST, 17.0, acc_ink()), tx(t("All solves"), 15.0, 650, acc_ink())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(50).on_press(Msg::Drawer(Some(Pane::Solves))),
             ]
             .spacing(8),
         ]
@@ -825,11 +828,11 @@ impl Page {
         if solves.is_empty() { return container(ui::empty(icon::TIMER, t("No times yet"), t("Your solves of this session will be listed here."))).center(Length::Fill).into() }
         let rows = column(solves.iter().enumerate().rev().take(1000).map(|(i, s)| {
             let colour = match s.penalty {
-                Penalty::Dnf => BAD,
-                Penalty::Plus2 => WARN,
-                _ => INK,
+                Penalty::Dnf => bad(),
+                Penalty::Plus2 => warn(),
+                _ => ink(),
             };
-            press(Look::Ghost, row![tx(format!("{}", i + 1), 13.5, 500, INK3).width(40), tx(fmt_solve_of(s), 16.0, 600, colour), if s.comment.is_some() { Element::from(icon(icon::PENCIL, 13.0, INK3)) } else { Space::new().into() }, Space::new().width(Length::Fill), tx(ao5[i].map_or(String::new(), |v| format!("ao5 {}", fmt_time(Some(v)))), 13.5, 500, INK3)].spacing(8).align_y(Alignment::Center))
+            press(Look::Ghost, row![tx(format!("{}", i + 1), 13.5, 500, ink3()).width(40), tx(fmt_solve_of(s), 16.0, 600, colour), if s.comment.is_some() { Element::from(icon(icon::PENCIL, 13.0, ink3())) } else { Space::new().into() }, Space::new().width(Length::Fill), tx(ao5[i].map_or(String::new(), |v| format!("ao5 {}", fmt_time(Some(v)))), 13.5, 500, ink3())].spacing(8).align_y(Alignment::Center))
                 .width(Length::Fill)
                 .height(40)
                 .radius(12.0)
@@ -842,10 +845,6 @@ impl Page {
 
     fn solve_view<'a>(&'a self, id: i64, ctx: &'a Ctx) -> Element<'a, Msg> {
         let Some(s) = ctx.store.get(id) else { return ui::small(t("This solve was deleted.")).into() };
-        let fix = |label: &'static str, p: Penalty| {
-            let on = s.penalty == p;
-            press(Look::Tab { on }, tx(label, 14.5, if on { 650 } else { 550 }, if on { ACC_INK } else { INK2 })).height(36).padding([0, 16]).on_press(Msg::Penalty(id, p))
-        };
         let comment = self.comment.as_ref().filter(|c| c.0 == id).map_or_else(|| s.comment.clone().unwrap_or_default(), |c| c.1.clone());
         let editing = self.comment.as_ref().is_some_and(|c| c.0 == id);
         let mut details = column![].spacing(6);
@@ -870,13 +869,13 @@ impl Page {
             }
         }
         column![
-            row![fix("OK", Penalty::None), fix("+2", Penalty::Plus2), fix("DNF", Penalty::Dnf)].spacing(4),
+            verdict(id, s.penalty, 1.0, 34.0),
             details,
-            column![ui::label(t("Scramble")), tx(s.scramble.clone().unwrap_or_default(), 15.0, 500, INK2)].spacing(8),
-            column![ui::label(t("Note")), ui::field(&t("Add a note"), &comment, Msg::Comment).on_submit(Msg::SaveComment), if editing { Element::from(press(Look::Tonal, tx(t("Save the note"), 14.5, 650, ACC_INK)).height(36).on_press(Msg::SaveComment)) } else { Space::new().into() }].spacing(8),
+            column![ui::label(t("Scramble")), tx(s.scramble.clone().unwrap_or_default(), 15.0, 500, ink2())].spacing(8),
+            column![ui::label(t("Note")), ui::field(&t("Add a note"), &comment, Msg::Comment).on_submit(Msg::SaveComment), if editing { Element::from(press(Look::Tonal, tx(t("Save the note"), 14.5, 650, acc_ink())).height(36).on_press(Msg::SaveComment)) } else { Space::new().into() }].spacing(8),
             ui::fill(),
-            press(Look::Soft, row![icon(icon::SHARE, 16.0, INK2), tx(t("Share a link to this solve"), 15.0, 600, INK2)].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(48).on_press_maybe(s.server_id.filter(|_| ctx.store.signed_in()).map(Msg::Share)),
-            press(Look::Danger, row![icon(icon::TRASH, 16.0, BAD), tx(t("Delete solve"), 15.0, 600, BAD)].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(48).on_press(Msg::Delete(id)),
+            press(Look::Soft, row![icon(icon::SHARE, 16.0, ink2()), tx(t("Share a link to this solve"), 15.0, 600, ink2())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(48).on_press_maybe(s.server_id.filter(|_| ctx.store.signed_in()).map(Msg::Share)),
+            press(Look::Danger, row![icon(icon::TRASH, 16.0, bad_ink()), tx(t("Delete solve"), 15.0, 600, bad_ink())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(48).on_press(Msg::Delete(id)),
         ]
         .spacing(22)
         .height(Length::Fill)
@@ -893,15 +892,15 @@ impl Page {
             let on = Some(s.id) == current;
             let title = session_title(&ctx.store, Some(s.id));
             let sub = format!("{} · {} {} · {} {}", qbix_core::i18n::plural(values.len(), "{0} solve", "{0} solves"), t("best"), fmt_time(best(&values)), t("mean"), fmt_time(mean(&values)));
-            press(Look::Tab { on }, row![column![tx(title, 15.5, if on { 700 } else { 600 }, if on { ACC_INK } else { INK }), ui::small(sub)].spacing(2).width(Length::Fill), if on { Element::from(icon(icon::CHECK, 16.0, ACC_INK)) } else { Space::new().into() }].align_y(Alignment::Center)).width(Length::Fill).height(60).radius(16.0).padding([0, 14]).on_press(Msg::Switch(s.id)).into()
+            press(Look::Tab { on }, row![column![tx(title, 15.5, if on { 700 } else { 600 }, if on { acc_ink() } else { ink() }), ui::small(sub)].spacing(2).width(Length::Fill), if on { Element::from(icon(icon::CHECK, 16.0, acc_ink())) } else { Space::new().into() }].align_y(Alignment::Center)).width(Length::Fill).height(60).radius(16.0).padding([0, 14]).on_press(Msg::Switch(s.id)).into()
         }))
         .spacing(4);
         column![
-            column![ui::label(t("Name of this session")), row![ui::field(&t("Session name"), &name, Msg::Rename).on_submit(Msg::SaveName), press(Look::Tonal, icon(icon::CHECK, 17.0, ACC_INK)).width(44).padding(0).on_press_maybe(self.name.as_ref().map(|_| Msg::SaveName))].spacing(8).align_y(Alignment::Center)].spacing(8),
+            column![ui::label(t("Name of this session")), row![ui::field(&t("Session name"), &name, Msg::Rename).on_submit(Msg::SaveName), press(Look::Tonal, icon(icon::CHECK, 17.0, acc_ink())).width(44).padding(0).on_press_maybe(self.name.as_ref().map(|_| Msg::SaveName))].spacing(8).align_y(Alignment::Center)].spacing(8),
             ui::scroll(list).height(Length::Fill),
             row![
-                press(Look::Danger, row![icon(icon::TRASH, 15.0, BAD), tx(t("Delete"), 14.5, 600, BAD)].spacing(6).align_y(Alignment::Center)).height(50).padding([0, 16]).on_press_maybe(current.map(Msg::DeleteSession)),
-                press(Look::Tonal, row![icon(icon::PLUS, 17.0, ACC_INK), tx(t("New session"), 15.0, 650, ACC_INK)].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(50).on_press(Msg::NewSession),
+                press(Look::Danger, row![icon(icon::TRASH, 15.0, bad_ink()), tx(t("Delete"), 14.5, 600, bad_ink())].spacing(6).align_y(Alignment::Center)).height(50).padding([0, 16]).on_press_maybe(current.map(Msg::DeleteSession)),
+                press(Look::Tonal, row![icon(icon::PLUS, 17.0, acc_ink()), tx(t("New session"), 15.0, 650, acc_ink())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(50).on_press(Msg::NewSession),
             ]
             .spacing(8),
         ]
@@ -927,6 +926,18 @@ pub fn fmt_solve_of(s: &Solve) -> String {
         },
         _ => fmt_solve(s.time_ms, s.penalty),
     }
+}
+
+/// A solve's verdict, OK, +2 or DNF, as segments: the one it has raised.
+fn verdict<'a>(id: i64, penalty: Penalty, a: f32, height: f32) -> Element<'a, Msg> {
+    let seg = |label: String, glyph: Option<char>, p: Penalty| -> Element<'a, Msg> {
+        let on = penalty == p;
+        let colour = fade(if on { ink() } else { ink2() }, a);
+        let mut content = row![].spacing(6).align_y(Alignment::Center);
+        if let Some(g) = glyph.filter(|_| on) { content = content.push(icon(g, 14.0, colour)) }
+        press(Look::Tab { on }, content.push(tx(label, 13.5, if on { 650 } else { 500 }, colour))).height(height).radius(9.0).padding([0, 14]).opacity(a).on_press(Msg::Penalty(id, p)).into()
+    };
+    ui::track(row![seg("OK".into(), Some(icon::CHECK), Penalty::None), seg("+2".into(), None, Penalty::Plus2), seg("DNF".into(), None, Penalty::Dnf)].spacing(2)).into()
 }
 
 fn fmt_moves(v: Option<f64>) -> String { v.map_or("–".into(), |m| format!("{:.2}", m / 1000.0).trim_end_matches('0').trim_end_matches('.').to_string()) }

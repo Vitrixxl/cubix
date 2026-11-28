@@ -1,8 +1,8 @@
-// The backdrop: a calm periwinkle ground, lighter at the top left. Rendered at half the window's resolution into a
-// texture whose mip chain the glass reads, blurred, behind each pane.
+// The ground: a calm field in the theme's hue, lighter at the top left, drawn straight into the frame (surface.rs).
 
 struct Scene {
-    res: vec4<f32>, // target width, height
+    res: vec4<f32>,               // target width, height (physical px), output in linear colour (1) or as is (0)
+    colours: array<vec4<f32>, 4>, // the ground and three fields of colour, from the theme (sRGB)
 };
 
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -18,9 +18,16 @@ fn glow(uv: vec2<f32>, at: vec2<f32>, reach: f32) -> f32 { return 1.0 - smoothst
 @fragment
 fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = frag.xy / scene.res.xy;
-    var c = vec3<f32>(0.886, 0.894, 0.961);
-    c = mix(c, vec3<f32>(0.955, 0.958, 0.995), glow(uv, vec2<f32>(0.12, 0.0), 0.9) * 0.75);
-    c = mix(c, vec3<f32>(0.840, 0.835, 0.955), glow(uv, vec2<f32>(0.95, 1.05), 0.8) * 0.6);
-    c = mix(c, vec3<f32>(0.900, 0.880, 0.950), glow(uv, vec2<f32>(0.05, 1.0), 0.6) * 0.35);
+    var c = scene.colours[0].rgb;
+    c = mix(c, scene.colours[1].rgb, glow(uv, vec2<f32>(0.12, 0.0), 0.9) * 0.75);
+    c = mix(c, scene.colours[2].rgb, glow(uv, vec2<f32>(0.95, 1.05), 0.8) * 0.6);
+    c = mix(c, scene.colours[3].rgb, glow(uv, vec2<f32>(0.05, 1.0), 0.6) * 0.35);
+    // A little noise against banding on the large soft gradients.
+    c += vec3<f32>((fract(sin(dot(frag.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0);
+    if scene.res.z > 0.5 {
+        let lo = c / 12.92;
+        let hi = pow((max(c, vec3<f32>(0.0)) + 0.055) / 1.055, vec3<f32>(2.4));
+        c = select(hi, lo, c <= vec3<f32>(0.04045));
+    }
     return vec4<f32>(c, 1.0);
 }
