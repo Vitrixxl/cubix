@@ -578,6 +578,10 @@ func apiRespond(state *AppState, r *http.Request, bytes []byte, actor **Activity
 		}
 		return M{"ok": true}, nil
 	}
+	// The research survey's answers (survey.go), anonymous and outside the accounts.
+	if path == "survey" && (method == "GET" || method == "POST") {
+		return survey(state, r, method, body)
+	}
 	if method == "GET" {
 		switch path {
 		case "health":

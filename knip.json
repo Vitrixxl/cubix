@@ -12,7 +12,7 @@
       "entry": [
         "desktop/*.{ts,tsx}",
         "desktop/renderer/{main,boot,worker,sw,firstLaunch}.{ts,tsx}",
-        "desktop/renderer/{landing,legal}/main.tsx",
+        "desktop/renderer/{landing,legal,survey}/main.tsx",
         "desktop/renderer/dev/virtualCube.tsx",
         "desktop/scripts/*.{ts,tsx}",
         "desktop/testing/*.ts",

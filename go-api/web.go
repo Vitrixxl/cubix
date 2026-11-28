@@ -63,6 +63,8 @@ func webRouter(dir string, db *Db) http.Handler {
 		"/legal":   "legal.html",
 		"/privacy": "privacy.html",
 		"/terms":   "terms.html",
+		// The research survey (desktop/renderer/survey).
+		"/enquete": "enquete.html",
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		webCache(w, r)

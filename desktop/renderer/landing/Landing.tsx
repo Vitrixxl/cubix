@@ -5,7 +5,7 @@
  * The build renders it to HTML (desktop/web.ts), so search engines and language models read it whole without JavaScript.
  */
 import { useEffect } from "react";
-import { ArrowUpRight, Box, Code, Coffee, Download, Heart, Monitor, Smartphone, Trophy, Upload, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Box, Code, Coffee, Download, FileText, Heart, Monitor, Smartphone, Trophy, Upload, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Logo } from "../logo";
 import { FAQ, FEATURES, IMPORTS, NAME, SOURCE, type Feature } from "./content";
@@ -19,6 +19,8 @@ import { localePath } from "../../../src/client/lib/route";
 const COFFEE = "https://buymeacoffee.com/vitrixxl";
 /** The native apps (native/package.sh), built into the site's download/ at each deployment. */
 const DOWNLOADS = { android: "/download/qbix.apk", linux: "/download/qbix-linux-x86_64.tar.gz" };
+/** The study « Répéter ou mélanger » (in French), copied into the site by desktop/web.ts, and the survey behind it. */
+const STUDY = { pdf: "/repeter-ou-melanger.pdf", survey: "/enquete" };
 const SHOT = "/assets/landing/";
 
 /** A part's title, as large as the app's own figures. */
@@ -111,6 +113,16 @@ function Downloads() {
         <p>{tr("Unpack the archive and run its install script: Qbix joins your applications.")}</p>
         <code className="rounded-2xl bg-muted px-3.5 py-2.5 font-mono text-xs break-all text-foreground">tar xf qbix-linux-x86_64.tar.gz && qbix/install.sh</code>
         <DownloadButton main href={DOWNLOADS.linux} className="mt-auto self-start">{tr("Download for Linux")}</DownloadButton>
+      </Card>
+      <Card id="study" icon={FileText} title={tr("Study: repeat or mix?")} className="md:col-span-2">
+        <p>{tr("Which way of practising makes algorithms stick: drilling one case at a time, or mixing them? Our research report (in French), with the data of its survey.")}</p>
+        <div className="mt-auto flex flex-wrap gap-3">
+          <DownloadButton main href={STUDY.pdf}>{tr("Download the study (PDF)")}</DownloadButton>
+          <a href={STUDY.survey} className="glass-soft inline-flex h-13 items-center gap-2.5 rounded-full px-6 text-[0.95rem] font-bold whitespace-nowrap">
+            <ArrowUpRight className="size-[1.1rem]" aria-hidden="true" />
+            {tr("The survey")}
+          </a>
+        </div>
       </Card>
     </div>
   );

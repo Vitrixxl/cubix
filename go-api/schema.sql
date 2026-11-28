@@ -317,3 +317,11 @@ CREATE TABLE IF NOT EXISTS daily_cancelled (
  cancelled_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
  PRIMARY KEY(day, event, user_id)
 );
+-- The research survey's answers (/enquete), anonymous and apart from accounts; `source` says whether a visitor sent
+-- them through the form or a simulation filled them in (fictitious data, marked as such).
+CREATE TABLE IF NOT EXISTS survey_responses (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ source TEXT NOT NULL CHECK(source IN ('form', 'simulation')),
+ answers TEXT NOT NULL,
+ created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);

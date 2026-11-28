@@ -168,6 +168,7 @@ export async function buildWeb(out = WEB_DIR, { devTools = false } = {}) {
   const pages = await buildPages(out);
   await landing(out, bundle, face, pages, [app.entry, ...start, ...styles]);
   await legal(out, bundle);
+  await survey(out, bundle);
   if (devTools) {
     // Outside the precache: the page is only served by the development server (desktop/dev.ts).
     const page = await bundle("desktop/renderer/dev/virtualCube.tsx");
@@ -279,6 +280,26 @@ async function legal(out: string, bundle: (entry: string) => Promise<Bundle>) {
       styles: [...outputs.filter((file) => file.endsWith(".css")), CURSORS],
       scripts: [entry],
     }));
+}
+
+/** The research survey (/enquete), written to HTML in French like the legal pages, then hydrated. */
+async function survey(out: string, bundle: (entry: string) => Promise<Bundle>) {
+  const { createElement } = await import("react");
+  const { renderToString } = await import("react-dom/server");
+  const { Survey } = await import("./renderer/survey/Survey");
+  const { legalDocument } = await import("./renderer/legal/document");
+  const { DEFAULT_THEME, themeTokens } = await import("../src/client/lib/theme");
+  const { files: outputs, entry } = await bundle("desktop/renderer/survey/main.tsx");
+  // The study the survey feeds, offered on the landing page (desktop/renderer/landing/Landing.tsx STUDY).
+  await cp("desktop/assets/research/repeter-ou-melanger.pdf", join(out, "repeter-ou-melanger.pdf"));
+  await writeFile(join(out, "enquete.html"), legalDocument({
+    title: "Enquête : répéter ou mélanger",
+    path: "/enquete",
+    body: renderToString(createElement(Survey)),
+    theme: themeTokens(DEFAULT_THEME, "dark"),
+    styles: [...outputs.filter((file) => file.endsWith(".css")), CURSORS],
+    scripts: [entry],
+  }));
 }
 
 /**

@@ -29,7 +29,7 @@ function strings(e: ts.Expression | undefined): string[] {
 }
 
 for (const file of [...globSync("desktop/renderer/**/*.{ts,tsx}"), ...globSync("desktop/guides/*.tsx"), ...globSync("src/client/**/*.ts"), ...globSync("src/shared/**/*.ts"), "mobile/App.tsx", ...globSync("mobile/src/**/*.{ts,tsx}")]) {
-  if (/components\/ui\/|\/admin\/|\/dev\/|\/legal\/|\.d\.ts$/.test(file)) continue;
+  if (/components\/ui\/|\/admin\/|\/dev\/|\/legal\/|\/survey\/|\.d\.ts$/.test(file)) continue;
   const sf = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const visit = (n: ts.Node) => {
     if (ts.isCallExpression(n)) {
