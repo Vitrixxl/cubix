@@ -1,7 +1,7 @@
 //! The settings: the account (its name, signing out, deleting it, the server), the language, the timer, the training,
 //! and the data (exporting every solve).
 use crate::ctx::{Ctx, spawn};
-use crate::icon::{self, icon};
+use crate::icon;
 use crate::page::View;
 use crate::press::{Look, press, switch};
 use crate::shell;
@@ -24,6 +24,8 @@ pub enum Msg {
     Hold(u64),
     Phases(u8),
     RandomAuf,
+    /// How the training's cases come: random, least, slowest, due.
+    Order(&'static str),
     Server(String),
     SaveServer,
     Username(String),
@@ -89,6 +91,10 @@ impl Page {
             Msg::RandomAuf => {
                 let off = ctx.store.settings.pref("training.auf") == Some("off");
                 ctx.store.settings.set_pref("training.auf", if off { "on" } else { "off" });
+                ctx.changed();
+            }
+            Msg::Order(o) => {
+                ctx.store.settings.training_order = o.into();
                 ctx.changed();
             }
             Msg::Server(s) => self.server = Some(s),
@@ -185,66 +191,73 @@ impl Page {
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let s = &ctx.store.settings;
-        let line = |title: String, sub: String, control: Element<'a, Msg>| -> Element<'a, Msg> { row![column![tx(title, 16.0, 600, ink()), ui::small(sub)].spacing(3).width(Length::Fill), control].spacing(16).align_y(Alignment::Center).into() };
-        let section = |title: String, items: Vec<Element<'a, Msg>>| -> Element<'a, Msg> { column![ui::h3(title), ui::well(column(items).spacing(20)).padding(20).width(Length::Fill)].spacing(12).into() };
-
-        let account: Element<'a, Msg> = if ctx.store.signed_in() {
-            let name = self.username.clone().unwrap_or_else(|| ctx.username());
-            section(t("Account"), vec![
-                line(tf("Signed in as {0}", &[&ctx.username()]), t("Your solves, learned cases and settings follow you on every device."), press(Look::Soft, row![icon(icon::LOG_OUT, 16.0, ink2()), tx(t("Sign out"), 14.5, 600, ink2())].spacing(8).align_y(Alignment::Center)).height(40).on_press(Msg::SignOut).into()),
-                row![ui::field(&t("Username"), &name, Msg::Username).on_submit(Msg::SaveUsername).width(Length::Fill), press(Look::Tonal, tx(t("Change"), 14.5, 650, acc_ink())).height(44).on_press_maybe(self.username.as_ref().filter(|n| n.len() >= 3).map(|_| Msg::SaveUsername))].spacing(10).align_y(Alignment::Center).into(),
-                line(t("Delete the account"), t("Every solve and mark, for good, on every device."), press(Look::Danger, tx(t("Delete…"), 14.5, 650, bad_ink())).height(40).on_press(Msg::AskDelete(true)).into()),
-            ])
-        } else {
-            section(t("Account"), vec![line(t("Not signed in"), t("Your solves stay on this device. Sign in from the profile to keep them everywhere."), Space::new().into())])
+        // A setting whose control is too wide for the line's right: its title, what it says, the control under them.
+        let stacked = |title: String, sub: Option<String>, control: Element<'a, Msg>| -> Element<'a, Msg> {
+            let mut words = column![tx(title, 15.0, 500, ink())].spacing(1);
+            if let Some(sub) = sub { words = words.push(tx(sub, 13.0, 400, ink3())) }
+            column![container(column![words, control].spacing(8)).padding([10, 0]), ui::rule()].into()
         };
+        let toggle = |title: &str, sub: &str, on: bool, m: Msg| -> Element<'a, Msg> { ui::line(t(title)).sub(t(sub)).right(switch(on, m)).into() };
+
         let server = self.server.clone().unwrap_or_else(|| s.server.clone());
-        let server_row = row![ui::field("https://", &server, Msg::Server).on_submit(Msg::SaveServer).width(Length::Fill), press(Look::Tonal, tx(t("Use"), 14.5, 650, acc_ink())).height(44).on_press_maybe(self.server.as_ref().map(|_| Msg::SaveServer))].spacing(10).align_y(Alignment::Center);
+        let server_line = stacked(t("Server"), Some(t("Where your account lives")), row![ui::field("https://", &server, Msg::Server).on_submit(Msg::SaveServer).width(Length::Fill), ui::button(Look::Soft, None, t("Use"), false).on_press_maybe(self.server.as_ref().map(|_| Msg::SaveServer))].spacing(8).align_y(Alignment::Center).into());
+        let account = if ctx.store.signed_in() {
+            let name = self.username.clone().unwrap_or_else(|| ctx.username());
+            vec![
+                stacked(t("Username"), None, row![ui::field(&t("Username"), &name, Msg::Username).on_submit(Msg::SaveUsername).width(Length::Fill), ui::button(Look::Soft, None, t("Change"), false).on_press_maybe(self.username.as_ref().filter(|n| n.len() >= 3).map(|_| Msg::SaveUsername))].spacing(8).align_y(Alignment::Center).into()),
+                server_line,
+                ui::line(t("Sign out")).sub(t("Your data stays on this device.")).right(ui::button(Look::Soft, Some(icon::LOG_OUT), t("Sign out"), true).on_press(Msg::SignOut)).into(),
+                ui::line(t("Delete account")).sub(t("Removes your synced data, for good, on every device.")).right(ui::button(Look::Danger, None, t("Delete"), true).on_press(Msg::AskDelete(true))).into(),
+            ]
+        } else {
+            vec![ui::line(t("Not signed in")).sub(t("Your solves stay on this device. Sign in from the profile to keep them everywhere.")).into(), server_line]
+        };
 
-        let languages = ui::pills(i18n::LANGUAGES.iter().map(|(id, name)| (name.to_string(), Msg::Language(id.to_string()), i18n::language() == *id)).collect());
-        // The theme: the mode, and the accent each shown by its colour.
         let mode = s.pref("theme.mode").unwrap_or("system");
-        let modes = ui::pills(crate::theme::MODES.iter().map(|(id, name)| (t(name), Msg::Mode(id), mode == *id)).collect());
-        let accent = s.pref("theme.accent").unwrap_or("periwinkle");
-        let accents = row(crate::theme::ACCENTS.iter().map(|(id, name, _, _)| {
-            let on = accent == *id;
+        let accent = s.pref("theme.accent").unwrap_or("blue");
+        // The accents, each a disc of its colour, the one in use ringed.
+        let accents = row(crate::theme::ACCENTS.iter().enumerate().map(|(i, (id, name, _, _))| {
+            let on = accent == *id || (i == 0 && !crate::theme::ACCENTS.iter().any(|a| a.0 == accent));
             let colour = crate::theme::swatch(id);
-            let dot = container(Space::new()).width(16).height(16).style(move |_| container::Style { background: Some(colour.into()), border: iced::border::rounded(8), ..Default::default() });
-            press(Look::Tab { on }, row![dot, tx(t(name), 14.5, if on { 650 } else { 550 }, if on { ink() } else { ink2() })].spacing(8).align_y(Alignment::Center)).height(36).padding([0, 13]).on_press(Msg::Accent(id)).into()
+            let dot = container(Space::new()).width(18).height(18).style(move |_| container::Style { background: Some(colour.into()), border: iced::border::rounded(9), ..Default::default() });
+            let ring = container(dot).width(28).height(28).center(28).style(move |_| container::Style { border: iced::Border { radius: 14.0.into(), width: if on { 1.5 } else { 0.0 }, color: ink() }, ..Default::default() });
+            ui::hint(press(Look::Ghost, ring).width(28).height(28).radius(14.0).padding(0).on_press(Msg::Accent(id)), t(name), iced::widget::tooltip::Position::Top)
         }))
-        .spacing(4)
-        .wrap()
-        .vertical_spacing(4);
-        let holds = ui::pills([0u64, 150, 300, 550].iter().map(|ms| (if *ms == 0 { t("None") } else { format!("{:.2} s", *ms as f64 / 1000.0) }, Msg::Hold(*ms), s.hold_ms == *ms)).collect());
+        .spacing(4);
+        let appearance = vec![
+            stacked(t("Language"), Some(t("Follows the system by default")), ui::pills(i18n::LANGUAGES.iter().map(|(id, name)| (name.to_string(), Msg::Language(id.to_string()), i18n::language() == *id)).collect())),
+            ui::line(t("Mode")).right(ui::segments(crate::theme::MODES.iter().map(|(id, name)| (t(name), Msg::Mode(id), mode == *id)).collect())).into(),
+            ui::line(t("Accent")).right(accents).into(),
+        ];
+        let phases = s.pref("timer.phases").unwrap_or("1").to_string();
+        let timer = vec![
+            toggle("WCA inspection", "15 s, +2 after 15 s, DNF after 17 s, beeps at 8 and 12 s", s.inspection, Msg::Inspection),
+            toggle("Hide the time while solving", "The time shows once the solve is over", s.hide_running, Msg::HideRunning),
+            ui::line(t("Hold before start")).right(ui::segments([0u64, 150, 300, 550].iter().map(|ms| (if *ms == 0 { "0".to_string() } else { format!("{:.2}", *ms as f64 / 1000.0) }, Msg::Hold(*ms), s.hold_ms == *ms)).collect())).into(),
+            ui::line(t("Phases")).sub(t("Cross, F2L, LL…")).right(ui::segments((1u8..=4).map(|n| (n.to_string(), Msg::Phases(n), phases == n.to_string())).collect())).into(),
+        ];
+        let order = s.training_order.as_str();
+        let training = vec![
+            toggle("Random AUF", "Adds a random U turn before the case", s.pref("training.auf") != Some("off"), Msg::RandomAuf),
+            stacked(t("Draw order"), None, ui::pills([("random", "Random"), ("least", "Least practised first"), ("slowest", "Slowest first"), ("due", "Due for review")].iter().map(|&(id, label)| (t(label), Msg::Order(id), order == id || (id == "random" && !["least", "slowest", "due"].contains(&order)))).collect())),
+        ];
+        let data = vec![
+            ui::line(t("Export all solves")).sub(qbix_core::i18n::plural(ctx.store.solves.len(), "{0} solve", "{0} solves")).right(row![ui::button(Look::Soft, None, "CSV".into(), true).on_press(Msg::Export("csv")), ui::button(Look::Soft, None, "JSON".into(), true).on_press(Msg::Export("json"))].spacing(8)).into(),
+            stacked(t("Import"), Some(format!("{}, Qbix", qbix_core::import::APPS.join(", "))), column![row![ui::field("/home/…/cstimer.txt", &self.import_path, Msg::ImportPath).on_submit(Msg::Import).width(Length::Fill), ui::button(Look::Soft, None, t("Import"), false).on_press_maybe((!self.import_path.trim().is_empty()).then_some(Msg::Import))].spacing(8).align_y(Alignment::Center), ui::small(t("Give the file's path, or drop it on the window. Duplicates are skipped and the sessions in the file are kept."))].spacing(8).into()),
+        ];
+        let about = vec![ui::line(t("Licences")).sub("Hanken Grotesk (OFL) · Lucide (ISC)".into()).into(), ui::line(t("Version")).value(env!("CARGO_PKG_VERSION").to_string()).into()];
 
-        let mut col = column![
-            account,
-            section(t("Appearance"), vec![
-                column![tx(t("Mode"), 16.0, 600, ink()), modes].spacing(8).into(),
-                column![tx(t("Colour"), 16.0, 600, ink()), accents].spacing(8).into(),
-            ]),
-            section(t("Language"), vec![languages]),
-            section(t("Timer"), vec![
-                line(t("WCA inspection"), t("15 seconds before each solve, +2 past 15, DNF past 17"), switch(s.inspection, Msg::Inspection).into()),
-                line(t("Hide the time while solving"), t("The time shows once the solve is over"), switch(s.hide_running, Msg::HideRunning).into()),
-                column![tx(t("Hold before the start"), 16.0, 600, ink()), ui::small(t("How long Space or a touch is held before the timer is ready")), holds].spacing(8).into(),
-                column![tx(t("Phases"), 16.0, 600, ink()), ui::small(t("Time a solve in parts: each press before the last ends a phase (cross, F2L, last layer…)")), ui::pills((1u8..=4).map(|n| (if n == 1 { t("One") } else { n.to_string() }, Msg::Phases(n), s.pref("timer.phases").unwrap_or("1") == n.to_string())).collect())].spacing(8).into(),
-            ]),
-            section(t("Training"), vec![line(t("Random AUF"), t("A random turn of the top before each case"), switch(s.pref("training.auf") != Some("off"), Msg::RandomAuf).into())]),
-            section(t("Data"), vec![
-                line(t("Export every solve"), qbix_core::i18n::plural(ctx.store.solves.len(), "{0} solve", "{0} solves"), row![press(Look::Soft, tx("CSV", 14.5, 650, ink2())).height(40).on_press(Msg::Export("csv")), press(Look::Soft, tx("JSON", 14.5, 650, ink2())).height(40).on_press(Msg::Export("json"))].spacing(6).into()),
-                column![tx(t("Import times"), 16.0, 600, ink()), ui::small(tf("From {0}, or a Qbix export: drop the file on the window, or give its path.", &[&qbix_core::import::APPS.join(", ")])), row![ui::field("/home/…/cstimer.txt", &self.import_path, Msg::ImportPath).on_submit(Msg::Import).width(Length::Fill), press(Look::Tonal, tx(t("Import"), 14.5, 650, acc_ink())).height(44).on_press_maybe((!self.import_path.trim().is_empty()).then_some(Msg::Import))].spacing(10).align_y(Alignment::Center)].spacing(8).into(),
-                column![tx(t("Server"), 16.0, 600, ink()), ui::small(t("Where your account lives")), server_row].spacing(8).into(),
-            ]),
-            section(t("About"), vec![line(format!("Qbix {}", env!("CARGO_PKG_VERSION")), t("Golos Text and Gabarito (OFL), Lucide icons (ISC)."), Space::new().into())]),
-        ]
-        .spacing(30)
-        .max_width(760);
-        if let Some(e) = &self.error { col = col.push(tx(e.clone(), 14.0, 600, bad())) }
-        let body = ui::scroll(container(col).width(Length::Fill).center_x(Length::Fill).padding(Padding { top: 6.0, right: 14.0, bottom: 30.0, left: 0.0 })).height(Length::Fill);
+        let mut left = column![ui::sec(t("Account"), None, ui::rows(account)), ui::sec(t("Appearance"), None, ui::rows(appearance)), ui::sec(t("Timer"), None, ui::rows(timer))].spacing(32);
+        if let Some(e) = &self.error { left = left.push(tx(e.clone(), 13.0, 500, bad())) }
+        let right = column![ui::sec(t("Training"), None, ui::rows(training)), ui::sec(t("Data"), None, ui::rows(data)), ui::sec(t("About"), None, ui::rows(about))].spacing(32);
+        // Two equal columns on the desktop, a hairline between them; one after the other on a phone.
+        let body: Element<'a, Msg> = if ctx.phone { ui::scroll(column![left, right].spacing(32).padding(Padding { right: 10.0, bottom: 16.0, ..Padding::ZERO })).height(Length::Fill).into() } else {
+            let vr = container(Space::new()).width(1).height(Length::Fill).style(|_| container::Style { background: Some(line().into()), ..Default::default() });
+            column![ui::rule(), row![ui::scroll(container(left).padding(Padding { top: 24.0, right: 32.0, bottom: 24.0, left: 0.0 })).height(Length::Fill), vr, ui::scroll(container(right).padding(Padding { top: 24.0, right: 12.0, bottom: 24.0, left: 32.0 })).height(Length::Fill)].height(Length::Fill)].height(Length::Fill).into()
+        };
         let mut view = View::new(t("Settings"), body);
         if self.confirm.value > 0.002 {
-            let content = column![ui::h2(t("Delete your account?")), ui::body(t("Every solve, learned case and message goes, on every device. This cannot be undone.")), row![Space::new().width(Length::Fill), press(Look::Soft, tx(t("Cancel"), 15.0, 600, ink2())).height(44).on_press(Msg::AskDelete(false)), press(Look::Danger, tx(t("Delete for good"), 15.0, 650, bad_ink())).height(44).on_press(Msg::Delete)].spacing(8)].spacing(18);
+            let content = column![ui::h2(t("Delete your account?")), ui::body(t("Every solve, learned case and message goes, on every device. This cannot be undone.")), row![Space::new().width(Length::Fill), ui::button(Look::Soft, None, t("Cancel"), false).on_press(Msg::AskDelete(false)), ui::button(Look::Danger, None, t("Delete for good"), false).on_press(Msg::Delete)].spacing(8)].spacing(18);
             view.overlay = Some(shell::dialog(content, self.confirm.value, Msg::AskDelete(false), 460.0));
         }
         view

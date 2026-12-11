@@ -54,6 +54,8 @@ pub enum Msg {
     Solutions(u64, Vec<(String, String)>),
     Knew(bool),
     Seconds(u32),
+    /// How the cases come: random, least, slowest, due.
+    Order(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -196,8 +198,7 @@ impl Page {
             self.scramble.clear();
             return Task::none();
         }
-        let mut pick = (seed(self.asked) % round.len() as u64) as usize;
-        if round.len() > 1 && self.current.as_ref() == Some(&round[pick]) { pick = (pick + 1) % round.len() }
+        let pick = self.draw(&round, ctx);
         self.previous = self.current.take();
         self.current = Some(round[pick].clone());
         let c = catalog().case(&round[pick]).unwrap();
@@ -205,6 +206,22 @@ impl Page {
         let (s, _) = qbix_core::scramble::case(c, seed(self.asked));
         self.scramble = if random_auf { s } else { qbix_core::alg::expand(&c.setup) };
         Task::none()
+    }
+
+    /// Which case of the round comes next, in the order chosen: at random, the least practised first, the slowest
+    /// first, or the soonest due. Never the one just done, when there is another.
+    fn draw(&self, round: &[String], ctx: &Ctx) -> usize {
+        let random = (seed(self.asked) % round.len() as u64) as usize;
+        let others = || (0..round.len()).filter(|&i| round.len() == 1 || self.current.as_ref() != Some(&round[i]));
+        let stat = |i: usize| self.stats.get(&round[i]);
+        let picked = match ctx.store.settings.training_order.as_str() {
+            "least" => others().min_by_key(|&i| stat(i).map_or(0, |s| s.count)),
+            // A case never timed has no mean: it comes first.
+            "slowest" => others().max_by(|&a, &b| stat(a).and_then(|s| s.mean).unwrap_or(f64::MAX).total_cmp(&stat(b).and_then(|s| s.mean).unwrap_or(f64::MAX))),
+            "due" => others().min_by_key(|&i| stat(i).map_or(0, |s| s.due)),
+            _ => others().nth(random % others().count().max(1)),
+        };
+        picked.unwrap_or(random)
     }
 
     fn session(&mut self, ctx: &mut Ctx) -> i64 {
@@ -370,6 +387,10 @@ impl Page {
                 if k { self.known += 1 } else { self.missed += 1 }
                 task = self.next(ctx);
             }
+            Msg::Order(o) => {
+                ctx.store.settings.training_order = o;
+                ctx.changed();
+            }
             Msg::Seconds(s) => {
                 ctx.store.settings.set_pref("training.seconds", s.to_string());
                 ctx.changed();
@@ -424,7 +445,6 @@ impl Page {
             Kind::Steps => self.steps_view(ctx),
             Kind::Blind => self.blind_view(ctx),
             Kind::Recognition => self.recognition_view(ctx),
-            _ if self.current.is_none() => self.empty_view(ctx),
             _ => self.cases_view(ctx),
         };
         let mut view = View::new(t("Training"), body);
@@ -433,180 +453,222 @@ impl Page {
         let puzzle = Self::puzzle(ctx);
         if !matches!(kind, Kind::Steps | Kind::Blind) {
             view.tools.push(crate::picker::button(t(&qbix_core::puzzles::puzzle(&puzzle).label), self.menu_open, a, Msg::Menu(!self.menu_open)));
-            view.tools.push(press(Look::Float, icon(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, 18.0, fade(if self.open { acc_ink() } else { ink2() }, a))).width(40).padding(0).opacity(a).on_press(Msg::Drawer(Some(if self.open { self.pane } else { Pane::ByCase }))).into());
+            view.tools.push(ui::hint(press(if self.open { Look::Tonal } else { Look::Ghost }, icon(icon::CHART, 18.0, fade(if self.open { acc_ink() } else { ink3() }, a))).width(36).height(36).radius(9.0).padding(0).opacity(a).on_press(Msg::Drawer(Some(if self.open { self.pane } else { Pane::ByCase }))), t("By case"), iced::widget::tooltip::Position::Bottom));
             view.drawer = Some(self.drawer(ctx));
         }
         if self.menu.value > 0.002 {
-            let right = if ctx.phone { 16.0 } else { 14.0 + (392.0 + 12.0) * ctx.drawer + 36.0 + 48.0 };
+            let right = if ctx.phone { 20.0 } else { 40.0 + 360.0 * ctx.drawer + 44.0 };
             let items = column(qbix_core::puzzles::puzzles().iter().filter(|p| p.relay.is_empty() && catalog().sets_of(&p.id).next().is_some()).map(|p| {
                 let on = p.id == puzzle;
-                press(Look::Tab { on }, tx(t(&p.label), 15.0, if on { 650 } else { 550 }, if on { acc_ink() } else { ink() })).width(Length::Fill).height(38).radius(13.0).padding([0, 13]).on_press(Msg::Puzzle(p.id.clone())).into()
+                press(Look::Tab { on }, tx(t(&p.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() })).width(Length::Fill).height(36).radius(8.0).padding([0, 10]).on_press(Msg::Puzzle(p.id.clone())).into()
             }))
             .spacing(2)
             .width(200);
-            view.overlay = Some(shell::popover(column![ui::label(t("Puzzle")), items].spacing(10).padding(8), self.menu.value, Msg::Menu(false), if ctx.phone { 70.0 } else { 96.0 }, right));
+            view.overlay = Some(shell::popover(column![ui::label(t("Puzzle")), items].spacing(10).padding(8), self.menu.value, Msg::Menu(false), if ctx.phone { 56.0 } else { 76.0 }, right));
         }
         view
     }
 
-    fn empty_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        let (title, sub) = match Self::kind(ctx) {
-            Kind::Review => (t("Nothing to review today"), t("The cases you learned come back here when they are due, sooner when they go badly.")),
-            _ => (t("Choose your cases"), t("Train the cases you learned, whole sets, or those you are slowest at.")),
-        };
-        let mut col = column![ui::empty(icon::TARGET, title, sub)].spacing(26).align_x(Alignment::Center);
-        if Self::kind(ctx) != Kind::Review { col = col.push(press(Look::Primary, tx(t("Choose cases"), 18.0, 650, on_acc())).height(58).width(260).on_press(Msg::Drawer(Some(Pane::Choose)))) }
-        container(col).center(Length::Fill).into()
-    }
-
+    /// The time of the try: running, or the last one's.
     fn stage_time<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
         let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { self.last.and_then(|id| ctx.store.get(id)).map_or("0.00".into(), |s| fmt_solve(s.time_ms, s.penalty)) };
-        let colour = mix(mix(ink(), warn(), self.hold.value), ok(), self.ready.value);
-        text(digits).size(if ctx.phone { 92.0 } else { 140.0 }).font(display(400)).color(colour).line_height(1.1).into()
+        let base = if self.timer.phase == Phase::Running && is_dark() { acc() } else { ink() };
+        let colour = mix(mix(base, bad(), self.hold.value), ok(), self.ready.value);
+        text(digits).size(if ctx.phone { 60.0 } else { 84.0 }).font(display(600)).color(colour).line_height(1.0).into()
     }
 
-    fn go<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        let label = match self.timer.phase {
-            Phase::Holding => t("Keep holding"),
-            Phase::Ready => t("Release"),
-            Phase::Running => t("Stop"),
-            Phase::Stopped => t("Next case"),
-            _ => t("Start"),
+    /// What says how to start, under the time.
+    fn pad_hint(&self, ctx: &Ctx) -> String {
+        match self.timer.phase {
+            Phase::Holding => t("Keep holding…"),
+            Phase::Ready => t("Release to start"),
+            Phase::Running if ctx.phone => t("Tap to stop"),
+            Phase::Running => t("Any key to stop"),
+            _ if ctx.phone => t("Hold, then release to start"),
+            _ => t("Hold Space, release to start"),
+        }
+    }
+
+    /// The card a try happens in: the whole card is the pad.
+    fn pad<'a>(&'a self, content: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
+        mouse_area(ui::card(content).width(Length::Fill).padding([24, 16]).center_x(Length::Fill)).on_press(Msg::Press).on_release(Msg::Release).into()
+    }
+
+    /// The last try's corrections: a penalty, or deleting it.
+    fn fixes<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let Some(s) = self.last.and_then(|id| ctx.store.get(id)) else { return Space::new().height(32).into() };
+        let fix = |label: &'static str, p: Penalty| {
+            let on = s.penalty == p;
+            press(if on { Look::Tonal } else { Look::Soft }, tx(label, 13.0, 600, if on { acc_ink() } else { ink() })).height(32).padding([0, 12]).on_press(Msg::Penalty(p))
         };
-        let look = if self.timer.phase == Phase::Ready { Look::Ready } else { Look::Primary };
-        let a = self.chrome();
-        column![
-            press(look, tx(label, 18.5, 650, on_acc())).height(60).width(if ctx.phone { Length::Fill } else { Length::Fixed(248.0) }).on_hold(Msg::Press, Msg::Release),
-            row![tx(t("hold Space to start · N for the next case"), 13.5, 500, fade(ink3(), a))].spacing(10),
+        row![fix("+2", Penalty::Plus2), fix("DNF", Penalty::Dnf), ui::button(Look::Soft, None, t("Delete last try"), true).on_press(Msg::Delete)].spacing(8).into()
+    }
+
+    fn scramble_line<'a>(&self, ctx: &Ctx) -> Element<'a, Msg> {
+        tx(if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.replace(' ', "\u{2004}") }, if ctx.phone { 16.0 } else { 17.0 }, 600, fade(ink(), self.swap.value.clamp(0.0, 1.0))).align_x(Alignment::Center).into()
+    }
+
+    /// Cases and Review: the try in its card and the last tries; beside it, what the round draws from.
+    fn cases_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let review = Self::kind(ctx) == Kind::Review;
+        let recognition = Self::kind(ctx) == Kind::Recognition;
+        let card: Element<'a, Msg> = match self.current.as_deref().and_then(|id| catalog().case(id)) {
+            None => {
+                let (title, sub) = if review { (t("Nothing to review today"), t("The cases you learned come back here when they are due, sooner when they go badly.")) } else { (t("Choose your cases"), t("Train the cases you learned, whole sets, or those you are slowest at.")) };
+                let mut col = column![ui::empty(icon::TARGET, title, sub)].spacing(18).align_x(Alignment::Center);
+                if !review { col = col.push(ui::button(Look::Primary, None, t("Choose cases"), false).on_press(Msg::Drawer(Some(Pane::Choose)))) }
+                ui::card(col).width(Length::Fill).padding([40, 16]).center_x(Length::Fill).into()
+            }
+            Some(c) if recognition => self.flash_card(c, ctx),
+            Some(c) => {
+                let shown: Element<'a, Msg> = if self.revealed {
+                    let alg = ctx.store.learned.get(&c.id).and_then(|v| v.first().cloned()).or_else(|| c.algorithms.first().map(|x| x.display())).unwrap_or_default();
+                    let st = self.stats.get(&c.id);
+                    column![
+                        diagram::case(c, 120.0, diagram::cache_of(&format!("case:{}", c.id))),
+                        tx(format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 15.0, 600, ink()),
+                        tx(alg, 16.0, 600, ink()).align_x(Alignment::Center),
+                        ui::small(st.map_or_else(|| t("First attempt"), |s| tf("{0} attempts · mean {1} · best {2}", &[&s.count, &fmt_time(s.mean), &fmt_time(s.best)]))),
+                    ]
+                    .spacing(6)
+                    .align_x(Alignment::Center)
+                    .into()
+                } else {
+                    tx(format!("{} {}", self.pad_hint(ctx), t("The case stays hidden until you reveal it.")), 13.0, 400, ink3()).align_x(Alignment::Center).into()
+                };
+                let actions = row![ui::button(Look::Soft, Some(icon::EYE), if self.revealed { t("Hide case") } else { t("Reveal case") }, false).on_press(Msg::Reveal), ui::button(Look::Primary, None, t("Next case"), false).on_press(Msg::Next)].spacing(8);
+                self.pad(column![self.scramble_line(ctx), self.stage_time(ctx), shown, actions, self.fixes(ctx)].spacing(14).align_x(Alignment::Center))
+            }
+        };
+        // The session's last tries, the latest first.
+        let tries: Vec<Element<'a, Msg>> = self.session.map_or_else(Vec::new, |id| ctx.store.solves_of(id).rev().take(5).map(|s| ui::line(s.case_id.as_deref().and_then(|c| catalog().case(c)).map_or_else(|| t("Solve"), |c| c.title().to_string())).value(crate::timer::fmt_solve_of(s)).into()).collect());
+        let mut main = column![card].spacing(32);
+        if !tries.is_empty() { main = main.push(ui::sec(t("Last tries"), None, ui::rows(tries))) }
+        ui::cols(ctx.phone, main, if recognition { self.deck_side(ctx) } else if review { self.review_side(ctx) } else { self.round_side(ctx) })
+    }
+
+    /// Beside the try: the cases the round draws from, their order, the options, what is worth training.
+    fn round_side<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let puzzle = Self::puzzle(ctx);
+        let pool = Self::pool(ctx);
+        let learned: Vec<String> = catalog().cases.iter().filter(|c| c.puzzle() == puzzle && ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
+        let slow = training::recommend(&ctx.store, &self.stats, 8);
+        let recommended: Vec<String> = slow.iter().map(|r| r.0.clone()).collect();
+        let (is_learned, is_recommended) = (!pool.is_empty() && pool == learned, !pool.is_empty() && pool == recommended);
+        let from = ui::pills(vec![
+            (format!("{} · {}", t("Selected"), pool.len()), Msg::Drawer(Some(Pane::Choose)), !pool.is_empty() && !is_learned && !is_recommended),
+            (format!("{} · {}", t("Learned"), learned.len()), Msg::Pool(learned), is_learned),
+            (format!("{} · {}", t("Recommended"), recommended.len()), Msg::Pool(recommended), is_recommended),
+        ]);
+        let order = ctx.store.settings.training_order.as_str();
+        let orders = ui::pills([("random", "Random"), ("least", "Least practised first"), ("slowest", "Slowest first"), ("due", "Due for review")].iter().map(|&(id, label)| (t(label), Msg::Order(id.into()), order == id || (id == "random" && !["least", "slowest", "due"].contains(&order)))).collect());
+        let auf = ui::line(t("Random AUF")).sub(t("Adds a random U turn before the case")).right(crate::press::switch(ctx.store.settings.pref("training.auf") != Some("off"), Msg::RandomAuf));
+        let mut col = column![
+            ui::sec(t("Cases to draw from"), None, column![from, ui::button(Look::Soft, None, t("Choose cases"), true).on_press(Msg::Drawer(Some(Pane::Choose)))].spacing(12)),
+            ui::sec(t("Draw order"), None, orders),
+            ui::sec(t("Options"), None, ui::rows(vec![auf.into()])),
         ]
-        .spacing(12)
-        .align_x(Alignment::Center)
-        .width(Length::Fill)
+        .spacing(32);
+        if !slow.is_empty() {
+            col = col.push(ui::sec(t("Recommended"), None, ui::rows(slow.iter().take(3).filter_map(|(id, mean, _)| catalog().case(id).map(|c| ui::line(c.title().to_string()).sub(t("One of your slowest learned cases")).value(fmt_time(Some(*mean))).on(Some(Msg::Pool(vec![id.clone()]))).into())).collect())));
+        }
+        col.into()
+    }
+
+    /// Beside a review: the cases due today.
+    fn review_side<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let due = self.round(ctx);
+        let lines: Vec<Element<'a, Msg>> = due.iter().take(12).filter_map(|id| catalog().case(id)).map(|c| ui::line(c.title().to_string()).lead(diagram::case(c, 36.0, diagram::cache_of(&format!("small:{}", c.id)))).sub(self.stats.get(&c.id).and_then(|s| s.mean).map_or_else(|| t("Not trained yet"), |m| tf("target {0}", &[&fmt_time(Some(m * 1.2))]))).into()).collect();
+        column![
+            ui::sec(t("Due today"), ui::aside(qbix_core::i18n::plural(due.len(), "{0} case", "{0} cases")), if lines.is_empty() { Element::from(ui::small(t("Nothing to review today"))) } else { ui::rows(lines) }),
+            ui::small(t("A case solved within its target time moves up one box. A missed case goes back to box 1.")),
+        ]
+        .spacing(16)
         .into()
     }
 
-    fn fixes<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        let Some(s) = self.last.and_then(|id| ctx.store.get(id)) else { return Space::new().height(34).into() };
-        let fix = |label: &'static str, p: Penalty| {
-            let on = s.penalty == p;
-            press(Look::Tab { on }, tx(label, 14.5, if on { 650 } else { 550 }, if on { acc_ink() } else { ink2() })).height(34).padding([0, 14]).on_press(Msg::Penalty(p))
-        };
-        row![fix("+2", Penalty::Plus2), fix("DNF", Penalty::Dnf), press(Look::Danger, row![icon(icon::TRASH, 15.0, bad_ink()), tx(t("Delete"), 14.5, 550, bad_ink())].spacing(6).align_y(Alignment::Center)).height(34).padding([0, 14]).on_press(Msg::Delete)].spacing(4).into()
-    }
-
-    fn cases_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        let a = self.chrome();
-        let Some(c) = self.current.as_deref().and_then(|id| catalog().case(id)) else { return Space::new().into() };
-        let scramble = text(self.scramble.clone()).size(if ctx.phone { 19.0 } else { 24.0 }).font(crate::theme::text(500)).color(fade(ink2(), a * self.swap.value.clamp(0.0, 1.0))).align_x(Alignment::Center).width(Length::Fill);
-        let reveal: Element<'a, Msg> = if self.revealed {
-            let alg = ctx.store.learned.get(&c.id).and_then(|v| v.first().cloned()).or_else(|| c.algorithms.first().map(|x| x.display())).unwrap_or_default();
-            let st = self.stats.get(&c.id);
-            row![
-                diagram::case(c, 84.0, diagram::cache_of(&format!("case:{}", c.id))),
-                column![tx(format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 16.0, 700, ink()), tx(alg, 18.0, 650, acc_ink()), ui::small(st.map_or_else(|| t("First attempt"), |s| tf("{0} attempts · mean {1} · best {2}", &[&s.count, &fmt_time(s.mean), &fmt_time(s.best)])))].spacing(4)
-            ]
-            .spacing(16)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            press(Look::Ghost, row![icon(icon::EYE, 15.0, fade(ink3(), a)), tx(t("Show the case and its algorithm"), 13.5, 550, fade(ink3(), a))].spacing(6).align_y(Alignment::Center)).height(32).padding([0, 12]).opacity(a).on_press(Msg::Reveal).into()
-        };
-        let round = self.round(ctx).len();
-        let header = row![
-            ui::small(if Self::kind(ctx) == Kind::Review { qbix_core::i18n::plural(round, "{0} case due", "{0} cases due") } else { qbix_core::i18n::plural(round, "{0} case in the round", "{0} cases in the round") }),
-            Space::new().width(Length::Fill),
-            press(Look::Tab { on: ctx.store.settings.pref("training.auf") != Some("off") }, tx(t("Random AUF"), 13.5, 600, ink2())).height(32).padding([0, 12]).opacity(a).on_press(Msg::RandomAuf),
-            press(Look::Soft, row![icon(icon::SLIDERS, 15.0, ink2()), tx(t("Change"), 13.5, 600, ink2())].spacing(6).align_y(Alignment::Center)).height(32).padding([0, 12]).opacity(a).on_press(Msg::Drawer(Some(Pane::Choose))),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        let stage = mouse_area(container(column![container(scramble).max_width(760), self.stage_time(ctx), self.fixes(ctx), ui::gap(18.0), reveal].align_x(Alignment::Center)).width(Length::Fill).height(Length::Fill).center(Length::Fill)).on_press(Msg::Press).on_release(Msg::Release);
-        column![header, stage, self.go(ctx)].height(Length::Fill).into()
-    }
-
+    /// Steps: the step, its number of moves and its solutions; beside them the state to solve, in its card.
     fn steps_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        let a = self.chrome();
         let (spec, n) = Self::target(ctx);
         let mut targets = column![].spacing(8);
         for method in ["CFOP", "ZZ", "Roux", "Petrus"] {
             let items: Vec<(String, Msg, bool)> = steps::specs().iter().filter(|s| s.method == method).map(|s| (t(s.label), Msg::Target(s.id.to_string()), s.id == spec.id)).collect();
-            targets = targets.push(row![tx(method, 13.5, 650, ink3()).width(62), ui::pills(items)].spacing(10).align_y(Alignment::Center));
+            targets = targets.push(row![tx(method, 13.0, 500, ink3()).width(52), ui::pills(items)].spacing(10).align_y(Alignment::Center));
         }
-        let moves: Element<'a, Msg> = if spec.moves.is_empty() { ui::small(t("A random state of the step's pieces.")).into() } else { row![tx(t("Moves"), 13.5, 650, ink3()).width(62), ui::pills(spec.moves.iter().map(|m| (m.to_string(), Msg::Moves(*m), *m == n)).collect())].spacing(10).align_y(Alignment::Center).into() };
-        let setup = column![targets, moves].spacing(8);
-        let scramble = text(if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.clone() }).size(if ctx.phone { 19.0 } else { 24.0 }).font(crate::theme::text(500)).color(fade(ink2(), a * self.swap.value.clamp(0.0, 1.0))).align_x(Alignment::Center).width(Length::Fill);
-        let reveal: Element<'a, Msg> = match (&self.solutions, self.revealed) {
-            (Some(list), true) if steps::has_solutions(spec) => column(list.iter().map(|(m, slot)| row![tx(steps::held(m), 17.0, 650, acc_ink()), if slot.is_empty() { Element::from(Space::new()) } else { ui::chip(slot.clone(), ink2(), fade(ink(), 0.06)) }].spacing(10).align_y(Alignment::Center).into())).spacing(6).align_x(Alignment::Center).into(),
-            (None, true) if steps::has_solutions(spec) => ui::small(t("Searching the shortest solutions…")).into(),
-            _ if steps::has_solutions(spec) => press(Look::Ghost, row![icon(icon::EYE, 15.0, fade(ink3(), a)), tx(t("Show the shortest solutions"), 13.5, 550, fade(ink3(), a))].spacing(6).align_y(Alignment::Center)).height(32).padding([0, 12]).opacity(a).on_press(Msg::Reveal).into(),
-            _ => Space::new().into(),
+        let moves: Element<'a, Msg> = if spec.moves.is_empty() { ui::small(t("A random state of the step's pieces.")).into() } else { ui::pills(spec.moves.iter().map(|m| (m.to_string(), Msg::Moves(*m), *m == n)).collect()) };
+        let solutions: Element<'a, Msg> = match (&self.solutions, self.revealed) {
+            (Some(list), true) => ui::rows(list.iter().map(|(m, slot)| ui::alg_line(steps::held(m)).value(slot.clone()).into()).collect()),
+            (None, true) => ui::small(t("Searching the shortest solutions…")).into(),
+            _ => ui::small(t("White on the bottom, green in front: the solutions are written as you hold the cube.")).into(),
         };
-        let hint = ui::small(t("White on the bottom, green in front: the solutions are written as you hold the cube."));
-        let stage = mouse_area(container(column![container(scramble).max_width(760), self.stage_time(ctx), self.fixes(ctx), ui::gap(12.0), reveal].align_x(Alignment::Center)).width(Length::Fill).height(Length::Fill).center(Length::Fill)).on_press(Msg::Press).on_release(Msg::Release);
-        let label = if self.timer.phase == Phase::Stopped { t("Next scramble") } else { String::new() };
-        let _ = label;
-        column![setup, stage, container(hint).width(Length::Fill).center_x(Length::Fill), ui::gap(8.0), self.go(ctx)].height(Length::Fill).into()
+        let mut left = column![ui::sec(t("Step"), None, targets), ui::sec(t("Exact number of moves"), None, moves)].spacing(32);
+        if steps::has_solutions(spec) {
+            let toggle = press(Look::Ghost, tx(if self.revealed { t("Hide") } else { t("Show the shortest solutions") }, 13.0, 500, ink3())).height(24).padding([0, 6]).on_press(Msg::Reveal);
+            left = left.push(ui::sec(t("Solutions"), Some(toggle.into()), solutions));
+        }
+        let cube: Element<'a, Msg> = if self.scramble.is_empty() { Space::new().height(170).into() } else { iced::widget::canvas(crate::diagram::Moves { setup: self.scramble.clone(), n: 3, mask: crate::cube3d::Mask::Full, top: false, wca: true, cache: crate::diagram::cache_of(&format!("steps:{}", self.asked)) }).width(170).height(170).into() };
+        let card = self.pad(column![self.scramble_line(ctx), cube, self.stage_time(ctx), tx(self.pad_hint(ctx), 13.0, 400, ink3()), row![ui::button(Look::Primary, None, t("New state"), false).on_press(Msg::Next)], self.fixes(ctx)].spacing(14).align_x(Alignment::Center));
+        ui::cols(ctx.phone, left, card)
     }
 
     /// Blindfolded memo: a scramble, its memo in Speffz letter pairs once asked, edges from UF then corners from UFR.
     fn blind_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        let a = self.chrome();
-        let scramble = text(if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.clone() }).size(if ctx.phone { 19.0 } else { 24.0 }).font(crate::theme::text(500)).color(fade(ink2(), a)).align_x(Alignment::Center).width(Length::Fill);
-        let memo: Element<'a, Msg> = if self.revealed && !self.scramble.is_empty() {
-            let m = qbix_core::bld::memo(&self.scramble);
-            let part = |title: String, p: &qbix_core::bld::Part, buffer: &str| -> Element<'a, Msg> {
-                let pairs = qbix_core::bld::pairs(&p.targets);
-                let mut col = column![row![tx(title, 15.0, 700, ink()), ui::small(tf("buffer {0}", &[&buffer]))].spacing(10).align_y(Alignment::Center), row(pairs.into_iter().map(|pr| ui::chip(pr, acc_ink(), fade(acc(), 0.1)))).spacing(6).wrap().vertical_spacing(6)].spacing(8);
-                if !p.turned.is_empty() { col = col.push(ui::small(tf("In place, turned: {0}", &[&p.turned.iter().collect::<String>()]))) }
-                if p.parity { col = col.push(tx(t("Parity"), 14.0, 700, warn())) }
-                col.into()
-            };
-            column![part(t("Edges"), &m.edges, "UF"), part(t("Corners"), &m.corners, "UFR")].spacing(18).max_width(620).into()
-        } else {
-            press(Look::Tonal, row![icon(icon::EYE, 16.0, acc_ink()), tx(t("Show the memo"), 15.0, 650, acc_ink())].spacing(8).align_y(Alignment::Center)).height(46).on_press(Msg::Reveal).into()
-        };
-        let net: Element<'a, Msg> = if self.scramble.is_empty() { Space::new().into() } else {
+        let cube: Element<'a, Msg> = if self.scramble.is_empty() { Space::new().height(150).into() } else {
             let mut cube = qbix_core::cube::Cube::solved(3);
             cube.apply(&self.scramble);
             let setup = format!("{} {}", self.scramble, qbix_core::alg::upright(&cube).unwrap_or_default());
-            iced::widget::canvas(crate::diagram::Moves { setup, n: 3, mask: crate::cube3d::Mask::Full, top: false, wca: true, cache: crate::diagram::cache_of(&format!("bld:{}", self.asked)) }).width(170).height(170).into()
+            iced::widget::canvas(crate::diagram::Moves { setup, n: 3, mask: crate::cube3d::Mask::Full, top: false, wca: true, cache: crate::diagram::cache_of(&format!("bld:{}", self.asked)) }).width(150).height(150).into()
         };
+        let actions = row![ui::button(Look::Soft, Some(icon::EYE), if self.revealed { t("Hide memo") } else { t("Reveal memo") }, false).on_press(Msg::Reveal), ui::button(Look::Primary, None, t("Next scramble"), false).on_press(Msg::Next)].spacing(8);
+        let card = ui::card(column![self.scramble_line(ctx), cube, actions].spacing(14).align_x(Alignment::Center)).width(Length::Fill).padding([24, 16]).center_x(Length::Fill);
+        let mut side = column![].spacing(32);
+        if self.revealed && !self.scramble.is_empty() {
+            let m = qbix_core::bld::memo(&self.scramble);
+            let letters = |p: &qbix_core::bld::Part| tx(qbix_core::bld::pairs(&p.targets).join(" · "), 17.0, 600, ink());
+            let turned = |p: &qbix_core::bld::Part| if p.turned.is_empty() { t("None") } else { p.turned.iter().collect::<String>() };
+            side = side.push(ui::sec(t("Edges"), None, letters(&m.edges))).push(ui::sec(t("Corners"), None, letters(&m.corners))).push(ui::sec(
+                t("Notes"),
+                None,
+                ui::rows(vec![ui::line(t("Edges flipped in place")).value(turned(&m.edges)).into(), ui::line(t("Corners twisted in place")).value(turned(&m.corners)).into(), ui::line(t("Parity")).value(if m.edges.parity || m.corners.parity { t("Yes") } else { t("No") }).into()]),
+            ));
+        } else {
+            side = side.push(ui::sec(t("Your memo"), None, ui::small(t("Memorise the cube, then reveal the memo to check yourself: letter pairs, pieces oriented in place and parity."))));
+        }
+        side = side.push(ui::sec(t("Scheme"), None, ui::rows(vec![ui::line(t("Lettering")).value("Speffz".into()).into(), ui::line(t("Edge buffer")).value("UF".into()).into(), ui::line(t("Corner buffer")).value("UFR".into()).into()])));
+        ui::cols(ctx.phone, card, side)
+    }
+
+    /// Recognition: a flash card, the answer once asked, then whether it was known.
+    fn flash_card<'a>(&'a self, c: &'a Case, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let seconds = Self::seconds(ctx);
+        let gone = ((self.now - self.shown_at).as_secs_f32() / seconds as f32).clamp(0.0, 1.0);
+        let picture = diagram::case(c, 170.0, diagram::cache_of(&format!("case:{}", c.id)));
+        let mut col = column![picture].spacing(14).align_x(Alignment::Center);
+        if self.revealed {
+            let alg = ctx.store.learned.get(&c.id).and_then(|v| v.first().cloned()).or_else(|| c.algorithms.first().map(|x| x.display())).unwrap_or_default();
+            col = col.push(tx(format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 20.0, 600, ink())).push(tx(alg, 16.0, 600, ink()).align_x(Alignment::Center));
+            col = col.push(row![ui::button(Look::Danger, None, t("Missed"), false).on_press(Msg::Knew(false)), ui::button(Look::Primary, None, t("Got it"), false).on_press(Msg::Knew(true))].spacing(8));
+        } else {
+            col = col.push(container(ui::bar(1.0 - gone, acc(), 4.0)).width(200)).push(ui::small(tf("{0} s left for this case", &[&format!("{:.1}", seconds as f32 * (1.0 - gone))]))).push(ui::button(Look::Primary, Some(icon::EYE), t("Reveal"), false).on_press(Msg::Reveal));
+        }
+        col = col.push(ui::small(t("Space shows the answer, then counts it known; Backspace, missed.")));
+        ui::card(col).width(Length::Fill).padding([24, 16]).center_x(Length::Fill).into()
+    }
+
+    /// Beside the flash cards: the time per case, the round's score, the deck.
+    fn deck_side<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let seconds = Self::seconds(ctx);
         column![
-            container(column![tx(t("Speffz letters, white on top and green in front"), 13.5, 600, ink3()), scramble, net, memo].spacing(18).align_x(Alignment::Center).max_width(820)).width(Length::Fill).height(Length::Fill).center(Length::Fill),
-            container(press(Look::Primary, tx(t("Next scramble"), 18.0, 650, on_acc())).height(58).width(if ctx.phone { Length::Fill } else { Length::Fixed(248.0) }).on_press(Msg::Next)).width(Length::Fill).center_x(Length::Fill),
+            ui::sec(t("Time per case"), None, ui::pills([2u32, 4, 8].iter().map(|s| (format!("{s} s"), Msg::Seconds(*s), *s == seconds)).collect())),
+            ui::sec(t("This round"), None, ui::stats(vec![(t("Got it"), self.known.to_string()), (t("Missed"), self.missed.to_string()), (t("Cases"), self.round(ctx).len().to_string())])),
+            ui::sec(t("Deck"), None, row![ui::button(Look::Soft, None, t("Choose cases"), true).on_press(Msg::Drawer(Some(Pane::Choose)))]),
         ]
-        .height(Length::Fill)
+        .spacing(32)
         .into()
     }
 
-    fn recognition_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        let Some(c) = self.current.as_deref().and_then(|id| catalog().case(id)) else { return self.empty_view(ctx) };
-        let seconds = Self::seconds(ctx);
-        let gone = (self.now - self.shown_at).as_secs_f32() / seconds as f32;
-        let picture = diagram::case(c, if ctx.phone { 180.0 } else { 240.0 }, diagram::cache_of(&format!("case:{}", c.id)));
-        let answer: Element<'a, Msg> = if self.revealed {
-            let alg = ctx.store.learned.get(&c.id).and_then(|v| v.first().cloned()).or_else(|| c.algorithms.first().map(|x| x.display())).unwrap_or_default();
-            column![tx(format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 22.0, 700, ink()), tx(alg, 20.0, 650, acc_ink())].spacing(6).align_x(Alignment::Center).into()
-        } else {
-            container(ui::bar(1.0 - gone, acc(), 6.0)).width(240).into()
-        };
-        let actions: Element<'a, Msg> = if self.revealed {
-            row![press(Look::Danger, tx(t("Missed it"), 16.0, 650, bad_ink())).height(54).width(180).on_press(Msg::Knew(false)), press(Look::Primary, tx(t("Knew it"), 17.0, 650, on_acc())).height(58).width(220).on_press(Msg::Knew(true))].spacing(12).align_y(Alignment::Center).into()
-        } else {
-            press(Look::Primary, tx(t("Show the answer"), 17.0, 650, on_acc())).height(58).width(248).on_press(Msg::Reveal).into()
-        };
-        let speed = row![tx(t("Seconds per case"), 13.5, 600, ink3()), ui::pills([2u32, 4, 8].iter().map(|s| (s.to_string(), Msg::Seconds(*s), *s == seconds)).collect())].spacing(10).align_y(Alignment::Center);
-        let score = ui::small(tf("{0} known · {1} missed", &[&self.known, &self.missed]));
-        column![
-            row![score, Space::new().width(Length::Fill), speed, press(Look::Soft, row![icon(icon::SLIDERS, 15.0, ink2()), tx(t("Change"), 13.5, 600, ink2())].spacing(6).align_y(Alignment::Center)).height(32).padding([0, 12]).on_press(Msg::Drawer(Some(Pane::Choose)))].spacing(10).align_y(Alignment::Center),
-            container(column![picture, answer].spacing(22).align_x(Alignment::Center)).center(Length::Fill),
-            container(actions).width(Length::Fill).center_x(Length::Fill),
-            container(ui::small(t("Space shows the answer, then counts it known; Backspace, missed."))).width(Length::Fill).center_x(Length::Fill).padding(ui::padding_top(10.0)),
-        ]
-        .height(Length::Fill)
-        .into()
-    }
+    fn recognition_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> { self.cases_view(ctx) }
 
     fn drawer<'a>(&'a self, ctx: &'a Ctx) -> Drawer<'a, Msg> {
         let (title, body) = match self.pane {
@@ -623,40 +685,29 @@ impl Page {
         let learned: Vec<String> = catalog().cases.iter().filter(|c| c.puzzle() == puzzle && ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
         let recommended: Vec<String> = training::recommend(&ctx.store, &self.stats, 8).into_iter().map(|r| r.0).collect();
         let quick = column![
-            ui::item(Some(icon::DONE), t("All learned cases"), Some(qbix_core::i18n::plural(learned.len(), "{0} case", "{0} cases")), (!learned.is_empty()).then(|| Msg::Pool(learned.clone()))),
-            ui::item(Some(icon::TRENDING_UP), t("Recommended"), Some(if recommended.is_empty() { t("No recommendation yet") } else { t("Your slowest learned cases") }), (!recommended.is_empty()).then(|| Msg::Pool(recommended.clone()))),
-        ]
-        .spacing(2);
-        let mut sets = column![].spacing(4);
+            ui::item(None, t("All learned cases"), Some(qbix_core::i18n::plural(learned.len(), "{0} case", "{0} cases")), (!learned.is_empty()).then(|| Msg::Pool(learned.clone()))),
+            ui::item(None, t("Recommended"), Some(if recommended.is_empty() { t("No recommendation yet") } else { t("Your slowest learned cases") }), (!recommended.is_empty()).then(|| Msg::Pool(recommended.clone()))),
+        ];
+        let mut sets = column![].spacing(0);
         for stage in catalog().stages(&puzzle) {
             let list: Vec<_> = catalog().sets_of(&puzzle).filter(|s| s.stage == stage).collect();
-            sets = sets.push(ui::label(t(&stage)));
+            sets = sets.push(container(ui::label(t(&stage))).padding(Padding { top: 18.0, bottom: 6.0, ..Padding::ZERO })).push(ui::rule());
             for s in list {
                 let ids: Vec<&Case> = catalog().cases_of_set(&s.id).collect();
                 let chosen = ids.iter().filter(|c| pool.contains(&c.id)).count();
                 let on = chosen == ids.len() && chosen > 0;
                 let sub = if chosen > 0 && !on { tf("{0} of {1}", &[&chosen, &ids.len()]) } else { qbix_core::i18n::plural(ids.len(), "{0} case", "{0} cases") };
-                sets = sets.push(press(Look::Tab { on }, row![column![tx(t(&s.label), 15.0, 650, if on { acc_ink() } else { ink() }), ui::small(sub)].spacing(2).width(Length::Fill), icon(if on { icon::DONE } else { icon::CIRCLE }, 17.0, if on { acc_ink() } else { ink3() })].align_y(Alignment::Center)).width(Length::Fill).height(54).radius(16.0).padding([0, 14]).on_press(Msg::ToggleSet(s.id.clone())));
+                sets = sets.push(ui::line(t(&s.label)).sub(sub).right(crate::press::switch(on, Msg::ToggleSet(s.id.clone()))));
             }
         }
-        column![quick, ui::scroll(sets.padding(Padding { right: 10.0, ..Padding::ZERO })).height(Length::Fill), press(Look::Soft, tx(t("Clear the choice"), 14.5, 600, ink2())).width(Length::Fill).height(46).on_press_maybe((!pool.is_empty()).then(|| Msg::Pool(vec![])))].spacing(16).height(Length::Fill).into()
+        column![quick, ui::scroll(sets.padding(Padding { right: 10.0, ..Padding::ZERO })).height(Length::Fill), ui::button(Look::Soft, None, t("Clear the choice"), false).width(Length::Fill).on_press_maybe((!pool.is_empty()).then(|| Msg::Pool(vec![])))].spacing(16).height(Length::Fill).into()
     }
 
     fn by_case_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let mut rows: Vec<(&Case, Option<&CaseStats>)> = self.round(ctx).iter().filter_map(|id| catalog().case(id)).map(|c| (c, self.stats.get(&c.id))).collect();
         if rows.is_empty() { return container(ui::empty(icon::CHART, t("No attempt yet"), t("Each case's figures show here once trained."))).center(Length::Fill).into() }
         rows.sort_by(|a, b| b.1.and_then(|s| s.mean).unwrap_or(f64::MAX).total_cmp(&a.1.and_then(|s| s.mean).unwrap_or(f64::MAX)));
-        let list = column(rows.into_iter().map(|(c, s)| {
-            row![
-                diagram::case(c, 44.0, diagram::cache_of(&format!("small:{}", c.id))),
-                column![tx(c.title().to_string(), 14.5, 650, ink()), ui::small(s.map_or_else(|| t("Not trained yet"), |s| tf("{0} attempts · best {1}", &[&s.count, &fmt_time(s.best)])))].spacing(2).width(Length::Fill),
-                tx(fmt_time(s.and_then(|s| s.mean)), 16.0, 650, ink()),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .into()
-        }))
-        .spacing(10);
+        let list = column(rows.into_iter().map(|(c, s)| ui::line(c.title().to_string()).lead(diagram::case(c, 40.0, diagram::cache_of(&format!("small:{}", c.id)))).sub(s.map_or_else(|| t("Not trained yet"), |s| tf("{0} attempts · best {1}", &[&s.count, &fmt_time(s.best)]))).value(fmt_time(s.and_then(|s| s.mean))).into()));
         ui::scroll(list.padding(Padding { right: 10.0, ..Padding::ZERO })).height(Length::Fill).into()
     }
 }

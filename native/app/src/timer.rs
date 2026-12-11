@@ -1,7 +1,7 @@
 //! The timer: the scramble, the time, three numbers and the button. The session, every solve, one solve's detail and
 //! the sessions wait in the drawer. Blindfolded solves split the memorisation, Fewest Moves gets its hour and its
 //! written solution, Multi-Blind its cubes. Every motion is a spring.
-use crate::charts::{Net, Trend};
+use crate::charts::Trend;
 use crate::ctx::{Ctx, ToastAction};
 use crate::icon::{self, icon};
 use crate::page::{Drawer, View};
@@ -65,6 +65,8 @@ pub enum Pane {
     Solves,
     Solve(i64),
     Sessions,
+    /// A time typed instead of timed.
+    Entry,
 }
 
 pub struct Page {
@@ -74,7 +76,8 @@ pub struct Page {
     asked: u64,
     seed: u64,
     pane: Pane,
-    open: bool,
+    /// Whether the drawer is open, once it was opened or closed here: until then the desktop shows it, a phone does not.
+    open: Option<bool>,
     menu: Spring,
     menu_open: bool,
     focus: Spring,
@@ -96,6 +99,8 @@ pub struct Page {
     multi: Option<Stop>,
     solved: String,
     typed: String,
+    /// The inspection's alerts already given: none, the one at 8 seconds, the one at 12.
+    beeped: u8,
     /// A smart cube: the scramble is on it, the solve's first turn, its turns.
     /// Comp sim: the round's session and the session it replaced.
     round: Option<(i64, Option<i64>)>,
@@ -104,14 +109,13 @@ pub struct Page {
     smart_solution: Vec<(String, i64)>,
     now: Instant,
     trend: canvas::Cache,
-    net: canvas::Cache,
 }
 
 fn seed() -> u64 { qbix_core::store::now_ms().rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15 }
 
 impl Page {
     /// Draws its charts again, in the theme's new colours.
-    pub fn restyle(&mut self) { self.trend.clear(); self.net.clear(); }
+    pub fn restyle(&mut self) { self.trend.clear(); }
 
     pub fn new(ctx: &Ctx) -> (Self, Task<Msg>) {
         let mut timer = Timer::new(ctx.store.settings.inspection);
@@ -123,7 +127,7 @@ impl Page {
             asked: 0,
             seed: seed(),
             pane: Pane::Session,
-            open: false,
+            open: None,
             menu: Spring::smooth(0.0),
             menu_open: false,
             focus: Spring::smooth(0.0),
@@ -141,18 +145,18 @@ impl Page {
             multi: None,
             solved: String::new(),
             typed: String::new(),
+            beeped: 0,
             round: None,
             smart_ready: false,
             smart_start: 0,
             smart_solution: vec![],
             now: Instant::now(),
             trend: canvas::Cache::new(),
-            net: canvas::Cache::new(),
         };
         match std::env::var("QBIX_STATE").as_deref() {
-            Ok("session") => page.open = true,
-            Ok("solves") => (page.open, page.pane) = (true, Pane::Solves),
-            Ok("sessions") => (page.open, page.pane) = (true, Pane::Sessions),
+            Ok("session") => page.open = Some(true),
+            Ok("solves") => (page.open, page.pane) = (Some(true), Pane::Solves),
+            Ok("sessions") => (page.open, page.pane) = (Some(true), Pane::Sessions),
             Ok("menu") => {
                 page.menu_open = true;
                 page.menu.set(1.0);
@@ -193,6 +197,10 @@ impl Page {
         }
         let mut task = Task::none();
         if let Some(stop) = self.timer.tick(now) { task = self.stopped(stop, ctx) }
+        // The inspection's alerts: a beep at 8 seconds, another at 12 (WCA regulation A3a2).
+        let due = self.timer.inspection_elapsed(now).map_or(0, |gone| if gone.as_secs() >= 12 { 2 } else if gone.as_secs() >= 8 { 1 } else { 0 });
+        if due > self.beeped { crate::ctx::beep() }
+        self.beeped = due;
         self.follow();
         (moving || self.timer.needs_ticks() || self.fmc.is_some(), task)
     }
@@ -268,7 +276,6 @@ impl Page {
                     self.previous = std::mem::replace(&mut self.scramble, s);
                     self.swap.set(0.0);
                     self.swap.to(1.0);
-                    self.net.clear();
                 }
             }
             Msg::Next => task = self.next_scramble(ctx),
@@ -288,14 +295,15 @@ impl Page {
                 ctx.toast_with(t("Solve deleted"), ToastAction::UndoDelete);
                 if self.last(&ctx.store).is_none() || self.timer.phase == Phase::Stopped { self.timer.reset() }
             }
-            Msg::Drawer(Some(p)) if self.open && self.pane == p => self.open = false,
+            Msg::Drawer(Some(p)) if self.is_open(ctx) && self.pane == p => self.open = Some(false),
             Msg::Drawer(Some(p)) => {
                 self.pane = p;
-                self.open = true;
+                self.open = Some(true);
                 self.comment = None;
                 self.name = None;
             }
-            Msg::Drawer(None) => self.open = false,
+            Msg::Drawer(None) if self.menu_open && ctx.phone => self.menu_open = false,
+            Msg::Drawer(None) => self.open = Some(false),
             Msg::Menu(open) => {
                 self.menu_open = open;
                 self.menu.to(if open { 1.0 } else { 0.0 });
@@ -492,8 +500,8 @@ impl Page {
                     task = self.press(ctx, now);
                 } else if matches!(self.timer.phase, Phase::Holding | Phase::Ready) {
                     self.timer.cancel();
-                } else if self.open {
-                    self.open = false;
+                } else if self.open == Some(true) {
+                    self.open = Some(false);
                 }
             }
             keyboard::Event::KeyPressed { key, modifiers, .. } => {
@@ -531,27 +539,28 @@ impl Page {
         self.timer.hold = Duration::from_millis(hold_ms);
     }
 
+    fn is_open(&self, ctx: &Ctx) -> bool { self.open.unwrap_or(!ctx.phone) }
+
     fn chrome(&self) -> f32 { 1.0 - self.focus.value.clamp(0.0, 1.0) }
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let a = self.chrome();
         let c = Self::context(ctx);
-        let drawer_on = self.open;
-        let tools: Vec<Element<'a, Msg>> = vec![
-            picker::button(c.label(), self.menu_open, a, Msg::Menu(!self.menu_open)),
-            ui::hint(press(Look::Float, icon(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, 18.0, fade(if drawer_on { acc_ink() } else { ink2() }, a))).width(40).padding(0).opacity(a).on_press(Msg::Drawer(Some(Pane::Session))), t("Session"), iced::widget::tooltip::Position::Bottom),
-        ];
         let comp = ctx.store.settings.pref("timer.tab") == Some("comp") && !Self::attempt_mode(ctx);
+        let tool = |glyph: char, on: bool, tip: String, m: Msg| ui::hint(press(if on { Look::Tonal } else { Look::Ghost }, icon(glyph, 18.0, fade(if on { acc_ink() } else { ink3() }, a))).width(36).height(36).radius(9.0).padding(0).opacity(a).on_press(m), tip, iced::widget::tooltip::Position::Bottom);
+        let mut tools: Vec<Element<'a, Msg>> = vec![tool(icon::PENCIL, self.is_open(ctx) && self.pane == Pane::Entry, t("Enter a time"), Msg::Drawer(Some(Pane::Entry)))];
+        if !Self::attempt_mode(ctx) { tools.push(tool(icon::FLAG, comp, t("Competition round"), Msg::Comp(!comp))) }
+        tools.push(tool(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, self.is_open(ctx) && self.pane == Pane::Session, t("Session"), Msg::Drawer(Some(Pane::Session))));
         let body: Element<'a, Msg> = if Self::attempt_mode(ctx) { self.fewest_moves(ctx) } else if comp { self.comp_view(ctx) } else { self.stage(ctx) };
         let mut view = View::new(t("Timer"), body);
-        if !Self::attempt_mode(ctx) { view.tabs = vec![(t("Practice"), Msg::Comp(false), !comp), (t("Comp sim"), Msg::Comp(true), comp)] }
+        // What is being solved stands in the title's place, and opens its menu.
+        view.lead = Some(picker::button(c.label(), self.menu_open, a, Msg::Menu(!self.menu_open)));
         view.tools = tools;
         view.chrome = a;
         view.drawer = Some(self.drawer(ctx));
-        if self.menu.value > 0.002 {
-            let right = if ctx.phone { 16.0 } else { 14.0 + (392.0 + 12.0) * ctx.drawer + 36.0 + 48.0 };
-            let top = if ctx.phone { 70.0 } else { 14.0 + 28.0 + 44.0 + 10.0 };
-            view.overlay = Some(shell::popover(picker::menu(c, Msg::Pick), self.menu.value, Msg::Menu(false), top, right));
+        // On the desktop the menu drops under the title; a phone shows it in its bottom sheet.
+        if self.menu.value > 0.002 && !ctx.phone {
+            view.overlay = Some(shell::popover(picker::menu(c, Msg::Pick, Length::Fixed(470.0)), self.menu.value, Msg::Menu(false), 76.0, (ctx.width - 148.0 - 482.0).max(16.0)));
         }
         view
     }
@@ -567,7 +576,7 @@ impl Page {
             return container(column![
                 ui::empty(icon::TROPHY, t("A round, as in competition"), tf("{0} attempts with the WCA's inspection, then your result: {1}.", &[&count, &format])),
                 ui::small(tf("Your record: {0}", &[&fmt_time(record)])),
-                press(Look::Primary, tx(t("Start the round"), 18.0, 650, on_acc())).height(58).width(260).on_press(Msg::StartRound),
+                ui::button(Look::Primary, None, t("Start the round"), false).on_press(Msg::StartRound),
             ].spacing(22).align_x(Alignment::Center)).center(Length::Fill).into();
         };
         let solves: Vec<&Solve> = ctx.store.solves_of(session).collect();
@@ -575,9 +584,8 @@ impl Page {
         let cells = row((0..count).map(|i| {
             let v = solves.get(i).map_or("·".into(), |s| fmt_solve_of(s));
             let on = i == solves.len();
-            container(column![ui::small(tf("Attempt {0}", &[&(i + 1)])), tx(v, 18.0, 700, if on { acc_ink() } else { ink() })].spacing(2).align_x(Alignment::Center)).width(Length::Fill).padding(10).style(move |_| container::Style { background: Some(fade(if on { acc() } else { ink() }, if on { 0.08 } else { 0.04 }).into()), border: iced::border::rounded(16), ..Default::default() }).into()
-        }))
-        .spacing(8);
+            container(column![tx((i + 1).to_string(), 11.0, 400, ink3()), tx(v, 15.0, 600, ink())].spacing(1).align_x(Alignment::Center)).width(Length::Fill).padding([9, 4]).style(move |_| container::Style { background: on.then(|| acc_tint().into()), border: iced::Border { radius: if i == 0 || i + 1 == count { 10.0 } else { 0.0 }.into(), width: 1.0, color: if on { acc_edge() } else { line() } }, ..Default::default() }).into()
+        }));
         if solves.len() >= count {
             let average = if format == "ao5" { qbix_core::time::average_of(&values[..5]) } else if values.iter().any(Option::is_none) { None } else { mean(&values) };
             let result = if format == "bo3" { best(&values) } else { average };
@@ -590,8 +598,8 @@ impl Page {
             };
             return column![
                 cells,
-                container(column![ui::small(t(if format == "bo3" { "Best" } else if format == "ao5" { "Average of 5" } else { "Mean of 3" })), text(fmt_time(result)).size(110.0).font(display(400)).color(ink()), tx(versus.0, 16.0, 650, versus.1), ui::small(tf("Best single {0}", &[&fmt_time(best(&values))]))].spacing(8).align_x(Alignment::Center)).center(Length::Fill),
-                row![press(Look::Soft, tx(t("Back to practice"), 15.5, 600, ink2())).height(52).padding([0, 22]).on_press(Msg::Comp(false)), press(Look::Primary, tx(t("Another round"), 17.0, 650, on_acc())).height(58).width(240).on_press(Msg::StartRound)].spacing(12).align_y(Alignment::Center),
+                container(column![ui::small(t(if format == "bo3" { "Best" } else if format == "ao5" { "Average of 5" } else { "Mean of 3" })), text(fmt_time(result)).size(if ctx.phone { 84.0 } else { 120.0 }).font(display(600)).color(ink()).line_height(1.0), tx(versus.0, 15.0, 500, versus.1), ui::small(tf("Best single {0}", &[&fmt_time(best(&values))]))].spacing(8).align_x(Alignment::Center)).center(Length::Fill),
+                row![ui::button(Look::Soft, None, t("Back to practice"), false).on_press(Msg::Comp(false)), ui::button(Look::Primary, None, t("Another round"), false).on_press(Msg::StartRound)].spacing(8).align_y(Alignment::Center),
             ]
             .spacing(16)
             .align_x(Alignment::Center)
@@ -602,93 +610,99 @@ impl Page {
     }
 
     fn stage<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        // The whole stage is the timer's pad, its foot included (its buttons keep their own presses).
-        let stage = column![container(self.centre(ctx)).width(Length::Fill).height(Length::Fill).center_x(Length::Fill), self.foot(ctx)].spacing(10).height(Length::Fill);
-        mouse_area(stage).on_press(Msg::Press).on_release(Msg::Release).into()
+        // Everything to read is at the top; the rest of the stage is the pad, left free for the thumb.
+        let pad: Element<'a, Msg> = match self.multi {
+            Some(stop) => self.multi_ask(stop, ctx),
+            None => mouse_area(container(column![self.time(ctx), self.under(ctx), tx(self.hint(ctx), 13.0, 400, ink3())].spacing(10).align_x(Alignment::Center)).center(Length::Fill)).on_press(Msg::Press).on_release(Msg::Release).into(),
+        };
+        column![container(container(self.info(ctx)).max_width(820)).width(Length::Fill).center_x(Length::Fill), pad].height(Length::Fill).into()
     }
 
     fn scramble_text<'a>(&self, s: &str, alpha: f32, ctx: &Ctx) -> Element<'a, Msg> {
         let long = s.len() > 180;
-        let size = if ctx.phone { if long { 13.5 } else { 19.5 } } else if long { 16.0 } else if s.len() > 90 { 20.0 } else { 24.0 };
-        // Moves stand apart on the desktop, where the line is long enough.
-        text(if ctx.phone { s.to_string() } else { s.replace(' ', "\u{2002}") }).size(size).font(crate::theme::text(600)).color(fade(ink(), alpha)).align_x(Alignment::Center).width(Length::Fill).into()
+        let size = if ctx.phone { if long { 13.5 } else { 18.0 } } else if long { 16.0 } else if s.len() > 90 { 19.0 } else { 22.0 };
+        // Moves stand apart; the line is centred on the desktop, where it is long enough.
+        text(s.replace(' ', if ctx.phone { "\u{2004}" } else { "\u{2002}" })).size(size).line_height(1.5).font(crate::theme::text(400)).color(fade(ink(), alpha)).align_x(if ctx.phone { Alignment::Start } else { Alignment::Center }).width(Length::Fill).into()
     }
 
-    fn centre<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+    /// What there is to read, at the top: the scramble, the averages, the last solve's verdict, the session.
+    fn info<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let a = self.chrome();
+        let phone = ctx.phone;
         let s = self.swap.value.clamp(0.0, 1.0);
-        let multi = Self::mode(ctx) == "multi-blind";
-        let scrambles: Element<'a, Msg> = if multi {
+        let scrambles: Element<'a, Msg> = if Self::mode(ctx) == "multi-blind" {
             let n = self.scramble.lines().count();
-            column![tx(tf("{0} cubes, {0} scrambles", &[&n]), 18.0, 600, fade(ink2(), a)), tx(t("The scrambles are in the session drawer."), 14.0, 500, fade(ink3(), a))].spacing(4).align_x(Alignment::Center).into()
+            column![tx(tf("{0} cubes, {0} scrambles", &[&n]), 18.0, 600, fade(ink(), a)), tx(t("The scrambles are in the session drawer."), 14.0, 400, fade(ink3(), a))].spacing(4).align_x(if phone { Alignment::Start } else { Alignment::Center }).width(Length::Fill).into()
         } else {
             // The current scramble first: a stack takes the size of its first layer.
-            stack![float(self.scramble_text(&self.scramble, s * a, ctx)).translate(move |_, _| Vector::new(0.0, 12.0 * (1.0 - s))), float(self.scramble_text(&self.previous, (1.0 - s) * a, ctx)).translate(move |_, _| Vector::new(0.0, -10.0 * s))].into()
+            stack![float(self.scramble_text(&self.scramble, s * a, ctx)).translate(move |_, _| Vector::new(0.0, 8.0 * (1.0 - s))), float(self.scramble_text(&self.previous, (1.0 - s) * a, ctx)).translate(move |_, _| Vector::new(0.0, -6.0 * s))].into()
         };
-        let scrambles = container(scrambles).max_width(820).height(if ctx.phone { 112 } else { 104 }).align_y(Alignment::Center);
+        let scrambles = container(scrambles).width(Length::Fill).height(if phone { 96 } else { 104 }).align_y(if phone { Alignment::Start } else { Alignment::Center });
 
-        // The time: the running time, the inspection's countdown, or the last solve.
+        // The averages, between two hairlines, a hairline between each.
+        let values = self.values(&ctx.store);
+        let numbers: Vec<(String, Option<f64>)> = if qbix_core::puzzles::round_format(&Self::context(ctx).event_id()) == "ao5" { vec![("Ao5".into(), last_average(&values, 5)), ("Ao12".into(), last_average(&values, 12)), (t("Best"), best(&values))] } else { vec![("Mo3".into(), mo3(&values)), (t("Mean"), mean(&values)), (t("Best"), best(&values))] };
+        let hair = move || container(Space::new()).width(Length::Fill).height(1).style(move |_| container::Style { background: Some(fade(line(), a).into()), ..Default::default() });
+        let mut stats = row![].height(if phone { 48 } else { 56 });
+        for (i, (label, v)) in numbers.into_iter().enumerate() {
+            if i > 0 { stats = stats.push(container(Space::new()).width(1).height(Length::Fill).style(move |_| container::Style { background: Some(fade(line(), a).into()), ..Default::default() })) }
+            stats = stats.push(container(column![tx(label, 12.0, 400, fade(ink3(), a)), tx(fmt_time(v), if phone { 22.0 } else { 26.0 }, 600, fade(ink(), a))].spacing(1)).width(Length::Fill).center_y(Length::Fill).padding(Padding { left: if i > 0 { 16.0 } else { 0.0 }, ..Padding::ZERO }));
+        }
+
+        // The verdict of the last solve, while it is the one shown; the next scramble; deleting it.
+        let last = self.last(&ctx.store).filter(|_| matches!(self.timer.phase, Phase::Idle | Phase::Stopped) && self.multi.is_none());
+        let seg = |label: &'static str, p: Penalty| -> Element<'a, Msg> {
+            let on = last.is_some_and(|l| l.penalty == p);
+            press(Look::Tab { on }, tx(label, 14.0, 500, fade(if on { ink() } else { ink3() }, a))).width(Length::Fill).height(36).radius(9.0).padding(0).opacity(a).on_press_maybe(last.map(|l| Msg::Penalty(l.id, p))).into()
+        };
+        let tool = |glyph: char, tip: String, m: Option<Msg>| ui::hint(press(Look::Ghost, icon(glyph, 18.0, fade(ink3(), a))).width(36).height(36).radius(9.0).padding(0).opacity(a).on_press_maybe(m), tip, iced::widget::tooltip::Position::Bottom);
+        let verdict = row![seg("OK", Penalty::None), seg("+2", Penalty::Plus2), seg("DNF", Penalty::Dnf), tool(icon::NEXT, t("New scramble"), (a > 0.5).then_some(Msg::Next)), tool(icon::TRASH, t("Delete"), last.map(|l| Msg::Delete(l.id)))].spacing(4).width(if phone { Length::Fill } else { Length::Fixed(360.0) });
+
+        let mut col = column![scrambles, hair(), stats, hair(), Space::new().height(10), container(verdict).width(Length::Fill).center_x(Length::Fill)];
+        if Self::mode(ctx) == "multi-blind" && !matches!(self.timer.phase, Phase::Running) {
+            col = col.push(container(row![tx(t("Cubes"), 13.0, 400, fade(ink3(), a)), ui::field("2", &self.cubes, Msg::Cubes).width(64).padding([5, 10])].spacing(8).align_y(Alignment::Center)).padding(ui::padding_top(10.0)));
+        }
+        if phone {
+            let session = self.current_session(&ctx.store);
+            let n = session.map_or(0, |s| ctx.store.solves_of(s).count());
+            col = col.push(press(Look::Ghost, row![tx(format!("{} · {}", session_title(&ctx.store, session), qbix_core::i18n::plural(n, "{0} solve", "{0} solves")), 13.0, 400, fade(ink3(), a)), Space::new().width(Length::Fill), icon(icon::CHEVRON_RIGHT, 14.0, fade(ink3(), a))].align_y(Alignment::Center)).width(Length::Fill).height(40).padding(0).opacity(a).on_press(Msg::Drawer(Some(Pane::Session))));
+        }
+        col.into()
+    }
+
+    /// The time: the running time, the inspection's countdown, or the last solve.
+    fn time<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
+        // Running, the time takes the accent by night; by day it stays in ink, the accent being too light to read.
+        let live = if is_dark() { acc() } else { ink() };
         let (digits, colour) = match self.timer.inspection_elapsed(self.now) {
             Some(gone) => {
                 let left = INSPECTION.as_secs() as i64 - gone.as_secs() as i64;
                 (if left > 0 { left.to_string() } else if left > -2 { "+2".into() } else { "DNF".into() }, if left > 3 { ink() } else { warn() })
             }
-            None if self.timer.phase == Phase::Running && ctx.store.settings.hide_running => (t("Solving"), ink()),
+            None if self.timer.phase == Phase::Running && ctx.store.settings.hide_running => (t("Solving"), live),
+            None if self.timer.phase == Phase::Running => (fmt_time(Some(self.timer.elapsed(self.now) as f64)), live),
             None if running => (fmt_time(Some(self.timer.elapsed(self.now) as f64)), ink()),
             None => (self.last(&ctx.store).map_or("0.00".into(), |l| fmt_solve(l.time_ms, l.penalty)), ink()),
         };
         // Held, the time turns red; ready, green.
         let colour = mix(mix(colour, bad(), self.hold.value), ok(), self.ready.value);
-        let size = if ctx.phone { 104.0 } else { 184.0 };
-        let time = text(digits).size(size).font(display(700)).color(colour).line_height(1.0);
-        let memo: Element<'a, Msg> = match (self.memo, Self::mode(ctx) == "blindfolded" && self.timer.phase == Phase::Running) {
-            (Some(m), true) => tx(tf("Memorised in {0}", &[&fmt_time(Some(m as f64))]), 15.0, 600, ok()).into(),
-            (None, true) => tx(t("Any key when memorised"), 15.0, 600, ink3()).into(),
-            _ if self.timer.phase == Phase::Running && !self.splits.is_empty() => tx(self.splits.iter().enumerate().map(|(i, s)| format!("{} {}", tf("Phase {0}", &[&(i + 1)]), fmt_time(Some(*s as f64)))).collect::<Vec<_>>().join(" · "), 15.0, 600, ink3()).into(),
-            _ => Space::new().height(0).into(),
-        };
-
-        let values = self.values(&ctx.store);
-        let format = qbix_core::puzzles::round_format(&Self::context(ctx).event_id());
-        let numbers: Vec<(String, Option<f64>, Color)> = if format == "ao5" { vec![("ao5".into(), last_average(&values, 5), ink()), ("ao12".into(), last_average(&values, 12), ink()), ("ao100".into(), last_average(&values, 100), ink()), (t("best"), best(&values), acc_ink())] } else { vec![("mo3".into(), mo3(&values), ink()), (t("mean"), mean(&values), ink()), (t("best"), best(&values), acc_ink())] };
-        let stats = row(numbers.into_iter().map(|(label, v, c)| column![tx(label, 12.0, 500, fade(ink3(), a)), text(fmt_time(v)).size(if ctx.phone { 19.0 } else { 22.0 }).font(display(600)).color(fade(c, a))].spacing(3).align_x(Alignment::Center).width(Length::Fill).into())).width(if ctx.phone { Length::Fill } else { Length::Fixed(560.0) });
-
-        // Corrections of the last solve, while it is the one shown.
-        let last = self.last(&ctx.store).filter(|_| matches!(self.timer.phase, Phase::Idle | Phase::Stopped));
-        let actions: Element<'a, Msg> = match last {
-            Some(l) if self.multi.is_none() => row![
-                verdict(l.id, l.penalty, a, 34.0),
-                press(Look::Soft, row![icon(icon::PENCIL, 15.0, fade(ink(), a)), tx(t("Note"), 14.0, 600, fade(ink(), a))].spacing(7).align_y(Alignment::Center)).height(40).padding([0, 14]).opacity(a).on_press(Msg::Drawer(Some(Pane::Solve(l.id)))),
-                ui::hint(press(Look::Ghost, icon(icon::TRASH, 17.0, fade(bad_ink(), a))).width(40).height(40).padding(0).opacity(a).on_press(Msg::Delete(l.id)), t("Delete"), iced::widget::tooltip::Position::Bottom),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center)
-            .into(),
-            _ => Space::new().height(40).into(),
-        };
-        if let Some(stop) = self.multi {
-            let attempted = self.scramble.lines().count();
-            let ok = self.solved.parse::<usize>().is_ok_and(|s| s <= attempted);
-            let ask = column![
-                text(fmt_time(Some(stop.ms as f64))).size(size * 0.7).font(display(400)).color(ink()),
-                ui::body(tf("How many of the {0} cubes are solved?", &[&attempted])),
-                row![ui::field("0", &self.solved, Msg::Solved).on_submit(Msg::SaveMulti).width(90), press(Look::Primary, tx(t("Save"), 16.0, 650, on_acc())).height(46).padding([0, 26]).on_press_maybe(ok.then_some(Msg::SaveMulti))].spacing(10).align_y(Alignment::Center),
-            ]
-            .spacing(16)
-            .align_x(Alignment::Center);
-            return ask.into();
-        }
-        // The pad: a well under the scramble holding the time and its verdict; the whole stage answers the hold.
-        let pad = container(column![time, memo, Space::new().height(if ctx.phone { 14 } else { 18 }), actions].align_x(Alignment::Center)).width(Length::Fill).height(Length::Fill).center(Length::Fill).style(|_| container::Style { background: Some(sunken().into()), border: iced::border::rounded(18), ..Default::default() });
-        column![scrambles, pad, Space::new().height(if ctx.phone { 12 } else { 14 }), stats].align_x(Alignment::Center).height(Length::Fill).into()
+        let size = if ctx.phone { 112.0 } else { 200.0 } * if digits.chars().any(char::is_alphabetic) || digits.len() > 7 { 0.5 } else if digits.len() > 5 { 0.8 } else { 1.0 };
+        text(digits).size(size).font(display(600)).color(colour).line_height(1.0).into()
     }
 
-    fn foot<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        let a = self.chrome();
-        let phase = self.timer.phase;
-        if self.multi.is_some() { return Space::new().height(0).into() }
-        let hint = match phase {
+    /// Under the time while it runs: the memorisation of a blindfolded solve, the phases so far.
+    fn under<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        match (self.memo, Self::mode(ctx) == "blindfolded" && self.timer.phase == Phase::Running) {
+            (Some(m), true) => tx(tf("Memorised in {0}", &[&fmt_time(Some(m as f64))]), 15.0, 600, ok()).into(),
+            (None, true) => tx(t("Any key when memorised"), 15.0, 500, ink3()).into(),
+            _ if self.timer.phase == Phase::Running && !self.splits.is_empty() => tx(self.splits.iter().enumerate().map(|(i, s)| format!("{} {}", tf("Phase {0}", &[&(i + 1)]), fmt_time(Some(*s as f64)))).collect::<Vec<_>>().join(" · "), 15.0, 500, ink3()).into(),
+            _ => Space::new().height(0).into(),
+        }
+    }
+
+    fn hint(&self, ctx: &Ctx) -> String {
+        match self.timer.phase {
             Phase::Inspecting if ctx.phone => t("Inspection · hold to start"),
             Phase::Inspecting => t("Inspection · hold Space to start"),
             Phase::Holding => t("Keep holding…"),
@@ -698,42 +712,36 @@ impl Page {
             _ if self.timer.inspection => t("Space starts the inspection"),
             _ if ctx.phone => t("Hold, then release to start"),
             _ => t("Hold Space, release to start"),
-        };
-        let mut line = row![tx(hint, 13.0, 500, fade(ink3(), a))].spacing(10).align_y(Alignment::Center);
-        let next: Element<'a, Msg> = if ctx.phone { icon(icon::REFRESH, 16.0, fade(ink3(), a)).into() } else { row![icon(icon::REFRESH, 15.0, fade(ink3(), a)), tx(t("New scramble"), 13.5, 550, fade(ink3(), a))].spacing(6).align_y(Alignment::Center).into() };
-        line = line.push(press(Look::Ghost, next).height(32).padding([0, if ctx.phone { 8 } else { 12 }]).opacity(a).on_press_maybe((a > 0.5).then_some(Msg::Next)));
-        if Self::mode(ctx) == "multi-blind" && !matches!(phase, Phase::Running) {
-            line = line.push(row![tx(t("Cubes"), 13.5, 550, fade(ink3(), a)), ui::field("2", &self.cubes, Msg::Cubes).width(64).padding([5, 10])].spacing(6).align_y(Alignment::Center));
         }
-        if matches!(phase, Phase::Idle | Phase::Stopped) && !ctx.phone {
-            line = line.push(ui::field(&t("Type a time"), &self.typed, Msg::Typed).on_submit(Msg::SaveTyped).width(130).padding([5, 12]).size(13.5));
-        }
-        container(line).center_x(Length::Fill).padding(Padding { bottom: 6.0, ..Padding::ZERO }).into()
+    }
+
+    /// Multi-Blind, stopped: how many cubes are solved.
+    fn multi_ask<'a>(&'a self, stop: Stop, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let attempted = self.scramble.lines().count();
+        let ok = self.solved.parse::<usize>().is_ok_and(|s| s <= attempted);
+        container(
+            column![
+                text(fmt_time(Some(stop.ms as f64))).size(if ctx.phone { 72.0 } else { 120.0 }).font(display(600)).color(ink()),
+                ui::body(tf("How many of the {0} cubes are solved?", &[&attempted])),
+                row![ui::field("0", &self.solved, Msg::Solved).on_submit(Msg::SaveMulti).width(90), press(Look::Primary, tx(t("Save"), 14.0, 600, on_acc())).height(40).padding([0, 22]).on_press_maybe(ok.then_some(Msg::SaveMulti))].spacing(10).align_y(Alignment::Center),
+            ]
+            .spacing(16)
+            .align_x(Alignment::Center),
+        )
+        .center(Length::Fill)
+        .into()
     }
 
     /// Fewest Moves: an hour to find the shortest solution, written then counted.
     fn fewest_moves<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        let scramble = container(self.scramble_text(&self.scramble, 1.0, ctx)).max_width(820);
+        let big = |text: String, colour: Color| tx(text, if ctx.phone { 60.0 } else { 84.0 }, 600, colour);
+        let scramble = ui::sec(t("Scramble"), None, tx(self.scramble.replace(' ', "\u{2004}"), 16.0, 600, ink()));
+        let note = ui::small(t("One hour to write a solution. Qbix checks that it solves the scramble and counts the moves."));
         match self.fmc {
             None => {
                 let values = self.values(&ctx.store);
-                let stats = row![ui::stat(fmt_moves(mean_moves(&values)), t("mean"), 27.0, ink()), ui::stat(fmt_moves(best(&values)), t("best"), 27.0, ok())].spacing(64);
-                column![
-                    ui::fill(),
-                    scramble,
-                    ui::gap(18.0),
-                    ui::body(t("One hour to find the shortest solution, written in the outer turns, wide turns and rotations.")).color(ink3()).align_x(Alignment::Center),
-                    ui::gap(26.0),
-                    stats,
-                    ui::fill(),
-                    press(Look::Primary, tx(t("Start the attempt"), 18.5, 650, on_acc())).height(60).width(280).on_press(Msg::StartAttempt),
-                    ui::gap(12.0),
-                    press(Look::Ghost, row![icon(icon::REFRESH, 15.0, ink3()), tx(t("New scramble"), 13.5, 550, ink3())].spacing(6).align_y(Alignment::Center)).height(30).padding([0, 12]).on_press(Msg::Next),
-                ]
-                .align_x(Alignment::Center)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
+                let side = column![ui::sec(t("Your results"), None, ui::stats(vec![(t("Mean"), fmt_moves(mean_moves(&values))), (t("Best"), fmt_moves(best(&values))), (t("Attempts"), values.len().to_string())])), row![ui::button(Look::Primary, None, t("Start the attempt"), false).on_press(Msg::StartAttempt), ui::button(Look::Soft, Some(icon::NEXT), t("New scramble"), false).on_press(Msg::Next)].spacing(8)].spacing(24);
+                ui::cols(ctx.phone, column![big("1:00:00".into(), ink()), note, scramble].spacing(24), side)
             }
             Some(start) => {
                 let left = 3600i64 - (self.now - start).as_secs() as i64;
@@ -743,20 +751,12 @@ impl Page {
                     None if self.solution.trim().is_empty() => (t("Write your solution"), ink3()),
                     None => (t("This does not solve the cube yet"), warn()),
                 };
-                column![
-                    tx(format!("{}:{:02}", left.max(0) / 60, left.max(0) % 60), 64.0, 400, if left < 300 { warn() } else { ink() }).font(display(400)),
-                    scramble,
-                    ui::gap(20.0),
-                    ui::field(&t("Your solution: R U R' F…"), &self.solution, Msg::Solution).on_submit(Msg::Submit).width(Length::Fixed(620.0)).size(19.0),
-                    tx(state.0, 15.0, 600, state.1),
-                    ui::fill(),
-                    row![press(Look::Danger, tx(t("Give up (DNF)"), 15.0, 600, bad_ink())).height(44).padding([0, 18]).on_press(Msg::GiveUp), press(Look::Primary, tx(t("Submit"), 18.0, 650, on_acc())).height(56).width(220).on_press_maybe(moves.map(|_| Msg::Submit))].spacing(14).align_y(Alignment::Center),
-                ]
-                .spacing(12)
-                .align_x(Alignment::Center)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
+                let side = ui::sec(t("Your solution"), None, column![
+                    ui::field("R U R' F…", &self.solution, Msg::Solution).on_submit(Msg::Submit).size(17.0),
+                    tx(state.0, 14.0, 500, state.1),
+                    row![ui::button(Look::Primary, None, t("Submit"), false).on_press_maybe(moves.map(|_| Msg::Submit)), ui::button(Look::Danger, None, t("Give up (DNF)"), false).on_press(Msg::GiveUp)].spacing(8),
+                ].spacing(12));
+                ui::cols(ctx.phone, column![big(format!("{}:{:02}", left.max(0) / 60, left.max(0) % 60), if left < 300 { warn() } else { ink() }), note, scramble].spacing(24), side)
             }
         }
     }
@@ -764,13 +764,32 @@ impl Page {
     fn drawer<'a>(&'a self, ctx: &'a Ctx) -> Drawer<'a, Msg> {
         let session = self.current_session(&ctx.store);
         let n = session.map_or(0, |s| ctx.store.solves_of(s).count());
+        if ctx.phone && self.menu_open {
+            return Drawer { open: true, key: "pick".into(), title: t("Puzzle and scramble"), sub: None, back: None, close: Msg::Menu(false), body: ui::scroll(picker::menu(Self::context(ctx), Msg::Pick, Length::Fill)).height(Length::Fill).into() };
+        }
         let (title, sub, back, body): (String, Option<String>, Option<Msg>, Element<'a, Msg>) = match self.pane {
+            Pane::Entry => (t("Enter a time"), None, None, self.entry_view()),
             Pane::Session => (session_title(&ctx.store, session), Some(qbix_core::i18n::plural(n, "{0} solve", "{0} solves")), None, self.session_view(ctx)),
             Pane::Solves => (t("All solves"), Some(n.to_string()), Some(Msg::Drawer(Some(Pane::Session))), self.solves_view(ctx)),
             Pane::Solve(id) => (ctx.store.get(id).map_or_else(|| t("Solve"), |s| fmt_solve_of(s)), ctx.store.get(id).map(|s| date::with_time(s.at())), Some(Msg::Drawer(Some(Pane::Solves))), self.solve_view(id, ctx)),
             Pane::Sessions => (t("Sessions"), Some(Self::context(ctx).label()), Some(Msg::Drawer(Some(Pane::Session))), self.sessions_view(ctx)),
         };
-        Drawer { open: self.open, key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
+        Drawer { open: self.is_open(ctx), key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
+    }
+
+    /// A time typed instead of timed: it joins the session with the scramble shown.
+    fn entry_view<'a>(&'a self) -> Element<'a, Msg> {
+        let ok = parse_typed(&self.typed).is_some();
+        column![
+            ui::field("12.34", &self.typed, Msg::Typed).on_submit(Msg::SaveTyped).size(26.0).padding([14, 16]),
+            ui::small(t("Accepted: 12.34, 1:02.30, 12.34+ for a +2, DNF.")),
+            press(Look::Primary, tx(t("Add to session"), 14.0, 600, on_acc())).height(40).on_press_maybe(ok.then_some(Msg::SaveTyped)),
+            Space::new().height(12),
+            ui::label(t("Scramble for this solve")),
+            tx(self.scramble.clone(), 15.0, 500, ink2()),
+        ]
+        .spacing(10)
+        .into()
     }
 
     fn session_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
@@ -778,45 +797,40 @@ impl Page {
         let n = values.len();
         let stat = |label: &'static str, v: Option<f64>| container(ui::stat(fmt_time(v), t(label), 22.0, ink())).width(Length::Fill).center_x(Length::Fill);
         let best_value = best(&values);
-        let solves: Vec<&Solve> = self.current_session(&ctx.store).map_or_else(Vec::new, |s| ctx.store.solves_of(s).rev().take(8).collect());
-        let chip = |s: &Solve| {
-            let (bg, fg) = match s.penalty {
-                Penalty::Dnf => (bad_soft(), bad()),
-                Penalty::Plus2 => (warn_soft(), warn()),
-                _ if s.value() == best_value => (ok_soft(), ok()),
-                _ => (fade(ink(), 0.055), ink()),
+        let ao5 = rolling(&values, 5);
+        let solves: Vec<(usize, &Solve)> = self.current_session(&ctx.store).map_or_else(Vec::new, |s| ctx.store.solves_of(s).enumerate().collect());
+        let rows = column(solves.iter().rev().take(200).map(|&(i, s)| {
+            let colour = match s.penalty {
+                Penalty::Dnf => bad(),
+                _ if s.value() == best_value => ok(),
+                _ => ink(),
             };
-            press(Look::Ghost, container(tx(fmt_solve_of(s), 15.0, 550, fg)).width(Length::Fill).height(38).center(Length::Fill).style(move |_| container::Style { background: Some(bg.into()), border: iced::border::rounded(99), ..Default::default() })).width(Length::Fill).height(38).padding(0).on_press(Msg::Drawer(Some(Pane::Solve(s.id))))
-        };
-        let chips = column(solves.chunks(4).map(|c| row(c.iter().map(|s| chip(s).into())).spacing(8).into())).spacing(8);
+            column![press(Look::Ghost, row![tx(format!("{}", i + 1), 13.0, 400, ink3()).width(32), tx(fmt_solve_of(s), 15.0, 500, colour), Space::new().width(Length::Fill), tx(fmt_time(ao5[i]), 14.0, 400, ink3()), icon(icon::CHEVRON_RIGHT, 14.0, ink3())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(42).radius(0.0).padding(0).on_press(Msg::Drawer(Some(Pane::Solve(s.id)))), ui::rule()].into()
+        }));
         let trend: Element<'a, Msg> = if n >= 2 {
             canvas(OwnedTrend { times: values.clone(), averages: rolling(&values, 12.min(n.max(3))), cache: &self.trend }).width(Length::Fill).height(96).into()
         } else {
             container(ui::small(t("Two solves draw a trend"))).height(96).center_y(96).into()
         };
-        let net: Element<'a, Msg> = match Self::context(ctx).cube_size() {
-            Some(size) if Self::mode(ctx) != "multi-blind" => {
-                let mut cube = qbix_core::cube::Cube::solved(size);
-                cube.apply(&self.scramble);
-                canvas(OwnedNet { faces: cube.net(), n: size, cache: &self.net }).width(220).height(140).into()
-            }
-            _ if Self::mode(ctx) == "multi-blind" => ui::scroll(column(self.scramble.lines().enumerate().map(|(i, l)| row![tx(format!("{}", i + 1), 13.5, 600, ink3()).width(26), tx(l.to_string(), 13.5, 500, ink2())].into())).spacing(6)).height(140).into(),
-            _ => ui::small(t("No preview for this puzzle yet")).into(),
+        let list: Element<'a, Msg> = if Self::mode(ctx) == "multi-blind" {
+            ui::scroll(column(self.scramble.lines().enumerate().map(|(i, l)| row![tx(format!("{}", i + 1), 13.5, 600, ink3()).width(26), tx(l.to_string(), 13.5, 500, ink2())].into())).spacing(6)).height(Length::Fill).into()
+        } else if solves.is_empty() {
+            container(ui::small(t("No times yet"))).height(Length::Fill).into()
+        } else {
+            ui::scroll(column![ui::rule(), rows].padding(Padding { right: 10.0, ..Padding::ZERO })).height(Length::Fill).into()
         };
         let three = if qbix_core::puzzles::round_format(&Self::context(ctx).event_id()) == "ao5" { row![stat("ao50", last_average(&values, 50)), stat("ao100", last_average(&values, 100)), stat("mean", mean(&values))] } else { row![stat("best", best_value), stat("mean", mean(&values)), stat("solves", Some(n as f64 * 1000.0)).width(Length::Fill)] };
         column![
             three,
+            list,
             column![ui::label(t("Trend")), trend].spacing(10),
-            column![ui::label(t("Last solves")), if solves.is_empty() { Element::from(ui::small(t("No times yet"))) } else { chips.into() }].spacing(12),
-            column![ui::label(t("Scramble")), container(net).width(Length::Fill).height(140).center_x(Length::Fill)].spacing(10),
-            ui::fill(),
             row![
-                press(Look::Soft, row![icon(icon::LAYERS, 16.0, ink2()), tx(t("Sessions"), 15.0, 600, ink2())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(50).on_press(Msg::Drawer(Some(Pane::Sessions))),
-                press(Look::Tonal, row![icon(icon::LIST, 17.0, acc_ink()), tx(t("All solves"), 15.0, 650, acc_ink())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(50).on_press(Msg::Drawer(Some(Pane::Solves))),
+                press(Look::Soft, row![icon(icon::LAYERS, 16.0, ink()), tx(t("Sessions"), 14.0, 600, ink())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(40).on_press(Msg::Drawer(Some(Pane::Sessions))),
+                press(Look::Soft, row![icon(icon::LIST, 16.0, ink()), tx(t("All solves"), 14.0, 600, ink())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(40).on_press(Msg::Drawer(Some(Pane::Solves))),
             ]
             .spacing(8),
         ]
-        .spacing(24)
+        .spacing(18)
         .height(Length::Fill)
         .into()
     }
@@ -832,12 +846,12 @@ impl Page {
                 Penalty::Plus2 => warn(),
                 _ => ink(),
             };
-            press(Look::Ghost, row![tx(format!("{}", i + 1), 13.5, 500, ink3()).width(40), tx(fmt_solve_of(s), 16.0, 600, colour), if s.comment.is_some() { Element::from(icon(icon::PENCIL, 13.0, ink3())) } else { Space::new().into() }, Space::new().width(Length::Fill), tx(ao5[i].map_or(String::new(), |v| format!("ao5 {}", fmt_time(Some(v)))), 13.5, 500, ink3())].spacing(8).align_y(Alignment::Center))
+            column![press(Look::Ghost, row![tx(format!("{}", i + 1), 13.0, 400, ink3()).width(36), tx(fmt_solve_of(s), 15.0, 500, colour), if s.comment.is_some() { Element::from(icon(icon::PENCIL, 13.0, ink3())) } else { Space::new().into() }, Space::new().width(Length::Fill), tx(fmt_time(ao5[i]), 14.0, 400, ink3()), icon(icon::CHEVRON_RIGHT, 14.0, ink3())].spacing(8).align_y(Alignment::Center))
                 .width(Length::Fill)
-                .height(40)
-                .radius(12.0)
-                .padding([0, 10])
-                .on_press(Msg::Drawer(Some(Pane::Solve(s.id))))
+                .height(42)
+                .radius(0.0)
+                .padding(0)
+                .on_press(Msg::Drawer(Some(Pane::Solve(s.id)))), ui::rule()]
                 .into()
         }));
         ui::scroll(rows.padding(Padding { right: 12.0, ..Padding::ZERO })).height(Length::Fill).into()
@@ -871,11 +885,11 @@ impl Page {
         column![
             verdict(id, s.penalty, 1.0, 34.0),
             details,
-            column![ui::label(t("Scramble")), tx(s.scramble.clone().unwrap_or_default(), 15.0, 500, ink2())].spacing(8),
-            column![ui::label(t("Note")), ui::field(&t("Add a note"), &comment, Msg::Comment).on_submit(Msg::SaveComment), if editing { Element::from(press(Look::Tonal, tx(t("Save the note"), 14.5, 650, acc_ink())).height(36).on_press(Msg::SaveComment)) } else { Space::new().into() }].spacing(8),
+            ui::sec(t("Scramble"), None, tx(s.scramble.clone().unwrap_or_default(), 15.0, 600, ink())),
+            ui::sec(t("Comment"), None, column![ui::field(&t("Add a comment"), &comment, Msg::Comment).on_submit(Msg::SaveComment), if editing { Element::from(row![ui::button(Look::Soft, None, t("Save"), true).on_press(Msg::SaveComment)]) } else { Space::new().into() }].spacing(8)),
+            ui::sec(t("Share"), None, ui::rows(vec![ui::line(t("Public link")).sub(if ctx.store.signed_in() { t("Copies a link anyone can open") } else { t("Sign in to share a solve") }).right(ui::button(Look::Soft, Some(icon::SHARE), t("Copy"), true).on_press_maybe(s.server_id.filter(|_| ctx.store.signed_in()).map(Msg::Share))).into()])),
             ui::fill(),
-            press(Look::Soft, row![icon(icon::SHARE, 16.0, ink2()), tx(t("Share a link to this solve"), 15.0, 600, ink2())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(48).on_press_maybe(s.server_id.filter(|_| ctx.store.signed_in()).map(Msg::Share)),
-            press(Look::Danger, row![icon(icon::TRASH, 16.0, bad_ink()), tx(t("Delete solve"), 15.0, 600, bad_ink())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(48).on_press(Msg::Delete(id)),
+            ui::button(Look::Danger, Some(icon::TRASH), t("Delete solve"), false).width(Length::Fill).on_press(Msg::Delete(id)),
         ]
         .spacing(22)
         .height(Length::Fill)
@@ -892,17 +906,16 @@ impl Page {
             let on = Some(s.id) == current;
             let title = session_title(&ctx.store, Some(s.id));
             let sub = format!("{} · {} {} · {} {}", qbix_core::i18n::plural(values.len(), "{0} solve", "{0} solves"), t("best"), fmt_time(best(&values)), t("mean"), fmt_time(mean(&values)));
-            press(Look::Tab { on }, row![column![tx(title, 15.5, if on { 700 } else { 600 }, if on { acc_ink() } else { ink() }), ui::small(sub)].spacing(2).width(Length::Fill), if on { Element::from(icon(icon::CHECK, 16.0, acc_ink())) } else { Space::new().into() }].align_y(Alignment::Center)).width(Length::Fill).height(60).radius(16.0).padding([0, 14]).on_press(Msg::Switch(s.id)).into()
-        }))
-        .spacing(4);
+            {
+                let mut line = ui::line(title).sub(sub);
+                if on { line = line.right(icon(icon::CHECK, 15.0, ink())) } else { line = line.on(Some(Msg::Switch(s.id))) }
+                Element::from(line)
+            }
+        }));
         column![
-            column![ui::label(t("Name of this session")), row![ui::field(&t("Session name"), &name, Msg::Rename).on_submit(Msg::SaveName), press(Look::Tonal, icon(icon::CHECK, 17.0, acc_ink())).width(44).padding(0).on_press_maybe(self.name.as_ref().map(|_| Msg::SaveName))].spacing(8).align_y(Alignment::Center)].spacing(8),
-            ui::scroll(list).height(Length::Fill),
-            row![
-                press(Look::Danger, row![icon(icon::TRASH, 15.0, bad_ink()), tx(t("Delete"), 14.5, 600, bad_ink())].spacing(6).align_y(Alignment::Center)).height(50).padding([0, 16]).on_press_maybe(current.map(Msg::DeleteSession)),
-                press(Look::Tonal, row![icon(icon::PLUS, 17.0, acc_ink()), tx(t("New session"), 15.0, 650, acc_ink())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(50).on_press(Msg::NewSession),
-            ]
-            .spacing(8),
+            ui::sec(t("Name of this session"), None, row![ui::field(&t("Session name"), &name, Msg::Rename).on_submit(Msg::SaveName), ui::button(Look::Soft, None, t("Rename"), false).on_press_maybe(self.name.as_ref().map(|_| Msg::SaveName))].spacing(8).align_y(Alignment::Center)),
+            ui::scroll(column![ui::rule(), list].padding(Padding { right: 10.0, ..Padding::ZERO })).height(Length::Fill),
+            row![ui::button(Look::Danger, Some(icon::TRASH), t("Delete"), false).on_press_maybe(current.map(Msg::DeleteSession)), ui::button(Look::Soft, Some(icon::PLUS), t("New session"), false).width(Length::Fill).on_press(Msg::NewSession)].spacing(8),
         ]
         .spacing(20)
         .height(Length::Fill)
@@ -995,19 +1008,6 @@ impl canvas::Program<Msg> for OwnedTrend<'_> {
     type State = ();
     fn draw(&self, state: &(), renderer: &iced::Renderer, theme: &iced::Theme, bounds: iced::Rectangle, cursor: iced::mouse::Cursor) -> Vec<canvas::Geometry> {
         canvas::Program::<Msg>::draw(&Trend { times: &self.times, averages: &self.averages, cache: self.cache }, state, renderer, theme, bounds, cursor)
-    }
-}
-
-struct OwnedNet<'a> {
-    faces: [Vec<u8>; 6],
-    n: usize,
-    cache: &'a canvas::Cache,
-}
-
-impl canvas::Program<Msg> for OwnedNet<'_> {
-    type State = ();
-    fn draw(&self, state: &(), renderer: &iced::Renderer, theme: &iced::Theme, bounds: iced::Rectangle, cursor: iced::mouse::Cursor) -> Vec<canvas::Geometry> {
-        canvas::Program::<Msg>::draw(&Net { faces: &self.faces, n: self.n, cache: self.cache }, state, renderer, theme, bounds, cursor)
     }
 }
 

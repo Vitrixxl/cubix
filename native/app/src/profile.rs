@@ -1,18 +1,18 @@
 //! The profile: who you are, your records, your activity and your awards (Overview); every event's figures and history
 //! (Statistics); what you learned and trained (Training); every award (Awards); your races (Battles). A guest is asked
 //! to sign in here, the device keeping its solves until then.
-use crate::charts::{Heat, Ring, Trend};
+use crate::charts::{Heat, Trend};
 use crate::ctx::{Ctx, spawn};
-use crate::icon::{self, icon};
+use crate::icon;
 use crate::page::{Drawer, View};
 use crate::picker;
-use crate::press::{Look, press};
+use crate::press::Look;
 use crate::shell;
 use crate::spring::Spring;
 use crate::theme::*;
 use crate::ui::{self, tx};
 use iced::widget::{Space, canvas, column, container, row};
-use iced::{Alignment, Color, Element, Length, Padding, Task};
+use iced::{Alignment, Element, Length, Padding, Task};
 use qbix_core::account::{self, Auth, Config};
 use qbix_core::achievements::{self, Award, Summary};
 use qbix_core::api::ApiError;
@@ -42,6 +42,11 @@ pub enum Msg {
     SignIn,
     Config(Result<Config, ApiError>),
     SignedIn(Result<Auth, ApiError>),
+    /// Signing in through the browser, with Google or the WCA.
+    Web(&'static str),
+    WebStarted(Result<account::AppSignIn, ApiError>),
+    WebPolled(Result<Option<Auth>, ApiError>),
+    WebCancel,
     Category(&'static str),
     Award(String),
     Drawer(bool),
@@ -49,6 +54,9 @@ pub enum Msg {
 
 pub struct Page {
     config: Option<Config>,
+    /// A sign-in waiting in the browser: its code, and when it was started.
+    web: Option<(String, std::time::Instant)>,
+    with: &'static str,
     name: String,
     busy: bool,
     error: Option<String>,
@@ -68,7 +76,7 @@ impl Page {
     pub fn restyle(&mut self) { self.history.clear(); self.heat.clear(); }
 
     pub fn new() -> Self {
-        Self { config: None, name: String::new(), busy: false, error: None, menu: Spring::smooth(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, history: canvas::Cache::new(), heat: canvas::Cache::new() }
+        Self { config: None, web: None, with: "google", name: String::new(), busy: false, error: None, menu: Spring::smooth(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, history: canvas::Cache::new(), heat: canvas::Cache::new() }
     }
 
     fn tab(ctx: &Ctx) -> Tab {
@@ -135,6 +143,41 @@ impl Page {
                 let (api, name) = (ctx.api(), self.name.clone());
                 return Task::perform(spawn(move || account::dev_login(&api, &name)), Msg::SignedIn);
             }
+            Msg::Web(with) => {
+                self.busy = true;
+                self.error = None;
+                self.with = with;
+                let api = ctx.api();
+                return Task::perform(spawn(move || account::app_start(&api)), Msg::WebStarted);
+            }
+            Msg::WebStarted(r) => {
+                self.busy = false;
+                match r {
+                    Ok(s) => {
+                        if !crate::ctx::open_url(&account::app_page(&ctx.store.settings.server, &s.code, self.with)) { self.error = Some(t("No browser could be opened.")) }
+                        self.web = Some((s.code.clone(), std::time::Instant::now()));
+                        return self.poll(ctx, s.code);
+                    }
+                    Err(e) => self.error = Some(e.message()),
+                }
+            }
+            // Asked again every two seconds, until the page has signed in or its ten minutes are over.
+            Msg::WebPolled(r) => {
+                let Some((code, since)) = self.web.clone() else { return Task::none() };
+                match r {
+                    Ok(Some(auth)) => {
+                        self.web = None;
+                        return self.update(Msg::SignedIn(Ok(auth)), ctx);
+                    }
+                    Ok(None) | Err(ApiError::Network(_)) if since.elapsed().as_secs() < 600 && !ctx.store.signed_in() => return self.poll(ctx, code),
+                    Ok(None) | Err(ApiError::Network(_)) => self.web = None,
+                    Err(e) => {
+                        self.web = None;
+                        self.error = Some(e.message());
+                    }
+                }
+            }
+            Msg::WebCancel => self.web = None,
             Msg::Config(r) => self.config = r.ok(),
             Msg::SignedIn(r) => {
                 self.busy = false;
@@ -185,8 +228,8 @@ impl Page {
             let c = Self::context(ctx);
             view.tools.push(picker::button(c.label(), self.menu_open, 1.0, Msg::Menu(!self.menu_open)));
             if self.menu.value > 0.002 {
-                let right = if ctx.phone { 16.0 } else { 14.0 + (392.0 + 12.0) * ctx.drawer + 36.0 };
-                view.overlay = Some(shell::popover(picker::menu(&c, Msg::Pick), self.menu.value, Msg::Menu(false), if ctx.phone { 70.0 } else { 96.0 }, right));
+                let right = if ctx.phone { 20.0 } else { 40.0 + 360.0 * ctx.drawer };
+                view.overlay = Some(shell::popover(ui::scroll(picker::menu(&c, Msg::Pick, if ctx.phone { Length::Fixed(320.0) } else { Length::Fixed(470.0) })).width(if ctx.phone { 340 } else { 490 }).height(Length::Shrink), self.menu.value, Msg::Menu(false), if ctx.phone { 56.0 } else { 76.0 }, right));
             }
         }
         if let Some(a) = self.award.as_ref().and_then(|id| self.summary.as_ref()?.awards.iter().find(|a| &a.id == id)) {
@@ -195,18 +238,28 @@ impl Page {
         view
     }
 
+    /// A guest's way in: Google or the WCA through the browser, a bare username on a test server.
+    fn poll(&self, ctx: &Ctx, code: String) -> Task<Msg> {
+        let api = ctx.api();
+        Task::perform(spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            account::app_finish(&api, &code)
+        }), Msg::WebPolled)
+    }
+
     fn sign_in<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        let dev = self.config.as_ref().is_some_and(|c| c.dev);
-        let mut col = column![row![icon(icon::CLOUD, 22.0, acc_ink()), ui::h3(t("Sign in to keep your times everywhere"))].spacing(12).align_y(Alignment::Center), ui::small(t("Your solves stay on this device until then; signing in sends them up and brings back those of your other devices."))].spacing(12);
-        if dev {
-            col = col.push(row![ui::field(&t("Username"), &self.name, Msg::Name).on_submit(Msg::SignIn).width(Length::Fill), press(Look::Primary, tx(if self.busy { t("Signing in…") } else { t("Sign in") }, 15.5, 650, on_acc())).height(46).padding([0, 24]).on_press_maybe((self.name.len() >= 3 && !self.busy).then_some(Msg::SignIn))].spacing(10).align_y(Alignment::Center));
-        } else if self.config.is_some() {
-            col = col.push(ui::small(t("To sign in, open Qbix on the web, then come back: this server signs in with Google or the WCA there.")));
-        } else {
-            col = col.push(ui::small(tf("Connecting to {0}…", &[&ctx.store.settings.server])));
+        let mut col = column![ui::body(t("Qbix works offline and without an account. An account only syncs your data between devices."))].spacing(10);
+        match &self.config {
+            None => col = col.push(ui::small(tf("Connecting to {0}…", &[&ctx.store.settings.server]))),
+            Some(c) => {
+                if c.google.is_some() { col = col.push(ui::button(Look::Primary, None, t("Continue with Google"), false).width(Length::Fill).on_press_maybe((!self.busy).then_some(Msg::Web("google")))) }
+                if c.wca { col = col.push(ui::button(if c.google.is_some() { Look::Soft } else { Look::Primary }, None, t("Continue with WCA"), false).width(Length::Fill).on_press_maybe((!self.busy).then_some(Msg::Web("wca")))) }
+                if self.web.is_some() { col = col.push(row![container(ui::small(t("Finish signing in in your browser, then come back here."))).width(Length::Fill), ui::button(Look::Ghost, None, t("Cancel"), true).on_press(Msg::WebCancel)].spacing(8).align_y(Alignment::Center)) }
+                if c.dev { col = col.push(row![ui::field(&t("Username"), &self.name, Msg::Name).on_submit(Msg::SignIn).width(Length::Fill), ui::button(Look::Soft, None, if self.busy { t("Signing in…") } else { t("Test sign-in") }, false).on_press_maybe((self.name.len() >= 3 && !self.busy).then_some(Msg::SignIn))].spacing(8).align_y(Alignment::Center)) }
+            }
         }
-        if let Some(e) = &self.error { col = col.push(tx(e.clone(), 14.0, 600, bad())) }
-        ui::well(col).padding(22).width(Length::Fill).into()
+        if let Some(e) = &self.error { col = col.push(tx(e.clone(), 13.0, 500, bad())) }
+        col.push(ui::small(t("Everything you do as a guest is kept and attached to your account when you sign in."))).into()
     }
 
     fn overview<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
@@ -215,33 +268,37 @@ impl Page {
         let (lvl, into, span) = achievements::level(xp);
         let (current, longest) = achievements::streak(&ctx.store);
         let name = ctx.username();
+        let wca = ctx.store.user.as_ref().and_then(|u| u.wca_id.clone()).map_or_else(|| t("WCA ID not linked"), |id| format!("WCA {id}"));
         let who = row![
-            ui::avatar(&name, if ctx.phone { 58.0 } else { 74.0 }),
+            ui::avatar(&name, 64.0),
             column![
-                tx(name.clone(), if ctx.phone { 24.0 } else { 30.0 }, 700, ink()),
-                row![tx(tf("Level {0}", &[&lvl]), 15.0, 650, acc_ink()), icon(icon::FLAME, 15.0, if current > 0 { warn() } else { ink3() }), tx(if current > 0 { tf("{0}-day streak", &[&current]) } else { tf("Longest streak {0} days", &[&longest]) }, 15.0, 550, ink2())].spacing(8).align_y(Alignment::Center),
-                container(ui::bar(into as f32 / span as f32, acc(), 6.0)).width(220),
+                tx(name.clone(), 20.0, 600, ink()),
+                ui::small(if ctx.store.signed_in() { wca } else { t("Guest · the data stays on this device") }),
+                row![tx(tf("Level {0}", &[&lvl]), 15.0, 600, ink()), container(ui::bar(into as f32 / span as f32, acc(), 4.0)).width(if ctx.phone { 90 } else { 170 }), ui::small(format!("{into} / {span} XP"))].spacing(10).align_y(Alignment::Center),
             ]
-            .spacing(6),
+            .spacing(3),
         ]
-        .spacing(18)
+        .spacing(16)
         .align_y(Alignment::Center);
 
-        // The records of the event practised most.
+        // The records of the event being practised.
         let c = ctx.store.settings.context.clone();
         let standard: Vec<Option<f64>> = ctx.store.solves_in(&Context::new(&c.puzzle, &c.solve_mode, "normal")).filter(|s| s.case_id.is_none()).map(Solve::value).collect();
         let best_of = |n: usize| rolling(&standard, n).into_iter().flatten().reduce(f64::min);
-        let records = row![ui::stat(fmt_time(best(&standard)), t("best single"), 27.0, ok()), ui::stat(fmt_time(best_of(5)), t("best ao5"), 27.0, ink()), ui::stat(fmt_time(best_of(12)), t("best ao12"), 27.0, ink()), ui::stat(standard.len().to_string(), t("solves"), 27.0, ink())].spacing(if ctx.phone { 26 } else { 56 });
+        let days_of = |n: u32| qbix_core::i18n::plural(n as usize, "{0} day", "{0} days");
+        let main = column![
+            who,
+            ui::sec(format!("{} · {}", t("Records"), c.label()), None, ui::stats(vec![(t("Single"), fmt_time(best(&standard))), ("Ao5".into(), fmt_time(best_of(5))), ("Ao12".into(), fmt_time(best_of(12)))])),
+            ui::sec(t("Streak"), None, ui::stats(vec![(t("Current"), days_of(current)), (t("Longest"), days_of(longest)), (t("Solves"), ctx.store.solves.len().to_string())])),
+        ]
+        .spacing(32);
 
         let mut days: HashMap<i64, usize> = HashMap::new();
         for s in &ctx.store.solves {
             *days.entry(date::day(s.at())).or_default() += 1;
         }
-        let weeks = if ctx.phone { 16 } else { 22 };
         let active = days.len();
-        let heat = canvas(Heat { days, today: date::today(), weeks, cache: &self.heat }).width(Length::Fill).height(if ctx.phone { 120 } else { 150 });
-        
-
+        let heat = canvas(Heat { days, today: date::today(), weeks: 16, cache: &self.heat }).width(Length::Fill).height(118);
         let recent: Vec<&Award> = summary.map_or_else(Vec::new, |s| {
             let mut v: Vec<&Award> = s.awards.iter().filter(|a| a.unlocked).collect();
             v.sort_by_key(|a| std::cmp::Reverse(a.unlocked_at.unwrap_or(0)));
@@ -251,21 +308,17 @@ impl Page {
             v.extend(next.into_iter().take(4 - v.len().min(4)));
             v
         });
-        let awards = column(recent.into_iter().map(|a| self.award_row(a))).spacing(4);
-        let mut col = column![].spacing(28).max_width(1100);
-        if !ctx.store.signed_in() { col = col.push(self.sign_in(ctx)) }
-        col = col.push(who);
-        col = col.push(container(records).width(Length::Fill).center_x(Length::Fill));
-        let activity = column![row![ui::label(t("Activity")), Space::new().width(Length::Fill), ui::small(qbix_core::i18n::plural(active, "{0} day practised", "{0} days practised"))], heat].spacing(12).width(Length::Fill);
-        let awards_block = column![row![ui::label(t("Awards")), Space::new().width(Length::Fill), ui::small(tf("{0} of {1}", &[&summary.map_or(0, |s| s.unlocked), &summary.map_or(0, |s| s.awards.len())]))], awards].spacing(12).width(Length::Fill);
-        col = col.push(if ctx.phone { Element::from(column![activity, awards_block].spacing(28)) } else { row![activity, awards_block].spacing(36).into() });
-        ui::scroll(container(col).width(Length::Fill).center_x(Length::Fill).padding(Padding { top: 8.0, right: 12.0, bottom: 24.0, left: 0.0 })).height(Length::Fill).into()
+        let mut side = column![].spacing(32);
+        if !ctx.store.signed_in() { side = side.push(ui::sec(t("Account"), None, self.sign_in(ctx))) }
+        side = side.push(ui::sec(t("Activity"), ui::aside(qbix_core::i18n::plural(active, "{0} day practised", "{0} days practised")), heat));
+        side = side.push(ui::sec(t("Badges"), ui::aside(tf("{0} of {1}", &[&summary.map_or(0, |s| s.unlocked), &summary.map_or(0, |s| s.awards.len())])), ui::rows(recent.into_iter().map(|a| self.award_row(a)).collect())));
+        ui::cols(ctx.phone, main, side)
     }
 
+    /// An award in a list: its medal once won, what it asks, how far it is.
     fn award_row<'a>(&'a self, a: &'a Award) -> Element<'a, Msg> {
-        let colour = if a.unlocked { acc() } else { ink3() };
-        let badge = container(stack_ring(a.ratio as f32, colour, a.badge.clone(), a.unlocked)).width(48).height(48);
-        press(Look::Ghost, row![badge, column![tx(a.title.clone(), 15.0, 650, if a.unlocked { ink() } else { ink2() }), ui::small(a.detail.clone())].spacing(2).width(Length::Fill), tx(format!("{} XP", a.xp), 13.0, 650, if a.unlocked { acc_ink() } else { ink3() })].spacing(14).align_y(Alignment::Center)).width(Length::Fill).height(64).radius(18.0).padding([0, 10]).on_press(Msg::Award(a.id.clone())).into()
+        let line = ui::line(a.title.clone()).lead(ui::medal(a.unlocked.then_some("gold"))).sub(a.detail.clone()).on(Some(Msg::Award(a.id.clone())));
+        if a.unlocked { line.value(format!("{} XP", a.xp)).into() } else { line.right(container(ui::bar(a.ratio as f32, acc(), 4.0)).width(70)).into() }
     }
 
     fn statistics<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
@@ -274,15 +327,16 @@ impl Page {
         if solves.is_empty() { return container(ui::empty(icon::CHART, t("No times yet"), tf("Your {0} solves will be counted here.", &[&c.label()]))).center(Length::Fill).into() }
         let values: Vec<Option<f64>> = solves.iter().map(|s| s.value()).collect();
         let best_of = |n: usize| rolling(&values, n).into_iter().flatten().reduce(f64::min);
-        let cell = |v: String, l: String, colour: Color| container(ui::stat(v, l, 24.0, colour)).width(Length::Fill).center_x(Length::Fill);
-        let grid = column![
-            row![cell(values.len().to_string(), t("solves"), ink()), cell(fmt_time(best(&values)), t("best single"), ok()), cell(fmt_time(mean(&values)), t("mean"), ink()), cell(fmt_time(values.iter().flatten().copied().reduce(f64::max)), t("worst"), ink())],
-            row![cell(fmt_time(best_of(5)), t("best ao5"), ink()), cell(fmt_time(best_of(12)), t("best ao12"), ink()), cell(fmt_time(best_of(50)), t("best ao50"), ink()), cell(fmt_time(best_of(100)), t("best ao100"), ink())],
-            row![cell(fmt_time(last_average(&values, 5)), t("current ao5"), ink2()), cell(fmt_time(last_average(&values, 12)), t("current ao12"), ink2()), cell(fmt_time(last_average(&values, 100)), t("current ao100"), ink2()), cell(values.iter().filter(|v| v.is_none()).count().to_string(), "DNF".into(), bad())],
-        ]
-        .spacing(22);
+        // Bests and current, a line per measure.
+        let cell = |v: String, strong: bool| tx(v, 14.0, if strong { 600 } else { 400 }, if strong { ink() } else { ink3() }).width(Length::Fill);
+        let mut table = column![ui::rule(), container(row![tx("", 12.0, 500, ink3()).width(Length::Fill), tx(t("Best"), 12.0, 500, ink3()).width(Length::Fill), tx(t("Current"), 12.0, 500, ink3()).width(Length::Fill)]).padding([8, 0]), ui::rule()];
+        let last = values.last().copied().flatten();
+        for (label, b, now) in [(t("Single"), best(&values), last), ("Ao5".to_string(), best_of(5), last_average(&values, 5)), ("Ao12".to_string(), best_of(12), last_average(&values, 12)), ("Ao50".to_string(), best_of(50), last_average(&values, 50)), ("Ao100".to_string(), best_of(100), last_average(&values, 100))] {
+            table = table.push(container(row![tx(label, 14.0, 400, ink()).width(Length::Fill), cell(fmt_time(b), true), cell(fmt_time(now), false)]).padding([11, 0])).push(ui::rule());
+        }
+        let dnf = values.iter().filter(|v| v.is_none()).count();
         let n = values.len();
-        let chart = canvas(OwnedTrend { times: values.clone(), averages: rolling(&values, if n > 200 { 50 } else { 12.min(n.max(3)) }), cache: &self.history }).width(Length::Fill).height(220);
+        let chart = canvas(OwnedTrend { times: values.clone(), averages: rolling(&values, if n > 200 { 50 } else { 12.min(n.max(3)) }), cache: &self.history }).width(Length::Fill).height(150);
         // Sessions, newest first.
         let mut sessions: Vec<(i64, Vec<&Solve>)> = vec![];
         for s in &solves {
@@ -293,63 +347,62 @@ impl Page {
             }
         }
         sessions.reverse();
-        let list = column(sessions.into_iter().take(30).map(|(id, list)| {
+        let list = ui::rows(sessions.into_iter().take(30).map(|(id, list)| {
             let v: Vec<Option<f64>> = list.iter().map(|s| s.value()).collect();
-            let ao5 = rolling(&v, 5).into_iter().flatten().reduce(f64::min);
-            row![
-                column![tx(crate::timer::session_title(&ctx.store, Some(id)), 15.0, 650, ink()), ui::small(date::short(list[0].at()))].spacing(2).width(Length::Fill),
-                ui::stat(list.len().to_string(), t("solves"), 17.0, ink2()),
-                container(ui::stat(fmt_time(best(&v)), t("best"), 17.0, ok())).width(90),
-                container(ui::stat(fmt_time(ao5), t("best ao5"), 17.0, ink())).width(90),
-                container(ui::stat(fmt_time(mean(&v)), t("mean"), 17.0, ink())).width(90),
-            ]
-            .spacing(16)
-            .align_y(Alignment::Center)
-            .into()
-        }))
-        .spacing(14);
-        let col = column![grid, column![ui::label(t("History")), chart].spacing(12), column![ui::label(t("Sessions")), list].spacing(14)].spacing(30).max_width(1100);
-        ui::scroll(container(col).width(Length::Fill).center_x(Length::Fill).padding(Padding { top: 8.0, right: 12.0, bottom: 24.0, left: 0.0 })).height(Length::Fill).into()
+            ui::line(crate::timer::session_title(&ctx.store, Some(id))).sub(format!("{} · {}", date::short(list[0].at()), qbix_core::i18n::plural(list.len(), "{0} solve", "{0} solves"))).value(format!("{} · {}", fmt_time(best(&v)), fmt_time(mean(&v)))).into()
+        }).collect());
+        let main = column![
+            ui::sec(format!("{} · {}", t("Bests and current"), c.label()), None, table),
+            ui::sec(t("Volume"), None, ui::stats(vec![(t("Solves"), n.to_string()), (t("Mean"), fmt_time(mean(&values))), ("DNF".into(), format!("{:.1}%", dnf as f64 * 100.0 / n as f64))])),
+        ]
+        .spacing(32);
+        let side = column![ui::sec(t("History"), ui::aside(format!("{} – {}", fmt_time(best(&values)), fmt_time(values.iter().flatten().copied().reduce(f64::max)))), chart), ui::sec(t("Sessions"), ui::aside(format!("{} · {}", t("best"), t("mean"))), list)].spacing(32);
+        ui::cols(ctx.phone, main, side)
     }
 
     fn training<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let stats = qbix_core::training::stats(&ctx.store);
         let puzzle = ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string();
-        let mut col = column![].spacing(10).max_width(980);
-        for stage in catalog().stages(&puzzle) {
-            col = col.push(ui::label(t(&stage)));
-            for s in catalog().sets_of(&puzzle).filter(|s| s.stage == stage) {
-                let ids: Vec<&str> = catalog().cases_of_set(&s.id).map(|c| c.id.as_str()).collect();
-                let learned = ids.iter().filter(|i| ctx.store.is_learned(i)).count();
-                let trained: Vec<&qbix_core::training::CaseStats> = ids.iter().filter_map(|i| stats.get(*i)).collect();
-                let attempts: usize = trained.iter().map(|x| x.count).sum();
-                let means: Vec<Option<f64>> = trained.iter().map(|x| x.mean).collect();
-                col = col.push(
-                    row![
-                        column![tx(t(&s.label), 15.0, 650, ink()), ui::small(if attempts > 0 { tf("{0} attempts · mean {1}", &[&attempts, &fmt_time(mean(&means))]) } else { t("Not trained yet") })].spacing(2).width(Length::FillPortion(3)),
-                        container(ui::bar(learned as f32 / ids.len().max(1) as f32, if learned == ids.len() { ok() } else { acc() }, 8.0)).width(Length::FillPortion(3)),
-                        tx(format!("{learned}/{}", ids.len()), 14.5, 650, ink2()).width(70),
-                    ]
-                    .spacing(18)
-                    .align_y(Alignment::Center)
-                    .height(52),
-                );
-            }
+        let mut lines: Vec<Element<'a, Msg>> = vec![];
+        for s in catalog().sets_of(&puzzle) {
+            let ids: Vec<&str> = catalog().cases_of_set(&s.id).map(|c| c.id.as_str()).collect();
+            let learned = ids.iter().filter(|i| ctx.store.is_learned(i)).count();
+            let trained: Vec<&qbix_core::training::CaseStats> = ids.iter().filter_map(|i| stats.get(*i)).collect();
+            let attempts: usize = trained.iter().map(|x| x.count).sum();
+            if learned == 0 && attempts == 0 && lines.len() >= 8 { continue }
+            let means: Vec<Option<f64>> = trained.iter().map(|x| x.mean).collect();
+            let sub = format!("{}{}", tf("{0} of {1} learned", &[&learned, &ids.len()]), if attempts > 0 { format!(" · {}", tf("{0} attempts · mean {1}", &[&attempts, &fmt_time(mean(&means))])) } else { String::new() });
+            lines.push(ui::line(t(&s.label)).sub(sub).right(container(ui::bar(learned as f32 / ids.len().max(1) as f32, if learned == ids.len() { ok() } else { acc() }, 4.0)).width(if ctx.phone { 70 } else { 110 })).into());
         }
-        ui::scroll(container(col).width(Length::Fill).center_x(Length::Fill).padding(Padding { top: 8.0, right: 12.0, bottom: 24.0, left: 0.0 })).height(Length::Fill).into()
+        let tries: usize = stats.values().map(|s| s.count).sum();
+        let due = qbix_core::training::due_cases(&ctx.store, &stats, qbix_core::store::now_ms() as i64).len();
+        let mut slow: Vec<(&qbix_core::catalog::Case, f64)> = stats.iter().filter_map(|(id, s)| Some((catalog().case(id)?, s.mean?))).filter(|(c, _)| c.puzzle() == puzzle).collect();
+        slow.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let slowest: Element<'a, Msg> = if slow.is_empty() { ui::small(t("Each case's figures show here once trained.")).into() } else {
+            ui::rows(slow.into_iter().take(6).map(|(c, m)| ui::line(c.title().to_string()).lead(crate::diagram::case(c, 40.0, crate::diagram::cache_of(&format!("small:{}", c.id)))).sub(t(&c.set_label)).value(fmt_time(Some(m))).into()).collect())
+        };
+        let main = column![ui::sec(t("Cases learned"), None, ui::rows(lines)), ui::sec(t("Training numbers"), None, ui::stats(vec![(t("Tries"), tries.to_string()), (t("Cases trained"), stats.len().to_string()), (t("Due for review"), due.to_string())]))].spacing(32);
+        ui::cols(ctx.phone, main, ui::sec(t("Slowest cases"), None, slowest))
     }
 
+    /// The level, a medal per category (bronze, silver, gold by the share of its awards won), then the chosen
+    /// category's awards.
     fn awards<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let Some(summary) = &self.summary else { return Space::new().into() };
         let (lvl, into, span) = achievements::level(summary.xp);
-        let cats: [(&'static str, &str); 5] = [("speed", "Speed"), ("average", "Average"), ("volume", "Volume"), ("knowledge", "Knowledge"), ("dedication", "Dedication")];
-        let head = row![
-            column![tx(tf("Level {0}", &[&lvl]), 22.0, 700, ink()), ui::small(tf("{0} XP · {1} to the next level", &[&summary.xp, &(span - into)]))].spacing(2),
-            Space::new().width(Length::Fill),
-            ui::pills(cats.iter().map(|(id, name)| (t(name), Msg::Category(id), *id == self.category)).collect()),
-        ]
-        .spacing(16)
-        .align_y(Alignment::Center);
+        let level = row![tx(lvl.to_string(), 48.0, 600, ink()), column![row![tx(format!("{} XP", summary.xp), 15.0, 600, ink()), Space::new().width(Length::Fill), ui::small(tf("{0} XP to level {1}", &[&(span - into), &(lvl + 1)]))].align_y(Alignment::Center), ui::bar(into as f32 / span as f32, acc(), 4.0)].spacing(8).width(Length::Fill)].spacing(14).align_y(Alignment::Center);
+        let cats: [(&'static str, &str); 5] = [("knowledge", "Knowledge"), ("speed", "Speed"), ("average", "Average"), ("volume", "Volume"), ("dedication", "Dedication")];
+        let medals = ui::rows(cats.iter().map(|&(id, name)| {
+            let list: Vec<&Award> = summary.awards.iter().filter(|a| a.category == id).collect();
+            let won = list.iter().filter(|a| a.unlocked).count();
+            let share = won as f32 / list.len().max(1) as f32;
+            let tier = if won == 0 { None } else if share >= 1.0 { Some("gold") } else if share >= 0.5 { Some("silver") } else { Some("bronze") };
+            let next = list.iter().filter(|a| !a.unlocked).max_by(|a, b| a.ratio.total_cmp(&b.ratio));
+            let sub = format!("{}{}", tf("{0} of {1}", &[&won, &list.len()]), next.map_or_else(String::new, |a| format!(" · {} {}", t("next:"), a.title)));
+            let mut line = ui::line(t(name)).lead(ui::medal(tier)).sub(sub).right(container(ui::bar(next.map_or(1.0, |a| a.ratio as f32), acc(), 4.0)).width(if ctx.phone { 60 } else { 90 }));
+            if id != self.category { line = line.on(Some(Msg::Category(id))) }
+            line.into()
+        }).collect());
         let mut groups: Vec<(String, Vec<&Award>)> = vec![];
         for a in summary.awards.iter().filter(|a| a.category == self.category) {
             match groups.iter_mut().find(|g| g.0 == a.group) {
@@ -357,90 +410,81 @@ impl Page {
                 None => groups.push((a.group.clone(), vec![a])),
             }
         }
-        let mut col = column![].spacing(16);
+        let mut side = column![].spacing(32);
         for (group, list) in groups {
             let done = list.iter().filter(|a| a.unlocked).count();
-            col = col.push(row![ui::label(group), ui::small(format!("{done}/{}", list.len()))].spacing(10).align_y(Alignment::Center));
-            col = col.push(row(list.into_iter().map(|a| {
-                let colour = if a.unlocked { acc() } else { ink3() };
-                press(Look::Ghost, column![container(stack_ring(a.ratio as f32, colour, a.badge.clone(), a.unlocked)).width(64).height(64), tx(a.title.clone(), 13.0, 600, if a.unlocked { ink() } else { ink3() }).align_x(Alignment::Center)].spacing(6).align_x(Alignment::Center).width(104)).height(Length::Shrink).padding([10, 4]).radius(18.0).on_press(Msg::Award(a.id.clone())).into()
-            })).spacing(4).wrap().vertical_spacing(4));
+            side = side.push(ui::sec(format!("{} · {group}", t(cats.iter().find(|c| c.0 == self.category).map_or("", |c| c.1))), ui::aside(format!("{done}/{}", list.len())), ui::rows(list.into_iter().map(|a| self.award_row(a)).collect())));
         }
-        let _ = ctx;
-        column![head, ui::scroll(col.padding(Padding { right: 12.0, bottom: 24.0, ..Padding::ZERO })).height(Length::Fill)].spacing(22).height(Length::Fill).into()
+        ui::cols(ctx.phone, column![ui::sec(t("Level"), None, level), ui::sec(t("Medals"), ui::aside(t("Bronze · silver · gold")), medals)].spacing(32), side)
     }
 
-    /// The solves turned on a smart cube, cut into their CFOP steps: each step's mean, then each solve.
+    /// The solves turned on a smart cube, cut into their CFOP stages: each stage's mean, then each solve.
     fn analysis<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let solves: Vec<(&Solve, Vec<qbix_core::analysis::Step>)> = ctx.store.solves.iter().rev().filter(|s| s.puzzle_id == "333" && s.case_id.is_none()).filter_map(|s| {
             let turns = qbix_core::analysis::read(s.solution.as_deref()?)?;
             Some((s, qbix_core::analysis::cfop(s.scramble.as_deref()?, &turns)?))
-        }).take(100).collect();
+        }).take(50).collect();
         if solves.is_empty() { return container(ui::empty(icon::ACTIVITY, t("No smart cube solve yet"), t("Solve on a connected cube from the timer: each solve is cut into its cross, F2L pairs, OLL and PLL."))).center(Length::Fill).into() }
-        let names = ["Cross", "F2L 1", "F2L 2", "F2L 3", "F2L 4", "OLL", "PLL"];
-        let means = row(names.iter().map(|n| {
-            let ms: Vec<Option<f64>> = solves.iter().map(|(_, st)| st.iter().find(|x| x.name == *n).and_then(|x| x.ms).map(|m| m as f64)).collect();
-            let turns: Vec<f64> = solves.iter().filter_map(|(_, st)| st.iter().find(|x| x.name == *n).map(|x| x.turns as f64)).collect();
-            container(column![ui::stat(fmt_time(mean(&ms)), t(n), 20.0, ink()), ui::small(tf("{0} turns", &[&format!("{:.1}", turns.iter().sum::<f64>() / turns.len().max(1) as f64)]))].spacing(2).align_x(Alignment::Center)).width(Length::Fill).center_x(Length::Fill).into()
-        }));
-        let list = column(solves.iter().take(40).map(|(s, steps)| {
-            let total = s.time_ms.max(1) as f32;
-            let bars = row(steps.iter().map(|st| {
-                let w = st.ms.unwrap_or(0) as f32 / total;
-                let colour = match st.name.as_str() { "Cross" => acc(), "OLL" => warn(), "PLL" => ok(), _ => acc_ink() };
-                container(Space::new()).width(Length::FillPortion((w * 1000.0) as u16 + 1)).height(10).style(move |_| container::Style { background: Some(fade(colour, 0.75).into()), border: iced::border::rounded(4), ..Default::default() }).into()
-            })).spacing(2);
-            let tps = steps.iter().map(|x| x.turns).sum::<usize>() as f64 / (s.time_ms.max(1) as f64 / 1000.0);
-            column![row![tx(crate::timer::fmt_solve_of(s), 15.5, 700, ink()), ui::small(date::with_time(s.at())), Space::new().width(Length::Fill), ui::small(tf("{0} TPS", &[&format!("{tps:.1}")]))].spacing(10).align_y(Alignment::Center), bars, ui::small(steps.iter().map(|x| format!("{} {}", t(&x.name), fmt_time(x.ms.map(|m| m as f64)))).collect::<Vec<_>>().join(" · "))].spacing(6).into()
-        }))
-        .spacing(18);
-        let col = column![ui::label(qbix_core::i18n::plural(solves.len(), "{0} smart cube solve", "{0} smart cube solves")), means, ui::label(t("Latest smart cube solves")), list].spacing(20).max_width(1000);
-        ui::scroll(container(col).width(Length::Fill).center_x(Length::Fill).padding(Padding { top: 8.0, right: 12.0, bottom: 24.0, left: 0.0 })).height(Length::Fill).into()
+        // The four stages, each with its hue: the same in the bars, the legend and every solve.
+        const STAGES: [(&str, usize); 4] = [("Cross", 0), ("F2L", 6), ("OLL", 2), ("PLL", 5)];
+        let stage_of = |name: &str| STAGES.iter().position(|s| name.starts_with(s.0)).unwrap_or(1);
+        let sums = |steps: &[qbix_core::analysis::Step]| -> [(f64, f64, f64); 4] {
+            let mut out = [(0.0, 0.0, 0.0); 4];
+            for st in steps {
+                let o = &mut out[stage_of(&st.name)];
+                o.0 += st.ms.unwrap_or(0) as f64;
+                o.1 += st.turns as f64;
+                o.2 += st.recognition.unwrap_or(0) as f64;
+            }
+            out
+        };
+        let stack = |parts: [f64; 4], height: f32| -> Element<'a, Msg> { row(parts.into_iter().enumerate().map(|(i, v)| container(Space::new()).width(Length::FillPortion((v.max(1.0) / 10.0) as u16 + 1)).height(height).style(move |_| container::Style { background: Some(hue(STAGES[i].1).into()), border: iced::border::rounded(2), ..Default::default() }).into())).spacing(2).into() };
+        let count = solves.len() as f64;
+        let mut mean_of = [(0.0, 0.0, 0.0); 4];
+        for (_, steps) in &solves {
+            for (i, v) in sums(steps).into_iter().enumerate() {
+                mean_of[i].0 += v.0 / count;
+                mean_of[i].1 += v.1 / count;
+                mean_of[i].2 += v.2 / count;
+            }
+        }
+        let legend = row(STAGES.iter().enumerate().map(|(i, s)| column![row![container(Space::new()).width(7).height(7).style(move |_| container::Style { background: Some(hue(STAGES[i].1).into()), border: iced::border::rounded(2), ..Default::default() }), tx(t(s.0), 12.0, 400, ink3())].spacing(5).align_y(Alignment::Center), tx(fmt_time(Some(mean_of[i].0)), 15.0, 600, ink())].spacing(1).width(Length::Fill).into()));
+        let mut table = column![ui::rule(), container(row![tx(t("Stage"), 12.0, 500, ink3()).width(Length::Fill), tx(t("Moves"), 12.0, 500, ink3()).width(60), tx(t("Time"), 12.0, 500, ink3()).width(60), tx(t("Recognition"), 12.0, 500, ink3()).width(84)]).padding([8, 0]), ui::rule()];
+        for (i, s) in STAGES.iter().enumerate() {
+            table = table.push(container(row![tx(t(s.0), 14.0, 400, ink()).width(Length::Fill), tx(format!("{:.0}", mean_of[i].1), 14.0, 600, ink()).width(60), tx(fmt_time(Some(mean_of[i].0)), 14.0, 400, ink3()).width(60), tx(fmt_time(Some(mean_of[i].2)), 14.0, 400, ink3()).width(84)]).padding([11, 0])).push(ui::rule());
+        }
+        let list = ui::rows(solves.iter().take(30).map(|(s, steps)| {
+            let turns: usize = steps.iter().map(|x| x.turns).sum();
+            let tps = turns as f64 / (s.time_ms.max(1) as f64 / 1000.0);
+            ui::line(crate::timer::fmt_solve_of(s)).sub(format!("{} · {}", tf("{0} moves", &[&turns]), tf("{0} TPS", &[&format!("{tps:.1}")]))).right(container(stack(sums(steps).map(|v| v.0), 8.0)).width(if ctx.phone { 90 } else { 120 })).into()
+        }).collect());
+        let main = ui::sec(t("Average per stage"), ui::aside(qbix_core::i18n::plural(solves.len(), "{0} smart cube solve", "{0} smart cube solves")), column![stack(mean_of.map(|v| v.0), 8.0), legend, table].spacing(12));
+        ui::cols(ctx.phone, main, ui::sec(t("Solves"), None, list))
     }
 
     fn battles<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let list = crate::challenges::Page::records(ctx);
-        if list.is_empty() { return container(ui::empty(icon::SWORDS, t("No race yet"), t("Face someone in Challenges: your races show here."))).center(Length::Fill).into() }
+        if list.is_empty() { return container(ui::empty(icon::TROPHY, t("No race yet"), t("Face someone in Challenges: your races show here."))).center(Length::Fill).into() }
         let (w, l) = (list.iter().filter(|r| r.result == "win").count(), list.iter().filter(|r| r.result == "loss").count());
-        let rows = column(list.into_iter().map(|r| {
-            let colour = match r.result.as_str() { "win" => ok(), "loss" => bad(), _ => ink2() };
-            let mark = match r.result.as_str() { "win" => "W", "loss" => "L", _ => "D" };
-            row![
-                container(tx(mark, 14.0, 700, on_acc())).width(30).height(30).center(30).style(move |_| container::Style { background: Some(colour.into()), border: iced::border::rounded(99), ..Default::default() }),
-                ui::avatar(&r.opponent, 34.0),
-                column![tx(r.opponent.clone(), 15.0, 650, ink()), ui::small(format!("{} · {}", crate::challenges::label_of(&r.event), date::with_time(r.at)))].spacing(2).width(Length::Fill),
-                tx(format!("{} – {}", fmt_time(qbix_core::time::average_of(&r.mine)), fmt_time(qbix_core::time::average_of(&r.theirs))), 16.0, 700, ink2()),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .into()
-        }))
-        .spacing(12);
-        let col = column![row![ui::stat(w.to_string(), t("won"), 26.0, ok()), ui::stat(l.to_string(), t("lost"), 26.0, bad())].spacing(48), rows].spacing(24).max_width(800).align_x(Alignment::Center);
-        ui::scroll(container(col).width(Length::Fill).center_x(Length::Fill).padding(Padding { top: 8.0, right: 12.0, bottom: 24.0, left: 0.0 })).height(Length::Fill).into()
+        let total = list.len();
+        let rows = ui::rows(list.into_iter().map(|r| {
+            let (word, colour) = match r.result.as_str() { "win" => (t("Won"), ok()), "loss" => (t("Lost"), bad()), _ => (t("Draw"), ink3()) };
+            ui::line(r.opponent.clone()).lead(ui::avatar(&r.opponent, 36.0)).sub(format!("{} · {} vs {} · {}", crate::challenges::label_of(&r.event), fmt_time(qbix_core::time::average_of(&r.mine)), fmt_time(qbix_core::time::average_of(&r.theirs)), date::short(r.at))).right(tx(word, 14.0, 700, colour)).into()
+        }).collect());
+        let col = column![ui::stats(vec![(t("Duels won"), w.to_string()), (t("Duels lost"), l.to_string()), (t("Duels"), total.to_string())]), ui::sec(t("History"), None, rows)].spacing(32).max_width(820);
+        ui::scroll(container(col).width(Length::Fill).padding(Padding { top: 8.0, right: 12.0, bottom: 24.0, left: 0.0 })).height(Length::Fill).into()
     }
-}
-
-/// A badge: its progress as a ring, the goal it reads inside.
-fn stack_ring<'a>(ratio: f32, colour: Color, badge: String, unlocked: bool) -> Element<'a, Msg> {
-    let inside = container(tx(badge, 13.5, 700, if unlocked { on_acc() } else { ink2() })).width(Length::Fill).height(Length::Fill).center(Length::Fill).padding(8);
-    iced::widget::stack![
-        canvas(Ring { ratio, colour }).width(Length::Fill).height(Length::Fill),
-        container(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some((if unlocked { colour } else { fade(ink(), 0.05) }).into()), border: iced::border::rounded(99), ..Default::default() })).padding(8).width(Length::Fill).height(Length::Fill),
-        inside,
-    ]
-    .into()
 }
 
 fn award_detail<'a>(a: &'a Award) -> Element<'a, Msg> {
     column![
-        container(container(stack_ring(a.ratio as f32, if a.unlocked { acc() } else { ink3() }, a.badge.clone(), a.unlocked)).width(110).height(110)).width(Length::Fill).center_x(Length::Fill),
+        row![ui::medal(a.unlocked.then_some("gold")), column![tx(a.badge.clone(), 20.0, 600, ink()), ui::small(format!("{} XP", a.xp))].spacing(1)].spacing(12).align_y(Alignment::Center),
         ui::body(a.description.clone()),
+        ui::bar(a.ratio as f32, if a.unlocked { ok() } else { acc() }, 4.0),
         ui::small(a.detail.clone()),
-        tx(if a.unlocked { a.unlocked_at.map_or_else(|| t("Unlocked"), |at| tf("Unlocked on {0}", &[&date::short(at)])) } else { tf("{0}% of the way", &[&((a.ratio * 100.0).round() as i32)]) }, 15.0, 650, if a.unlocked { ok() } else { ink2() }),
-        tx(format!("{} XP", a.xp), 15.0, 650, acc_ink()),
+        tx(if a.unlocked { a.unlocked_at.map_or_else(|| t("Unlocked"), |at| tf("Unlocked on {0}", &[&date::short(at)])) } else { tf("{0}% of the way", &[&((a.ratio * 100.0).round() as i32)]) }, 14.0, 600, if a.unlocked { ok() } else { ink3() }),
     ]
-    .spacing(16)
+    .spacing(14)
     .into()
 }
 

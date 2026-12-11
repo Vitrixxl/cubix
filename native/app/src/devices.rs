@@ -3,7 +3,7 @@
 use crate::ble::Command;
 use crate::ctx::Ctx;
 use crate::cube3d::{self, Mask, View3};
-use crate::icon::{self, icon};
+use crate::icon;
 use crate::page::View;
 use crate::press::{Look, press};
 use crate::theme::*;
@@ -76,38 +76,42 @@ impl Page {
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let sm = &ctx.smart;
-        let body: Element<'a, Msg> = if let (Some(name), Some(cube)) = (&sm.name, &sm.cube) {
-            let battery = sm.battery.map_or_else(String::new, |b| format!("{b}%"));
+        // The cube connected, live; or what to do to connect one.
+        let main: Element<'a, Msg> = if let (Some(name), Some(cube)) = (&sm.name, &sm.cube) {
+            let battery = sm.battery.map_or_else(|| "–".to_string(), |b| format!("{b}%"));
+            let last: String = sm.turns.iter().rev().take(12).rev().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" ");
+            let card = ui::card(row![
+                canvas::Canvas::new(Live { cube, cache: &self.cache }).width(130).height(130),
+                column![tx(name.clone(), 18.0, 600, ink()), ui::small(tf("Connected · battery {0}", &[&battery])), row![ui::button(Look::Soft, None, t("Reset to solved"), true).on_press(Msg::Solved), ui::button(Look::Danger, None, t("Disconnect"), true).on_press(Msg::Disconnect)].spacing(8)].spacing(6),
+            ].spacing(18).align_y(Alignment::Center)).width(Length::Fill);
+            let mut battery_line = ui::line(t("Battery")).value(battery);
+            if let Some(b) = sm.battery { battery_line = battery_line.right(container(ui::bar(b as f32 / 100.0, acc(), 4.0)).width(80)) }
             column![
-                container(canvas::Canvas::new(Live { cube, cache: &self.cache }).width(320).height(320)).width(Length::Fill).center_x(Length::Fill),
-                column![tx(name.clone(), 22.0, 700, ink()), ui::small(tf("Battery {0} · {1} turns", &[&battery, &sm.turns.len()]))].spacing(4).align_x(Alignment::Center),
-                ui::small(t("Turn it: the cube here follows. The timer starts on the first turn after the scramble and stops when it is solved.")).align_x(Alignment::Center),
-                row![press(Look::Soft, tx(t("It is solved"), 15.0, 600, ink2())).height(46).on_press(Msg::Solved), press(Look::Danger, tx(t("Disconnect"), 15.0, 600, bad_ink())).height(46).on_press(Msg::Disconnect)].spacing(10),
+                card,
+                ui::sec(t("Live"), None, ui::rows(vec![ui::line(t("Last moves")).sub(if last.is_empty() { t("Turn the cube: it follows here.") } else { last }).into(), ui::line(t("Orientation")).value(t("White up · green front")).into(), battery_line.into(), ui::line(t("Turns")).value(sm.turns.len().to_string()).into()])),
+                ui::small(t("While a cube is connected, the Timer and Training start and stop by themselves and record the solution.")),
             ]
-            .spacing(18)
-            .align_x(Alignment::Center)
-            .max_width(620)
-            .into()
-        } else if let Some((name, guess)) = &sm.need_mac {
-            column![
-                ui::h2(tf("{0}'s address", &[name])),
-                ui::small(t("This cube encrypts its messages with its Bluetooth address, which the system could not read. It is written in the cube's app, or under its battery cover.")),
-                row![ui::field(guess.as_deref().unwrap_or("AA:BB:CC:DD:EE:FF"), &self.mac, Msg::Mac).on_submit(Msg::SendMac).width(Length::Fill), press(Look::Primary, tx(t("Connect"), 15.0, 650, on_acc())).height(46).on_press(Msg::SendMac)].spacing(10).align_y(Alignment::Center),
-            ]
-            .spacing(16)
-            .max_width(560)
+            .spacing(24)
             .into()
         } else {
-            let mut col = column![ui::empty(icon::BLUETOOTH, t("Connect a smart cube"), t("GAN, MoYu WeiLong AI, QiYi, Giiker, Xiaomi, GoCube and Rubik's Connected: turn it on, then search."))].spacing(18).align_x(Alignment::Center).max_width(560);
-            if let Some(e) = &sm.error { col = col.push(tx(e.clone(), 14.0, 600, bad())) }
+            let mut col = column![ui::empty(icon::BLUETOOTH, t("Connect a smart cube"), t("Turn the cube on, then search: it shows in the list.")), ui::button(Look::Primary, Some(icon::BLUETOOTH), if sm.scanning { t("Searching…") } else { t("Search for cubes") }, false).on_press(Msg::Scan)].spacing(18).align_x(Alignment::Center);
             if let Some(c) = &sm.connecting { col = col.push(ui::small(tf("Connecting to {0}…", &[c]))) }
-            for (id, name) in &sm.found {
-                col = col.push(ui::item(Some(icon::BOX), name.clone(), Some(t("Press to connect")), Some(Msg::Connect(id.clone()))));
-            }
-            col = col.push(press(Look::Primary, row![icon(icon::BLUETOOTH, 18.0, on_acc()), tx(if sm.scanning { t("Searching…") } else { t("Search for cubes") }, 17.0, 650, on_acc())].spacing(10).align_y(Alignment::Center)).height(56).width(260).on_press(Msg::Scan));
-            col.into()
+            if let Some(e) = &sm.error { col = col.push(tx(e.clone(), 13.0, 500, bad())) }
+            ui::card(col).width(Length::Fill).padding([40, 16]).center_x(Length::Fill).into()
         };
-        View::new(t("Smart cubes"), container(body).center(Length::Fill))
+        let nearby: Element<'a, Msg> = if sm.found.is_empty() { ui::small(if sm.scanning { t("Searching…") } else { t("No cube found yet.") }).into() } else {
+            ui::rows(sm.found.iter().map(|(id, name)| ui::line(name.clone()).right(ui::button(Look::Primary, None, t("Connect"), true).on_press(Msg::Connect(id.clone()))).into()).collect())
+        };
+        let again = press(Look::Ghost, tx(t("Scan again"), 13.0, 500, ink3())).height(24).padding([0, 6]).on_press(Msg::Scan);
+        let mut side = column![ui::sec(t("Nearby"), Some(again.into()), nearby)].spacing(32);
+        // A cube that needs its identifier: asked for, the one seen before offered.
+        if let Some((name, guess)) = &sm.need_mac {
+            let mut id = column![row![ui::field("AB:12:34:56:78:9A", &self.mac, Msg::Mac).on_submit(Msg::SendMac).width(Length::Fill), ui::button(Look::Primary, None, t("Connect"), false).on_press(Msg::SendMac)].spacing(8).align_y(Alignment::Center)].spacing(8);
+            if let Some(g) = guess { id = id.push(ui::pills(vec![(g.clone(), Msg::Mac(g.clone()), self.mac == *g)])) }
+            id = id.push(ui::small(tf("{0} needs its identifier to connect: it is written in the cube's app, or under its battery cover.", &[name])));
+            side = side.push(ui::sec(t("Cube ID"), None, id));
+        }
+        side = side.push(ui::sec(t("Compatible cubes"), None, ui::small("GAN, MoYu, QiYi, Giiker / Xiaomi, GoCube, Rubik's Connected.")));
+        View::new(t("Devices"), ui::cols(ctx.phone, main, side))
     }
 }
-

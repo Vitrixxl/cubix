@@ -14,7 +14,7 @@ use iced::widget::{Space, column, container, mouse_area, row, text};
 use iced::{Alignment, Color, Element, Length, Padding, Task};
 use qbix_core::api::{ApiError, encode};
 use qbix_core::daily::{self, Board, Day};
-use qbix_core::time::{Penalty, average_of, effective, fmt_solve, fmt_time, last_average};
+use qbix_core::time::{Penalty, average_of, effective, fmt_solve, fmt_time};
 use qbix_core::timer::{Phase, Stop, Timer};
 use qbix_core::{date, t, tf};
 use serde_json::{Value, json};
@@ -531,11 +531,12 @@ impl Page {
             let per = events.len().div_ceil(2);
             let item = |e: &qbix_core::puzzles::Event| {
                 let on = e.id == event;
-                press(Look::Tab { on }, tx(t(&e.label), 15.0, if on { 650 } else { 550 }, if on { acc_ink() } else { ink() })).width(Length::Fill).height(38).radius(13.0).padding([0, 13]).on_press(Msg::Event(e.id.clone())).into()
+                press(Look::Tab { on }, tx(t(&e.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() })).width(Length::Fill).height(36).radius(8.0).padding([0, 10]).on_press(Msg::Event(e.id.clone())).into()
             };
-            let grid = row![column(events[..per].iter().map(|e| item(e))).spacing(2).width(210), column(events[per..].iter().map(|e| item(e))).spacing(2).width(210)].spacing(6);
-            let right = if ctx.phone { 16.0 } else { 14.0 + (392.0 + 12.0) * ctx.drawer + 36.0 };
-            view.overlay = Some(shell::popover(column![ui::label(t("Event")), grid].spacing(10).padding(8), self.menu.value, Msg::Menu(false), if ctx.phone { 70.0 } else { 96.0 }, right));
+            let w = if ctx.phone { 150 } else { 210 };
+            let grid = row![column(events[..per].iter().map(|e| item(e))).spacing(2).width(w), column(events[per..].iter().map(|e| item(e))).spacing(2).width(w)].spacing(6);
+            let right = if ctx.phone { 20.0 } else { 40.0 + 360.0 * ctx.drawer };
+            view.overlay = Some(shell::popover(ui::scroll(column![ui::label(t("Event")), grid].spacing(10).padding(8)).width(2 * w + 30).height(Length::Shrink), self.menu.value, Msg::Menu(false), if ctx.phone { 56.0 } else { 76.0 }, right));
         }
         if let Some((_, data)) = &self.wca_open && tab == Tab::Wca {
             let (title, body) = self.wca_detail(data.as_ref());
@@ -549,115 +550,110 @@ impl Page {
     fn time_big<'a>(&'a self, ctx: &Ctx, rest: String) -> Element<'a, Msg> {
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
         let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { rest };
-        text(digits).size(if ctx.phone { 84.0 } else { 128.0 }).font(display(400)).color(mix(mix(ink(), warn(), self.hold.value), ok(), self.ready.value)).line_height(1.1).into()
+        let base = if self.timer.phase == Phase::Running && is_dark() { acc() } else { ink() };
+        text(digits).size(if ctx.phone { 60.0 } else { 84.0 }).font(display(600)).color(mix(mix(base, bad(), self.hold.value), ok(), self.ready.value)).line_height(1.0).into()
     }
 
-    fn go<'a>(&'a self, ctx: &Ctx, label: String, enabled: bool) -> Element<'a, Msg> {
-        let label = match self.timer.phase {
-            Phase::Holding => t("Keep holding"),
-            Phase::Ready => t("Release"),
-            Phase::Running => t("Stop"),
-            _ => label,
-        };
-        let b = press(if self.timer.phase == Phase::Ready { Look::Ready } else { Look::Primary }, tx(label, 18.5, 650, on_acc())).height(60).width(if ctx.phone { Length::Fill } else { Length::Fixed(248.0) });
-        if enabled { b.on_hold(Msg::Press, Msg::Release).into() } else { b.into() }
+    /// What says how to start, under the time.
+    fn pad_hint(&self, ctx: &Ctx) -> String {
+        match self.timer.phase {
+            Phase::Holding => t("Keep holding…"),
+            Phase::Ready => t("Release to start"),
+            Phase::Running if ctx.phone => t("Tap to stop"),
+            Phase::Running => t("Any key to stop"),
+            _ if ctx.phone => t("Hold, then release to start"),
+            _ => t("Hold Space, release to start"),
+        }
+    }
+
+    /// The card a timed solve happens in: the whole card is the pad.
+    fn pad<'a>(&'a self, content: impl Into<Element<'a, Msg>>) -> Element<'a, Msg> {
+        mouse_area(ui::card(content).width(Length::Fill).padding([24, 16]).center_x(Length::Fill)).on_press(Msg::Press).on_release(Msg::Release).into()
     }
 
     fn duel_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let a = self.chrome();
         match &self.duel {
-            Duel::Lobby => {
-                let level = Self::level(ctx);
+            Duel::Lobby | Duel::Searching { .. } => {
                 let records = Self::records(ctx);
                 let (w, l) = (records.iter().filter(|r| r.result == "win").count(), records.iter().filter(|r| r.result == "loss").count());
-                let me = ctx.username();
-                let vs = row![ui::avatar(&me, 72.0), tx("vs", 20.0, 650, ink3()), container(icon(icon::USER, 30.0, ink3())).width(72).height(72).center(72).style(|_| container::Style { background: Some(fade(ink(), 0.06).into()), border: iced::border::rounded(99), ..Default::default() })].spacing(22).align_y(Alignment::Center);
-                let last = records.first().map(|r| {
-                    let mine = r.mine.iter().filter(|x| x.is_some()).count();
-                    let _ = mine;
-                    ui::item(Some(icon::SWORDS), tf("Last race: {0} against {1}", &[&t(match r.result.as_str() { "win" => "won", "loss" => "lost", _ => "drawn" }), &r.opponent]), Some(format!("{} · ao5 {} – {}", date::short(r.at), fmt_time(average_of(&r.mine)), fmt_time(average_of(&r.theirs)))), None::<Msg>)
-                });
-                let mut col = column![
-                    vs,
-                    row![ui::stat(level.map_or("–".into(), |l| fmt_time(Some(l))), t("your level"), 26.0, ink()), ui::stat(format!("{w} – {l}"), t("won – lost"), 26.0, ink())].spacing(48),
-                    ui::small(t("Race someone at your level on the same five scrambles: the better average of five wins.")).align_x(Alignment::Center),
-                ]
-                .spacing(24)
-                .align_x(Alignment::Center)
-                .max_width(520);
-                if let Some(l) = last { col = col.push(container(l).width(Length::Fill)) }
-                if self.lobby_count > 0 { col = col.push(ui::chip(qbix_core::i18n::plural(self.lobby_count as usize, "{0} cuber searching", "{0} cubers searching"), ok(), ok_soft())) }
-                column![
-                    container(col).center(Length::Fill),
-                    column![press(Look::Primary, row![icon(icon::SWORDS, 19.0, on_acc()), tx(t("Face off"), 18.5, 650, on_acc())].spacing(10).align_y(Alignment::Center)).height(60).width(if ctx.phone { Length::Fill } else { Length::Fixed(248.0) }).on_press(Msg::FaceOff), ui::small(if ctx.live.is_some() { t("finds an opponent in a few seconds") } else { t("Connecting…") })].spacing(12).align_x(Alignment::Center).width(Length::Fill),
-                ]
-                .height(Length::Fill)
-                .into()
-            }
-            Duel::Searching { since, searching } => {
-                let gone = (self.now - *since).as_secs();
-                column![
-                    container(column![container(icon(icon::SWORDS, 30.0, acc())).width(84).height(84).center(84).style(|_| container::Style { background: Some(fade(acc(), 0.1).into()), border: iced::border::rounded(99), ..Default::default() }), ui::h2(t("Looking for an opponent…")), ui::small(format!("{}:{:02} · {}", gone / 60, gone % 60, qbix_core::i18n::plural(*searching as usize, "{0} other cuber searching", "{0} other cubers searching")))].spacing(14).align_x(Alignment::Center)).center(Length::Fill),
-                    container(press(Look::Soft, tx(t("Cancel"), 16.0, 600, ink2())).height(52).width(200).on_press(Msg::Leave)).width(Length::Fill).center_x(Length::Fill),
-                ]
-                .height(Length::Fill)
-                .into()
+                let about = format!("{} · {}", label_of(&Self::event(ctx)), Self::level(ctx).map_or_else(|| t("no level yet"), |l| tf("your level: Ao5 around {0}", &[&fmt_time(Some(l))])));
+                let mut col = column![ui::small(about)].spacing(14).align_x(Alignment::Center);
+                if let Duel::Searching { since, searching } = &self.duel {
+                    let gone = (self.now - *since).as_secs();
+                    col = col.push(tx(t("Looking for an opponent…"), 17.0, 600, ink())).push(ui::small(format!("{}:{:02} · {}", gone / 60, gone % 60, qbix_core::i18n::plural(*searching as usize, "{0} other cuber searching", "{0} other cubers searching")))).push(ui::button(Look::Soft, None, t("Cancel"), false).on_press(Msg::Leave));
+                } else {
+                    col = col.push(container(tx(t("A live match against a cuber of your level. Both of you get the same 5 scrambles. The best Ao5 wins."), 15.0, 400, ink()).align_x(Alignment::Center)).max_width(340)).push(ui::button(Look::Primary, None, t("Find an opponent"), false).on_press(Msg::FaceOff));
+                    col = col.push(ui::small(if ctx.live.is_none() { t("Connecting…") } else if self.lobby_count > 0 { qbix_core::i18n::plural(self.lobby_count as usize, "{0} cuber searching", "{0} cubers searching") } else { t("finds an opponent in a few seconds") }));
+                }
+                let card = ui::card(col).width(Length::Fill).padding([28, 16]).center_x(Length::Fill);
+                let history: Element<'a, Msg> = if records.is_empty() { ui::small(t("Your duels will be listed here.")).into() } else {
+                    ui::rows(records.iter().take(30).map(|r| {
+                        let (word, colour) = match r.result.as_str() { "win" => (t("Won"), ok()), "loss" => (t("Lost"), bad()), _ => (t("Draw"), ink3()) };
+                        ui::line(r.opponent.clone()).lead(ui::avatar(&r.opponent, 36.0)).sub(format!("{} · {} vs {}", date::short(r.at), fmt_time(average_of(&r.mine)), fmt_time(average_of(&r.theirs)))).right(tx(word, 14.0, 700, colour)).into()
+                    }).collect())
+                };
+                ui::cols(ctx.phone, card, ui::sec(t("Duel history"), ui::aside(format!("{w} {} · {l} {}", t("won"), t("lost"))), history))
             }
             Duel::Racing(r) => {
                 let me = r.seat;
                 let round = r.round();
-                let side = |seat: usize| {
-                    let values = r.values(seat);
-                    let cells = row((0..5).map(|i| {
-                        let v = r.results[seat].get(i).copied().flatten();
-                        let label = v.map_or("·".into(), |(ms, p)| fmt_solve(ms as u64, p));
-                        let ours = r.values(me).get(i).copied().flatten();
-                        let theirs = r.values(1 - me).get(i).copied().flatten();
-                        let better = v.is_some() && r.results[1 - seat].get(i).copied().flatten().is_some() && if seat == me { ours < theirs || theirs.is_none() } else { theirs < ours || ours.is_none() };
-                        container(tx(label, 15.0, 650, if better { ok() } else { ink() })).width(Length::Fill).height(38).center(Length::Fill).style(move |_| container::Style { background: Some(fade(if better { ok() } else { ink() }, 0.06).into()), border: iced::border::rounded(12), ..Default::default() }).into()
-                    }))
-                    .spacing(6);
+                let over = r.over();
+                // A solve is won by the lower time; a DNF loses to any time.
+                let won = |seat: usize, i: usize| {
+                    let (x, y) = (r.values(seat).get(i).copied().flatten(), r.values(1 - seat).get(i).copied().flatten());
+                    let both = r.results[0].get(i).copied().flatten().is_some() && r.results[1].get(i).copied().flatten().is_some();
+                    both && match (x, y) { (Some(x), Some(y)) => x < y, (Some(_), None) => true, _ => false }
+                };
+                let who = |seat: usize| -> Element<'a, Msg> {
                     let name = r.players.get(seat).cloned().unwrap_or_default();
                     let state = if seat != me { match r.other_phase.as_str() { "running" => t("solving"), "holding" | "ready" => t("about to start"), _ => String::new() } } else { String::new() };
-                    column![row![ui::avatar(&name, 32.0), tx(name.clone(), 16.0, 700, ink()), ui::small(state), Space::new().width(Length::Fill), tx(fmt_time(last_average(&values, 5).or(average_of(&values)).filter(|_| values.iter().all(Option::is_some))), 18.0, 700, acc_ink())].spacing(10).align_y(Alignment::Center), cells].spacing(10)
+                    column![ui::avatar(&name, 36.0), tx((0..5).filter(|&i| won(seat, i)).count().to_string(), 44.0, 600, ink()), tx(if state.is_empty() { name } else { format!("{name} · {state}") }, 14.0, 400, ink3())].spacing(4).align_x(Alignment::Center).width(Length::Fill).into()
                 };
-                let scramble = r.scrambles.get(round.min(4)).cloned().unwrap_or_else(|| t("Waiting for the scrambles…"));
-                let over = r.over();
-                let centre: Element<'a, Msg> = if over {
+                let vs = row![who(me), tx(if over { t("Finished") } else { tf("Solve {0} of 5", &[&(round + 1).min(5)]) }, 13.0, 500, ink3()), who(1 - me)].align_y(Alignment::Center);
+                let cell = |seat: usize, i: usize| -> Element<'a, Msg> {
+                    let v = r.results[seat].get(i).copied().flatten();
+                    tx(v.map_or("–".into(), |(ms, p)| fmt_solve(ms as u64, p)), 14.0, if seat == me { 600 } else { 400 }, if won(seat, i) { ok() } else if seat == me { ink() } else { ink3() }).width(Length::Fill).into()
+                };
+                let mut table = column![ui::rule(), container(row![tx("#", 12.0, 500, ink3()).width(30), tx(t("You"), 12.0, 500, ink3()).width(Length::Fill), tx(r.players.get(1 - me).cloned().unwrap_or_default(), 12.0, 500, ink3()).width(Length::Fill)]).padding([8, 0]), ui::rule()];
+                for i in 0..5 { table = table.push(container(row![tx((i + 1).to_string(), 14.0, 400, ink3()).width(30), cell(me, i), cell(1 - me, i)]).padding([11, 0])).push(ui::rule()) }
+                let avg = |seat: usize| fmt_time(average_of(&r.values(seat)).filter(|_| r.values(seat).len() == 5));
+                let stage: Element<'a, Msg> = if over {
                     let (x, y) = (average_of(&r.values(me)), average_of(&r.values(1 - me)));
-                    let verdict = match (x, y) {
-                        (Some(x), Some(y)) if x < y => t("You won"),
-                        (Some(x), Some(y)) if x > y => t("You lost"),
-                        (Some(_), None) => t("You won"),
-                        (None, Some(_)) => t("You lost"),
-                        _ => t("Draw"),
+                    let (verdict, colour) = match (x, y) {
+                        (Some(x), Some(y)) if x < y => (t("You won"), ok()),
+                        (Some(x), Some(y)) if x > y => (t("You lost"), bad()),
+                        (Some(_), None) => (t("You won"), ok()),
+                        (None, Some(_)) => (t("You lost"), bad()),
+                        _ => (t("Draw"), ink()),
                     };
-                    column![ui::h1(verdict), ui::small(if r.rematch[1 - me] { t("Your opponent asks for a rematch") } else { String::new() })].spacing(8).align_x(Alignment::Center).into()
+                    ui::card(column![
+                        tx(verdict, 24.0, 600, colour),
+                        ui::small(format!("Ao5 {} vs {}", avg(me), avg(1 - me))),
+                        ui::small(if r.rematch[1 - me] { t("Your opponent asks for a rematch") } else { String::new() }),
+                        row![ui::button(Look::Soft, None, t("Back to the lobby"), false).on_press(Msg::Leave), ui::button(Look::Primary, None, if r.rematch[me] { t("Waiting…") } else { t("Rematch") }, false).on_press_maybe((!r.rematch[me] && r.present[1 - me]).then_some(Msg::Rematch))].spacing(8),
+                    ].spacing(10).align_x(Alignment::Center)).width(Length::Fill).padding([24, 16]).center_x(Length::Fill).into()
                 } else {
+                    let scramble = r.scrambles.get(round.min(4)).cloned().unwrap_or_else(|| t("Waiting for the scrambles…"));
                     let last = r.results[me].get(round.saturating_sub(1)).copied().flatten().filter(|_| round > 0 && self.timer.phase != Phase::Running);
-                    column![
-                        tx(tf("Solve {0} of 5", &[&(round + 1).min(5)]), 14.0, 650, ink3()),
-                        text(scramble).size(if ctx.phone { 18.0 } else { 22.0 }).font(crate::theme::text(500)).color(fade(ink2(), a)).align_x(Alignment::Center).width(Length::Fill),
+                    let fix = |label: &'static str, p: Penalty| {
+                        let on = last.is_some_and(|l| l.1 == p);
+                        press(if on { Look::Tonal } else { Look::Soft }, tx(label, 13.0, 600, if on { acc_ink() } else { ink() })).height(32).padding([0, 12]).on_press_maybe(last.map(|_| Msg::DuelPenalty(p)))
+                    };
+                    self.pad(column![
+                        tx(scramble.replace(' ', "\u{2004}"), 16.0, 600, fade(ink(), a.max(0.3))).align_x(Alignment::Center),
                         self.time_big(ctx, last.map_or("0.00".into(), |(ms, p)| fmt_solve(ms as u64, p))),
-                        if last.is_some() { Element::from(row![press(Look::Tab { on: last.is_some_and(|l| l.1 == Penalty::Plus2) }, tx("+2", 14.5, 600, ink2())).height(34).on_press(Msg::DuelPenalty(Penalty::Plus2)), press(Look::Tab { on: last.is_some_and(|l| l.1 == Penalty::Dnf) }, tx("DNF", 14.5, 600, ink2())).height(34).on_press(Msg::DuelPenalty(Penalty::Dnf))].spacing(4)) } else { Space::new().height(34).into() },
-                    ]
-                    .spacing(10)
-                    .align_x(Alignment::Center)
-                    .into()
+                        tx(self.pad_hint(ctx), 13.0, 400, ink3()),
+                        row![fix("+2", Penalty::Plus2), fix("DNF", Penalty::Dnf), ui::button(Look::Danger, None, t("Forfeit"), true).on_press(Msg::Leave)].spacing(8),
+                    ].spacing(12).align_x(Alignment::Center))
                 };
-                let chat = column![
-                    column(r.chat.iter().rev().take(4).rev().map(|(s, m)| row![tx(r.players.get(*s).cloned().unwrap_or_default(), 13.5, 700, if *s == me { acc_ink() } else { ink() }), tx(m.clone(), 13.5, 500, ink2())].spacing(8).into())).spacing(4),
-                    row![ui::field(&t("Say something"), &self.chat, Msg::Chat).on_submit(Msg::SendChat).width(Length::Fill).padding([7, 12]).size(14.0), press(Look::Soft, icon(icon::SEND, 16.0, ink2())).width(38).height(36).padding(0).on_press(Msg::SendChat)].spacing(6).align_y(Alignment::Center),
-                ]
-                .spacing(8)
-                .max_width(520);
-                let foot: Element<'a, Msg> = if over {
-                    row![press(Look::Soft, tx(t("Leave"), 16.0, 600, ink2())).height(52).width(160).on_press(Msg::Leave), press(Look::Primary, tx(if r.rematch[me] { t("Waiting…") } else { t("Rematch") }, 18.0, 650, on_acc())).height(58).width(220).on_press_maybe((!r.rematch[me] && r.present[1 - me]).then_some(Msg::Rematch))].spacing(12).align_y(Alignment::Center).into()
-                } else {
-                    column![self.go(ctx, t("Start"), !r.scrambles.is_empty()), press(Look::Ghost, tx(t("Leave the race"), 13.5, 550, ink3())).height(30).on_press(Msg::Leave)].spacing(8).align_x(Alignment::Center).into()
-                };
-                let stage = mouse_area(container(centre).width(Length::Fill).height(Length::Fill).center(Length::Fill)).on_press(Msg::Press).on_release(Msg::Release);
-                column![row![container(side(me)).width(Length::Fill), container(side(1 - me)).width(Length::Fill)].spacing(28), stage, container(chat).width(Length::Fill).center_x(Length::Fill), container(foot).width(Length::Fill).center_x(Length::Fill).padding(ui::padding_top(10.0))].spacing(14).height(Length::Fill).into()
+                let bubbles = column(r.chat.iter().rev().take(12).rev().map(|(s, m)| {
+                    let mine = *s == me;
+                    container(container(tx(m.clone(), 15.0, 400, if mine { on_acc() } else { ink() })).padding([8, 12]).max_width(260).style(move |_| container::Style { background: Some(if mine { acc() } else { track() }.into()), border: iced::border::rounded(14), ..Default::default() })).width(Length::Fill).align_x(if mine { Alignment::End } else { Alignment::Start }).into()
+                }))
+                .spacing(6);
+                let chat = column![bubbles, row![ui::field(&t("Message"), &self.chat, Msg::Chat).on_submit(Msg::SendChat).width(Length::Fill), press(Look::Primary, icon(icon::SEND, 15.0, on_acc())).width(44).height(40).padding(0).on_press(Msg::SendChat)].spacing(8).align_y(Alignment::Center)].spacing(14);
+                ui::cols(ctx.phone, column![vs, table, stage].spacing(24), ui::sec(t("Chat"), None, chat))
             }
         }
     }
@@ -667,36 +663,45 @@ impl Page {
         let event = Self::daily_event(ctx);
         let day = daily::today();
         let scramble = daily::scramble(&day, &event);
-        let board: Element<'a, Msg> = match &self.daily_board {
-            None => ui::small(t("Loading the day's field…")).into(),
-            Some(Err(e)) => ui::small(e.clone()).into(),
+        let mut col = column![
+            ui::small(tf("{0} · same scramble for everyone", &[&day])),
+            tx(scramble.replace(' ', "\u{2004}"), 16.0, 600, fade(ink(), a.max(0.3))).align_x(Alignment::Center),
+            self.time_big(ctx, self.daily_last.map_or("0.00".into(), |s| fmt_solve(s.ms, s.penalty))),
+            tx(self.pad_hint(ctx), 13.0, 400, ink3()),
+        ]
+        .spacing(12)
+        .align_x(Alignment::Center);
+        let mut side = column![].spacing(32);
+        match &self.daily_board {
+            None => side = side.push(ui::small(t("Loading the day's field…"))),
+            Some(Err(e)) => side = side.push(ui::small(e.clone())),
             Some(Ok(b)) => {
                 let place = b.mine.as_ref().or(b.placed.as_ref());
-                let bars = histogram(b, place.and_then(|p| effective(p.time_ms as u64, p.penalty)));
-                let mine: Element<'a, Msg> = match place {
-                    Some(p) => row![ui::stat(fmt_solve(p.time_ms as u64, p.penalty), if b.mine.is_some() { t("your ranked time") } else { t("this attempt") }, 22.0, acc_ink()), ui::stat(format!("{} / {}", p.rank, b.total.max(p.rank)), t("rank"), 22.0, ink()), ui::stat(format!("{}", p.beats), t("beaten"), 22.0, ink())].spacing(40).into(),
-                    None if ctx.store.signed_in() => ui::small(t("Your first attempt of the day is ranked.")).into(),
-                    None => ui::small(t("Sign in to be ranked; your attempts are placed among the field.")).into(),
-                };
-                column![row![ui::label(t("Today's field")), Space::new().width(Length::Fill), ui::small(qbix_core::i18n::plural(b.total as usize, "{0} cuber", "{0} cubers"))], bars, mine].spacing(14).width(Length::Fill).into()
+                col = col.push(match place {
+                    Some(p) => Element::from(container(ui::stats(vec![(if b.mine.is_some() { t("Your time") } else { t("This attempt") }, fmt_solve(p.time_ms as u64, p.penalty)), (t("Rank today"), format!("#{} / {}", p.rank, b.total.max(p.rank))), (t("Beaten"), p.beats.to_string())])).padding(ui::padding_top(8.0))),
+                    None => ui::small(if ctx.store.signed_in() { t("Only your first try counts.") } else { t("Sign in to be ranked; your attempts are placed among the field.") }).into(),
+                });
+                side = side.push(ui::sec(t("Today's field"), ui::aside(qbix_core::i18n::plural(b.total as usize, "{0} cuber", "{0} cubers")), histogram(b, place.and_then(|p| effective(p.time_ms as u64, p.penalty)))));
             }
-        };
-        let history: Element<'a, Msg> = if self.daily_history.is_empty() { Space::new().into() } else {
-            column![ui::label(t("Your days")), row(self.daily_history.iter().rev().take(7).rev().map(|d| column![tx(fmt_solve(d.time_ms as u64, d.penalty), 15.0, 650, ink()), ui::small(format!("#{} · {}", d.rank, &d.day[5..]))].spacing(2).align_x(Alignment::Center).width(Length::Fill).into())).spacing(6)].spacing(10).into()
-        };
-        let stage = mouse_area(container(column![tx(tf("Daily scramble · {0}", &[&day]), 14.0, 650, fade(ink3(), a)), text(scramble).size(if ctx.phone { 18.0 } else { 23.0 }).font(crate::theme::text(500)).color(fade(ink2(), a)).align_x(Alignment::Center).width(Length::Fill), self.time_big(ctx, self.daily_last.map_or("0.00".into(), |s| fmt_solve(s.ms, s.penalty)))].spacing(10).align_x(Alignment::Center).max_width(820)).width(Length::Fill).height(Length::Fill).center(Length::Fill)).on_press(Msg::Press).on_release(Msg::Release);
-        column![stage, container(column![board, history].spacing(20).max_width(820)).width(Length::Fill).center_x(Length::Fill), ui::gap(16.0), container(self.go(ctx, t("Start"), true)).width(Length::Fill).center_x(Length::Fill)].height(Length::Fill).into()
+        }
+        let mut main = column![self.pad(col)].spacing(32);
+        if !self.daily_history.is_empty() {
+            main = main.push(ui::sec(t("Previous days"), None, ui::rows(self.daily_history.iter().rev().take(7).map(|d| ui::line(d.day[5..].to_string()).value(format!("{} · #{}", fmt_solve(d.time_ms as u64, d.penalty), d.rank)).into()).collect())));
+        }
+        ui::cols(ctx.phone, main, side)
     }
 
     fn wca_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        let sub = ui::pills([(WcaTab::Rankings, "Rankings"), (WcaTab::Records, "Records"), (WcaTab::Competitions, "Competitions"), (WcaTab::People, "People")].into_iter().map(|(k, n)| (t(n), Msg::Wca(k), k == self.wca)).collect());
-        let mut head = row![sub, Space::new().width(Length::Fill)].spacing(10).align_y(Alignment::Center);
-        if self.wca == WcaTab::Rankings { head = head.push(ui::pills(vec![(t("Single"), Msg::WcaKind("single"), self.wca_kind == "single"), (t("Average"), Msg::WcaKind("average"), self.wca_kind == "average")])) }
+        let sub: Vec<(String, Msg, bool)> = [(WcaTab::Rankings, "Rankings"), (WcaTab::Records, "Records"), (WcaTab::Competitions, "Competitions"), (WcaTab::People, "People")].into_iter().map(|(k, n)| (t(n), Msg::Wca(k), k == self.wca)).collect();
+        let mut head = column![if ctx.phone { ui::pills(sub) } else { row![ui::segments(sub)].into() }].spacing(12);
+        let mut filters = column![].spacing(8);
+        if self.wca == WcaTab::Rankings { filters = filters.push(ui::pills(vec![(t("Single"), Msg::WcaKind("single"), self.wca_kind == "single"), (t("Average"), Msg::WcaKind("average"), self.wca_kind == "average")])) }
         if matches!(self.wca, WcaTab::Rankings | WcaTab::Records) {
             let regions = [("world", "World"), ("europe", "Europe"), ("north-america", "North America"), ("asia", "Asia"), ("oceania", "Oceania"), ("south-america", "South America"), ("africa", "Africa"), ("FR", "France")];
-            head = head.push(ui::pills(regions.iter().map(|(id, n)| (t(n), Msg::WcaRegion(id.to_string()), self.wca_region == *id)).collect()));
+            filters = filters.push(ui::pills(regions.iter().map(|(id, n)| (t(n), Msg::WcaRegion(id.to_string()), self.wca_region == *id)).collect()));
+            head = head.push(filters);
         }
-        if matches!(self.wca, WcaTab::People | WcaTab::Competitions) { head = head.push(ui::field(&t(if self.wca == WcaTab::People { "A name or a WCA ID" } else { "A competition's name" }), &self.wca_query, Msg::WcaQuery).on_submit(Msg::WcaSearch).width(300).padding([8, 14])) }
+        if matches!(self.wca, WcaTab::People | WcaTab::Competitions) { head = head.push(ui::field(&t(if self.wca == WcaTab::People { "Name or WCA ID" } else { "A competition's name" }), &self.wca_query, Msg::WcaQuery).on_submit(Msg::WcaSearch).width(if ctx.phone { Length::Fill } else { Length::Fixed(420.0) })) }
         let body: Element<'a, Msg> = match &self.wca_data {
             None if self.wca == WcaTab::People => container(ui::empty(icon::SEARCH, t("Find a cuber"), t("Type at least two letters of a name, or a WCA ID."))).center(Length::Fill).into(),
             None => container(ui::small(t("Loading…"))).center(Length::Fill).into(),
@@ -710,7 +715,7 @@ impl Page {
         let event = qbix_core::puzzles::event(&Self::event(ctx)).map_or("333", |e| e.id.as_str()).to_string();
         let flag = |c: &str| -> String { if c.len() == 2 && c.chars().all(|x| x.is_ascii_uppercase()) { c.chars().map(|x| char::from_u32(0x1f1a5 + x as u32).unwrap_or(' ')).collect() } else { String::new() } };
         let person_row = |id: String, name: String, country: String, right: String, left: String| -> Element<'a, Msg> {
-            press(Look::Ghost, row![tx(left, 14.0, 600, ink3()).width(46), tx(format!("{} {name}", flag(&country)), 15.0, 600, ink()).width(Length::Fill), tx(right, 15.5, 700, ink())].spacing(12).align_y(Alignment::Center)).width(Length::Fill).height(44).radius(12.0).padding([0, 10]).on_press(Msg::WcaOpen(format!("wca/persons/{id}"))).into()
+            column![press(Look::Ghost, row![tx(left, 14.0, 400, ink3()).width(40), tx(format!("{} {name}", flag(&country)), 14.0, 600, ink()).width(Length::Fill), tx(right, 14.0, 400, ink3()), icon(icon::CHEVRON_RIGHT, 14.0, ink3())].spacing(12).align_y(Alignment::Center)).width(Length::Fill).height(42).radius(0.0).padding(0).on_press(Msg::WcaOpen(format!("wca/persons/{id}"))), ui::rule()].into()
         };
         let s = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let n = |x: &Value, k: &str| x.get(k).and_then(Value::as_i64).unwrap_or(0);
@@ -719,7 +724,7 @@ impl Page {
                 let rows = v["rows"].as_array().cloned().unwrap_or_default();
                 let pages = n(v, "pages");
                 column![
-                    column(rows.iter().map(|r| person_row(s(r, "id"), s(r, "name"), s(r, "country"), wca_result(&event, self.wca_kind, n(r, "best")), n(r, "rank").to_string()))).spacing(2),
+                    column(std::iter::once(ui::rule()).chain(rows.iter().map(|r| person_row(s(r, "id"), s(r, "name"), s(r, "country"), wca_result(&event, self.wca_kind, n(r, "best")), n(r, "rank").to_string())))),
                     row![press(Look::Soft, icon(icon::CHEVRON_LEFT, 16.0, ink2())).width(40).padding(0).on_press_maybe((self.wca_page > 1).then(|| Msg::WcaPage(self.wca_page - 1))), ui::small(tf("Page {0} of {1}", &[&self.wca_page, &pages])), press(Look::Soft, icon(icon::CHEVRON_RIGHT, 16.0, ink2())).width(40).padding(0).on_press_maybe((self.wca_page < pages).then(|| Msg::WcaPage(self.wca_page + 1)))].spacing(10).align_y(Alignment::Center),
                 ]
                 .spacing(14)
@@ -728,15 +733,14 @@ impl Page {
             WcaTab::Records => column(v.as_array().cloned().unwrap_or_default().into_iter().map(|r| {
                 let ev = s(&r, "event");
                 let held = |k: &str| r.get(k).map(|h| (wca_result(&ev, k, n(h, "best")), h["holders"].as_array().map(|a| a.iter().map(|x| s(x, "name")).collect::<Vec<_>>().join(", ")).unwrap_or_default()));
-                let cell = |x: Option<(String, String)>| -> Element<'a, Msg> { x.map_or_else(|| Element::from(Space::new().width(Length::Fill)), |(v, who)| column![tx(v, 16.0, 700, ink()), ui::small(who)].spacing(2).width(Length::Fill).into()) };
-                row![tx(label_of(&ev), 15.0, 650, ink2()).width(180), cell(held("single")), cell(held("average"))].spacing(16).align_y(Alignment::Center).into()
+                let cell = |x: Option<(String, String)>| -> Element<'a, Msg> { x.map_or_else(|| Element::from(Space::new().width(Length::Fill)), |(v, who)| column![tx(v, 15.0, 600, ink()), ui::small(who)].spacing(1).width(Length::Fill).into()) };
+                column![container(row![tx(label_of(&ev), 15.0, 500, ink()).width(if ctx.phone { 96 } else { 180 }), cell(held("single")), cell(held("average"))].spacing(16).align_y(Alignment::Center)).padding([9, 0]), ui::rule()].into()
             }))
-            .spacing(16)
             .into(),
-            WcaTab::Competitions => column(v["items"].as_array().cloned().unwrap_or_default().into_iter().map(|c| ui::item(Some(icon::CALENDAR), s(&c, "name"), Some(format!("{} {} · {} → {}", flag(&s(&c, "country")), s(&c, "city"), s(&c, "start"), s(&c, "end"))), Some(Msg::WcaOpen(format!("wca/competitions/{}", s(&c, "id"))))))).spacing(2).into(),
-            WcaTab::People => column(v.as_array().cloned().unwrap_or_default().into_iter().map(|p| person_row(s(&p, "id"), s(&p, "name"), s(&p, "country"), s(&p, "id"), String::new()))).spacing(2).into(),
+            WcaTab::Competitions => column(v["items"].as_array().cloned().unwrap_or_default().into_iter().map(|c| ui::item(None, s(&c, "name"), Some(format!("{} {} · {} → {}", flag(&s(&c, "country")), s(&c, "city"), s(&c, "start"), s(&c, "end"))), Some(Msg::WcaOpen(format!("wca/competitions/{}", s(&c, "id"))))))).into(),
+            WcaTab::People => column(v.as_array().cloned().unwrap_or_default().into_iter().map(|p| person_row(s(&p, "id"), s(&p, "name"), s(&p, "country"), s(&p, "id"), String::new()))).into(),
         };
-        ui::scroll(container(container(list).max_width(980)).width(Length::Fill).center_x(Length::Fill).padding(Padding { right: 12.0, bottom: 20.0, ..Padding::ZERO })).height(Length::Fill).into()
+        ui::scroll(container(container(list).max_width(820)).width(Length::Fill).padding(Padding { right: 12.0, bottom: 20.0, ..Padding::ZERO })).height(Length::Fill).into()
     }
 
     fn wca_detail<'a>(&'a self, data: Option<&'a Result<Value, String>>) -> (String, Element<'a, Msg>) {
@@ -745,17 +749,17 @@ impl Page {
             None => (t("Loading…"), ui::small(String::new()).into()),
             Some(Err(e)) => (t("The WCA cannot be reached."), ui::small(e.clone()).into()),
             Some(Ok(v)) if v.get("records").is_some() => {
-                let mut rows = column![row![ui::small(t("Event")).width(Length::Fill), ui::small(t("Single")).width(90), ui::small(t("Average")).width(90)]].spacing(10);
+                let mut rows = column![row![ui::small(t("Event")).width(Length::Fill), ui::small(t("Single")).width(76), ui::small(t("Average")).width(76)]].spacing(10);
                 if let Some(map) = v["records"].as_object() {
                     for ev in qbix_core::puzzles::events().iter().map(|e| e.id.as_str()).chain(["333bf", "333fm", "333mbf"]) {
                         let Some(r) = map.get(ev) else { continue };
                         let best = |k: &str| r.get(k).and_then(|x| x.get("best")).and_then(Value::as_i64).map_or("–".into(), |b| wca_result(ev, k, b));
-                        rows = rows.push(row![tx(label_of(ev), 14.5, 600, ink()).width(Length::Fill), tx(best("single"), 14.5, 700, ink()).width(90), tx(best("average"), 14.5, 700, ink()).width(90)].align_y(Alignment::Center));
+                        rows = rows.push(row![tx(label_of(ev), 14.0, 500, ink()).width(Length::Fill), tx(best("single"), 14.0, 600, ink()).width(76), tx(best("average"), 14.0, 400, ink3()).width(76)].align_y(Alignment::Center));
                     }
                 }
                 let medals = &v["medals"];
                 let n = |x: &Value, k: &str| x.get(k).and_then(Value::as_i64).unwrap_or(0);
-                (s(v, "name"), column![ui::small(format!("{} · {} · {}", s(v, "id"), s(v, "countryName"), tf("{0} competitions", &[&n(v, "competitions")]))), row![ui::stat(n(medals, "gold").to_string(), t("gold"), 20.0, warn()), ui::stat(n(medals, "silver").to_string(), t("silver"), 20.0, ink2()), ui::stat(n(medals, "bronze").to_string(), t("bronze"), 20.0, ink2())].spacing(30), ui::scroll(rows).height(Length::Fill)].spacing(20).height(Length::Fill).into())
+                (s(v, "name"), column![ui::small(format!("{} · {} · {}", s(v, "id"), s(v, "countryName"), tf("{0} competitions", &[&n(v, "competitions")]))), ui::stats(vec![(t("gold"), n(medals, "gold").to_string()), (t("silver"), n(medals, "silver").to_string()), (t("bronze"), n(medals, "bronze").to_string())]), ui::scroll(rows).height(Length::Fill)].spacing(20).height(Length::Fill).into())
             }
             Some(Ok(v)) => {
                 let events = v["events"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(label_of).collect::<Vec<_>>().join(", ")).unwrap_or_default();
@@ -790,9 +794,9 @@ fn histogram<'a>(b: &Board, mine: Option<f64>) -> Element<'a, Msg> {
     let most = *counts.iter().max().unwrap_or(&1) as f32;
     let at = mine.map(|m| (((m - b.buckets.from) / b.buckets.width.max(1.0)).floor().max(0.0) as usize).min(counts.len() - 1));
     row(counts.iter().enumerate().map(|(i, c)| {
-        let h = 8.0 + 72.0 * *c as f32 / most.max(1.0);
-        let colour: Color = if Some(i) == at { acc() } else { fade(ink(), 0.12) };
-        column![Space::new().height(Length::Fill), container(Space::new()).width(Length::Fill).height(h).style(move |_| container::Style { background: Some(colour.into()), border: iced::border::rounded(5), ..Default::default() })].width(Length::Fill).height(84).into()
+        let h = 4.0 + 80.0 * *c as f32 / most.max(1.0);
+        let colour: Color = if Some(i) == at { acc() } else { mix(track(), ink(), 0.12) };
+        column![Space::new().height(Length::Fill), container(Space::new()).width(Length::Fill).height(h).style(move |_| container::Style { background: Some(colour.into()), border: iced::border::rounded(2), ..Default::default() })].width(Length::Fill).height(90).into()
     }))
     .spacing(3)
     .into()

@@ -166,7 +166,8 @@ export async function buildWeb(out = WEB_DIR, { devTools = false } = {}) {
   // without the app's chunks loaded ahead.
   await writeFile(join(out, "admin.html"), html);
   const pages = await buildPages(out);
-  await landing(out, bundle, face, pages, [app.entry, ...start, ...styles]);
+  // The landing page draws in the native app's face, Hanken Grotesk.
+  await landing(out, bundle, preloads(new Map([...fonts].filter(([name]) => name.startsWith("Hanken") && name.endsWith(".woff2")))), pages, [app.entry, ...start, ...styles]);
   await legal(out, bundle);
   await survey(out, bundle);
   if (devTools) {
@@ -216,7 +217,7 @@ async function landing(out: string, bundle: (entry: string, define?: Record<stri
   const { createElement } = await import("react");
   const { renderToString } = await import("react-dom/server");
   const { Landing } = await import("./renderer/landing/Landing");
-  const { FEUILLE, landingDocument, llms, llmsFull, robots, sitemap } = await import("./renderer/landing/document");
+  const { THEME, landingDocument, llms, llmsFull, robots, sitemap } = await import("./renderer/landing/document");
   const { LANGUAGES, setLanguage } = await import("../src/client/i18n");
   // Split: the dictionaries load only in their language.
   const { files: outputs, entry, meta } = await bundle("desktop/renderer/landing/main.tsx", {}, true);
@@ -244,7 +245,7 @@ async function landing(out: string, bundle: (entry: string, define?: Record<stri
     await writeFile(file, landingDocument({
       language: id,
       body,
-      theme: FEUILLE,
+      theme: THEME,
       styles: [...outputs.filter((path) => path.endsWith(".css")), CURSORS],
       scripts: [entry],
       app,

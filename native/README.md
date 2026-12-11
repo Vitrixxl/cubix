@@ -9,11 +9,15 @@ The app in Rust, one code for the desktop (Linux, Wayland or X11) and Android: [
   (`/api/sync`), the app's socket (duel, matches, messages), the daily scramble (the web's exactly), awards and levels,
   spaced repetition, blindfolded memo (Speffz), the analysis of smart cube solves (CFOP steps), other timers' exports,
   and the smart cubes' protocols (GAN, MoYu, QiYi, Giiker, GoCube), tested on captures of real cubes.
-- `app/`: the interface. The shell (rail, sheet, drawer; tab bar and bottom sheet on a phone), the pages (Timer,
-  Training, Algs, Challenges, Social, Profile, Settings, Guides, Smart cubes), the ground and its surfaces (`surface.rs`, `scene.wgsl`), the light or dark theme and its accents (`theme.rs`), the 3D
-  cube and the case diagrams, the Bluetooth radio (btleplug).
+- `app/`: the interface. The shell (a capsule of icons without labels: along the bottom of a phone with a round
+  button for the rest, down the left of the desktop; a section's pages as a segmented control on the title's line, or
+  as a menu at its right on a phone), the pages (Timer, Training, Algs, Challenges, Social, Profile, Settings, Guides,
+  Smart cubes), their shared pieces (`ui.rs`: sections, lines under hairlines, stats, cards, two columns), the look
+  (`theme.rs`: a flat neutral ground by night or by day, one accent out of seven, Hanken Grotesk; no gradient, no
+  glow), the 3D cube and the case diagrams, the Bluetooth radio (btleplug, desktop only).
 - `core/data/`: the methods and the guides exported from `src/` (`bun native/core/data/export-methods.ts`,
-  `export-guides.ts`); the interface's translations are read from `src/client/i18n`.
+  `export-guides.ts`); the interface's translations are read from `src/client/i18n`, then from `core/data/i18n`
+  for the texts only this app has.
 
 ## Run
 
@@ -23,7 +27,9 @@ cargo test --release                 # the tests
 QBIX_DATA_DIR=/tmp/qbix cargo run …  # with data apart (the default: ~/.local/share/qbix)
 ```
 
-The server is set in Settings › Data (the production one by default). For the dev API (`bun run dev:docker`), use
+Signing in with Google or the WCA goes through the browser: the app asks the server for a code and opens its page
+`/connect?code=…` (`go-api/connect.go`, a page of its own, outside the web app), then receives the session once the
+person has signed in there. The server is set in Settings › Account (the production one by default). For the dev API (`bun run dev:docker`), use
 `http://127.0.0.1:47130`: Profile signs in with any seeded username (dev, coach, lena_speed…).
 
 Development helpers: `QBIX_SECTION=algs|training|challenges|social|profile|settings|help|devices` opens on a page,

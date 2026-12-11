@@ -7,7 +7,7 @@ use crate::page::{Drawer, View};
 use crate::press::{Look, press};
 use crate::theme::*;
 use crate::ui::{self, tx};
-use iced::widget::{Space, column, container, float, mouse_area, opaque, row, scrollable, stack, tooltip};
+use iced::widget::{Space, column, container, float, mouse_area, opaque, row, stack, tooltip};
 use iced::{Alignment, Element, Length, Padding, Vector};
 use qbix_core::t;
 
@@ -22,9 +22,20 @@ pub enum Section {
     Settings,
     Help,
     Devices,
+    /// A phone's list of the sections that are not in its capsule.
+    More,
 }
 
-pub const MAIN: [(Section, char, &str); 5] = [(Section::Timer, icon::TIMER, "Timer"), (Section::Training, icon::TARGET, "Training"), (Section::Algs, icon::GRID, "Algs"), (Section::Challenges, icon::SWORDS, "Challenges"), (Section::Social, icon::USERS, "Social")];
+/// The four sections of a phone's capsule (the first of the desktop's seven).
+pub const MAIN: [(Section, char, &str); 4] = [(Section::Timer, icon::TIMER, "Timer"), (Section::Training, icon::TARGET, "Training"), (Section::Algs, icon::GRID, "Algs"), (Section::Challenges, icon::TROPHY, "Challenges")];
+/// The rest: behind the round button on a phone, in the capsule and its round buttons on the desktop.
+pub const REST: [(Section, char, &str, &str); 5] = [
+    (Section::Social, icon::CHAT, "Social", "Messages, friends, groups, coaching"),
+    (Section::Profile, icon::USER, "Profile", "Records, statistics, awards, analysis"),
+    (Section::Devices, icon::BLUETOOTH, "Devices", "Smart cubes"),
+    (Section::Settings, icon::SETTINGS, "Settings", "Account, appearance, timer, data"),
+    (Section::Help, icon::HELP, "Help", "Guides"),
+];
 
 /// The shell's motion, owned by the app.
 pub struct Motion {
@@ -39,120 +50,93 @@ pub struct Frame<'a, M> {
     pub view: View<'a, M>,
     pub motion: Motion,
     pub phone: bool,
-    pub user: String,
-    pub signed_in: bool,
     pub toast: Option<(String, Option<M>)>,
     pub go: fn(Section) -> M,
     pub sync: Option<(char, String)>,
+    /// A phone's menu of the section's pages: whether it is open, and what opens or closes it.
+    pub menu: bool,
+    pub on_menu: fn(bool) -> M,
 }
 
 pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
-    let Frame { section, view, motion, phone, user, signed_in, toast, go, sync } = f;
+    let Frame { section, view, motion, phone, toast, go, sync, menu, on_menu } = f;
     let a = view.chrome;
     let mut layers: Vec<Element<'a, M>> = vec![Backdrop.into()];
-    let View { title, tabs, tools, body, drawer, overlay, .. } = view;
+    let View { title, lead, tabs, tools, body, drawer, overlay, .. } = view;
 
-    // The body arrives from below and out of the panel's white.
+    // The body arrives from below and out of the ground.
     let e = motion.enter.clamp(0.0, 1.0);
     let body: Element<'a, M> = stack![
-        float(container(body).width(Length::Fill).height(Length::Fill)).translate(move |_, _| Vector::new(0.0, 16.0 * (1.0 - e))),
+        float(container(body).width(Length::Fill).height(Length::Fill)).translate(move |_, _| Vector::new(0.0, 6.0 * (1.0 - e))),
         container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(sheet(), (1.0 - e) * 0.92).into()), ..Default::default() }),
     ]
     .into();
 
-    // The ground holds the rail and the bar over the page; the page lies on a white panel.
-    let tools_row = row(tools).spacing(8).align_y(Alignment::Center);
-    let tabs_list: Option<Element<'a, M>> = (!tabs.is_empty()).then(|| ui::tabs(tabs));
+    // The header: the section's name (or what the page puts in its place), its pages, its tools.
+    let lead: Element<'a, M> = lead.unwrap_or_else(|| tx(title, if phone { 24.0 } else { 26.0 }, 600, fade(ink(), a)).into());
+    let mut head = row![lead].spacing(8).align_y(Alignment::Center).height(40);
+    let mut pages: Option<Element<'a, M>> = None;
 
     if phone {
-        // The rail's tools live behind the profile on a phone: its header reaches them.
-        let mut tools_row = tools_row;
-        if matches!(section, Section::Profile | Section::Settings | Section::Help | Section::Devices) {
-            for (g, s) in [(icon::BLUETOOTH, Section::Devices), (icon::HELP, Section::Help), (icon::SETTINGS, Section::Settings)] {
-                let on = section == s;
-                tools_row = tools_row.push(press(if on { Look::Tonal } else { Look::Soft }, icon(g, 18.0, if on { acc_ink() } else { ink2() })).width(40).height(40).padding(0).on_press(go(s)));
+        head = head.push(Space::new().width(Length::Fill)).push(row(tools).spacing(4).align_y(Alignment::Center));
+        // The section's pages: a button at the right of its name, which opens their menu.
+        if let Some(current) = tabs.iter().find(|t| t.2).map(|t| t.0.clone()) {
+            head = head.push(press(Look::Soft, row![tx(current, 14.0, 600, ink()), icon(icon::CHEVRON_DOWN, 15.0, ink3())].spacing(6).align_y(Alignment::Center)).height(36).padding([0, 12]).on_press(on_menu(!menu)));
+            if menu {
+                pages = Some(column(tabs.into_iter().map(|(name, m, on)| press(Look::Ghost, row![tx(name, 15.0, if on { 600 } else { 500 }, if on { ink() } else { ink3() }), Space::new().width(Length::Fill), icon(icon::CHECK, 15.0, if on { ink() } else { iced::Color::TRANSPARENT })].align_y(Alignment::Center)).width(Length::Fill).height(42).padding([0, 12]).on_press(m).into())).width(208).into());
             }
         }
-        let me = {
-            let on = section == Section::Profile;
-            let inner: Element<'a, M> = if signed_in { ui::avatar(&user, 34.0) } else { icon(icon::USER, 18.0, if on { acc_ink() } else { ink2() }).into() };
-            press(if signed_in { Look::Ghost } else if on { Look::Tonal } else { Look::Soft }, inner).width(40).height(40).padding(0).opacity(a).on_press(go(Section::Profile))
+        let (top, bottom) = if cfg!(target_os = "android") { (40.0, 30.0) } else { (12.0, 16.0) };
+        let page = column![head, body].spacing(14).height(Length::Fill);
+        layers.push(container(page).padding(Padding { top, right: 20.0, bottom: bottom + 56.0 + 12.0, left: 20.0 }).width(Length::Fill).height(Length::Fill).into());
+        // The navigation floats over the page: a capsule of four icons and a round button for the rest. No labels.
+        let cell = |s: Section, g: char| -> Element<'a, M> {
+            let on = section == s || (s == Section::More && REST.iter().any(|r| r.0 == section));
+            container(press(Look::Nav { on }, icon(g, 22.0, fade(if on { ink() } else { ink3() }, a))).width(if s == Section::More { 44 } else { 56 }).height(if s == Section::More { 44 } else { 42 }).radius(22.0).padding(0).opacity(a).on_press_maybe((a > 0.5).then(|| go(s)))).width(Length::Fill).center_x(Length::Fill).center_y(56).into()
         };
-        let mut head = column![row![tx(title, 26.0, 700, fade(ink(), a)).font(display(700)), Space::new().width(Length::Fill), tools_row, me].spacing(8).align_y(Alignment::Center).height(48)].spacing(4);
-        if let Some(list) = tabs_list { head = head.push(container(scrollable(list).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden()))).padding(Padding { left: -6.0, ..Padding::ZERO })) }
-        let (top, bottom) = if cfg!(target_os = "android") { (34.0, 20.0) } else { (8.0, 8.0) };
-        let bar_h = 60.0 + bottom;
-        let page = column![head, surface(panel_surface(), body).padding(14).width(Length::Fill).height(Length::Fill)].spacing(10).height(Length::Fill);
-        layers.push(container(page).padding(Padding { top: top + 4.0, right: 14.0, bottom: bar_h + 10.0, left: 14.0 }).width(Length::Fill).height(Length::Fill).into());
-        // The tab bar along the bottom: the current section's icon in the accent, a short bar of it above.
-        let bar = row(MAIN.iter().map(|&(s, g, name)| {
-            let on = section == s;
-            let mark = container(Space::new()).width(28).height(3).style(move |_| container::Style { background: Some(if on { acc() } else { iced::Color::TRANSPARENT }.into()), border: iced::border::rounded(2), ..Default::default() });
-            let cell = column![mark, Space::new().height(Length::Fill), icon(g, 22.0, fade(if on { acc() } else { ink3() }, a)), tx(t(name), 11.5, if on { 650 } else { 500 }, fade(if on { ink() } else { ink3() }, a)), Space::new().height(Length::Fill)].spacing(4).align_x(Alignment::Center);
-            press(Look::Nav { on: false }, cell).width(Length::Fill).height(56).padding(0).radius(0.0).on_press(go(s)).into()
-        }));
-        let bar = surface(bar_surface(), container(bar).padding(Padding { top: 0.0, right: 8.0, bottom, left: 8.0 })).width(Length::Fill).height(bar_h);
-        layers.push(container(bar).width(Length::Fill).height(Length::Fill).align_y(Alignment::End).into());
+        let capsule = surface(nav_surface(), row(MAIN.iter().map(|&(s, g, _)| cell(s, g)))).width(Length::Fill).height(56).opacity(a);
+        let more = surface(nav_surface(), cell(Section::More, icon::ELLIPSIS)).width(56).height(56).opacity(a);
+        layers.push(container(row![capsule, more].spacing(10)).padding(Padding { right: 16.0, bottom, left: 16.0, ..Padding::ZERO }).width(Length::Fill).height(Length::Fill).align_y(Alignment::End).into());
         if let Some(d) = drawer { layers.push(bottom_sheet(d, motion.drawer, motion.content)) }
+        if let Some(list) = pages { layers.push(popover(list, 1.0, on_menu(false), top + 44.0, 20.0)) }
     } else {
-        let lead: Element<'a, M> = match tabs_list {
-            Some(list) => list,
-            None => tx(title, 22.0, 700, fade(ink(), a)).font(display(700)).into(),
-        };
-        let head = row![lead, Space::new().width(Length::Fill), tools_row].spacing(18).align_y(Alignment::Center).height(44);
+        // The section's pages: a segmented control on the title's line.
+        if !tabs.is_empty() { head = head.push(Space::new().width(14)).push(ui::segments(tabs)) }
+        head = head.push(Space::new().width(Length::Fill)).push(row(tools).spacing(8).align_y(Alignment::Center));
         let side: Element<'a, M> = match drawer {
             Some(d) => side_drawer(d, motion.drawer, motion.content),
             None => Space::new().width(0).into(),
         };
-        let sheet = surface(panel_surface(), body).padding(Padding { top: 22.0, right: 24.0, bottom: 18.0, left: 24.0 }).width(Length::Fill).height(Length::Fill);
-        let main = column![head, row![sheet, side].height(Length::Fill)].spacing(12).width(Length::Fill).height(Length::Fill);
-        let rail = rail(section, a, &user, signed_in, go, sync);
-        layers.push(row![rail, container(main).padding(Padding { top: 12.0, right: 12.0, bottom: 12.0, left: 0.0 })].into());
+        let main = column![container(head).padding(Padding { top: 30.0, right: 40.0, bottom: 0.0, left: 40.0 }), container(body).padding(Padding { top: 14.0, right: 40.0, bottom: 24.0, left: 40.0 }).width(Length::Fill).height(Length::Fill)].width(Length::Fill).height(Length::Fill);
+        layers.push(container(row![main, side]).padding(Padding { left: 108.0, ..Padding::ZERO }).width(Length::Fill).height(Length::Fill).into());
+        // The navigation: a vertical capsule of seven icons, then two round buttons. Their names come as tooltips.
+        let cell = |s: Section, g: char, name: String| -> Element<'a, M> {
+            let on = section == s;
+            let button = press(Look::Nav { on }, icon(g, 20.0, fade(if on { ink() } else { ink3() }, a))).width(44).height(44).radius(22.0).padding(0).opacity(a).on_press_maybe((a > 0.5).then(|| go(s)));
+            container(ui::hint(button, name, tooltip::Position::Right)).width(60).center_x(60).center_y(54).into()
+        };
+        let profile_tip = sync.map_or_else(|| t("Profile"), |s| format!("{} · {}", t("Profile"), s.1));
+        let seven = MAIN.iter().map(|&(s, g, name)| cell(s, g, t(name))).chain(REST[..3].iter().map(|&(s, g, name, _)| cell(s, g, if s == Section::Profile { profile_tip.clone() } else { t(name) })));
+        let capsule = surface(nav_surface(), column(seven)).width(60).opacity(a);
+        let mut nav = column![capsule].spacing(10);
+        for &(s, g, name, _) in &REST[3..] { nav = nav.push(surface(nav_surface(), container(cell(s, g, t(name))).center_y(60)).width(60).height(60).opacity(a)) }
+        layers.push(container(nav).height(Length::Fill).center_y(Length::Fill).padding(Padding { left: 24.0, ..Padding::ZERO }).into());
     }
     if let Some((text, action)) = toast && motion.toast > 0.002 { layers.push(toast_layer(text, action, motion.toast, phone)) }
     if let Some(o) = overlay { layers.push(o) }
     stack(layers).into()
 }
 
-/// The app's mark: a 3×3 face, its top right sticker in the accent.
-pub fn logo<'a, M: 'a>(cell: f32, a: f32) -> Element<'a, M> {
-    let gap = cell * 0.3;
-    column((0..3).map(|r| row((0..3).map(|c| container(Space::new()).width(cell).height(cell).style(move |_| container::Style { background: Some(fade(if r == 0 && c == 2 { acc() } else { ink() }, a).into()), border: iced::border::rounded(cell * 0.3), ..Default::default() }).into())).spacing(gap).into())).spacing(gap).into()
-}
-
-fn rail<'a, M: Clone + 'a>(section: Section, a: f32, user: &str, signed_in: bool, go: fn(Section) -> M, sync: Option<(char, String)>) -> Element<'a, M> {
-    // A section: its icon and name; the current one on a panel of its own, a bar of the accent beside it.
-    let nav = |s: Section, g: char, name: &str| -> Element<'a, M> {
-        let on = section == s;
-        let mark = container(Space::new()).width(3).height(18).style(move |_| container::Style { background: Some(if on { fade(acc(), a) } else { iced::Color::TRANSPARENT }.into()), border: iced::border::rounded(2), ..Default::default() });
-        let cell = row![icon(g, 18.0, fade(if on { acc() } else { ink3() }, a)), tx(t(name), 14.5, if on { 650 } else { 500 }, fade(if on { ink() } else { ink2() }, a))].spacing(12).width(Length::Fill).align_y(Alignment::Center);
-        row![mark, press(Look::Nav { on }, cell).width(Length::Fill).height(40).padding([0, 12]).opacity(a).on_press(go(s))].spacing(10).align_y(Alignment::Center).into()
-    };
-    let brand = row![logo(6.0, a), tx("Qbix", 21.0, 700, fade(ink(), a)).font(display(700))].spacing(10).align_y(Alignment::Center);
-    let mut col = column![container(brand).height(48).padding(Padding { left: 17.0, ..Padding::ZERO }).center_y(48), Space::new().height(14)].spacing(4);
-    for &(s, g, name) in &MAIN { col = col.push(nav(s, g, name)) }
-    col = col.push(Space::new().height(Length::Fill));
-    col = col.push(nav(Section::Devices, icon::BLUETOOTH, "Devices"));
-    col = col.push(nav(Section::Help, icon::HELP, "Help"));
-    col = col.push(nav(Section::Settings, icon::SETTINGS, "Settings"));
-    // Who is signed in, under a line: the profile.
-    let on = section == Section::Profile;
-    let face: Element<'a, M> = if signed_in { ui::avatar(user, 34.0) } else { container(icon(icon::USER, 17.0, ink2())).width(34).height(34).center(34).style(|_| container::Style { background: Some(crate::theme::track().into()), border: iced::border::rounded(11), ..Default::default() }).into() };
-    let (status, tip) = match sync {
-        Some((g, tip)) => (row![icon(g, 13.0, ink3()), ui::small(tip.clone())].spacing(5).align_y(Alignment::Center), Some(tip)),
-        None => (row![ui::small(if signed_in { t("Profile") } else { t("Sign in") })], None),
-    };
-    let who = row![face, column![tx(if signed_in { user.to_string() } else { t("Profile") }, 13.5, 650, fade(ink(), a)), status].spacing(2).width(Length::Fill)].spacing(10).width(Length::Fill).align_y(Alignment::Center);
-    let who: Element<'a, M> = press(Look::Nav { on }, who).width(Length::Fill).height(52).padding([0, 8]).opacity(a).on_press(go(Section::Profile)).into();
-    let who = match tip {
-        Some(tip) => ui::hint(who, tip, tooltip::Position::Top),
-        None => who,
-    };
-    let rule = container(Space::new()).width(Length::Fill).height(1).style(|_| container::Style { background: Some(line().into()), ..Default::default() });
-    col = col.push(Space::new().height(10));
-    col = col.push(container(rule).padding(Padding { left: 13.0, ..Padding::ZERO }));
-    col = col.push(container(who).padding(Padding { left: 13.0, top: 6.0, ..Padding::ZERO }));
-    container(col).width(232).height(Length::Fill).padding(Padding { top: 12.0, right: 14.0, bottom: 12.0, left: 10.0 }).into()
+/// A phone's page behind the round button: who is here, then the sections that are not in the capsule.
+pub fn more<'a, M: Clone + 'a>(user: String, signed_in: bool, sync: Option<(char, String)>, go: fn(Section) -> M) -> Element<'a, M> {
+    let face: Element<'a, M> = if signed_in { ui::avatar(&user, 56.0) } else { container(icon(icon::USER, 24.0, ink3())).width(56).height(56).center(56).style(|_| container::Style { background: Some(track().into()), border: iced::border::rounded(28), ..Default::default() }).into() };
+    let status = sync.map_or_else(|| if signed_in { t("Synchronized") } else { t("Sign in to keep your times everywhere") }, |s| s.1);
+    let who = press(Look::Ghost, row![face, column![tx(if signed_in { user } else { t("Not signed in") }, 18.0, 600, ink()), ui::small(status)].spacing(2).width(Length::Fill), icon(icon::CHEVRON_RIGHT, 15.0, ink3())].spacing(14).align_y(Alignment::Center)).width(Length::Fill).height(76).padding(0).on_press(go(Section::Profile));
+    let mut col = column![who, ui::rule()];
+    for &(s, g, name, sub) in &REST {
+        col = col.push(ui::item(Some(g), t(name), Some(t(sub)), Some(go(s))));
+    }
+    ui::scroll(col).height(Length::Fill).into()
 }
 
 fn drawer_head<'a, M: Clone + 'a>(title: String, sub: Option<String>, back: Option<M>, close: M, f: f32) -> Element<'a, M> {
@@ -170,9 +154,9 @@ fn side_drawer<'a, M: Clone + 'a>(d: Drawer<'a, M>, open: f32, content: f32) -> 
     let c = (content * w).clamp(0.0, 1.0);
     let f = c * c;
     let inner = column![drawer_head(d.title, d.sub, d.back, d.close, f), stack![d.body, container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(sheet(), (1.0 - f) * 0.9).into()), ..Default::default() })]].spacing(18).height(Length::Fill);
-    let body = float(container(inner).width(DRAWER - 40.0).height(Length::Fill)).translate(move |_, _| Vector::new(28.0 * (1.0 - c), 0.0));
-    let pane = surface(panel_surface(), body).padding(20).width(DRAWER * w).height(Length::Fill).opacity(w.min(1.0));
-    container(pane).padding(Padding { left: 12.0 * w, ..Padding::ZERO }).clip(true).into()
+    let body = float(container(inner).width(DRAWER - 57.0).height(Length::Fill)).translate(move |_, _| Vector::new(20.0 * (1.0 - c), 0.0));
+    let rule = container(Space::new()).width(1).height(Length::Fill).style(move |_| container::Style { background: Some(fade(line(), w.min(1.0)).into()), ..Default::default() });
+    container(row![rule, container(body).padding(Padding { top: 30.0, right: 28.0, bottom: 24.0, left: 28.0 })].width(DRAWER * w).height(Length::Fill)).clip(true).into()
 }
 
 fn bottom_sheet<'a, M: Clone + 'a>(d: Drawer<'a, M>, open: f32, content: f32) -> Element<'a, M> {
@@ -192,18 +176,18 @@ fn bottom_sheet<'a, M: Clone + 'a>(d: Drawer<'a, M>, open: f32, content: f32) ->
 
 fn toast_layer<'a, M: Clone + 'a>(text: String, action: Option<M>, t: f32, phone: bool) -> Element<'a, M> {
     let t = t.clamp(0.0, 1.0);
-    let mut content = row![tx(text, 15.5, 550, fade(ink(), t))].spacing(18).align_y(Alignment::Center);
-    let has_action = action.is_some();
-    if let Some(m) = action { content = content.push(press(Look::Tonal, row![icon(icon::UNDO, 16.0, fade(acc_ink(), t)), tx(qbix_core::t("Undo"), 15.0, 650, fade(acc_ink(), t))].spacing(6).align_y(Alignment::Center)).height(36).padding([0, 14]).on_press(m)) }
-    let body = surface(float_surface(), content).padding(Padding { top: 8.0, right: if has_action { 8.0 } else { 22.0 }, bottom: 8.0, left: 22.0 }).opacity(t);
-    let body = float(opaque(body)).translate(move |_, _| Vector::new(0.0, 18.0 * (1.0 - t))).scale(0.96 + 0.04 * t);
-    container(body).width(Length::Fill).height(Length::Fill).align_x(Alignment::Center).align_y(Alignment::End).padding(Padding { bottom: if phone { 110.0 } else { 120.0 }, ..Padding::ZERO }).into()
+    // The toast is the ground inverted: the ink as its fill, the ground as its text.
+    let mut content = row![tx(text, 14.0, 500, fade(sheet(), t))].spacing(18).align_y(Alignment::Center);
+    if let Some(m) = action { content = content.push(press(Look::Ghost, tx(qbix_core::t("Undo"), 14.0, 700, fade(sheet(), t))).height(30).padding([0, 8]).on_press(m)) }
+    let body = surface(crate::surface::Material { fill: ink(), radius: 10.0, shadow: 0.3, blur: 24.0 }, content).padding([8, 14]).opacity(t);
+    let body = float(opaque(body)).translate(move |_, _| Vector::new(0.0, 12.0 * (1.0 - t)));
+    container(body).width(Length::Fill).height(Length::Fill).align_x(if phone { Alignment::Center } else { Alignment::End }).align_y(Alignment::End).padding(Padding { bottom: if phone { 110.0 } else { 32.0 }, right: if phone { 0.0 } else { 32.0 }, ..Padding::ZERO }).into()
 }
 
 /// A menu floating at a place of the window, closed by a press outside it.
 pub fn popover<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, m: f32, close: M, top: f32, right: f32) -> Element<'a, M> {
     let m = m.clamp(0.0, 1.0);
-    let panel = surface(float_surface(), content).padding(10).opacity(m);
+    let panel = surface(float_surface(), content).padding(6).opacity(m);
     let panel = float(opaque(panel)).scale(0.94 + 0.06 * m).translate(move |_, _| Vector::new(0.0, -10.0 * (1.0 - m)));
     let placed = container(panel).width(Length::Fill).height(Length::Fill).align_x(Alignment::End).padding(Padding { top, right, ..Padding::ZERO });
     stack![mouse_area(Space::new().width(Length::Fill).height(Length::Fill)).on_press(close), placed].into()

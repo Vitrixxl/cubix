@@ -8,7 +8,7 @@ use iced::widget::shader::Viewport;
 use iced::{Background, Border, Color, Element, Event, Length, Padding, Rectangle, Shadow, Size, Vector, wgpu};
 use iced_wgpu::primitive::{self, Renderer as _};
 
-use crate::theme::{fade, is_dark, line, line2, shade};
+use crate::theme::{fade, is_dark, shade};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -103,11 +103,9 @@ pub struct Material {
     pub blur: f32,
 }
 
-/// Draws a surface of `material` at `bounds`, faded by `opacity`. By day a panel stands out by its shadow alone and what
-/// floats has a hairline too; by night every surface has a hairline, and only what floats a shadow.
+/// Draws a surface of `material` at `bounds`, faded by `opacity`: its fill, a hairline around it, its shadow under it.
 pub fn draw_surface(renderer: &mut iced::Renderer, material: &Material, bounds: Rectangle, opacity: f32) {
-    let floats = material.shadow > 0.12;
-    let (edge, shadow) = if is_dark() { (line(), if floats { material.shadow * 2.5 } else { 0.0 }) } else { (if floats { fade(line2(), 0.7) } else { Color::TRANSPARENT }, material.shadow) };
+    let (edge, shadow) = (crate::theme::glass_edge(), material.shadow * if is_dark() { 1.5 } else { 0.4 });
     renderer.fill_quad(
         renderer::Quad {
             bounds,

@@ -94,7 +94,7 @@ impl Gallery {
         let toast = surface(float_surface(), row![text("Solve deleted").size(15.5).font(crate::theme::text(550)).color(ink()), press(Look::Tonal, row![icon(icon::UNDO, 16.0, acc_ink()), text("Undo").size(15.0).font(crate::theme::text(650)).color(acc_ink())].spacing(6).align_y(Alignment::Center)).height(36).padding([0, 14]).on_press(Message::Pressed)].spacing(18).align_y(Alignment::Center)).padding([10, 10]).padding(iced::Padding { left: 22.0, ..iced::Padding::from(10) });
 
         let sheet = surface(
-            panel_surface(),
+            dialog_surface(),
             column![
                 row![text("Components").size(27.0).font(crate::theme::text(700)).color(ink()), Space::new().width(Length::Fill), picker, round, round_on].spacing(8).align_y(Alignment::Center),
                 heading("Buttons"),
@@ -109,7 +109,7 @@ impl Gallery {
         .height(Length::Fill);
 
         let side = column![
-            surface(bar_surface(), Space::new().width(64).height(64)),
+            surface(nav_surface(), Space::new().width(64).height(64)),
             text("Section").size(13.0).font(crate::theme::text(550)).color(ink2()),
             Space::new().height(10),
             rail_column(rail),

@@ -22,3 +22,6 @@ btleplug = "0.11"
 [target.'cfg(target_os = "android")'.dependencies]
 iced_winit = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2", default-features = false }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+# Opening the sign-in page in the browser: an intent, through the activity's VM.
+jni = "0.21"
+ndk-context = "0.1"

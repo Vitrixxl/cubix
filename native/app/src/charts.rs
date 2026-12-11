@@ -1,8 +1,8 @@
-//! The session's trend and the scramble's net, drawn on canvases cached until their data changes.
+//! The session's trend, drawn on a canvas cached until their data changes.
 use crate::theme::*;
 use iced::mouse;
 use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke};
-use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
+use iced::{Point, Rectangle, Renderer, Size, Theme};
 
 /// The solves as dots, their rolling average as a line, the best one in green.
 pub struct Trend<'a> {
@@ -28,7 +28,8 @@ impl<Message> canvas::Program<Message> for Trend<'_> {
             let x = |i: usize| 4.0 + (w - 8.0) * i as f32 / (n - 1).max(1) as f32;
             let y = |t: f64| 5.0 + (h - 10.0) * (1.0 - ((t.min(hi) - lo) / (hi - lo)) as f32);
             let best = self.times.iter().enumerate().filter_map(|(i, t)| t.map(|t| (i, t))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|b| b.0);
-            for (i, t) in self.times.iter().enumerate() {
+            // The solves as dots, while they are few enough to tell apart: past that, the line alone reads better.
+            for (i, t) in self.times.iter().enumerate().filter(|_| n <= 400) {
                 let Some(t) = t else { continue };
                 if Some(i) == best { continue }
                 frame.fill(&Path::circle(Point::new(x(i), y(*t)), 2.0), fade(acc(), 0.22));
@@ -42,59 +43,10 @@ impl<Message> canvas::Program<Message> for Trend<'_> {
                     started = true;
                 }
             });
-            frame.stroke(&line, Stroke::default().with_color(acc()).with_width(2.6).with_line_cap(canvas::LineCap::Round).with_line_join(canvas::LineJoin::Round));
+            frame.stroke(&line, Stroke::default().with_color(acc()).with_width(2.0).with_line_cap(canvas::LineCap::Round).with_line_join(canvas::LineJoin::Round));
             if let Some(i) = best {
                 let at = Point::new(x(i), y(self.times[i].unwrap()));
-                frame.fill(&Path::circle(at, 6.5), fade(ok(), 0.18));
-                frame.fill(&Path::circle(at, 3.6), ok());
-            }
-        })]
-    }
-}
-
-/// The cube unfolded: U above F, L F R B in a row, D below.
-pub struct Net<'a> {
-    pub faces: &'a [Vec<u8>; 6],
-    pub n: usize,
-    pub cache: &'a Cache,
-}
-
-pub fn sticker(c: u8) -> Color {
-    match c {
-        0 => Color::from_rgb8(0xf7, 0xf7, 0xfc),
-        1 => Color::from_rgb8(0xf5, 0xcb, 0x4b),
-        2 => Color::from_rgb8(0x45, 0xb7, 0x7d),
-        3 => Color::from_rgb8(0x55, 0x86, 0xeb),
-        4 => Color::from_rgb8(0xe8, 0x5f, 0x55),
-        _ => Color::from_rgb8(0xf5, 0x9b, 0x4f),
-    }
-}
-
-impl<Message> canvas::Program<Message> for Net<'_> {
-    type State = ();
-
-    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
-        vec![self.cache.draw(renderer, bounds.size(), |frame: &mut Frame| {
-            let n = self.n as f32;
-            let gap = 4.0;
-            // Four faces across, three down, with a gap between faces.
-            let cell = ((frame.width() - 3.0 * gap) / (4.0 * n)).min((frame.height() - 2.0 * gap) / (3.0 * n));
-            let face = cell * n;
-            let ox = (frame.width() - (4.0 * face + 3.0 * gap)) / 2.0;
-            let oy = (frame.height() - (3.0 * face + 2.0 * gap)) / 2.0;
-            let at = [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0), (1.0, 2.0)];
-            let inset = (cell * 0.07).max(0.6);
-            for (f, (fx, fy)) in at.iter().enumerate() {
-                let x0 = ox + fx * (face + gap);
-                let y0 = oy + fy * (face + gap);
-                for (i, c) in self.faces[f].iter().enumerate() {
-                    let (col, row) = ((i % self.n) as f32, (i / self.n) as f32);
-                    let p = Point::new(x0 + col * cell + inset, y0 + row * cell + inset);
-                    let s = Size::new(cell - 2.0 * inset, cell - 2.0 * inset);
-                    let path = Path::rounded_rectangle(p, s, (cell * 0.22).into());
-                    frame.fill(&path, sticker(*c));
-                    if *c == 0 { frame.stroke(&path, Stroke::default().with_color(fade(ink3(), 0.28)).with_width(0.8)) }
-                }
+                frame.fill(&Path::circle(at, 3.2), ok());
             }
         })]
     }
@@ -125,35 +77,12 @@ impl<Message> canvas::Program<Message> for Heat<'_> {
                     let day = last_monday - 7 * (self.weeks - 1 - w) as i64 + d as i64;
                     if day > self.today { continue }
                     let n = self.days.get(&day).copied().unwrap_or(0) as f32;
-                    let colour = if n == 0.0 { fade(ink(), 0.06) } else { fade(acc(), 0.25 + 0.75 * (n / most).sqrt()) };
+                    let colour = if n == 0.0 { track() } else { mix(track(), acc(), 0.3 + 0.7 * (n / most).sqrt()) };
                     let p = Point::new(w as f32 * (cell + gap), d as f32 * (cell + gap));
-                    frame.fill(&Path::rounded_rectangle(p, Size::new(cell, cell), (cell * 0.28).into()), colour);
+                    frame.fill(&Path::rounded_rectangle(p, Size::new(cell, cell), 2.0.into()), colour);
                 }
             }
         })]
     }
 }
 
-/// A ring filled to `ratio`, an award's progress.
-pub struct Ring {
-    pub ratio: f32,
-    pub colour: Color,
-}
-
-impl<Message> canvas::Program<Message> for Ring {
-    type State = ();
-
-    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-        let r = bounds.width.min(bounds.height) / 2.0 - 3.0;
-        frame.stroke(&Path::circle(c, r), Stroke::default().with_color(fade(ink(), 0.08)).with_width(4.0));
-        if self.ratio > 0.0 {
-            let arc = Path::new(|b| {
-                b.arc(canvas::path::Arc { center: c, radius: r, start_angle: iced::Radians(-std::f32::consts::FRAC_PI_2), end_angle: iced::Radians(-std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * self.ratio.min(1.0)) });
-            });
-            frame.stroke(&arc, Stroke::default().with_color(self.colour).with_width(4.0).with_line_cap(canvas::LineCap::Round));
-        }
-        vec![frame.into_geometry()]
-    }
-}

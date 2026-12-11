@@ -222,12 +222,12 @@ impl Page {
         }
         view.tools = vec![
             crate::picker::button(label, self.menu_open, 1.0, Msg::Menu(!self.menu_open)),
-            press(Look::Float, icon(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, 18.0, if self.open { acc_ink() } else { ink2() })).width(40).padding(0).on_press_maybe(self.case.as_ref().map(|_| Msg::Drawer(if self.open { None } else { Some(Pane::Case) }))).into(),
+            press(if self.open { Look::Tonal } else { Look::Ghost }, icon(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, 18.0, if self.open { acc_ink() } else { ink3() })).width(36).height(36).radius(9.0).padding(0).on_press_maybe(self.case.as_ref().map(|_| Msg::Drawer(if self.open { None } else { Some(Pane::Case) }))).into(),
         ];
         view.drawer = self.drawer(ctx);
         if self.menu.value > 0.002 {
-            let right = if ctx.phone { 16.0 } else { 14.0 + (392.0 + 12.0) * ctx.drawer + 36.0 + 48.0 };
-            view.overlay = Some(shell::popover(self.menu_view(ctx, &puzzle), self.menu.value, Msg::Menu(false), if ctx.phone { 70.0 } else { 96.0 }, right));
+            let right = if ctx.phone { 20.0 } else { 40.0 + 360.0 * ctx.drawer + 44.0 };
+            view.overlay = Some(shell::popover(self.menu_view(ctx, &puzzle), self.menu.value, Msg::Menu(false), if ctx.phone { 56.0 } else { 76.0 }, right));
         }
         view
     }
@@ -236,62 +236,60 @@ impl Page {
         let puzzles = qbix_core::puzzles::puzzles().iter().filter(|p| p.relay.is_empty() && !methods::of(&p.id).is_empty());
         let left = column(puzzles.map(|p| {
             let on = p.id == puzzle;
-            press(Look::Tab { on }, row![tx(t(&p.label), 15.0, if on { 650 } else { 550 }, if on { acc_ink() } else { ink() }), Space::new().width(Length::Fill)]).width(Length::Fill).height(38).radius(13.0).padding([0, 13]).on_press(Msg::Puzzle(p.id.clone())).into()
+            press(Look::Tab { on }, row![tx(t(&p.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Space::new().width(Length::Fill)]).width(Length::Fill).height(36).radius(8.0).padding([0, 10]).on_press(Msg::Puzzle(p.id.clone())).into()
         }))
         .spacing(2)
-        .width(170);
+        .width(if ctx.phone { 130 } else { 170 });
         let current = Self::method(ctx).map(|m| m.id.clone());
         let right = column(methods::of(puzzle).into_iter().map(|m| {
             let on = current.as_deref() == Some(&m.id);
-            press(Look::Tab { on }, column![tx(t(&m.name), 15.0, if on { 650 } else { 600 }, if on { acc_ink() } else { ink() }), tx(t(&m.level), 12.5, 500, ink3())].spacing(1).width(Length::Fill)).width(Length::Fill).height(50).radius(14.0).padding([0, 13]).on_press(Msg::Method(m.id.clone())).into()
+            press(Look::Tab { on }, column![tx(t(&m.name), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), tx(t(&m.level), 12.0, 400, ink3())].spacing(1).width(Length::Fill)).width(Length::Fill).height(48).radius(8.0).padding([0, 10]).on_press(Msg::Method(m.id.clone())).into()
         }))
         .spacing(2)
-        .width(230);
+        .width(if ctx.phone { 180 } else { 230 });
         row![column![ui::label(t("Puzzle")), left].spacing(10), column![ui::label(t("Method")), right].spacing(10)].spacing(14).padding(8).into()
     }
 
+    /// A case in a grid: its diagram and its name in a tile, a dot at the top right once it is learned.
     fn card<'a>(&'a self, ctx: &'a Ctx, c: &'a Case, size: f32) -> Element<'a, Msg> {
         let learned = ctx.store.is_learned(&c.id);
         let on = self.open && self.case.as_deref() == Some(c.id.as_str());
         let picture = diagram::case(c, size, diagram::cache_of(&format!("case:{}", c.id)));
-        let name = row![tx(c.title().to_string(), 13.5, 650, if on { acc_ink() } else { ink() }), if learned { Element::from(icon(icon::CHECK, 13.0, ok())) } else { Space::new().into() }].spacing(4).align_y(Alignment::Center);
-        let detail = c.detail().map_or_else(|| Element::from(Space::new().height(0)), |d| tx(d.to_string(), 12.0, 500, ink3()).into());
-        press(Look::Tab { on }, column![picture, name, detail].spacing(6).align_x(Alignment::Center).width(size + 16.0)).height(Length::Shrink).padding([10, 6]).radius(20.0).on_press(Msg::Case(c.id.clone())).into()
+        let dot = container(Space::new()).width(7).height(7).style(move |_| container::Style { background: Some(if learned { ok() } else { raised() }.into()), border: iced::border::rounded(4), ..Default::default() });
+        let name = tx(c.title().to_string(), 13.0, 500, ink());
+        let detail = c.detail().map_or_else(|| Element::from(Space::new().height(0)), |d| tx(d.to_string(), 12.0, 400, ink3()).into());
+        let tile = iced::widget::stack![column![picture, name, detail].spacing(5).align_x(Alignment::Center).width(size + 22.0), container(dot).width(size + 22.0).align_x(Alignment::End)];
+        press(Look::Chip { on }, tile).height(Length::Shrink).padding([10, 6]).radius(12.0).on_press(Msg::Case(c.id.clone())).into()
     }
 
     fn cases<'a>(&'a self, ctx: &'a Ctx, step: &'static Step) -> Element<'a, Msg> {
         let set = Self::set(ctx).unwrap_or_default();
-        let size = if ctx.phone { 74.0 } else { 92.0 };
-        let mut col = column![].spacing(18);
-        let mut head = row![].spacing(10).align_y(Alignment::Center);
-        if step.sets.len() > 1 {
-            head = head.push(container(ui::pills(step.sets.iter().filter_map(|s| catalog().set(s)).map(|s| (t(&s.label), Msg::Set(s.id.clone()), s.id == set)).collect())).width(Length::Fill));
-        } else if let Some(s) = catalog().set(&set) {
-            head = head.push(container(ui::small(t(&s.description))).width(Length::Fill));
-        }
-        if !ctx.phone { head = head.push(ui::field(&t("Search a case or an algorithm"), &self.query, Msg::Query).width(280).padding([8, 14])) }
-        col = col.push(head);
-        let groups = catalog().groups(&set);
-        let many = groups.len() > 1;
-        let mut grid = column![].spacing(14);
-        for (group, cases) in groups {
-            if many { grid = grid.push(ui::label(t(&group))) }
-            grid = grid.push(row(cases.into_iter().map(|c| self.card(ctx, c, size))).spacing(6).wrap().vertical_spacing(6));
-        }
-        col = col.push(ui::scroll(grid.padding(Padding { right: 14.0, bottom: 20.0, ..Padding::ZERO })).height(Length::Fill));
+        let size = if ctx.phone { 70.0 } else { 86.0 };
         let ids: Vec<String> = catalog().cases_of_set(&set).map(|c| c.id.clone()).collect();
         let learning: Vec<String> = ids.iter().filter(|id| ctx.store.is_learned(id)).cloned().collect();
-        let label = catalog().set(&set).map_or_else(String::new, |s| t(&s.label));
-        let (train, what) = if learning.is_empty() { (ids, tf("all {0} cases, in a round", &[&catalog().cases_of_set(&set).count()])) } else { (learning, t("the cases you learned, in a round")) };
-        col = col.push(column![press(Look::Primary, tx(tf("Train {0}", &[&label]), 18.0, 650, on_acc())).height(58).width(if ctx.phone { Length::Fill } else { Length::Fixed(260.0) }).on_press(Msg::Train(train)), ui::small(what)].spacing(10).align_x(Alignment::Center).width(Length::Fill));
-        col.height(Length::Fill).into()
+        let (total, known) = (ids.len(), learning.len());
+        // Training takes the cases learned, or the whole set while none is.
+        let train = ui::button(Look::Soft, None, if learning.is_empty() { t("Send set to Training") } else { t("Train the learned cases") }, true).on_press(Msg::Train(if learning.is_empty() { ids } else { learning }));
+        let search = ui::field(&t("Search by name or by moves"), &self.query, Msg::Query).width(if ctx.phone { Length::Fill } else { Length::Fixed(280.0) });
+        let about = ui::small(format!("{} · {}", catalog().set(&set).map_or_else(String::new, |s| t(&s.description)), tf("{0} of {1} learned", &[&known, &total])));
+        let mut col = column![].spacing(14);
+        col = col.push(if ctx.phone { Element::from(column![search, row![container(about).width(Length::Fill), train].spacing(10).align_y(Alignment::Center)].spacing(10)) } else { row![container(about).width(Length::Fill), search, train].spacing(10).align_y(Alignment::Center).into() });
+        if step.sets.len() > 1 { col = col.push(ui::pills(step.sets.iter().filter_map(|s| catalog().set(s)).map(|s| (t(&s.label), Msg::Set(s.id.clone()), s.id == set)).collect())) }
+        let groups = catalog().groups(&set);
+        let many = groups.len() > 1;
+        let mut grid = column![].spacing(10);
+        for (group, cases) in groups {
+            if many { grid = grid.push(container(ui::label(t(&group))).padding(ui::padding_top(14.0))) }
+            grid = grid.push(row(cases.into_iter().map(|c| self.card(ctx, c, size))).spacing(8).wrap().vertical_spacing(8));
+        }
+        col.push(ui::scroll(grid.padding(Padding { right: 14.0, bottom: 20.0, ..Padding::ZERO })).height(Length::Fill)).height(Length::Fill).into()
     }
 
     fn search<'a>(&'a self, ctx: &'a Ctx, puzzle: &str, _step: &'static Step) -> Element<'a, Msg> {
         let found = catalog().search(puzzle, self.query.trim());
-        let size = if ctx.phone { 74.0 } else { 92.0 };
-        let head = row![container(ui::small(qbix_core::i18n::plural(found.len(), "{0} case", "{0} cases"))).width(Length::Fill), ui::field(&t("Search a case or an algorithm"), &self.query, Msg::Query).width(280).padding([8, 14])].align_y(Alignment::Center);
-        let grid: Element<'a, Msg> = if found.is_empty() { container(ui::empty(icon::SEARCH, t("Nothing found"), t("Try a case's name (Sune, T, OLL 21) or a few moves."))).center(Length::Fill).into() } else { ui::scroll(row(found.into_iter().map(|c| self.card(ctx, c, size))).spacing(6).wrap().vertical_spacing(6)).height(Length::Fill).into() };
+        let size = if ctx.phone { 70.0 } else { 86.0 };
+        let head = row![container(ui::small(qbix_core::i18n::plural(found.len(), "{0} case", "{0} cases"))).width(Length::Fill), ui::field(&t("Search by name or by moves"), &self.query, Msg::Query).width(if ctx.phone { 200 } else { 280 })].align_y(Alignment::Center);
+        let grid: Element<'a, Msg> = if found.is_empty() { container(ui::empty(icon::SEARCH, t("Nothing found"), t("Try a case's name (Sune, T, OLL 21) or a few moves."))).center(Length::Fill).into() } else { ui::scroll(row(found.into_iter().map(|c| self.card(ctx, c, size))).spacing(8).wrap().vertical_spacing(8)).height(Length::Fill).into() };
         column![head, grid].spacing(18).height(Length::Fill).into()
     }
 
@@ -307,39 +305,35 @@ impl Page {
                 }
                 None => Space::new().width(0).into(),
             };
-            let mut words = column![tx(t(&a.name), 15.5, 650, ink()), tx(a.alg.clone(), 16.0, 600, acc_ink())].spacing(4).width(Length::Fill);
+            let mut words = column![tx(a.alg.clone(), 16.0, 600, ink()), tx(t(&a.name), 13.0, 400, ink3())].spacing(2).width(Length::Fill);
             if let Some(note) = &a.note { words = words.push(ui::small(t(note))) }
             if !a.alternatives.is_empty() { words = words.push(ui::small(format!("{} {}", t("Also:"), a.alternatives.join(" · ")))) }
-            ui::well(row![picture, words].spacing(16).align_y(Alignment::Center)).width(Length::Fill).into()
+            column![container(row![picture, words].spacing(14).align_y(Alignment::Center)).padding([10, 0]), ui::rule()].into()
         };
-        let mut col = column![text(t(&step.text)).size(16.0).font(crate::theme::text(500)).color(ink2()).line_height(1.45)].spacing(16).max_width(860);
-        if !step.algs.is_empty() {
-            col = col.push(ui::h3(t("Algorithms")));
-            for (i, a) in step.algs.iter().enumerate() {
-                col = col.push(alg_card(a, format!("step:{}:{}:{i}", puzzle, step.title)));
+        let prose = |s: String| text(s).size(16.0).font(crate::theme::text(400)).color(mix(ink(), ink3(), 0.25)).line_height(1.6);
+        let mut words = column![prose(t(&step.text))].spacing(12).max_width(620);
+        if !step.tips.is_empty() {
+            words = words.push(container(tx(t("Tips"), 17.0, 600, ink())).padding(ui::padding_top(14.0)));
+            for tip in &step.tips {
+                words = words.push(row![tx("•", 16.0, 400, ink3()), prose(t(tip))].spacing(10));
             }
+        }
+        let mut side = column![].spacing(32);
+        if !step.algs.is_empty() {
+            side = side.push(ui::sec(t("Algorithms"), None, column(std::iter::once(ui::rule()).chain(step.algs.iter().enumerate().map(|(i, a)| alg_card(a, format!("step:{}:{}:{i}", puzzle, step.title)))))));
         }
         if !step.help.is_empty() {
-            col = col.push(ui::h3(t("Moves that help")));
-            for (i, a) in step.help.iter().enumerate() {
-                col = col.push(alg_card(a, format!("help:{}:{}:{i}", puzzle, step.title)));
-            }
+            side = side.push(ui::sec(t("Useful moves"), None, column(std::iter::once(ui::rule()).chain(step.help.iter().enumerate().map(|(i, a)| alg_card(a, format!("help:{}:{}:{i}", puzzle, step.title)))))));
         }
-        if !step.tips.is_empty() {
-            col = col.push(ui::h3(t("Tips")));
-            for tip in &step.tips {
-                col = col.push(row![icon(icon::SPARKLES, 15.0, acc()), text(t(tip)).size(15.0).font(crate::theme::text(500)).color(ink2())].spacing(10));
-            }
-        }
+        let mut col = words;
         if let Some(m) = &step.missing { col = col.push(ui::small(t(m))) }
         let key = format!("course.{puzzle}.{}", step.title);
         let mastered = ctx.store.settings.pref(&key) == Some("1");
-        col = col.push(ui::item(Some(if mastered { icon::DONE } else { icon::CIRCLE }), if mastered { t("Mastered") } else { t("Not mastered yet") }, Some(if mastered { t("Press to unmark it") } else { t("Mark it once you do it without thinking") }), Some(Msg::Mastered(key, !mastered))));
-        let mut page = column![ui::scroll(container(col).width(Length::Fill).center_x(Length::Fill).padding(Padding { right: 14.0, bottom: 24.0, ..Padding::ZERO })).height(Length::Fill)].spacing(14);
-        if step.train.as_deref() == Some("cross") {
-            page = page.push(container(press(Look::Primary, tx(tf("Practise the {0}", &[&t(&step.title).to_lowercase()]), 18.0, 650, on_acc())).height(58).width(260).on_press(Msg::TrainSteps("cross-5".into()))).center_x(Length::Fill));
-        }
-        page.height(Length::Fill).into()
+        let mut actions = row![].spacing(8);
+        if step.train.as_deref() == Some("cross") { actions = actions.push(ui::button(Look::Primary, None, t("Practise in Training"), false).on_press(Msg::TrainSteps("cross-5".into()))) }
+        actions = actions.push(if mastered { ui::button(Look::Tonal, Some(icon::CHECK), t("Mastered"), false) } else { ui::button(Look::Soft, None, t("Mark as mastered"), false) }.on_press(Msg::Mastered(key, !mastered)));
+        col = col.push(container(actions).padding(ui::padding_top(10.0)));
+        ui::cols(ctx.phone, col, side)
     }
 
     fn drawer<'a>(&'a self, ctx: &'a Ctx) -> Option<Drawer<'a, Msg>> {
@@ -361,15 +355,22 @@ impl Page {
         };
         let controls: Element<'a, Msg> = match &self.player {
             Some(p) => {
-                let b = |g, m: Msg| press(Look::Soft, icon(g, 17.0, ink2())).width(42).height(42).padding(0).on_press(m);
-                let speed = format!("{}×", p.speed);
-                row![b(icon::RESET, Msg::Restart), b(icon::PREVIOUS, Msg::Back), press(Look::Primary, icon(if p.playing { icon::PAUSE } else { icon::PLAY }, 19.0, on_acc())).width(54).height(46).padding(0).on_press(Msg::Play), b(icon::NEXT, Msg::Forward), press(Look::Soft, tx(speed, 13.5, 650, ink2())).width(48).height(42).padding(0).on_press(Msg::Speed)].spacing(6).align_y(Alignment::Center).into()
+                let b = |g, m: Msg| press(Look::Ghost, icon(g, 17.0, ink3())).width(36).height(36).radius(9.0).padding(0).on_press(m);
+                row![b(icon::RESET, Msg::Restart), b(icon::PREVIOUS, Msg::Back), ui::button(Look::Primary, Some(if p.playing { icon::PAUSE } else { icon::PLAY }), if p.playing { t("Pause") } else { t("Play") }, false).on_press(Msg::Play), b(icon::NEXT, Msg::Forward), ui::button(Look::Soft, None, format!("{}×", p.speed), true).on_press(Msg::Speed)].spacing(4).align_y(Alignment::Center).into()
             }
             None => Space::new().into(),
         };
+        // The moves as tokens: the one just played on the accent, those before it muted.
         let moves: Element<'a, Msg> = match &self.player {
-            Some(p) => row(p.moves.iter().enumerate().map(|(i, m)| tx(m.clone(), 20.0, 650, if i < p.at { acc_ink() } else if i == p.at && p.playing { ink() } else { ink2() }).into())).spacing(7).wrap().vertical_spacing(4).into(),
-            None => tx(alg.clone(), 20.0, 650, ink()).into(),
+            Some(p) => row(p.moves.iter().enumerate().map(|(i, m)| {
+                let (now, done) = (i + 1 == p.at, i < p.at);
+                container(tx(m.clone(), 14.0, 600, if now { on_acc() } else if done { ink3() } else { ink() })).padding([4, 7]).style(move |_| container::Style { background: now.then(|| acc().into()), border: iced::Border { radius: 6.0.into(), width: if now { 0.0 } else { 1.0 }, color: line() }, ..Default::default() }).into()
+            }))
+            .spacing(4)
+            .wrap()
+            .vertical_spacing(4)
+            .into(),
+            None => tx(alg.clone(), 17.0, 600, ink()).into(),
         };
         let mut info = column![].spacing(4);
         if let Some(p) = &c.probability { info = info.push(ui::small(tf("Probability {0}", &[p]))) }
@@ -380,13 +381,13 @@ impl Page {
             container(controls).width(Length::Fill).center_x(Length::Fill),
             container(moves).width(Length::Fill).center_x(Length::Fill).padding([4, 0]),
             info,
-            column![
-                ui::item(Some(if learned { icon::DONE } else { icon::CIRCLE }), if learned { t("Learned") } else { t("Not learned yet") }, Some(if learned { t("Press to unmark it") } else { t("Mark it once you know it by heart") }), Some(Msg::Learned(c.id.clone(), !learned))),
-                ui::item(Some(icon::LIST), t("Other algorithms"), Some(qbix_core::i18n::plural(others, "{0} more", "{0} more")), (others > 0).then_some(Msg::Drawer(Some(Pane::Algs)))),
-            ]
-            .spacing(2),
+            ui::sec(t("Status"), None, row![ui::track(row![
+                press(Look::Tab { on: !learned }, tx(t("New"), 14.0, 500, if learned { ink3() } else { ink() })).height(32).radius(8.0).padding([0, 18]).on_press(Msg::Learned(c.id.clone(), false)),
+                press(Look::Tab { on: learned }, tx(t("Learned"), 14.0, 500, if learned { ink() } else { ink3() })).height(32).radius(8.0).padding([0, 18]).on_press(Msg::Learned(c.id.clone(), true)),
+            ])]),
+            ui::rows(vec![ui::line(t("Other algorithms")).sub(qbix_core::i18n::plural(others, "{0} more", "{0} more")).on((others > 0).then_some(Msg::Drawer(Some(Pane::Algs)))).into()]),
             ui::fill(),
-            press(Look::Tonal, row![icon(icon::TARGET, 17.0, acc_ink()), tx(t("Train this case"), 15.5, 650, acc_ink())].spacing(8).align_y(Alignment::Center)).width(Length::Fill).height(52).on_press(Msg::Train(vec![c.id.clone()])),
+            ui::button(Look::Primary, None, t("Train this case"), false).width(Length::Fill).on_press(Msg::Train(vec![c.id.clone()])),
         ]
         .spacing(14)
         .height(Length::Fill)
@@ -401,15 +402,9 @@ impl Page {
             if let Some(v) = a.votes { meta.push(tf("{0} votes", &[&v])) }
             meta.push(tf("{0} moves", &[&qbix_core::alg::move_count(&a.alg)]));
             if let Some(g) = &a.generator { meta.push(g.clone()) }
-            press(Look::Tab { on }, row![column![tx(a.display(), 16.0, 650, if on { acc_ink() } else { ink() }), ui::small(meta.join(" · "))].spacing(3).width(Length::Fill), if on { Element::from(icon(icon::CHECK, 16.0, acc_ink())) } else { Space::new().into() }].align_y(Alignment::Center))
-                .width(Length::Fill)
-                .height(Length::Shrink)
-                .padding([10, 14])
-                .radius(16.0)
-                .on_press(Msg::Choose(c.id.clone(), a.executable()))
-                .into()
-        }))
-        .spacing(4);
+            let right: Element<'a, Msg> = if on { tx(t("Main"), 13.0, 500, ink3()).into() } else { ui::button(Look::Soft, None, t("Make main"), true).on_press(Msg::Choose(c.id.clone(), a.executable())).into() };
+            ui::alg_line(a.display()).sub(meta.join(" · ")).right(right).into()
+        }));
         column![ui::small(t("Choose the one you use: it is the one shown, played and trained.")), ui::scroll(list).height(Length::Fill)].spacing(14).height(Length::Fill).into()
     }
 }

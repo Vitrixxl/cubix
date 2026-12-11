@@ -1,5 +1,5 @@
 //! The interface's languages: its texts are written in English and looked up in the translations the web and the
-//! phone use (src/client/i18n), `{0}`-style placeholders filled after.
+//! phone use (src/client/i18n), then in those only this app has (core/data/i18n), `{0}`-style placeholders filled after.
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
@@ -10,12 +10,17 @@ static CURRENT: RwLock<&'static str> = RwLock::new("en");
 fn table(language: &str) -> Option<&'static HashMap<String, String>> {
     static TABLES: OnceLock<HashMap<&'static str, HashMap<String, String>>> = OnceLock::new();
     let tables = TABLES.get_or_init(|| {
-        let parse = |s: &str| serde_json::from_str::<HashMap<String, String>>(s).unwrap_or_default();
+        // The texts shared with the web, then those only this app has (core/data/i18n).
+        let parse = |shared: &str, own: &str| {
+            let mut table = serde_json::from_str::<HashMap<String, String>>(shared).unwrap_or_default();
+            table.extend(serde_json::from_str::<HashMap<String, String>>(own).unwrap_or_default());
+            table
+        };
         HashMap::from([
-            ("fr", parse(include_str!("../../../src/client/i18n/fr.json"))),
-            ("es", parse(include_str!("../../../src/client/i18n/es.json"))),
-            ("it", parse(include_str!("../../../src/client/i18n/it.json"))),
-            ("de", parse(include_str!("../../../src/client/i18n/de.json"))),
+            ("fr", parse(include_str!("../../../src/client/i18n/fr.json"), include_str!("../data/i18n/fr.json"))),
+            ("es", parse(include_str!("../../../src/client/i18n/es.json"), include_str!("../data/i18n/es.json"))),
+            ("it", parse(include_str!("../../../src/client/i18n/it.json"), include_str!("../data/i18n/it.json"))),
+            ("de", parse(include_str!("../../../src/client/i18n/de.json"), include_str!("../data/i18n/de.json"))),
         ])
     });
     tables.get(language)
@@ -55,6 +60,8 @@ mod tests {
         assert_eq!(super::t("Page {0} of {1}"), "Page {0} sur {1}");
         assert_eq!(super::tf("Page {0} of {1}", &[&2, &5]), "Page 2 sur 5");
         assert_eq!(super::t("no such text, anywhere"), "no such text, anywhere");
+        // A text only this app has.
+        assert_eq!(super::t("Draw order"), "Ordre de tirage");
         super::set_language("en");
     }
 }

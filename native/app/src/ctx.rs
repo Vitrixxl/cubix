@@ -85,3 +85,86 @@ pub fn spawn<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> im
     });
     async move { rx.await.expect("the worker thread ended") }
 }
+
+/// Opens an address in the person's browser.
+#[cfg(not(target_os = "android"))]
+pub fn open_url(url: &str) -> bool { std::process::Command::new("xdg-open").arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_ok() }
+
+/// Opens an address in the person's browser: an ACTION_VIEW intent started from the activity.
+#[cfg(target_os = "android")]
+pub fn open_url(url: &str) -> bool {
+    use jni::objects::{JObject, JValue};
+    let android = ndk_context::android_context();
+    let view = || -> jni::errors::Result<()> {
+        // SAFETY: the VM and the activity are the process's own, alive as long as it is.
+        let vm = unsafe { jni::JavaVM::from_raw(android.vm().cast()) }?;
+        let mut env = vm.attach_current_thread()?;
+        let activity = unsafe { JObject::from_raw(android.context().cast()) };
+        let address = env.new_string(url)?;
+        let uri = env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&address)])?.l()?;
+        let action = env.new_string("android.intent.action.VIEW")?;
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V", &[JValue::Object(&action), JValue::Object(&uri)])?;
+        // A task of its own: the context may be the application's, which cannot start an activity otherwise.
+        env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(0x1000_0000)])?;
+        let started = env.call_method(&activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)]);
+        // An exception left pending would end the process at the next call into the VM.
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_describe();
+            let _ = env.exception_clear();
+        }
+        started.map(|_| ())
+    };
+    view().inspect_err(|e| eprintln!("open_url: {e}")).is_ok()
+}
+
+/// A short beep (the inspection's alerts at 8 and 12 seconds).
+// ponytail: played by the system's own player (PipeWire, PulseAudio or ALSA), no audio library; one if a desktop without any turns up.
+#[cfg(not(target_os = "android"))]
+pub fn beep() {
+    std::thread::spawn(|| {
+        let path = std::env::temp_dir().join("qbix-beep.wav");
+        if !path.exists() {
+            // 0.15 s of 880 Hz, mono, 16 bits at 22.05 kHz, faded at both ends.
+            let (rate, n) = (22_050u32, 3_300u32);
+            let mut wav: Vec<u8> = Vec::with_capacity(44 + n as usize * 2);
+            wav.extend(b"RIFF");
+            wav.extend((36 + n * 2).to_le_bytes());
+            wav.extend(b"WAVEfmt ");
+            wav.extend(16u32.to_le_bytes());
+            wav.extend(1u16.to_le_bytes());
+            wav.extend(1u16.to_le_bytes());
+            wav.extend(rate.to_le_bytes());
+            wav.extend((rate * 2).to_le_bytes());
+            wav.extend(2u16.to_le_bytes());
+            wav.extend(16u16.to_le_bytes());
+            wav.extend(b"data");
+            wav.extend((n * 2).to_le_bytes());
+            for i in 0..n {
+                let edge = (i.min(n - i) as f32 / 300.0).min(1.0);
+                let v = (i as f32 * 880.0 * std::f32::consts::TAU / rate as f32).sin() * edge * 0.4;
+                wav.extend(((v * i16::MAX as f32) as i16).to_le_bytes());
+            }
+            if std::fs::write(&path, wav).is_err() { return }
+        }
+        for player in ["pw-play", "paplay", "aplay"] {
+            if std::process::Command::new(player).arg(&path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) { return }
+        }
+    });
+}
+
+/// A short beep (the inspection's alerts at 8 and 12 seconds): the system's tone generator.
+#[cfg(target_os = "android")]
+pub fn beep() {
+    use jni::objects::JValue;
+    let android = ndk_context::android_context();
+    let tone = || -> jni::errors::Result<()> {
+        // SAFETY: the VM is the process's own, alive as long as it is.
+        let vm = unsafe { jni::JavaVM::from_raw(android.vm().cast()) }?;
+        let mut env = vm.attach_current_thread()?;
+        // STREAM_MUSIC (3) at 80 % of its volume; TONE_PROP_BEEP (24) for 150 ms.
+        let generator = env.new_object("android/media/ToneGenerator", "(II)V", &[JValue::Int(3), JValue::Int(80)])?;
+        env.call_method(&generator, "startTone", "(II)Z", &[JValue::Int(24), JValue::Int(150)])?;
+        Ok(())
+    };
+    let _ = tone();
+}

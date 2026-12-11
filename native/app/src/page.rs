@@ -17,6 +17,8 @@ pub struct Drawer<'a, M> {
 
 pub struct View<'a, M> {
     pub title: String,
+    /// What stands in the title's place, when the page has something better to say there.
+    pub lead: Option<Element<'a, M>>,
     pub tabs: Vec<(String, M, bool)>,
     pub tools: Vec<Element<'a, M>>,
     pub body: Element<'a, M>,
@@ -28,7 +30,7 @@ pub struct View<'a, M> {
 }
 
 impl<'a, M: 'a> View<'a, M> {
-    pub fn new(title: String, body: impl Into<Element<'a, M>>) -> Self { Self { title, tabs: vec![], tools: vec![], body: body.into(), drawer: None, overlay: None, chrome: 1.0 } }
+    pub fn new(title: String, body: impl Into<Element<'a, M>>) -> Self { Self { title, lead: None, tabs: vec![], tools: vec![], body: body.into(), drawer: None, overlay: None, chrome: 1.0 } }
 
     pub fn map<N: 'a>(self, f: impl Fn(M) -> N + Clone + 'a) -> View<'a, N>
     where
@@ -36,6 +38,7 @@ impl<'a, M: 'a> View<'a, M> {
     {
         View {
             title: self.title,
+            lead: self.lead.map(|e| e.map(f.clone())),
             tabs: self.tabs.into_iter().map(|(n, m, on)| (n, f(m), on)).collect(),
             tools: self.tools.into_iter().map(|e| e.map(f.clone())).collect(),
             body: self.body.map(f.clone()),

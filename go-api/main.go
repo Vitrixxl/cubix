@@ -357,6 +357,8 @@ func (s *AppState) routes() http.Handler {
 	route(true, "/api/mobile/updates/manifest", json, get(releaseManifest))
 	// The WCA sends the browser back here, to be redirected into the app (wca_auth.go).
 	route(true, "/api/auth/wca/callback", json, get(wcaCallback))
+	// The native app's sign-in page, a page of its own outside the web app (connect.go).
+	route(false, "/connect", json, get(connectPage))
 	// Generic API bodies are small; apiDispatch raises the limit for a signed-in sync push.
 	api := s.endpoint(true, apiBodyMax, every(apiDispatch))
 	// An empty catch-all matches no route in axum: `/api/` is the fallback's. The exact

@@ -57,6 +57,8 @@ enum Message {
     Challenges(challenges::Msg),
     Social(social::Msg),
     Go(Section),
+    /// A phone's menu of the section's pages, opened or closed.
+    SubMenu(bool),
     Frame(Instant),
     Key(keyboard::Event),
     Resized(Size),
@@ -80,6 +82,7 @@ enum Message {
 struct App {
     ctx: Ctx,
     section: Section,
+    sub_menu: bool,
     timer: timer::Page,
     algs: algs::Page,
     training: training::Page,
@@ -127,11 +130,13 @@ impl App {
             Ok("settings") => Section::Settings,
             Ok("help") => Section::Help,
             Ok("devices") => Section::Devices,
+            Ok("more") => Section::More,
             _ => Section::Timer,
         };
         let mut app = Self {
             ctx,
             section,
+            sub_menu: false,
             timer,
             algs: algs::Page::new(),
             training,
@@ -175,7 +180,13 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let before = theme::revision();
+        // A choice in the menu of pages, or anywhere else in a page, closes it.
+        if matches!(message, Message::Go(_) | Message::Timer(_) | Message::Algs(_) | Message::Training(_) | Message::Profile(_) | Message::Challenges(_) | Message::Social(_)) { self.sub_menu = false }
         let task = match message {
+            Message::SubMenu(open) => {
+                self.sub_menu = open;
+                Task::none()
+            }
             Message::SystemTheme(mode) => {
                 theme::set_system_dark(mode == iced::theme::Mode::Dark);
                 theme::apply_settings(&self.ctx.store.settings);
@@ -491,6 +502,7 @@ impl App {
             Section::Social => self.social.view(&self.ctx).map(Message::Social),
             Section::Help => self.help.view(&self.ctx).map(Message::Help),
             Section::Devices => self.devices.view(&self.ctx).map(Message::Devices),
+            Section::More => page::View::new(qbix_core::t("More"), shell::more(self.ctx.username(), self.ctx.store.signed_in(), shell::sync_badge(&self.ctx.sync, self.ctx.store.outbox.len()), Message::Go)),
         };
         let pending = self.ctx.store.outbox.len();
         shell::frame(shell::Frame {
@@ -498,11 +510,11 @@ impl App {
             view,
             motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value },
             phone: self.ctx.phone,
-            user: self.ctx.username(),
-            signed_in: self.ctx.store.signed_in(),
             toast: self.toast_text.clone().map(|(text, action)| (text, action.map(Message::Toast))),
             go: Message::Go,
             sync: shell::sync_badge(&self.ctx.sync, pending),
+            menu: self.sub_menu,
+            on_menu: Message::SubMenu,
         })
     }
 

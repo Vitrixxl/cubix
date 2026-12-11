@@ -563,6 +563,16 @@ func apiRespond(state *AppState, r *http.Request, bytes []byte, actor **Activity
 	if method == "POST" && path == "auth/wca/finish" {
 		return wcaAuthFinish(state, token, body)
 	}
+	// The native app's sign-in through the browser (connect.go): a code, the page's session left under it, the app taking it.
+	if method == "POST" && path == "auth/app/start" {
+		return appAuthStart(state, trafficKey(state.traffic.ip(peerIP(r), r.Header)).String())
+	}
+	if method == "POST" && path == "auth/app/approve" {
+		return appAuthApprove(state, token, body)
+	}
+	if method == "POST" && path == "auth/app/finish" {
+		return appAuthFinish(body)
+	}
 	// The account deleted by its owner: everything it holds goes at once (admin_data::purge).
 	if method == "POST" && path == "account/delete" {
 		user, err := dbCall(state.db, func(db *Conn) (M, error) { return accountsSignedIn(db, token) })
