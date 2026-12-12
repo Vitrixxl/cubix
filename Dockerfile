@@ -11,9 +11,9 @@ COPY data /app/data
 COPY go-api ./
 # compose.dev.yaml adds `seed` (development data); production builds keep none.
 ARG GO_TAGS=""
-# Two packages compiled at once leave the 4 GiB Pi room for the applications it runs.
-ARG GO_BUILD_JOBS=2
-ENV GOFLAGS=-p=$GO_BUILD_JOBS
+# One package at a time, on one thread: the 4 GiB Pi keeps room for the applications it runs (two jobs took it down).
+ARG GO_BUILD_JOBS=1
+ENV GOFLAGS=-p=$GO_BUILD_JOBS GOMAXPROCS=1
 RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked --mount=type=cache,target=/root/.cache/go-build,sharing=locked \
     CGO_ENABLED=1 ./build.sh -tags "sqlite_omit_load_extension $GO_TAGS" -trimpath -ldflags '-s -w -extldflags "-static"' \
     && cp cubix-api /cubix-api
