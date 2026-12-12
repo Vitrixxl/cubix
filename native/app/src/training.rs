@@ -453,7 +453,7 @@ impl Page {
         let puzzle = Self::puzzle(ctx);
         if !matches!(kind, Kind::Steps | Kind::Blind) {
             view.tools.push(crate::picker::button(t(&qbix_core::puzzles::puzzle(&puzzle).label), self.menu_open, a, Msg::Menu(!self.menu_open)));
-            view.tools.push(ui::hint(press(if self.open { Look::Tonal } else { Look::Ghost }, icon(icon::CHART, 18.0, fade(if self.open { acc_ink() } else { ink3() }, a))).width(36).height(36).radius(9.0).padding(0).opacity(a).on_press(Msg::Drawer(Some(if self.open { self.pane } else { Pane::ByCase }))), t("By case"), iced::widget::tooltip::Position::Bottom));
+            view.tools.push(ui::hint(press(if self.open { Look::Tonal } else { ui::tool_look() }, icon(icon::CHART, 18.0, fade(if self.open { acc_ink() } else { ink3() }, a))).width(ui::tool_size()).height(ui::tool_size()).radius(10.0).padding(0).opacity(a).on_press(Msg::Drawer(Some(if self.open { self.pane } else { Pane::ByCase }))), t("By case"), iced::widget::tooltip::Position::Bottom));
             view.drawer = Some(self.drawer(ctx));
         }
         if self.menu.value > 0.002 {
@@ -464,7 +464,7 @@ impl Page {
             }))
             .spacing(2)
             .width(200);
-            view.overlay = Some(shell::popover(column![ui::label(t("Puzzle")), items].spacing(10).padding(8), self.menu.value, Msg::Menu(false), if ctx.phone { 56.0 } else { 76.0 }, right));
+            view.overlay = Some(shell::popover(ctx.phone, column![ui::label(t("Puzzle")), items].spacing(10).padding(8), self.menu.value, Msg::Menu(false), 76.0, right));
         }
         view
     }
@@ -513,6 +513,9 @@ impl Page {
     fn cases_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let review = Self::kind(ctx) == Kind::Review;
         let recognition = Self::kind(ctx) == Kind::Recognition;
+        if ctx.phone && !review && !recognition && self.current.is_none() {
+            return column![ui::scroll(container(self.round_side(ctx)).padding(Padding { right: 8.0, bottom: 8.0, ..Padding::ZERO })).height(Length::Fill), ui::button(Look::Primary, None, t("Choose cases"), false).width(Length::Fill).height(50).on_press(Msg::Drawer(Some(Pane::Choose)))].spacing(12).into();
+        }
         let card: Element<'a, Msg> = match self.current.as_deref().and_then(|id| catalog().case(id)) {
             None => {
                 let (title, sub) = if review { (t("Nothing to review today"), t("The cases you learned come back here when they are due, sooner when they go badly.")) } else { (t("Choose your cases"), t("Train the cases you learned, whole sets, or those you are slowest at.")) };
@@ -565,7 +568,7 @@ impl Page {
         let orders = ui::pills([("random", "Random"), ("least", "Least practised first"), ("slowest", "Slowest first"), ("due", "Due for review")].iter().map(|&(id, label)| (t(label), Msg::Order(id.into()), order == id || (id == "random" && !["least", "slowest", "due"].contains(&order)))).collect());
         let auf = ui::line(t("Random AUF")).sub(t("Adds a random U turn before the case")).right(crate::press::switch(ctx.store.settings.pref("training.auf") != Some("off"), Msg::RandomAuf));
         let mut col = column![
-            ui::sec(t("Cases to draw from"), None, column![from, ui::button(Look::Soft, None, t("Choose cases"), true).on_press(Msg::Drawer(Some(Pane::Choose)))].spacing(12)),
+            ui::sec(t("Cases to draw from"), None, if ctx.phone && self.current.is_none() { column![from] } else { column![from, ui::button(Look::Soft, None, t("Choose cases"), true).on_press(Msg::Drawer(Some(Pane::Choose)))].spacing(12) }),
             ui::sec(t("Draw order"), None, orders),
             ui::sec(t("Options"), None, ui::rows(vec![auf.into()])),
         ]

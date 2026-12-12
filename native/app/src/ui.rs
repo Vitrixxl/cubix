@@ -104,21 +104,26 @@ pub fn rows<'a, M: 'a>(list: Vec<Element<'a, M>>) -> Element<'a, M> { column(std
 
 /// Numbers three across, each under its label, hairlines between them.
 pub fn stats<'a, M: 'a>(list: Vec<(String, String)>) -> Element<'a, M> {
-    let mut col = column![].spacing(18).width(Length::Fill);
+    let mut col = column![].spacing(10).width(Length::Fill);
     let mut list = list.into_iter().peekable();
     while list.peek().is_some() {
-        let mut r = row![].height(46);
+        let mut r = row![].height(56);
         for i in 0..3 {
             if i > 0 { r = r.push(container(Space::new()).width(1).height(Length::Fill).style(|_| container::Style { background: Some(crate::theme::line().into()), ..Default::default() })) }
             let cell: Element<'a, M> = match list.next() {
-                Some((label, value)) => column![tx(label, 12.0, 400, ink3()), tx(value, 22.0, 600, ink())].spacing(0).into(),
+                Some((label, value)) => column![tx(label, 12.0, 400, ink3()), tx(value, 21.0, 600, ink())].spacing(0).into(),
                 None => Space::new().into(),
             };
-            r = r.push(container(cell).width(Length::Fill).center_y(Length::Fill).padding(Padding { left: if i > 0 { 16.0 } else { 0.0 }, ..Padding::ZERO }));
+            r = r.push(container(cell).width(Length::Fill).center_y(Length::Fill).padding([0, 14]));
         }
-        col = col.push(r);
+        col = col.push(boxed(r, 1.0));
     }
     col.into()
+}
+
+/// A closed box: a hairline on its four sides, on a ground a shade off the page's.
+pub fn boxed<'a, M: 'a>(content: impl Into<Element<'a, M>>, a: f32) -> container::Container<'a, M> {
+    container(content).width(Length::Fill).clip(true).style(move |_| container::Style { background: Some(fade(sunken(), a).into()), border: iced::Border { radius: 12.0.into(), width: 1.0, color: fade(crate::theme::line(), a) }, ..Default::default() })
 }
 
 /// A page in two columns on the desktop, a hairline between them and one above; one after the other on a phone.
@@ -186,9 +191,22 @@ pub fn avatar<'a, M: 'a>(name: &str, size: f32) -> Element<'a, M> {
 }
 
 /// The page's pages, as a segmented control: the chosen one raised on its thumb.
-pub fn segments<'a, M: Clone + 'a>(items: Vec<(String, M, bool)>) -> Element<'a, M> {
-    track(row(items.into_iter().map(|(name, m, on)| press(Look::Tab { on }, tx(name, 14.0, 500, if on { ink() } else { ink3() })).height(32).radius(8.0).padding([0, 14]).on_press(m).into()))).into()
+pub fn segments<'a, M: Clone + 'a>(items: Vec<(String, M, bool)>) -> Element<'a, M> { segments_of(items, false) }
+
+/// Segments sharing the width they are given (`fill`), or as wide as their names.
+pub fn segments_of<'a, M: Clone + 'a>(items: Vec<(String, M, bool)>, fill: bool) -> Element<'a, M> {
+    let h = if phone() { 36 } else { 32 };
+    let t = track(row(items.into_iter().map(|(name, m, on)| press(Look::Tab { on }, tx(name, 14.0, 500, if on { ink() } else { ink3() })).width(if fill { Length::Fill } else { Length::Shrink }).height(h).radius(8.0).padding([0, if fill { 4 } else { 14 }]).on_press(m).into())));
+    if fill { t.width(Length::Fill).into() } else { t.into() }
 }
+
+static PHONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether the window is a phone's: the pieces that differ there read it rather than take it from every caller.
+pub fn phone() -> bool { PHONE.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn set_phone(on: bool) { PHONE.store(on, std::sync::atomic::Ordering::Relaxed) }
+/// A tool of the page's bar: a quiet icon on the desktop, a filled square under the thumb on a phone.
+pub fn tool_look() -> Look { if phone() { Look::Soft } else { Look::Ghost } }
+pub fn tool_size() -> f32 { if phone() { 40.0 } else { 36.0 } }
 
 /// A hairline across.
 pub fn rule<'a, M: 'a>() -> Element<'a, M> {
@@ -231,6 +249,16 @@ pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> iced::widget::Sc
 }
 
 /// Filters that wrap onto the next line: outlined, the chosen one tinted with the accent.
-pub fn pills<'a, M: Clone + 'a>(items: Vec<(String, M, bool)>) -> Element<'a, M> {
-    row(items.into_iter().map(|(name, m, on)| press(Look::Chip { on }, tx(name, 14.0, 500, if on { ink() } else { ink3() })).height(32).radius(8.0).padding([0, 11]).on_press(m).into())).spacing(6).wrap().vertical_spacing(6).into()
+pub fn pills<'a, M: Clone + 'a>(mut items: Vec<(String, M, bool)>) -> Element<'a, M> {
+    let pill = |(name, m, on): (String, M, bool)| press(Look::Chip { on }, tx(name, 14.0, 500, if on { ink() } else { ink3() })).height(if phone() { 38 } else { 32 }).radius(8.0).padding([0, 11]).on_press(m);
+    if !phone() { return row(items.into_iter().map(|i| pill(i).into())).spacing(6).wrap().vertical_spacing(6).into() }
+    // On a phone the choices share full rows, as many rows as their names need: none is left alone on a line by a wrap.
+    let rows = items.iter().map(|i| i.0.chars().count() + 4).sum::<usize>().div_ceil(36).max(1);
+    let per = items.len().div_ceil(rows).max(1);
+    let mut col = column![].spacing(6).width(Length::Fill);
+    while !items.is_empty() {
+        let n = per.min(items.len());
+        col = col.push(row(items.drain(..n).map(|i| pill(i).width(Length::Fill).into())).spacing(6));
+    }
+    col.into()
 }

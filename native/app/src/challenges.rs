@@ -536,7 +536,7 @@ impl Page {
             let w = if ctx.phone { 150 } else { 210 };
             let grid = row![column(events[..per].iter().map(|e| item(e))).spacing(2).width(w), column(events[per..].iter().map(|e| item(e))).spacing(2).width(w)].spacing(6);
             let right = if ctx.phone { 20.0 } else { 40.0 + 360.0 * ctx.drawer };
-            view.overlay = Some(shell::popover(ui::scroll(column![ui::label(t("Event")), grid].spacing(10).padding(8)).width(2 * w + 30).height(Length::Shrink), self.menu.value, Msg::Menu(false), if ctx.phone { 56.0 } else { 76.0 }, right));
+            view.overlay = Some(shell::popover(ctx.phone, ui::scroll(column![ui::label(t("Event")), grid].spacing(10).padding(8)).width(2 * w + 30).height(Length::Shrink), self.menu.value, Msg::Menu(false), 76.0, right));
         }
         if let Some((_, data)) = &self.wca_open && tab == Tab::Wca {
             let (title, body) = self.wca_detail(data.as_ref());
@@ -583,17 +583,20 @@ impl Page {
                     let gone = (self.now - *since).as_secs();
                     col = col.push(tx(t("Looking for an opponent…"), 17.0, 600, ink())).push(ui::small(format!("{}:{:02} · {}", gone / 60, gone % 60, qbix_core::i18n::plural(*searching as usize, "{0} other cuber searching", "{0} other cubers searching")))).push(ui::button(Look::Soft, None, t("Cancel"), false).on_press(Msg::Leave));
                 } else {
-                    col = col.push(container(tx(t("A live match against a cuber of your level. Both of you get the same 5 scrambles. The best Ao5 wins."), 15.0, 400, ink()).align_x(Alignment::Center)).max_width(340)).push(ui::button(Look::Primary, None, t("Find an opponent"), false).on_press(Msg::FaceOff));
+                    let find = ui::button(Look::Primary, None, t("Find an opponent"), false).on_press(Msg::FaceOff);
+                    col = col.push(container(tx(t("A live match against a cuber of your level. Both of you get the same 5 scrambles. The best Ao5 wins."), 15.0, 400, ink()).align_x(Alignment::Center)).max_width(340)).push(if ctx.phone { find.width(Length::Fill).height(50) } else { find });
                     col = col.push(ui::small(if ctx.live.is_none() { t("Connecting…") } else if self.lobby_count > 0 { qbix_core::i18n::plural(self.lobby_count as usize, "{0} cuber searching", "{0} cubers searching") } else { t("finds an opponent in a few seconds") }));
                 }
-                let card = ui::card(col).width(Length::Fill).padding([28, 16]).center_x(Length::Fill);
+                let card = ui::card(col).width(Length::Fill).padding(if ctx.phone { [16, 14] } else { [28, 16] }).center_x(Length::Fill);
                 let history: Element<'a, Msg> = if records.is_empty() { ui::small(t("Your duels will be listed here.")).into() } else {
                     ui::rows(records.iter().take(30).map(|r| {
                         let (word, colour) = match r.result.as_str() { "win" => (t("Won"), ok()), "loss" => (t("Lost"), bad()), _ => (t("Draw"), ink3()) };
                         ui::line(r.opponent.clone()).lead(ui::avatar(&r.opponent, 36.0)).sub(format!("{} · {} vs {}", date::short(r.at), fmt_time(average_of(&r.mine)), fmt_time(average_of(&r.theirs)))).right(tx(word, 14.0, 700, colour)).into()
                     }).collect())
                 };
-                ui::cols(ctx.phone, card, ui::sec(t("Duel history"), ui::aside(format!("{w} {} · {l} {}", t("won"), t("lost"))), history))
+                let past = ui::sec(t("Duel history"), ui::aside(format!("{w} {} · {l} {}", t("won"), t("lost"))), history);
+                // Without a duel yet, everything sits at the foot of the page, under the thumb.
+                if ctx.phone && records.is_empty() { column![Space::new().height(Length::Fill), past, card].spacing(12).into() } else if ctx.phone { column![ui::scroll(container(past).padding(Padding { right: 8.0, ..Padding::ZERO })).height(Length::Fill), card].spacing(12).into() } else { ui::cols(false, card, past) }
             }
             Duel::Racing(r) => {
                 let me = r.seat;

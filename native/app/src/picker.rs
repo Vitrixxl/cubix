@@ -10,7 +10,9 @@ use qbix_core::t;
 
 /// The button that opens the menu, naming what is chosen.
 pub fn button<'a, M: Clone + 'a>(label: String, open: bool, a: f32, on: M) -> Element<'a, M> {
-    press(Look::Ghost, row![tx(label, 16.0, 600, fade(ink(), a)), icon(if open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 15.0, fade(ink3(), a))].spacing(6).align_y(Alignment::Center)).padding([0, 8]).opacity(a).on_press(on).into()
+    // On a phone it sits under the thumb and its menu rises: a filled chip, its chevron pointing up.
+    let phone = ui::phone();
+    press(ui::tool_look(), row![tx(label, if phone { 14.0 } else { 16.0 }, 600, fade(ink(), a)), icon(if open != phone { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 15.0, fade(ink3(), a))].spacing(6).align_y(Alignment::Center)).height(ui::tool_size()).radius(10.0).padding([0, if phone { 12 } else { 8 }]).opacity(a).on_press(on).into()
 }
 
 pub fn menu<'a, M: Clone + 'a>(current: &Context, pick: impl Fn(Context) -> M + 'a, width: Length) -> Element<'a, M> {

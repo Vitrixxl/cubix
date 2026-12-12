@@ -222,12 +222,12 @@ impl Page {
         }
         view.tools = vec![
             crate::picker::button(label, self.menu_open, 1.0, Msg::Menu(!self.menu_open)),
-            press(if self.open { Look::Tonal } else { Look::Ghost }, icon(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, 18.0, if self.open { acc_ink() } else { ink3() })).width(36).height(36).radius(9.0).padding(0).on_press_maybe(self.case.as_ref().map(|_| Msg::Drawer(if self.open { None } else { Some(Pane::Case) }))).into(),
+            press(if self.open { Look::Tonal } else { ui::tool_look() }, icon(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, 18.0, if self.open { acc_ink() } else { ink3() })).width(ui::tool_size()).height(ui::tool_size()).radius(10.0).padding(0).on_press_maybe(self.case.as_ref().map(|_| Msg::Drawer(if self.open { None } else { Some(Pane::Case) }))).into(),
         ];
         view.drawer = self.drawer(ctx);
         if self.menu.value > 0.002 {
             let right = if ctx.phone { 20.0 } else { 40.0 + 360.0 * ctx.drawer + 44.0 };
-            view.overlay = Some(shell::popover(self.menu_view(ctx, &puzzle), self.menu.value, Msg::Menu(false), if ctx.phone { 56.0 } else { 76.0 }, right));
+            view.overlay = Some(shell::popover(ctx.phone, self.menu_view(ctx, &puzzle), self.menu.value, Msg::Menu(false), 76.0, right));
         }
         view
     }
@@ -264,16 +264,21 @@ impl Page {
 
     fn cases<'a>(&'a self, ctx: &'a Ctx, step: &'static Step) -> Element<'a, Msg> {
         let set = Self::set(ctx).unwrap_or_default();
-        let size = if ctx.phone { 70.0 } else { 86.0 };
+        // A phone's row holds four tiles exactly: none hangs alone under three.
+        let size = if ctx.phone { ((ctx.width - 40.0 - 8.0 - 24.0) / 4.0 - 34.0).floor().max(36.0) } else { 86.0 };
         let ids: Vec<String> = catalog().cases_of_set(&set).map(|c| c.id.clone()).collect();
         let learning: Vec<String> = ids.iter().filter(|id| ctx.store.is_learned(id)).cloned().collect();
         let (total, known) = (ids.len(), learning.len());
         // Training takes the cases learned, or the whole set while none is.
-        let train = ui::button(Look::Soft, None, if learning.is_empty() { t("Send set to Training") } else { t("Train the learned cases") }, true).on_press(Msg::Train(if learning.is_empty() { ids } else { learning }));
+        let train_label = if learning.is_empty() { t("Send set to Training") } else { t("Train the learned cases") };
+        let train_ids = if learning.is_empty() { ids } else { learning };
+        let train = ui::button(Look::Soft, None, train_label, true).on_press(Msg::Train(train_ids.clone()));
         let search = ui::field(&t("Search by name or by moves"), &self.query, Msg::Query).width(if ctx.phone { Length::Fill } else { Length::Fixed(280.0) });
         let about = ui::small(format!("{} · {}", catalog().set(&set).map_or_else(String::new, |s| t(&s.description)), tf("{0} of {1} learned", &[&known, &total])));
         let mut col = column![].spacing(14);
-        col = col.push(if ctx.phone { Element::from(column![search, row![container(about).width(Length::Fill), train].spacing(10).align_y(Alignment::Center)].spacing(10)) } else { row![container(about).width(Length::Fill), search, train].spacing(10).align_y(Alignment::Center).into() });
+        // On a phone the words stay at the top; what is pressed (the search, the training) goes to the foot.
+        col = col.push(if ctx.phone { Element::from(about) } else { row![container(about).width(Length::Fill), search, train].spacing(10).align_y(Alignment::Center).into() });
+        let foot = ctx.phone.then(|| row![ui::field(&t("Search by name or by moves"), &self.query, Msg::Query).width(Length::Fill), ui::button(Look::Soft, Some(icon::TARGET), t("Train"), false).on_press(Msg::Train(train_ids))].spacing(8).align_y(Alignment::Center));
         if step.sets.len() > 1 { col = col.push(ui::pills(step.sets.iter().filter_map(|s| catalog().set(s)).map(|s| (t(&s.label), Msg::Set(s.id.clone()), s.id == set)).collect())) }
         let groups = catalog().groups(&set);
         let many = groups.len() > 1;
@@ -282,7 +287,9 @@ impl Page {
             if many { grid = grid.push(container(ui::label(t(&group))).padding(ui::padding_top(14.0))) }
             grid = grid.push(row(cases.into_iter().map(|c| self.card(ctx, c, size))).spacing(8).wrap().vertical_spacing(8));
         }
-        col.push(ui::scroll(grid.padding(Padding { right: 14.0, bottom: 20.0, ..Padding::ZERO })).height(Length::Fill)).height(Length::Fill).into()
+        col = col.push(ui::scroll(grid.padding(Padding { right: if ctx.phone { 8.0 } else { 14.0 }, bottom: if ctx.phone { 4.0 } else { 20.0 }, ..Padding::ZERO })).height(Length::Fill));
+        if let Some(foot) = foot { col = col.push(foot) }
+        col.height(Length::Fill).into()
     }
 
     fn search<'a>(&'a self, ctx: &'a Ctx, puzzle: &str, _step: &'static Step) -> Element<'a, Msg> {

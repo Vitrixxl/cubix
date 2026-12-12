@@ -547,20 +547,22 @@ impl Page {
         let a = self.chrome();
         let c = Self::context(ctx);
         let comp = ctx.store.settings.pref("timer.tab") == Some("comp") && !Self::attempt_mode(ctx);
-        let tool = |glyph: char, on: bool, tip: String, m: Msg| ui::hint(press(if on { Look::Tonal } else { Look::Ghost }, icon(glyph, 18.0, fade(if on { acc_ink() } else { ink3() }, a))).width(36).height(36).radius(9.0).padding(0).opacity(a).on_press(m), tip, iced::widget::tooltip::Position::Bottom);
+        let tool = |glyph: char, on: bool, tip: String, m: Msg| ui::hint(press(if on { Look::Tonal } else { ui::tool_look() }, icon(glyph, 18.0, fade(if on { acc_ink() } else { ink3() }, a))).width(ui::tool_size()).height(ui::tool_size()).radius(10.0).padding(0).opacity(a).on_press(m), tip, iced::widget::tooltip::Position::Bottom);
         let mut tools: Vec<Element<'a, Msg>> = vec![tool(icon::PENCIL, self.is_open(ctx) && self.pane == Pane::Entry, t("Enter a time"), Msg::Drawer(Some(Pane::Entry)))];
         if !Self::attempt_mode(ctx) { tools.push(tool(icon::FLAG, comp, t("Competition round"), Msg::Comp(!comp))) }
         tools.push(tool(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, self.is_open(ctx) && self.pane == Pane::Session, t("Session"), Msg::Drawer(Some(Pane::Session))));
         let body: Element<'a, Msg> = if Self::attempt_mode(ctx) { self.fewest_moves(ctx) } else if comp { self.comp_view(ctx) } else { self.stage(ctx) };
-        let mut view = View::new(t("Timer"), body);
-        // What is being solved stands in the title's place, and opens its menu.
-        view.lead = Some(picker::button(c.label(), self.menu_open, a, Msg::Menu(!self.menu_open)));
+        // What is being solved opens its menu: in the title's place on the desktop, first under the thumb on a phone,
+        // whose top is left to the scramble.
+        let pick = picker::button(c.label(), self.menu_open, a, Msg::Menu(!self.menu_open));
+        let mut view = View::new(if ctx.phone { String::new() } else { t("Timer") }, body);
+        if ctx.phone { tools.insert(0, pick) } else { view.lead = Some(pick) }
         view.tools = tools;
         view.chrome = a;
         view.drawer = Some(self.drawer(ctx));
         // On the desktop the menu drops under the title; a phone shows it in its bottom sheet.
         if self.menu.value > 0.002 && !ctx.phone {
-            view.overlay = Some(shell::popover(picker::menu(c, Msg::Pick, Length::Fixed(470.0)), self.menu.value, Msg::Menu(false), 76.0, (ctx.width - 148.0 - 482.0).max(16.0)));
+            view.overlay = Some(shell::popover(false, picker::menu(c, Msg::Pick, Length::Fixed(470.0)), self.menu.value, Msg::Menu(false), 76.0, (ctx.width - 148.0 - 482.0).max(16.0)));
         }
         view
     }
@@ -613,7 +615,13 @@ impl Page {
         // Everything to read is at the top; the rest of the stage is the pad, left free for the thumb.
         let pad: Element<'a, Msg> = match self.multi {
             Some(stop) => self.multi_ask(stop, ctx),
-            None => mouse_area(container(column![self.time(ctx), self.under(ctx), tx(self.hint(ctx), 13.0, 400, ink3())].spacing(10).align_x(Alignment::Center)).center(Length::Fill)).on_press(Msg::Press).on_release(Msg::Release).into(),
+            None => {
+                let middle = container(column![self.time(ctx), self.under(ctx), tx(self.hint(ctx), 13.0, 400, ink3())].spacing(10).align_x(Alignment::Center)).center(Length::Fill);
+                // On a phone the verdict sits under the thumb, at the foot of the pad; while a solve runs its place
+                // is part of the pad.
+                let content: Element<'a, Msg> = if !ctx.phone { middle.into() } else if self.chrome() > 0.5 { column![middle, self.verdict(ctx)].into() } else { column![middle, Space::new().height(46)].into() };
+                mouse_area(content).on_press(Msg::Press).on_release(Msg::Release).into()
+            }
         };
         column![container(container(self.info(ctx)).max_width(820)).width(Length::Fill).center_x(Length::Fill), pad].height(Length::Fill).into()
     }
@@ -637,28 +645,19 @@ impl Page {
             // The current scramble first: a stack takes the size of its first layer.
             stack![float(self.scramble_text(&self.scramble, s * a, ctx)).translate(move |_, _| Vector::new(0.0, 8.0 * (1.0 - s))), float(self.scramble_text(&self.previous, (1.0 - s) * a, ctx)).translate(move |_, _| Vector::new(0.0, -6.0 * s))].into()
         };
-        let scrambles = container(scrambles).width(Length::Fill).height(if phone { 96 } else { 104 }).align_y(if phone { Alignment::Start } else { Alignment::Center });
+        let scrambles = container(scrambles).width(Length::Fill).height(if phone { Length::Shrink } else { Length::Fixed(104.0) }).align_y(if phone { Alignment::Start } else { Alignment::Center }).padding(Padding { bottom: if phone { 16.0 } else { 0.0 }, ..Padding::ZERO });
 
-        // The averages, between two hairlines, a hairline between each.
+        // The averages, in a closed box, a hairline between each.
         let values = self.values(&ctx.store);
         let numbers: Vec<(String, Option<f64>)> = if qbix_core::puzzles::round_format(&Self::context(ctx).event_id()) == "ao5" { vec![("Ao5".into(), last_average(&values, 5)), ("Ao12".into(), last_average(&values, 12)), (t("Best"), best(&values))] } else { vec![("Mo3".into(), mo3(&values)), (t("Mean"), mean(&values)), (t("Best"), best(&values))] };
-        let hair = move || container(Space::new()).width(Length::Fill).height(1).style(move |_| container::Style { background: Some(fade(line(), a).into()), ..Default::default() });
-        let mut stats = row![].height(if phone { 48 } else { 56 });
+        let mut stats = row![].height(if phone { 56 } else { 62 });
         for (i, (label, v)) in numbers.into_iter().enumerate() {
             if i > 0 { stats = stats.push(container(Space::new()).width(1).height(Length::Fill).style(move |_| container::Style { background: Some(fade(line(), a).into()), ..Default::default() })) }
-            stats = stats.push(container(column![tx(label, 12.0, 400, fade(ink3(), a)), tx(fmt_time(v), if phone { 22.0 } else { 26.0 }, 600, fade(ink(), a))].spacing(1)).width(Length::Fill).center_y(Length::Fill).padding(Padding { left: if i > 0 { 16.0 } else { 0.0 }, ..Padding::ZERO }));
+            stats = stats.push(container(column![tx(label, 12.0, 400, fade(ink3(), a)), tx(fmt_time(v), if phone { 22.0 } else { 26.0 }, 600, fade(ink(), a))].spacing(1)).width(Length::Fill).center_y(Length::Fill).padding([0, 14]));
         }
 
-        // The verdict of the last solve, while it is the one shown; the next scramble; deleting it.
-        let last = self.last(&ctx.store).filter(|_| matches!(self.timer.phase, Phase::Idle | Phase::Stopped) && self.multi.is_none());
-        let seg = |label: &'static str, p: Penalty| -> Element<'a, Msg> {
-            let on = last.is_some_and(|l| l.penalty == p);
-            press(Look::Tab { on }, tx(label, 14.0, 500, fade(if on { ink() } else { ink3() }, a))).width(Length::Fill).height(36).radius(9.0).padding(0).opacity(a).on_press_maybe(last.map(|l| Msg::Penalty(l.id, p))).into()
-        };
-        let tool = |glyph: char, tip: String, m: Option<Msg>| ui::hint(press(Look::Ghost, icon(glyph, 18.0, fade(ink3(), a))).width(36).height(36).radius(9.0).padding(0).opacity(a).on_press_maybe(m), tip, iced::widget::tooltip::Position::Bottom);
-        let verdict = row![seg("OK", Penalty::None), seg("+2", Penalty::Plus2), seg("DNF", Penalty::Dnf), tool(icon::NEXT, t("New scramble"), (a > 0.5).then_some(Msg::Next)), tool(icon::TRASH, t("Delete"), last.map(|l| Msg::Delete(l.id)))].spacing(4).width(if phone { Length::Fill } else { Length::Fixed(360.0) });
-
-        let mut col = column![scrambles, hair(), stats, hair(), Space::new().height(10), container(verdict).width(Length::Fill).center_x(Length::Fill)];
+        let mut col = column![scrambles, ui::boxed(stats, a)];
+        if !phone { col = col.push(Space::new().height(12)).push(container(self.verdict(ctx)).width(Length::Fill).center_x(Length::Fill)) }
         if Self::mode(ctx) == "multi-blind" && !matches!(self.timer.phase, Phase::Running) {
             col = col.push(container(row![tx(t("Cubes"), 13.0, 400, fade(ink3(), a)), ui::field("2", &self.cubes, Msg::Cubes).width(64).padding([5, 10])].spacing(8).align_y(Alignment::Center)).padding(ui::padding_top(10.0)));
         }
@@ -668,6 +667,22 @@ impl Page {
             col = col.push(press(Look::Ghost, row![tx(format!("{} · {}", session_title(&ctx.store, session), qbix_core::i18n::plural(n, "{0} solve", "{0} solves")), 13.0, 400, fade(ink3(), a)), Space::new().width(Length::Fill), icon(icon::CHEVRON_RIGHT, 14.0, fade(ink3(), a))].align_y(Alignment::Center)).width(Length::Fill).height(40).padding(0).opacity(a).on_press(Msg::Drawer(Some(Pane::Session))));
         }
         col.into()
+    }
+
+    /// The verdict of the last solve, while it is the one shown; the next scramble; deleting it.
+    fn verdict<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let a = self.chrome();
+        let phone = ctx.phone;
+        let h = if phone { 42 } else { 36 };
+        let last = self.last(&ctx.store).filter(|_| matches!(self.timer.phase, Phase::Idle | Phase::Stopped) && self.multi.is_none());
+        let seg = |label: &'static str, p: Penalty| -> Element<'a, Msg> {
+            let on = last.is_some_and(|l| l.penalty == p);
+            press(Look::Tab { on }, tx(label, 14.0, 500, fade(if on { ink() } else { ink3() }, a))).width(Length::Fill).height(h).radius(9.0).padding(0).opacity(a).on_press_maybe(last.map(|l| Msg::Penalty(l.id, p))).into()
+        };
+        let tool = |glyph: char, tip: String, m: Option<Msg>| ui::hint(press(ui::tool_look(), icon(glyph, 18.0, fade(ink3(), a))).width(h).height(h).radius(9.0).padding(0).opacity(a).on_press_maybe(m), tip, iced::widget::tooltip::Position::Bottom);
+        let segs = row![seg("OK", Penalty::None), seg("+2", Penalty::Plus2), seg("DNF", Penalty::Dnf)];
+        if phone { return row![ui::track(segs).width(Length::Fill), tool(icon::NEXT, t("New scramble"), (a > 0.5).then_some(Msg::Next)), tool(icon::TRASH, t("Delete"), last.map(|l| Msg::Delete(l.id)))].spacing(8).align_y(Alignment::Center).into() }
+        row![segs.width(Length::Fill), tool(icon::NEXT, t("New scramble"), (a > 0.5).then_some(Msg::Next)), tool(icon::TRASH, t("Delete"), last.map(|l| Msg::Delete(l.id)))].spacing(4).width(360).into()
     }
 
     /// The time: the running time, the inspection's countdown, or the last solve.

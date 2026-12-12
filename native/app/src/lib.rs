@@ -58,7 +58,6 @@ enum Message {
     Social(social::Msg),
     Go(Section),
     /// A phone's menu of the section's pages, opened or closed.
-    SubMenu(bool),
     Frame(Instant),
     Key(keyboard::Event),
     Resized(Size),
@@ -82,7 +81,6 @@ enum Message {
 struct App {
     ctx: Ctx,
     section: Section,
-    sub_menu: bool,
     timer: timer::Page,
     algs: algs::Page,
     training: training::Page,
@@ -136,7 +134,6 @@ impl App {
         let mut app = Self {
             ctx,
             section,
-            sub_menu: false,
             timer,
             algs: algs::Page::new(),
             training,
@@ -180,13 +177,7 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let before = theme::revision();
-        // A choice in the menu of pages, or anywhere else in a page, closes it.
-        if matches!(message, Message::Go(_) | Message::Timer(_) | Message::Algs(_) | Message::Training(_) | Message::Profile(_) | Message::Challenges(_) | Message::Social(_)) { self.sub_menu = false }
         let task = match message {
-            Message::SubMenu(open) => {
-                self.sub_menu = open;
-                Task::none()
-            }
             Message::SystemTheme(mode) => {
                 theme::set_system_dark(mode == iced::theme::Mode::Dark);
                 theme::apply_settings(&self.ctx.store.settings);
@@ -266,6 +257,7 @@ impl App {
                 self.ctx.width = size.width;
                 self.ctx.height = size.height;
                 self.ctx.phone = size.width < 720.0;
+                ui::set_phone(self.ctx.phone);
                 Task::none()
             }
             Message::Toast(ToastAction::UndoDelete) => {
@@ -513,8 +505,6 @@ impl App {
             toast: self.toast_text.clone().map(|(text, action)| (text, action.map(Message::Toast))),
             go: Message::Go,
             sync: shell::sync_badge(&self.ctx.sync, pending),
-            menu: self.sub_menu,
-            on_menu: Message::SubMenu,
         })
     }
 

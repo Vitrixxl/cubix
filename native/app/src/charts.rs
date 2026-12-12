@@ -57,7 +57,6 @@ pub struct Heat<'a> {
     /// Solves per day, by day number (`date::day`).
     pub days: std::collections::HashMap<i64, usize>,
     pub today: i64,
-    pub weeks: usize,
     pub cache: &'a Cache,
 }
 
@@ -67,19 +66,22 @@ impl<Message> canvas::Program<Message> for Heat<'_> {
     fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
         vec![self.cache.draw(renderer, bounds.size(), |frame: &mut Frame| {
             let gap = 3.0;
-            let cell = ((frame.width() - gap * (self.weeks as f32 - 1.0)) / self.weeks as f32).min((frame.height() - gap * 6.0) / 7.0);
+            // As many weeks as the width holds, their cells stretched so that the last one ends at the edge.
+            let high = (frame.height() - gap * 6.0) / 7.0;
+            let weeks = (((frame.width() + gap) / (high + gap)).floor() as usize).max(1);
+            let wide = (frame.width() - gap * (weeks as f32 - 1.0)) / weeks as f32;
             // Days since the common era: the first one (day 1) was a Monday.
             let weekday = (self.today - 1).rem_euclid(7);
             let last_monday = self.today - weekday;
             let most = self.days.values().copied().max().unwrap_or(1).max(1) as f32;
-            for w in 0..self.weeks {
+            for w in 0..weeks {
                 for d in 0..7 {
-                    let day = last_monday - 7 * (self.weeks - 1 - w) as i64 + d as i64;
+                    let day = last_monday - 7 * (weeks - 1 - w) as i64 + d as i64;
                     if day > self.today { continue }
                     let n = self.days.get(&day).copied().unwrap_or(0) as f32;
                     let colour = if n == 0.0 { track() } else { mix(track(), acc(), 0.3 + 0.7 * (n / most).sqrt()) };
-                    let p = Point::new(w as f32 * (cell + gap), d as f32 * (cell + gap));
-                    frame.fill(&Path::rounded_rectangle(p, Size::new(cell, cell), 2.0.into()), colour);
+                    let p = Point::new(w as f32 * (wide + gap), d as f32 * (high + gap));
+                    frame.fill(&Path::rounded_rectangle(p, Size::new(wide, high), 2.0.into()), colour);
                 }
             }
         })]

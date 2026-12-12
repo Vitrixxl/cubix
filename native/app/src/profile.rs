@@ -229,7 +229,7 @@ impl Page {
             view.tools.push(picker::button(c.label(), self.menu_open, 1.0, Msg::Menu(!self.menu_open)));
             if self.menu.value > 0.002 {
                 let right = if ctx.phone { 20.0 } else { 40.0 + 360.0 * ctx.drawer };
-                view.overlay = Some(shell::popover(ui::scroll(picker::menu(&c, Msg::Pick, if ctx.phone { Length::Fixed(320.0) } else { Length::Fixed(470.0) })).width(if ctx.phone { 340 } else { 490 }).height(Length::Shrink), self.menu.value, Msg::Menu(false), if ctx.phone { 56.0 } else { 76.0 }, right));
+                view.overlay = Some(shell::popover(ctx.phone, ui::scroll(picker::menu(&c, Msg::Pick, if ctx.phone { Length::Fill } else { Length::Fixed(470.0) })).width(if ctx.phone { Length::Fill } else { Length::Fixed(490.0) }).height(Length::Shrink), self.menu.value, Msg::Menu(false), 76.0, right));
             }
         }
         if let Some(a) = self.award.as_ref().and_then(|id| self.summary.as_ref()?.awards.iter().find(|a| &a.id == id)) {
@@ -298,7 +298,7 @@ impl Page {
             *days.entry(date::day(s.at())).or_default() += 1;
         }
         let active = days.len();
-        let heat = canvas(Heat { days, today: date::today(), weeks: 16, cache: &self.heat }).width(Length::Fill).height(118);
+        let heat = canvas(Heat { days, today: date::today(), cache: &self.heat }).width(Length::Fill).height(118);
         let recent: Vec<&Award> = summary.map_or_else(Vec::new, |s| {
             let mut v: Vec<&Award> = s.awards.iter().filter(|a| a.unlocked).collect();
             v.sort_by_key(|a| std::cmp::Reverse(a.unlocked_at.unwrap_or(0)));

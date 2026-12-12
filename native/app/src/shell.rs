@@ -1,6 +1,6 @@
 //! The frame every page sits in. On the desktop: the rail on the left, the sheet in the middle, the drawer on the
-//! right. On a phone: the sheet, the tab bar under it, the drawer rising from the bottom. Places never change: the
-//! title at the top left, the puzzle at the top right, the main action at the bottom in the middle.
+//! right. On a phone: the page to read at the top, and under the thumb its puzzle, its pages and its tools in a row
+//! over the capsule; menus and the drawer rise from the bottom.
 use crate::surface::{Backdrop, surface};
 use crate::icon::{self, icon};
 use crate::page::{Drawer, View};
@@ -53,13 +53,10 @@ pub struct Frame<'a, M> {
     pub toast: Option<(String, Option<M>)>,
     pub go: fn(Section) -> M,
     pub sync: Option<(char, String)>,
-    /// A phone's menu of the section's pages: whether it is open, and what opens or closes it.
-    pub menu: bool,
-    pub on_menu: fn(bool) -> M,
 }
 
 pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
-    let Frame { section, view, motion, phone, toast, go, sync, menu, on_menu } = f;
+    let Frame { section, view, motion, phone, toast, go, sync } = f;
     let a = view.chrome;
     let mut layers: Vec<Element<'a, M>> = vec![Backdrop.into()];
     let View { title, lead, tabs, tools, body, drawer, overlay, .. } = view;
@@ -72,23 +69,35 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
     ]
     .into();
 
-    // The header: the section's name (or what the page puts in its place), its pages, its tools.
+    // The header: the section's name (or what the page puts in its place). On a phone it is only read.
+    let bare = phone && lead.is_none() && title.is_empty();
     let lead: Element<'a, M> = lead.unwrap_or_else(|| tx(title, if phone { 24.0 } else { 26.0 }, 600, fade(ink(), a)).into());
     let mut head = row![lead].spacing(8).align_y(Alignment::Center).height(40);
-    let mut pages: Option<Element<'a, M>> = None;
 
     if phone {
-        head = head.push(Space::new().width(Length::Fill)).push(row(tools).spacing(4).align_y(Alignment::Center));
-        // The section's pages: a button at the right of its name, which opens their menu.
-        if let Some(current) = tabs.iter().find(|t| t.2).map(|t| t.0.clone()) {
-            head = head.push(press(Look::Soft, row![tx(current, 14.0, 600, ink()), icon(icon::CHEVRON_DOWN, 15.0, ink3())].spacing(6).align_y(Alignment::Center)).height(36).padding([0, 12]).on_press(on_menu(!menu)));
-            if menu {
-                pages = Some(column(tabs.into_iter().map(|(name, m, on)| press(Look::Ghost, row![tx(name, 15.0, if on { 600 } else { 500 }, if on { ink() } else { ink3() }), Space::new().width(Length::Fill), icon(icon::CHECK, 15.0, if on { ink() } else { iced::Color::TRANSPARENT })].align_y(Alignment::Center)).width(Length::Fill).height(42).padding([0, 12]).on_press(m).into())).width(208).into());
-            }
-        }
+        // Everything to press sits under the thumb, in a row over the capsule: what the page is about (its first
+        // tool), its pages, its other tools.
+        let mut tools = tools.into_iter();
+        let first = tools.next();
+        let tools: Vec<Element<'a, M>> = tools.collect();
+        // Pages whose names fit share the row's width; more of them scroll sideways.
+        let room = 352.0 - if first.is_some() { 96.0 } else { 0.0 } - 48.0 * tools.len() as f32;
+        let fits = tabs.iter().map(|t| t.0.chars().count() as f32 * 7.6 + 22.0).sum::<f32>() <= room;
+        let lift = if first.is_some() || !tabs.is_empty() { 50.0 } else { 0.0 };
+        let mut thumb = row![].spacing(8).align_y(Alignment::Center).height(40);
+        if let Some(first) = first { thumb = thumb.push(first) }
+        thumb = if tabs.is_empty() {
+            thumb.push(Space::new().width(Length::Fill))
+        } else if fits {
+            thumb.push(ui::segments_of(tabs, true))
+        } else {
+            // ponytail: more pages than fit scroll sideways, the chosen one is not brought into view by itself.
+            thumb.push(container(iced::widget::scrollable(ui::segments(tabs)).direction(iced::widget::scrollable::Direction::Horizontal(iced::widget::scrollable::Scrollbar::hidden()))).width(Length::Fill))
+        };
+        for tool in tools { thumb = thumb.push(tool) }
         let (top, bottom) = if cfg!(target_os = "android") { (40.0, 30.0) } else { (12.0, 16.0) };
-        let page = column![head, body].spacing(14).height(Length::Fill);
-        layers.push(container(page).padding(Padding { top, right: 20.0, bottom: bottom + 56.0 + 12.0, left: 20.0 }).width(Length::Fill).height(Length::Fill).into());
+        let page = if bare { column![body] } else { column![head, body].spacing(14) }.height(Length::Fill);
+        layers.push(container(page).padding(Padding { top, right: 20.0, bottom: bottom + 56.0 + 12.0 + lift, left: 20.0 }).width(Length::Fill).height(Length::Fill).into());
         // The navigation floats over the page: a capsule of four icons and a round button for the rest. No labels.
         let cell = |s: Section, g: char| -> Element<'a, M> {
             let on = section == s || (s == Section::More && REST.iter().any(|r| r.0 == section));
@@ -96,9 +105,11 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
         };
         let capsule = surface(nav_surface(), row(MAIN.iter().map(|&(s, g, _)| cell(s, g)))).width(Length::Fill).height(56).opacity(a);
         let more = surface(nav_surface(), cell(Section::More, icon::ELLIPSIS)).width(56).height(56).opacity(a);
-        layers.push(container(row![capsule, more].spacing(10)).padding(Padding { right: 16.0, bottom, left: 16.0, ..Padding::ZERO }).width(Length::Fill).height(Length::Fill).align_y(Alignment::End).into());
+        // The row leaves with the capsule while a solve runs: nothing there takes a touch meant for the pad.
+        let mut dock = column![].spacing(10);
+        if lift > 0.0 && a > 0.5 { dock = dock.push(container(thumb).padding([0, 4])) }
+        layers.push(container(dock.push(row![capsule, more].spacing(10))).padding(Padding { right: 16.0, bottom, left: 16.0, ..Padding::ZERO }).width(Length::Fill).height(Length::Fill).align_y(Alignment::End).into());
         if let Some(d) = drawer { layers.push(bottom_sheet(d, motion.drawer, motion.content)) }
-        if let Some(list) = pages { layers.push(popover(list, 1.0, on_menu(false), top + 44.0, 20.0)) }
     } else {
         // The section's pages: a segmented control on the title's line.
         if !tabs.is_empty() { head = head.push(Space::new().width(14)).push(ui::segments(tabs)) }
@@ -136,7 +147,8 @@ pub fn more<'a, M: Clone + 'a>(user: String, signed_in: bool, sync: Option<(char
     for &(s, g, name, sub) in &REST {
         col = col.push(ui::item(Some(g), t(name), Some(t(sub)), Some(go(s))));
     }
-    ui::scroll(col).height(Length::Fill).into()
+    // At the foot of the page, where the thumb is.
+    container(ui::scroll(col).height(Length::Shrink)).height(Length::Fill).align_y(Alignment::End).into()
 }
 
 fn drawer_head<'a, M: Clone + 'a>(title: String, sub: Option<String>, back: Option<M>, close: M, f: f32) -> Element<'a, M> {
@@ -184,9 +196,17 @@ fn toast_layer<'a, M: Clone + 'a>(text: String, action: Option<M>, t: f32, phone
     container(body).width(Length::Fill).height(Length::Fill).align_x(if phone { Alignment::Center } else { Alignment::End }).align_y(Alignment::End).padding(Padding { bottom: if phone { 110.0 } else { 32.0 }, right: if phone { 0.0 } else { 32.0 }, ..Padding::ZERO }).into()
 }
 
-/// A menu floating at a place of the window, closed by a press outside it.
-pub fn popover<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, m: f32, close: M, top: f32, right: f32) -> Element<'a, M> {
+/// A menu closed by a press outside it: floating at a place of the window, or rising from the bottom of a phone,
+/// where the thumb is.
+pub fn popover<'a, M: Clone + 'a>(phone: bool, content: impl Into<Element<'a, M>>, m: f32, close: M, top: f32, right: f32) -> Element<'a, M> {
     let m = m.clamp(0.0, 1.0);
+    if phone {
+        let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(iced::Color::BLACK, 0.45 * m).into()), ..Default::default() })).on_press(close);
+        let grab = container(Space::new()).width(40).height(4).style(|_| container::Style { background: Some(line2().into()), border: iced::border::rounded(9), ..Default::default() });
+        let panel = surface(bottom_surface(), column![container(grab).width(Length::Fill).center_x(Length::Fill), content.into()].spacing(8)).padding(Padding { top: 12.0, right: 12.0, bottom: 20.0, left: 12.0 }).width(Length::Fill).opacity(m);
+        let panel = float(opaque(panel)).translate(move |_, _| Vector::new(0.0, 40.0 * (1.0 - m)));
+        return stack![scrim, container(panel).width(Length::Fill).height(Length::Fill).align_y(Alignment::End).padding(6)].into();
+    }
     let panel = surface(float_surface(), content).padding(6).opacity(m);
     let panel = float(opaque(panel)).scale(0.94 + 0.06 * m).translate(move |_, _| Vector::new(0.0, -10.0 * (1.0 - m)));
     let placed = container(panel).width(Length::Fill).height(Length::Fill).align_x(Alignment::End).padding(Padding { top, right, ..Padding::ZERO });
