@@ -97,7 +97,9 @@ impl Page {
             let mut col = column![ui::empty(icon::BLUETOOTH, t("Connect a smart cube"), t("Turn the cube on, then search: it shows in the list.")), ui::button(Look::Primary, Some(icon::BLUETOOTH), if sm.scanning { t("Searching…") } else { t("Search for cubes") }, false).on_press(Msg::Scan)].spacing(18).align_x(Alignment::Center);
             if let Some(c) = &sm.connecting { col = col.push(ui::small(tf("Connecting to {0}…", &[c]))) }
             if let Some(e) = &sm.error { col = col.push(tx(e.clone(), 13.0, 500, bad())) }
-            ui::card(col).width(Length::Fill).padding([40, 16]).center_x(Length::Fill).into()
+            // A phone: the card takes the height the lists leave, its button in the lower half.
+            let card = ui::card(col).width(Length::Fill).padding([40, 16]).center_x(Length::Fill);
+            if ctx.phone { card.center_y(Length::Fill).into() } else { card.into() }
         };
         let nearby: Element<'a, Msg> = if sm.found.is_empty() { ui::small(if sm.scanning { t("Searching…") } else { t("No cube found yet.") }).into() } else {
             ui::rows(sm.found.iter().map(|(id, name)| ui::line(name.clone()).right(ui::button(Look::Primary, None, t("Connect"), true).on_press(Msg::Connect(id.clone()))).into()).collect())
@@ -112,6 +114,7 @@ impl Page {
             side = side.push(ui::sec(t("Cube ID"), None, id));
         }
         side = side.push(ui::sec(t("Compatible cubes"), None, ui::small("GAN, MoYu, QiYi, Giiker / Xiaomi, GoCube, Rubik's Connected.")));
+        if ctx.phone && sm.name.is_none() { return View::new(t("Devices"), column![side, main].spacing(24)) }
         View::new(t("Devices"), ui::cols(ctx.phone, main, side))
     }
 }

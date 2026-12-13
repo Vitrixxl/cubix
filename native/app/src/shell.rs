@@ -22,8 +22,14 @@ pub enum Section {
     Settings,
     Help,
     Devices,
-    /// A phone's list of the sections that are not in its capsule.
-    More,
+}
+
+/// What rises from the bottom of a phone: the section's pages, or the sections that are not in its capsule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    Closed,
+    Pages,
+    Sections,
 }
 
 /// The four sections of a phone's capsule (the first of the desktop's seven).
@@ -53,10 +59,17 @@ pub struct Frame<'a, M> {
     pub toast: Option<(String, Option<M>)>,
     pub go: fn(Section) -> M,
     pub sync: Option<(char, String)>,
+    /// A phone's menu: which one is open, and what opens or closes it.
+    pub menu: Menu,
+    pub on_menu: fn(Menu) -> M,
+    /// A choice made in a menu: it closes the menu, then does what was chosen.
+    pub pick: fn(M) -> M,
+    pub user: String,
+    pub signed_in: bool,
 }
 
 pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
-    let Frame { section, view, motion, phone, toast, go, sync } = f;
+    let Frame { section, view, motion, phone, toast, go, sync, menu, on_menu, pick, user, signed_in } = f;
     let a = view.chrome;
     let mut layers: Vec<Element<'a, M>> = vec![Backdrop.into()];
     let View { title, lead, tabs, tools, body, drawer, overlay, .. } = view;
@@ -80,36 +93,40 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
         let mut tools = tools.into_iter();
         let first = tools.next();
         let tools: Vec<Element<'a, M>> = tools.collect();
-        // Pages whose names fit share the row's width; more of them scroll sideways.
-        let room = 352.0 - if first.is_some() { 96.0 } else { 0.0 } - 48.0 * tools.len() as f32;
-        let fits = tabs.iter().map(|t| t.0.chars().count() as f32 * 7.6 + 22.0).sum::<f32>() <= room;
         let lift = if first.is_some() || !tabs.is_empty() { 50.0 } else { 0.0 };
         let mut thumb = row![].spacing(8).align_y(Alignment::Center).height(40);
         if let Some(first) = first { thumb = thumb.push(first) }
+        // Two pages share the row; more of them stand behind the name of the one shown, in a menu that rises.
+        let mut pages: Option<Element<'a, M>> = None;
         thumb = if tabs.is_empty() {
             thumb.push(Space::new().width(Length::Fill))
-        } else if fits {
+        } else if tabs.len() <= 2 {
             thumb.push(ui::segments_of(tabs, true))
         } else {
-            // ponytail: more pages than fit scroll sideways, the chosen one is not brought into view by itself.
-            thumb.push(container(iced::widget::scrollable(ui::segments(tabs)).direction(iced::widget::scrollable::Direction::Horizontal(iced::widget::scrollable::Scrollbar::hidden()))).width(Length::Fill))
+            let current = tabs.iter().find(|t| t.2).map(|t| t.0.clone()).unwrap_or_default();
+            if menu == Menu::Pages {
+                pages = Some(column(tabs.into_iter().map(|(name, m, on)| press(Look::Tab { on }, row![tx(name, 16.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Space::new().width(Length::Fill), icon(icon::CHECK, 16.0, if on { ink() } else { iced::Color::TRANSPARENT })].align_y(Alignment::Center)).width(Length::Fill).height(48).radius(10.0).padding([0, 12]).on_press(pick(m)).into())).spacing(2).into());
+            }
+            thumb.push(press(Look::Soft, row![tx(current, 14.0, 600, fade(ink(), a)), Space::new().width(Length::Fill), icon(icon::CHEVRON_UP, 15.0, fade(ink3(), a))].align_y(Alignment::Center)).width(Length::Fill).height(40).radius(10.0).padding([0, 12]).on_press(on_menu(if menu == Menu::Pages { Menu::Closed } else { Menu::Pages })))
         };
         for tool in tools { thumb = thumb.push(tool) }
         let (top, bottom) = if cfg!(target_os = "android") { (40.0, 30.0) } else { (12.0, 16.0) };
         let page = if bare { column![body] } else { column![head, body].spacing(14) }.height(Length::Fill);
         layers.push(container(page).padding(Padding { top, right: 20.0, bottom: bottom + 56.0 + 12.0 + lift, left: 20.0 }).width(Length::Fill).height(Length::Fill).into());
         // The navigation floats over the page: a capsule of four icons and a round button for the rest. No labels.
-        let cell = |s: Section, g: char| -> Element<'a, M> {
-            let on = section == s || (s == Section::More && REST.iter().any(|r| r.0 == section));
-            container(press(Look::Nav { on }, icon(g, 22.0, fade(if on { ink() } else { ink3() }, a))).width(if s == Section::More { 44 } else { 56 }).height(if s == Section::More { 44 } else { 42 }).radius(22.0).padding(0).opacity(a).on_press_maybe((a > 0.5).then(|| go(s)))).width(Length::Fill).center_x(Length::Fill).center_y(56).into()
+        let cell = |on: bool, g: char, wide: bool, m: M| -> Element<'a, M> {
+            container(press(Look::Nav { on }, icon(g, 22.0, fade(if on { ink() } else { ink3() }, a))).width(if wide { 56 } else { 44 }).height(if wide { 42 } else { 44 }).radius(22.0).padding(0).opacity(a).on_press_maybe((a > 0.5).then_some(m))).width(Length::Fill).center_x(Length::Fill).center_y(56).into()
         };
-        let capsule = surface(nav_surface(), row(MAIN.iter().map(|&(s, g, _)| cell(s, g)))).width(Length::Fill).height(56).opacity(a);
-        let more = surface(nav_surface(), cell(Section::More, icon::ELLIPSIS)).width(56).height(56).opacity(a);
+        let capsule = surface(nav_surface(), row(MAIN.iter().map(|&(s, g, _)| cell(section == s, g, true, go(s))))).width(Length::Fill).height(56).opacity(a);
+        // The round button opens the choice of the other sections, and stays lit while one of them shows.
+        let more = surface(nav_surface(), cell(menu == Menu::Sections || REST.iter().any(|r| r.0 == section), icon::ELLIPSIS, false, on_menu(if menu == Menu::Sections { Menu::Closed } else { Menu::Sections }))).width(56).height(56).opacity(a);
         // The row leaves with the capsule while a solve runs: nothing there takes a touch meant for the pad.
         let mut dock = column![].spacing(10);
         if lift > 0.0 && a > 0.5 { dock = dock.push(container(thumb).padding([0, 4])) }
         layers.push(container(dock.push(row![capsule, more].spacing(10))).padding(Padding { right: 16.0, bottom, left: 16.0, ..Padding::ZERO }).width(Length::Fill).height(Length::Fill).align_y(Alignment::End).into());
         if let Some(d) = drawer { layers.push(bottom_sheet(d, motion.drawer, motion.content)) }
+        if menu == Menu::Sections { pages = Some(sections(section, user, signed_in, sync, move |s| pick(go(s)))) }
+        if let Some(list) = pages { layers.push(popover(true, list, 1.0, on_menu(Menu::Closed), 0.0, 0.0)) }
     } else {
         // The section's pages: a segmented control on the title's line.
         if !tabs.is_empty() { head = head.push(Space::new().width(14)).push(ui::segments(tabs)) }
@@ -138,17 +155,19 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
     stack(layers).into()
 }
 
-/// A phone's page behind the round button: who is here, then the sections that are not in the capsule.
-pub fn more<'a, M: Clone + 'a>(user: String, signed_in: bool, sync: Option<(char, String)>, go: fn(Section) -> M) -> Element<'a, M> {
-    let face: Element<'a, M> = if signed_in { ui::avatar(&user, 56.0) } else { container(icon(icon::USER, 24.0, ink3())).width(56).height(56).center(56).style(|_| container::Style { background: Some(track().into()), border: iced::border::rounded(28), ..Default::default() }).into() };
+/// What a phone's round button opens: who is here, then the sections that are not in the capsule, the one shown
+/// marked.
+fn sections<'a, M: Clone + 'a>(section: Section, user: String, signed_in: bool, sync: Option<(char, String)>, go: impl Fn(Section) -> M) -> Element<'a, M> {
+    let face: Element<'a, M> = if signed_in { ui::avatar(&user, 44.0) } else { container(icon(icon::USER, 20.0, ink3())).width(44).height(44).center(44).style(|_| container::Style { background: Some(track().into()), border: iced::border::rounded(22), ..Default::default() }).into() };
     let status = sync.map_or_else(|| if signed_in { t("Synchronized") } else { t("Sign in to keep your times everywhere") }, |s| s.1);
-    let who = press(Look::Ghost, row![face, column![tx(if signed_in { user } else { t("Not signed in") }, 18.0, 600, ink()), ui::small(status)].spacing(2).width(Length::Fill), icon(icon::CHEVRON_RIGHT, 15.0, ink3())].spacing(14).align_y(Alignment::Center)).width(Length::Fill).height(76).padding(0).on_press(go(Section::Profile));
-    let mut col = column![who, ui::rule()];
+    let who = row![face, column![tx(if signed_in { user } else { t("Not signed in") }, 17.0, 600, ink()), ui::small(status)].spacing(2).width(Length::Fill)].spacing(12).align_y(Alignment::Center).padding([4, 12]);
+    let mut col = column![who].spacing(2);
     for &(s, g, name, sub) in &REST {
-        col = col.push(ui::item(Some(g), t(name), Some(t(sub)), Some(go(s))));
+        let on = s == section;
+        let words = column![tx(t(name), 16.0, if on { 600 } else { 500 }, ink()), tx(t(sub), 13.0, 400, ink3())].spacing(1).width(Length::Fill);
+        col = col.push(press(Look::Tab { on }, row![icon(g, 20.0, if on { ink() } else { ink3() }), words, icon(icon::CHECK, 16.0, if on { ink() } else { iced::Color::TRANSPARENT })].spacing(14).align_y(Alignment::Center)).width(Length::Fill).height(56).radius(10.0).padding([0, 12]).on_press(go(s)));
     }
-    // At the foot of the page, where the thumb is.
-    container(ui::scroll(col).height(Length::Shrink)).height(Length::Fill).align_y(Alignment::End).into()
+    col.into()
 }
 
 fn drawer_head<'a, M: Clone + 'a>(title: String, sub: Option<String>, back: Option<M>, close: M, f: f32) -> Element<'a, M> {

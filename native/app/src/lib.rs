@@ -58,6 +58,9 @@ enum Message {
     Social(social::Msg),
     Go(Section),
     /// A phone's menu of the section's pages, opened or closed.
+    SubMenu(shell::Menu),
+    /// A choice made in that menu.
+    Pick(Box<Message>),
     Frame(Instant),
     Key(keyboard::Event),
     Resized(Size),
@@ -81,6 +84,7 @@ enum Message {
 struct App {
     ctx: Ctx,
     section: Section,
+    sub_menu: shell::Menu,
     timer: timer::Page,
     algs: algs::Page,
     training: training::Page,
@@ -128,12 +132,13 @@ impl App {
             Ok("settings") => Section::Settings,
             Ok("help") => Section::Help,
             Ok("devices") => Section::Devices,
-            Ok("more") => Section::More,
             _ => Section::Timer,
         };
         let mut app = Self {
             ctx,
             section,
+            // QBIX_MENU opens a phone's menu from the start, for the captures.
+            sub_menu: match std::env::var("QBIX_MENU").as_deref() { Ok("pages") => shell::Menu::Pages, Ok("sections") => shell::Menu::Sections, _ => shell::Menu::Closed },
             timer,
             algs: algs::Page::new(),
             training,
@@ -177,7 +182,16 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let before = theme::revision();
+        if let Message::Pick(m) = message {
+            self.sub_menu = shell::Menu::Closed;
+            return self.update(*m);
+        }
         let task = match message {
+            Message::Pick(_) => Task::none(),
+            Message::SubMenu(open) => {
+                self.sub_menu = open;
+                Task::none()
+            }
             Message::SystemTheme(mode) => {
                 theme::set_system_dark(mode == iced::theme::Mode::Dark);
                 theme::apply_settings(&self.ctx.store.settings);
@@ -494,7 +508,6 @@ impl App {
             Section::Social => self.social.view(&self.ctx).map(Message::Social),
             Section::Help => self.help.view(&self.ctx).map(Message::Help),
             Section::Devices => self.devices.view(&self.ctx).map(Message::Devices),
-            Section::More => page::View::new(qbix_core::t("More"), shell::more(self.ctx.username(), self.ctx.store.signed_in(), shell::sync_badge(&self.ctx.sync, self.ctx.store.outbox.len()), Message::Go)),
         };
         let pending = self.ctx.store.outbox.len();
         shell::frame(shell::Frame {
@@ -505,6 +518,11 @@ impl App {
             toast: self.toast_text.clone().map(|(text, action)| (text, action.map(Message::Toast))),
             go: Message::Go,
             sync: shell::sync_badge(&self.ctx.sync, pending),
+            menu: self.sub_menu,
+            user: self.ctx.username(),
+            signed_in: self.ctx.store.signed_in(),
+            on_menu: Message::SubMenu,
+            pick: |m| Message::Pick(Box::new(m)),
         })
     }
 

@@ -266,7 +266,6 @@ impl Page {
         let summary = self.summary.as_ref();
         let xp = summary.map_or(0, |s| s.xp);
         let (lvl, into, span) = achievements::level(xp);
-        let (current, longest) = achievements::streak(&ctx.store);
         let name = ctx.username();
         let wca = ctx.store.user.as_ref().and_then(|u| u.wca_id.clone()).map_or_else(|| t("WCA ID not linked"), |id| format!("WCA {id}"));
         let who = row![
@@ -281,17 +280,8 @@ impl Page {
         .spacing(16)
         .align_y(Alignment::Center);
 
-        // The records of the event being practised.
         let c = ctx.store.settings.context.clone();
-        let standard: Vec<Option<f64>> = ctx.store.solves_in(&Context::new(&c.puzzle, &c.solve_mode, "normal")).filter(|s| s.case_id.is_none()).map(Solve::value).collect();
-        let best_of = |n: usize| rolling(&standard, n).into_iter().flatten().reduce(f64::min);
-        let days_of = |n: u32| qbix_core::i18n::plural(n as usize, "{0} day", "{0} days");
-        let main = column![
-            who,
-            ui::sec(format!("{} · {}", t("Records"), c.label()), None, ui::stats(vec![(t("Single"), fmt_time(best(&standard))), ("Ao5".into(), fmt_time(best_of(5))), ("Ao12".into(), fmt_time(best_of(12)))])),
-            ui::sec(t("Streak"), None, ui::stats(vec![(t("Current"), days_of(current)), (t("Longest"), days_of(longest)), (t("Solves"), ctx.store.solves.len().to_string())])),
-        ]
-        .spacing(32);
+        let main = column![who, records(ctx, &c), streak(ctx)].spacing(32);
 
         let mut days: HashMap<i64, usize> = HashMap::new();
         for s in &ctx.store.solves {
@@ -474,6 +464,34 @@ impl Page {
         let col = column![ui::stats(vec![(t("Duels won"), w.to_string()), (t("Duels lost"), l.to_string()), (t("Duels"), total.to_string())]), ui::sec(t("History"), None, rows)].spacing(32).max_width(820);
         ui::scroll(container(col).width(Length::Fill).padding(Padding { top: 8.0, right: 12.0, bottom: 24.0, left: 0.0 })).height(Length::Fill).into()
     }
+}
+
+/// The standard solves of a puzzle solved one way, whatever their scrambles' kind is called.
+fn standard<'a>(ctx: &'a Ctx, c: &Context) -> Vec<&'a Solve> {
+    ctx.store.solves.iter().filter(|s| s.puzzle_id == c.puzzle && s.solve_mode == c.solve_mode && s.scramble_type == "normal" && s.case_id.is_none()).collect()
+}
+
+/// The records of an event: its best single, Ao5 and Ao12.
+pub fn records<'a, M: 'a>(ctx: &Ctx, c: &Context) -> Element<'a, M> {
+    let times: Vec<Option<f64>> = standard(ctx, c).into_iter().map(Solve::value).collect();
+    let best_of = |n: usize| rolling(&times, n).into_iter().flatten().reduce(f64::min);
+    ui::sec(format!("{} · {}", t("Records"), c.label()), None, ui::stats(vec![(t("Single"), fmt_time(best(&times))), ("Ao5".into(), fmt_time(best_of(5))), ("Ao12".into(), fmt_time(best_of(12)))]))
+}
+
+/// The days practised in a row, now and at best, and every solve counted.
+pub fn streak<'a, M: 'a>(ctx: &Ctx) -> Element<'a, M> {
+    let (current, longest) = achievements::streak(&ctx.store);
+    let days_of = |n: u32| qbix_core::i18n::plural(n as usize, "{0} day", "{0} days");
+    ui::sec(t("Streak"), None, ui::stats(vec![(t("Current"), days_of(current)), (t("Longest"), days_of(longest)), (t("Solves"), ctx.store.solves.len().to_string())]))
+}
+
+/// The last solves of an event, the newest first, taking the height left: what fills a phone's page above its actions.
+pub fn last_solves<'a, M: Clone + 'a>(ctx: &Ctx, c: &Context) -> Element<'a, M> {
+    let solves = standard(ctx, c);
+    let count = solves.len();
+    let lines: Vec<Element<'a, M>> = solves.into_iter().rev().take(30).map(|s| ui::line(fmt_time(s.value())).value(date::ago(s.at())).into()).collect();
+    let body: Element<'a, M> = if lines.is_empty() { container(ui::small(t("No solve yet"))).height(Length::Fill).into() } else { ui::scroll(container(ui::rows(lines)).padding(Padding { right: 8.0, ..Padding::ZERO })).height(Length::Fill).into() };
+    ui::sec(t("Last solves"), ui::aside(count.to_string()), body)
 }
 
 fn award_detail<'a>(a: &'a Award) -> Element<'a, Msg> {

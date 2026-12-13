@@ -595,8 +595,11 @@ impl Page {
                     }).collect())
                 };
                 let past = ui::sec(t("Duel history"), ui::aside(format!("{w} {} · {l} {}", t("won"), t("lost"))), history);
-                // Without a duel yet, everything sits at the foot of the page, under the thumb.
-                if ctx.phone && records.is_empty() { column![Space::new().height(Length::Fill), past, card].spacing(12).into() } else if ctx.phone { column![ui::scroll(container(past).padding(Padding { right: 8.0, ..Padding::ZERO })).height(Length::Fill), card].spacing(12).into() } else { ui::cols(false, card, past) }
+                // Without a duel yet, the event's records and last solves fill the page over the card, which stays under the thumb.
+                if ctx.phone && records.is_empty() {
+                    let c = qbix_core::puzzles::event(&Self::event(ctx)).map_or_else(|| ctx.store.settings.context.clone(), |e| qbix_core::puzzles::Context::new(&e.puzzle, &e.solve_mode, "normal"));
+                    column![crate::profile::records(ctx, &c), crate::profile::last_solves(ctx, &c), past, card].spacing(16).into()
+                } else if ctx.phone { column![ui::scroll(container(past).padding(Padding { right: 8.0, ..Padding::ZERO })).height(Length::Fill), card].spacing(12).into() } else { ui::cols(false, card, past) }
             }
             Duel::Racing(r) => {
                 let me = r.seat;

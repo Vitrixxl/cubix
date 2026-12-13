@@ -291,8 +291,8 @@ impl Page {
     fn messages_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let list: Element<'a, Msg> = match &self.conversations {
             None => ui::small(t("Loading…")).into(),
-            Some(Err(e)) => ui::small(e.clone()).into(),
-            Some(Ok(list)) if list.is_empty() => container(ui::empty(icon::CHAT, t("No conversation yet"), t("Add friends or join a group to talk."))).padding(ui::padding_top(40.0)).center_x(Length::Fill).into(),
+            Some(Err(e)) => container(ui::small(e.clone())).center(Length::Fill).into(),
+            Some(Ok(list)) if list.is_empty() => container(ui::empty(icon::CHAT, t("No conversation yet"), t("Add friends or join a group to talk."))).center(Length::Fill).into(),
             Some(Ok(list)) => ui::scroll(container(ui::sec(t("Conversations"), ui::aside(t("Syncing live")), ui::rows(list.iter().map(|c| {
                 let id = n(c, "id");
                 let name = Self::conversation_name(c);
