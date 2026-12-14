@@ -216,7 +216,7 @@ fn bottom_sheet<'a, M: Clone + 'a>(d: Drawer<'a, M>, open: f32, content: f32) ->
     if o <= 0.002 { return Space::new().into() }
     let c = (content * o).clamp(0.0, 1.0);
     let close = d.close.clone();
-    let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(ink(), 0.22 * o.min(1.0)).into()), ..Default::default() })).on_press(close);
+    let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(iced::Color::BLACK, 0.45 * o.min(1.0)).into()), ..Default::default() })).on_press(close);
     let grab = container(Space::new()).width(40).height(4).style(|_| container::Style { background: Some(line2().into()), border: iced::border::rounded(9), ..Default::default() });
     let inner = column![container(grab).width(Length::Fill).center_x(Length::Fill), drawer_head(d.title, d.sub, d.back, d.close, c), d.body].spacing(16).height(Length::Fill);
     let pane = opaque(surface(bottom_surface(), inner).padding(Padding { top: 12.0, right: 20.0, bottom: 28.0 + FOOT, left: 20.0 }).width(Length::Fill).height(Length::Fill));
@@ -258,7 +258,7 @@ pub fn popover<'a, M: Clone + 'a>(phone: bool, content: impl Into<Element<'a, M>
 /// A dialog in the middle of the window, over a veil.
 pub fn dialog<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, m: f32, close: M, width: f32) -> Element<'a, M> {
     let m = m.clamp(0.0, 1.0);
-    let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(ink(), 0.20 * m).into()), ..Default::default() })).on_press(close);
+    let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(iced::Color::BLACK, 0.45 * m).into()), ..Default::default() })).on_press(close);
     let panel = surface(dialog_surface(), container(content).max_width(width)).padding(26).opacity(m);
     let panel = float(opaque(panel)).scale(0.95 + 0.05 * m).translate(move |_, _| Vector::new(0.0, 14.0 * (1.0 - m)));
     stack![scrim, container(panel).width(Length::Fill).height(Length::Fill).center(Length::Fill).padding(16)].into()
