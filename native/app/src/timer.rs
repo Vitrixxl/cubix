@@ -687,7 +687,7 @@ impl Page {
             press(Look::Tab { on }, tx(label, 14.0, 500, fade(if on { ink() } else { ink3() }, a))).width(Length::Fill).height(h).radius(9.0).padding(0).opacity(a).on_press_maybe(last.map(|l| Msg::Penalty(l.id, p))).into()
         };
         let tool = |glyph: char, tip: String, m: Option<Msg>| ui::hint(press(ui::tool_look(), icon(glyph, 18.0, fade(ink3(), a))).width(h).height(h).radius(9.0).padding(0).opacity(a).on_press_maybe(m), tip, iced::widget::tooltip::Position::Bottom);
-        let segs = row![seg("OK", Penalty::None), seg("+2", Penalty::Plus2), seg("DNF", Penalty::Dnf)];
+        let segs = row![seg("OK", Penalty::None), seg("+2", Penalty::Plus2), seg("DNF", Penalty::Dnf)].spacing(if phone { 2 } else { 6 });
         if phone { return row![ui::track(segs).width(Length::Fill), tool(icon::NEXT, t("New scramble"), (a > 0.5).then_some(Msg::Next)), tool(icon::TRASH, t("Delete"), last.map(|l| Msg::Delete(l.id)))].spacing(8).align_y(Alignment::Center).into() }
         row![segs.width(Length::Fill), tool(icon::NEXT, t("New scramble"), (a > 0.5).then_some(Msg::Next)), tool(icon::TRASH, t("Delete"), last.map(|l| Msg::Delete(l.id)))].spacing(4).width(360).into()
     }
