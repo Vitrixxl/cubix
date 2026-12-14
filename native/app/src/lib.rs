@@ -110,6 +110,8 @@ struct App {
     /// The section just left, sliding out, and the place the shown one takes in the shell's stack.
     from: Option<Section>,
     flip: bool,
+    /// The prefs before the message being handled: what the page left by a change of tab is drawn from.
+    before: std::collections::BTreeMap<String, String>,
     enter: Spring,
     toast: Spring,
     toast_text: Option<(String, Option<ToastAction>)>,
@@ -169,6 +171,7 @@ impl App {
             // QBIX_FROM stops a page change part way, the timer on its way out, for the captures.
             from: std::env::var_os("QBIX_FROM").map(|_| Section::Timer),
             flip: false,
+            before: Default::default(),
             enter: Spring::smooth(if std::env::var_os("QBIX_FROM").is_some() { 0.4 } else { 1.0 }),
             toast: Spring::smooth(0.0),
             toast_text: None,
@@ -180,6 +183,12 @@ impl App {
             pull_due: true,
         };
         // Development: open a case to capture it.
+        // QBIX_PAST ("key=value") stops a change of page of the section part way, the page left drawn with that pref.
+        if let Some((k, v)) = std::env::var("QBIX_PAST").ok().as_deref().and_then(|p| p.split_once('=')) {
+            let mut past = app.ctx.store.settings.prefs.clone();
+            past.insert(k.into(), v.into());
+            (app.ctx.store.settings.past, app.from) = (Some(past), Some(app.section));
+        }
         // QBIX_SOLVE opens the last solve in the statistics, for the captures.
         if std::env::var_os("QBIX_SOLVE").is_some() { (app.profile.solve, app.profile.open) = (app.ctx.store.solves.last().map(|s| s.id), true) }
         if let Ok(id) = std::env::var("QBIX_CASE") {
@@ -206,7 +215,10 @@ impl App {
             return self.update(*m);
         }
         // Any message may start a motion of a page's own (a cube turned back to its angle, a menu): one frame finds out.
-        if !matches!(message, Message::Frame(_)) { self.moving = true }
+        if !matches!(message, Message::Frame(_)) {
+            self.moving = true;
+            self.before = self.ctx.store.settings.prefs.clone();
+        }
         let task = match message {
             Message::Pick(_) => Task::none(),
             Message::SubMenu(open) => {
@@ -233,6 +245,7 @@ impl App {
                     let way = (place(s) - place(self.section)).signum();
                     self.slide = if self.ctx.phone { iced::Vector::new(way, 0.0) } else { iced::Vector::new(0.0, way) };
                     self.from = Some(self.section);
+                    self.ctx.store.settings.past = None;
                     self.flip = !self.flip;
                     self.section = s;
                     self.entered = true;
@@ -503,7 +516,7 @@ impl App {
         let (open, key, tab) = self.page_drawer();
         // Another page of the same section slides in from its side.
         if tab != self.tab {
-            if !self.entered { self.from = None; self.slide = iced::Vector::new(if tab > self.tab { 1.0 } else { -1.0 }, 0.0); self.enter.set(0.0); self.enter.to(1.0) }
+            if !self.entered { self.from = Some(self.section); self.flip = !self.flip; self.ctx.store.settings.past = Some(std::mem::take(&mut self.before)); self.slide = iced::Vector::new(if tab > self.tab { 1.0 } else { -1.0 }, 0.0); self.enter.set(0.0); self.enter.to(1.0) }
             self.tab = tab;
         }
         self.entered = false;
@@ -550,7 +563,13 @@ impl App {
     fn view(&self) -> Element<'_, Message> {
         if let Some(g) = &self.gallery { return g.view().map(Message::Gallery) }
         let view = self.page(self.section);
-        let leaving = self.from.filter(|_| self.enter.value < 1.0).map(|s| self.page(s).body);
+        // The page left: another section, or the same one as its prefs had it (another of its pages).
+        let leaving = self.from.filter(|_| self.enter.value < 1.0).map(|s| {
+            qbix_core::store::read_past(true);
+            let body = self.page(s).body;
+            qbix_core::store::read_past(false);
+            body
+        });
         let pending = self.ctx.store.outbox.len();
         shell::frame(shell::Frame {
             section: self.section,

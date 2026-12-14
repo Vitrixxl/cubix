@@ -140,12 +140,19 @@ pub struct Settings {
     pub onboarded: bool,
     /// Where each page was left (the method shown, the set chosen…), by key.
     pub prefs: BTreeMap<String, String>,
+    /// The prefs as they were before the last change of page, for the page left to be drawn on its way out.
+    #[serde(skip)]
+    pub past: Option<BTreeMap<String, String>>,
 }
 
 impl Settings {
-    pub fn pref(&self, key: &str) -> Option<&str> { self.prefs.get(key).map(String::as_str) }
+    pub fn pref(&self, key: &str) -> Option<&str> { self.past.as_ref().filter(|_| PAST.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(&self.prefs).get(key).map(String::as_str) }
     pub fn set_pref(&mut self, key: &str, value: impl Into<String>) { self.prefs.insert(key.into(), value.into()); }
 }
+
+static PAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// While on, `Settings::pref` reads the prefs kept in `past`: the page that was shown before the last change.
+pub fn read_past(on: bool) { PAST.store(on, std::sync::atomic::Ordering::Relaxed) }
 
 impl Default for Settings {
     fn default() -> Self {
@@ -164,6 +171,7 @@ impl Default for Settings {
             reminders: false,
             onboarded: false,
             prefs: BTreeMap::new(),
+            past: None,
         }
     }
 }
