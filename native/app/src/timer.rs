@@ -546,17 +546,19 @@ impl Page {
         let a = self.chrome();
         let c = Self::context(ctx);
         let comp = ctx.store.settings.pref("timer.tab") == Some("comp") && !Self::attempt_mode(ctx);
-        let tool = |glyph: char, on: bool, tip: String, m: Msg| ui::hint(press(if on { Look::Tonal } else { ui::tool_look() }, icon(glyph, 18.0, fade(if on { acc_ink() } else { ink3() }, a))).width(ui::tool_size()).height(ui::tool_size()).radius(10.0).padding(0).opacity(a).on_press(m), tip, iced::widget::tooltip::Position::Bottom);
-        let mut tools: Vec<Element<'a, Msg>> = vec![tool(icon::PENCIL, self.is_open(ctx) && self.pane == Pane::Entry, t("Enter a time"), Msg::Drawer(Some(Pane::Entry)))];
-        if !Self::attempt_mode(ctx) { tools.push(tool(icon::FLAG, comp, t("Competition round"), Msg::Comp(!comp))) }
-        tools.push(tool(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, self.is_open(ctx) && self.pane == Pane::Session, t("Session"), Msg::Drawer(Some(Pane::Session))));
         let body: Element<'a, Msg> = if Self::attempt_mode(ctx) { self.fewest_moves(ctx) } else if comp { self.comp_view(ctx) } else { self.stage(ctx) };
         // What is being solved opens its menu: in the title's place on the desktop, first under the thumb on a phone,
         // whose top is left to the scramble.
-        let pick = picker::button(c.label(), self.menu_open, a, Msg::Menu(!self.menu_open));
         let mut view = View::new(if ctx.phone { String::new() } else { t("Timer") }, body);
-        if ctx.phone { tools.insert(0, pick) } else { view.lead = Some(pick) }
-        view.tools = tools;
+        // A phone chooses its puzzle from the round button's menu, and keeps the tools over the verdict, in the pad;
+        // an attempt, which has no pad, keeps them in the row over the capsule.
+        if ctx.phone {
+            view.more = Some((t("Puzzle and scramble"), c.label(), Msg::Menu(true)));
+            if Self::attempt_mode(ctx) { view.tools = self.tools(ctx) }
+        } else {
+            view.lead = Some(picker::button(c.label(), self.menu_open, a, Msg::Menu(!self.menu_open)));
+            view.tools = self.tools(ctx);
+        }
         view.chrome = a;
         view.drawer = Some(self.drawer(ctx));
         // On the desktop the menu drops under the title; a phone shows it in its bottom sheet.
@@ -564,6 +566,17 @@ impl Page {
             view.overlay = Some(shell::popover(false, picker::menu(c, Msg::Pick, Length::Fixed(470.0)), self.menu.value, Msg::Menu(false), 76.0, (ctx.width - 148.0 - 482.0).max(16.0)));
         }
         view
+    }
+
+    /// Entering a time, the competition round, the session.
+    fn tools<'a>(&'a self, ctx: &'a Ctx) -> Vec<Element<'a, Msg>> {
+        let a = self.chrome();
+        let comp = ctx.store.settings.pref("timer.tab") == Some("comp") && !Self::attempt_mode(ctx);
+        let tool = |glyph: char, on: bool, tip: String, m: Msg| ui::hint(press(if on { Look::Tonal } else { ui::tool_look() }, icon(glyph, 18.0, fade(if on { acc_ink() } else { ink3() }, a))).width(ui::tool_size()).height(ui::tool_size()).radius(10.0).padding(0).opacity(a).on_press(m), tip, iced::widget::tooltip::Position::Bottom);
+        let mut tools: Vec<Element<'a, Msg>> = vec![tool(icon::PENCIL, self.is_open(ctx) && self.pane == Pane::Entry, t("Enter a time"), Msg::Drawer(Some(Pane::Entry)))];
+        if !Self::attempt_mode(ctx) { tools.push(tool(icon::FLAG, comp, t("Competition round"), Msg::Comp(!comp))) }
+        tools.push(tool(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, self.is_open(ctx) && self.pane == Pane::Session, t("Session"), Msg::Drawer(Some(Pane::Session))));
+        tools
     }
 
     /// Comp sim: the round's attempts at the top, its result once they are in.
@@ -616,9 +629,9 @@ impl Page {
             Some(stop) => self.multi_ask(stop, ctx),
             None => {
                 let middle = container(column![self.time(ctx), self.under(ctx), tx(self.hint(ctx), 13.0, 400, ink3())].spacing(10).align_x(Alignment::Center)).center(Length::Fill);
-                // On a phone the verdict sits under the thumb, at the foot of the pad; while a solve runs its place
+                // On a phone the tools and the verdict sit under the thumb, at the foot of the pad; while a solve runs their place
                 // is part of the pad.
-                let content: Element<'a, Msg> = if !ctx.phone { middle.into() } else if self.chrome() > 0.5 { column![middle, self.verdict(ctx)].into() } else { column![middle, Space::new().height(46)].into() };
+                let content: Element<'a, Msg> = if !ctx.phone { middle.into() } else if self.chrome() > 0.5 { column![middle, row![Space::new().width(Length::Fill)].extend(self.tools(ctx)).spacing(8), self.verdict(ctx)].spacing(10).into() } else { column![middle, Space::new().height(46.0 + 10.0 + ui::tool_size())].into() };
                 mouse_area(content).on_press(Msg::Press).on_release(Msg::Release).into()
             }
         };
@@ -697,7 +710,7 @@ impl Page {
     fn time<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
         // Running, the time takes the accent by night; by day it stays in ink, the accent being too light to read.
-        let live = if is_dark() { acc() } else { ink() };
+        let live = ink();
         let (digits, colour) = match self.timer.inspection_elapsed(self.now) {
             Some(gone) => {
                 let left = INSPECTION.as_secs() as i64 - gone.as_secs() as i64;

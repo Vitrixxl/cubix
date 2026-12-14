@@ -290,8 +290,17 @@ impl App {
                 self.moving = moving;
                 Task::batch([task.map(Message::Timer), training_task.map(Message::Training), challenges_task.map(Message::Challenges)])
             }
-            // Android's back button closes what Escape closes.
-            Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::BrowserBack), modified_key, physical_key, location, modifiers, text, repeat }) => self.update(Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), modified_key, physical_key, location, modifiers, text, repeat })),
+            // Android's back button closes the round button's menu, else the drawer open, else what Escape closes.
+            Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::BrowserBack), modified_key, physical_key, location, modifiers, text, repeat }) => {
+                let close = self.page(self.section).drawer.filter(|d| d.open).map(|d| d.close);
+                if self.menu.target > 0.5 {
+                    self.update(Message::SubMenu(shell::Menu::Closed))
+                } else if let Some(close) = close {
+                    self.update(close)
+                } else {
+                    self.update(Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), modified_key, physical_key, location, modifiers, text, repeat }))
+                }
+            }
             Message::Key(event) => match self.section {
                 Section::Timer => self.timer.key(event, &mut self.ctx).map(Message::Timer),
                 Section::Training => self.training.key(event, &mut self.ctx).map(Message::Training),

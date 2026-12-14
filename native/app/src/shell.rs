@@ -82,7 +82,7 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
     let Frame { section, view, leaving, flip, motion, phone, height, toast, go, sync, menu, on_menu, pick, user, signed_in } = f;
     let a = view.chrome;
     let mut layers: Vec<Element<'a, M>> = vec![Backdrop.into()];
-    let View { title, lead, tabs, tools, body, drawer, overlay, .. } = view;
+    let View { title, lead, tabs, tools, body, drawer, overlay, more: about, .. } = view;
 
     // A page change is whole: the page left goes out one way as the new one comes in from the other (the next
     // section or page from one side, the previous from the other). Each keeps its place in the stack while it shows,
@@ -135,7 +135,7 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
         if lift > 0.0 && a > 0.5 { dock = dock.push(container(thumb).padding([0, 4])) }
         layers.push(container(dock.push(row![capsule, more].spacing(10))).padding(Padding { right: 16.0, bottom, left: 16.0, ..Padding::ZERO }).width(Length::Fill).height(Length::Fill).align_y(Alignment::End).into());
         if let Some(d) = drawer { layers.push(bottom_sheet(d, motion.drawer, motion.content)) }
-        if menu == Menu::Sections { pages = Some(sections(section, user, signed_in, sync, move |s| pick(go(s)))) }
+        if menu == Menu::Sections { pages = Some(sections(section, user, signed_in, sync, about.map(|(n, v, m)| (n, v, pick(m))), move |s| pick(go(s)))) }
         if let Some(list) = pages { layers.push(popover(true, list, motion.menu, on_menu(Menu::Closed), 0.0, 0.0)) }
     } else {
         // The section's pages: a segmented control on the title's line.
@@ -170,11 +170,16 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
 
 /// What a phone's round button opens: who is here, then the sections that are not in the capsule, the one shown
 /// marked.
-fn sections<'a, M: Clone + 'a>(section: Section, user: String, signed_in: bool, sync: Option<(char, String)>, go: impl Fn(Section) -> M) -> Element<'a, M> {
+fn sections<'a, M: Clone + 'a>(section: Section, user: String, signed_in: bool, sync: Option<(char, String)>, more: Option<(String, String, M)>, go: impl Fn(Section) -> M) -> Element<'a, M> {
     let face: Element<'a, M> = if signed_in { ui::avatar(&user, 44.0) } else { container(icon(icon::USER, 20.0, ink3())).width(44).height(44).center(44).style(|_| container::Style { background: Some(track().into()), border: iced::border::rounded(22), ..Default::default() }).into() };
     let status = sync.map_or_else(|| if signed_in { t("Synchronized") } else { t("Sign in to keep your times everywhere") }, |s| s.1);
     let who = row![face, column![tx(if signed_in { user } else { t("Not signed in") }, 17.0, 600, ink()), ui::small(status)].spacing(2).width(Length::Fill)].spacing(12).align_y(Alignment::Center).padding([4, 16]);
     let mut col = column![who].spacing(2);
+    // What the page shown is about (the timer's puzzle), chosen from here.
+    if let Some((name, value, m)) = more {
+        let words = column![tx(name, 16.0, 500, ink()), tx(value, 13.0, 400, ink3())].spacing(1).width(Length::Fill);
+        col = col.push(press(Look::Tab { on: false }, row![icon(icon::LAYERS, 20.0, ink3()), words, icon(icon::CHEVRON_RIGHT, 16.0, ink3())].spacing(14).align_y(Alignment::Center)).width(Length::Fill).height(60).radius(10.0).padding([0, 16]).on_press(m));
+    }
     for &(s, g, name, sub) in &REST {
         let on = s == section;
         let words = column![tx(t(name), 16.0, if on { 600 } else { 500 }, ink()), tx(t(sub), 13.0, 400, ink3())].spacing(1).width(Length::Fill);
