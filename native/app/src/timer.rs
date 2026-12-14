@@ -649,7 +649,7 @@ impl Page {
             // The current scramble first: a stack takes the size of its first layer.
             stack![float(self.scramble_text(&self.scramble, s * a, ctx)).translate(move |_, _| Vector::new(0.0, 8.0 * (1.0 - s))), float(self.scramble_text(&self.previous, (1.0 - s) * a, ctx)).translate(move |_, _| Vector::new(0.0, -6.0 * s))].into()
         };
-        let scrambles = container(scrambles).width(Length::Fill).height(if phone { Length::Shrink } else { Length::Fixed(104.0) }).align_y(if phone { Alignment::Start } else { Alignment::Center }).padding(Padding { bottom: if phone { 16.0 } else { 0.0 }, ..Padding::ZERO });
+        let scrambles = container(scrambles).width(Length::Fill).height(if phone { Length::Shrink } else { Length::Fixed(104.0) }).align_y(if phone { Alignment::Start } else { Alignment::Center }).padding(Padding { top: if phone { 18.0 } else { 0.0 }, bottom: if phone { 16.0 } else { 0.0 }, ..Padding::ZERO });
 
         // The averages, in a closed box, a hairline between each.
         let values = self.values(&ctx.store);
