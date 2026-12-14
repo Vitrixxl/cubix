@@ -10,6 +10,8 @@ NDK=$(ls -d "$SDK"/ndk/* | tail -1)/toolchains/llvm/prebuilt/linux-x86_64/bin
 BT=$(ls -d "$SDK"/build-tools/* | tail -1)
 JAR=$(ls "$SDK"/platforms/*/android.jar | tail -1)
 export CARGO_HOME=$T/cargo RUSTUP_HOME=$T/rustup PATH=$T/cargo/bin:$T/jdk/bin:$PATH JAVA_HOME=$T/jdk
+# sccache, where it is installed, keeps what was compiled from one build to the next.
+command -v sccache >/dev/null && export RUSTC_WRAPPER=sccache
 tgt=${CARGO_TARGET_DIR:-target}
 out=$tgt/android
 # The build number, in the app and in the APK: the minute of the last commit that changed the app.
