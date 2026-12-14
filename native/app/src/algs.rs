@@ -250,16 +250,21 @@ impl Page {
         row![column![ui::label(t("Puzzle")), left].spacing(10), column![ui::label(t("Method")), right].spacing(10)].spacing(14).padding(8).into()
     }
 
-    /// A case in a grid: its diagram and its name in a tile, a dot at the top right once it is learned.
+    /// A case in a grid: its diagram and its name in a tile. Once learned the tile says so at a glance: tinted and
+    /// edged in green, a check in its corner, its name in full ink; a case still to learn stays plain, its name muted.
     fn card<'a>(&'a self, ctx: &'a Ctx, c: &'a Case, size: f32) -> Element<'a, Msg> {
         let learned = ctx.store.is_learned(&c.id);
         let on = self.open && self.case.as_deref() == Some(c.id.as_str());
         let picture = diagram::case(c, size, diagram::cache_of(&format!("case:{}", c.id)));
-        let dot = container(Space::new()).width(7).height(7).style(move |_| container::Style { background: Some(if learned { ok() } else { raised() }.into()), border: iced::border::rounded(4), ..Default::default() });
-        let name = tx(c.title().to_string(), 13.0, 500, ink());
+        let name = tx(c.title().to_string(), 13.0, if learned { 600 } else { 500 }, if learned { ink() } else { ink3() });
         let detail = c.detail().map_or_else(|| Element::from(Space::new().height(0)), |d| tx(d.to_string(), 12.0, 400, ink3()).into());
-        let tile = iced::widget::stack![column![picture, name, detail].spacing(5).align_x(Alignment::Center).width(size + 22.0), container(dot).width(size + 22.0).align_x(Alignment::End)];
-        press(Look::Chip { on }, tile).height(Length::Shrink).padding([10, 6]).radius(12.0).on_press(Msg::Case(c.id.clone())).into()
+        let mut tile = iced::widget::stack![column![picture, name, detail].spacing(5).align_x(Alignment::Center).width(size + 22.0)];
+        if learned {
+            let check = container(icon(icon::CHECK, 11.0, sheet())).width(18).height(18).center(18).style(|_| container::Style { background: Some(ok().into()), border: iced::border::rounded(9), ..Default::default() });
+            tile = tile.push(container(check).width(size + 22.0).align_x(Alignment::End));
+        }
+        let tile = container(tile).padding([10, 6]).style(move |_| if learned && !on { container::Style { background: Some(fade(ok(), 0.09).into()), border: iced::Border { radius: 16.8.into(), width: 1.0, color: fade(ok(), 0.45) }, ..Default::default() } } else { container::Style::default() });
+        press(Look::Chip { on }, tile).height(Length::Shrink).padding(0).radius(12.0).on_press(Msg::Case(c.id.clone())).into()
     }
 
     fn cases<'a>(&'a self, ctx: &'a Ctx, step: &'static Step) -> Element<'a, Msg> {
