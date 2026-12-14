@@ -53,23 +53,44 @@ impl Mask {
 /// Whether a stage's cases read best from above.
 pub fn top_view(stage: &str) -> bool { matches!(stage, "OLL" | "PLL" | "ZBLL" | "OLLCP" | "COLL" | "CMLL" | "CLL" | "EG" | "ELL" | "TTLL" | "TCLL" | "PBL") }
 
-/// A sticker's colour: its face's in `scheme`, or grey where `mask` hides it.
-pub fn colour(scheme: &[Color; 6], mask: Mask, n: i32, pos: [i32; 3], face: u8) -> Color {
-    let top = pos[1] >= n - 1;
+/// What a mask needs to know of the piece a sticker is on.
+#[derive(Clone, Copy, Default)]
+pub struct Piece {
+    /// A piece of the last layer: one of its stickers is the top's colour.
+    last: bool,
+    corner: bool,
+    /// A piece of the middle slice: none of its stickers is the right's or the left's colour.
+    slice: bool,
+}
+
+/// A sticker's colour: its face's in `scheme`, or grey where `mask` hides its piece. A piece is hidden for what it
+/// is, wherever it sits (as the web app's `stickerColors`): the pair a first-two-layers case inserts keeps its
+/// colours in the top layer, and the last-layer pieces filling its slot stay grey.
+pub fn colour(scheme: &[Color; 6], mask: Mask, piece: Piece, face: u8) -> Color {
     let real = scheme[face as usize];
     let oriented = if face == 0 { real } else { GREY };
     match mask {
         Mask::Full => real,
-        Mask::Pll => if top { real } else { DIM },
-        Mask::Oll => if top { oriented } else { DIM },
-        Mask::LastSlot => if top { oriented } else { real },
-        Mask::F2l => if top { GREY } else { real },
-        Mask::Cmll => {
-            let corner = pos[0].abs() >= n - 1 && pos[2].abs() >= n - 1;
-            if top { if corner { real } else { GREY } } else if pos[0] == 0 { DIM } else { real }
-        }
+        Mask::Pll => if piece.last { real } else { DIM },
+        Mask::Oll => if piece.last { oriented } else { DIM },
+        Mask::LastSlot => if piece.last { oriented } else { real },
+        Mask::F2l => if piece.last { GREY } else { real },
+        Mask::Cmll => if piece.last { if piece.corner { real } else { GREY } } else if piece.slice { DIM } else { real },
     }
 }
+
+/// Each cubie's piece, by the cubie's place (doubled coordinates).
+fn pieces(cube: &Cube) -> std::collections::HashMap<[i32; 3], Piece> {
+    let edge = cube.n as i32 - 1;
+    let mut seen: std::collections::HashMap<[i32; 3], Vec<u8>> = Default::default();
+    for (pos, normal, c) in cube.stickers() {
+        seen.entry(cubie_of(pos, normal, edge)).or_default().push(c);
+    }
+    seen.into_iter().map(|(at, cs)| (at, Piece { last: cs.contains(&0), corner: cs.len() == 3, slice: !cs.contains(&4) && !cs.contains(&5) })).collect()
+}
+
+/// The cubie a sticker is on.
+fn cubie_of(pos: [i32; 3], normal: [i32; 3], edge: i32) -> [i32; 3] { std::array::from_fn(|i| if normal[i] != 0 { normal[i] * edge } else { pos[i] }) }
 
 /// The view of a 3D cube: how it is turned towards the eye, and a layer part way through a turn.
 #[derive(Clone, Debug)]
@@ -168,10 +189,10 @@ pub fn draw(frame: &mut Frame, size: Size, cube: &Cube, scheme: &[Color; 6], mas
             }
         }
     }
+    let kinds = pieces(cube);
     for (pos, normal, colour_of) in cube.stickers() {
         let axis = normal.iter().position(|v| *v != 0).unwrap();
-        let mut cubie = pos;
-        cubie[axis] = normal[axis] * edge;
+        let cubie = cubie_of(pos, normal, edge);
         if eye(turn(normal.map(|v| v as f32), cubie))[2] <= 0.0 { continue }
         let mut centre = pos.map(|v| v as f32 * unit);
         centre[axis] += normal[axis] as f32 * 0.004;
@@ -186,7 +207,7 @@ pub fn draw(frame: &mut Frame, size: Size, cube: &Cube, scheme: &[Color; 6], mas
             (false, false) => unit * if corner_piece { 0.24 } else { 0.52 },
             _ => 0.0,
         });
-        shapes.push(Shape { depth, points: outline(cubie, centre, u, v, reach, round), fill: colour(scheme, mask, n, pos, colour_of), line: false });
+        shapes.push(Shape { depth, points: outline(cubie, centre, u, v, reach, round), fill: colour(scheme, mask, kinds.get(&cubie).copied().unwrap_or_default(), colour_of), line: false });
         // A hairline of the body along the cube's edges, where two faces' stickers meet.
         for (side, &on) in out.iter().enumerate() {
             if !on { continue }
@@ -228,7 +249,8 @@ pub fn draw_top(frame: &mut Frame, size: Size, cube: &Cube, scheme: &[Color; 6],
         frame.fill(&Path::rounded_rectangle(Point::new(x + gap / 2.0, y + gap / 2.0), Size::new(w - gap, h - gap), r.into()), c);
     };
     let ni = n as i32;
-    let tone = |face_colour: u8, pos: [i32; 3]| colour(scheme, mask, ni, pos, face_colour);
+    // Seen from above, a case shows its last layer alone: each sticker's piece is where it sits.
+    let tone = |face_colour: u8, pos: [i32; 3]| colour(scheme, mask, Piece { last: true, corner: pos[0].abs() >= m && pos[2].abs() >= m, slice: false }, face_colour);
     for row in 0..n {
         for col in 0..n {
             let c = net[0][row * n + col];

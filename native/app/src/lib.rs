@@ -197,6 +197,8 @@ impl App {
             self.moving = true;
             return self.update(*m);
         }
+        // Any message may start a motion of a page's own (a cube turned back to its angle, a menu): one frame finds out.
+        if !matches!(message, Message::Frame(_)) { self.moving = true }
         let task = match message {
             Message::Pick(_) => Task::none(),
             Message::SubMenu(open) => {

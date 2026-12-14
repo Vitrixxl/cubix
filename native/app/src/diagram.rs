@@ -223,7 +223,7 @@ impl<M: Clone> canvas::Program<M> for PlayerProgram<'_, M> {
                 let k = 3.0 / bounds.width.max(1.0);
                 Some(canvas::Action::publish((self.on_drag)((p.x - from.x) * k, (p.y - from.y) * k)).and_capture())
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) | Event::Touch(touch::Event::FingerLifted { .. }) => {
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
                 state.from.take()?;
                 Some(canvas::Action::publish(self.on_release.clone()))
             }
