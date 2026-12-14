@@ -610,7 +610,37 @@ fn ticks() -> impl iced::futures::Stream<Item = Message> {
     rx.map(|_| Message::SyncTick)
 }
 
+/// A quick start on the desktop: only Vulkan is set up, on the integrated card, and a sleeping NVIDIA card is left
+/// asleep (waking it takes about a second). Where that finds no card, the app starts again with every driver.
+#[cfg(not(target_os = "android"))]
+fn quick_graphics() -> bool {
+    let quick = std::env::var_os("QBIX_GPU").is_none() && ["WGPU_BACKEND", "WGPU_POWER_PREF", "VK_LOADER_DRIVERS_DISABLE", "VK_DRIVER_FILES", "VK_ICD_FILENAMES"].iter().all(|k| std::env::var_os(k).is_none());
+    if quick {
+        // SAFETY: set at the very start, before any other thread exists.
+        unsafe {
+            std::env::set_var("WGPU_BACKEND", "vulkan");
+            std::env::set_var("WGPU_POWER_PREF", "low");
+            std::env::set_var("VK_LOADER_DRIVERS_DISABLE", "*nvidia*");
+        }
+    }
+    quick
+}
+
 pub fn run() -> iced::Result {
+    #[cfg(not(target_os = "android"))]
+    let quick = quick_graphics();
+    let result = start();
+    #[cfg(not(target_os = "android"))]
+    if quick && matches!(result, Err(iced::Error::GraphicsCreationFailed(_))) {
+        use std::os::unix::process::CommandExt;
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("QBIX_GPU", "any").env_remove("WGPU_BACKEND").env_remove("WGPU_POWER_PREF").env_remove("VK_LOADER_DRIVERS_DISABLE").exec();
+        }
+    }
+    result
+}
+
+fn start() -> iced::Result {
     #[cfg(not(target_os = "android"))]
     let window = window::Settings { size: Size::new(1440.0, 900.0), min_size: Some(Size::new(360.0, 600.0)), platform_specific: window::settings::PlatformSpecific { application_id: "qbix".into(), ..Default::default() }, ..Default::default() };
     #[cfg(target_os = "android")]

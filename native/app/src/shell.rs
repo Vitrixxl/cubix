@@ -147,7 +147,8 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
         };
         let profile_tip = sync.map_or_else(|| t("Profile"), |s| format!("{} · {}", t("Profile"), s.1));
         let seven = MAIN.iter().map(|&(s, g, name)| cell(s, g, t(name))).chain(REST[..3].iter().map(|&(s, g, name, _)| cell(s, g, if s == Section::Profile { profile_tip.clone() } else { t(name) })));
-        let capsule = surface(nav_surface(), column(seven)).width(60).opacity(a);
+        // The same room above the first icon and under the last as at their sides.
+        let capsule = surface(nav_surface(), column(seven)).padding([3, 0]).width(60).opacity(a);
         let mut nav = column![capsule].spacing(10);
         for &(s, g, name, _) in &REST[3..] { nav = nav.push(surface(nav_surface(), container(cell(s, g, t(name))).center_y(60)).width(60).height(60).opacity(a)) }
         layers.push(container(nav).height(Length::Fill).center_y(Length::Fill).padding(Padding { left: 24.0, ..Padding::ZERO }).into());
