@@ -32,7 +32,7 @@ pub enum Msg {
     Drawer(Option<Pane>),
     Menu(bool),
     Pick(Context),
-    Comment(String),
+    Comment(i64, String),
     SaveComment,
     NewSession,
     Switch(i64),
@@ -322,9 +322,7 @@ impl Page {
                     task = self.next_scramble(ctx);
                 }
             }
-            Msg::Comment(s) => {
-                if let Some(c) = &mut self.comment { c.1 = s } else if let Pane::Solve(id) = self.pane { self.comment = Some((id, s)) }
-            }
+            Msg::Comment(id, s) => self.comment = Some((id, s)),
             Msg::SaveComment => {
                 if let Some((id, c)) = self.comment.take() {
                     ctx.store.set_comment(id, Some(c));
@@ -881,7 +879,9 @@ impl Page {
         ui::scroll(rows.padding(Padding { right: 12.0, ..Padding::ZERO })).height(Length::Fill).into()
     }
 
-    fn solve_view<'a>(&'a self, id: i64, ctx: &'a Ctx) -> Element<'a, Msg> {
+    /// A solve's detail: its verdict, what was measured, its scramble, a comment, sharing, deleting. The statistics
+    /// show it too.
+    pub fn solve_view<'a>(&'a self, id: i64, ctx: &'a Ctx) -> Element<'a, Msg> {
         let Some(s) = ctx.store.get(id) else { return ui::small(t("This solve was deleted.")).into() };
         let comment = self.comment.as_ref().filter(|c| c.0 == id).map_or_else(|| s.comment.clone().unwrap_or_default(), |c| c.1.clone());
         let editing = self.comment.as_ref().is_some_and(|c| c.0 == id);
@@ -910,7 +910,7 @@ impl Page {
             verdict(id, s.penalty, 1.0, 34.0),
             details,
             ui::sec(t("Scramble"), None, tx(s.scramble.clone().unwrap_or_default(), 15.0, 600, ink())),
-            ui::sec(t("Comment"), None, column![ui::field(&t("Add a comment"), &comment, Msg::Comment).on_submit(Msg::SaveComment), if editing { Element::from(row![ui::button(Look::Soft, None, t("Save"), true).on_press(Msg::SaveComment)]) } else { Space::new().into() }].spacing(8)),
+            ui::sec(t("Comment"), None, column![ui::field(&t("Add a comment"), &comment, move |c| Msg::Comment(id, c)).on_submit(Msg::SaveComment), if editing { Element::from(row![ui::button(Look::Soft, None, t("Save"), true).on_press(Msg::SaveComment)]) } else { Space::new().into() }].spacing(8)),
             ui::sec(t("Share"), None, ui::rows(vec![ui::line(t("Public link")).sub(if ctx.store.signed_in() { t("Copies a link anyone can open") } else { t("Sign in to share a solve") }).right(ui::button(Look::Soft, Some(icon::SHARE), t("Copy"), true).on_press_maybe(s.server_id.filter(|_| ctx.store.signed_in()).map(Msg::Share))).into()])),
             ui::fill(),
             ui::button(Look::Danger, Some(icon::TRASH), t("Delete solve"), false).width(Length::Fill).on_press(Msg::Delete(id)),

@@ -52,6 +52,8 @@ pub enum Msg {
     Drawer(bool),
     /// The order of the statistics' solves: `new`, `old`, `fast` or `slow`.
     Sort(&'static str),
+    /// A solve of the statistics, opened.
+    Solve(i64),
 }
 
 pub struct Page {
@@ -66,12 +68,14 @@ pub struct Page {
     menu_open: bool,
     category: &'static str,
     award: Option<String>,
-    open: bool,
+    pub open: bool,
     summary: Option<Summary>,
     revision: u64,
     history: canvas::Cache,
     heat: canvas::Cache,
     spread: canvas::Cache,
+    /// The solve the statistics show in the drawer.
+    pub solve: Option<i64>,
 }
 
 impl Page {
@@ -79,7 +83,7 @@ impl Page {
     pub fn restyle(&mut self) { self.history.clear(); self.heat.clear(); self.spread.clear(); }
 
     pub fn new() -> Self {
-        Self { config: None, web: None, with: "google", name: String::new(), busy: false, error: None, menu: Spring::smooth(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, history: canvas::Cache::new(), heat: canvas::Cache::new(), spread: canvas::Cache::new() }
+        Self { config: None, web: None, with: "google", name: String::new(), busy: false, error: None, menu: Spring::smooth(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, history: canvas::Cache::new(), heat: canvas::Cache::new(), spread: canvas::Cache::new(), solve: None }
     }
 
     fn tab(ctx: &Ctx) -> Tab {
@@ -205,7 +209,13 @@ impl Page {
             Msg::Category(c) => self.category = c,
             Msg::Award(id) => {
                 self.award = Some(id);
+                self.solve = None;
                 self.open = true;
+            }
+            Msg::Solve(id) => {
+                // Pressed again, the open solve closes.
+                self.open = !(self.open && self.solve == Some(id));
+                self.solve = Some(id);
             }
             Msg::Drawer(open) => self.open = open,
         }
@@ -241,7 +251,7 @@ impl Page {
                 view.overlay = Some(shell::popover(ctx.phone, ui::scroll(picker::menu(&c, Msg::Pick, if ctx.phone { Length::Fill } else { Length::Fixed(470.0) })).width(if ctx.phone { Length::Fill } else { Length::Fixed(490.0) }).height(Length::Shrink), self.menu.value, Msg::Menu(false), 76.0, right));
             }
         }
-        if let Some(a) = self.award.as_ref().and_then(|id| self.summary.as_ref()?.awards.iter().find(|a| &a.id == id)) {
+        if let Some(a) = self.award.as_ref().filter(|_| self.solve.is_none()).and_then(|id| self.summary.as_ref()?.awards.iter().find(|a| &a.id == id)) {
             view.drawer = Some(Drawer { open: self.open, key: a.id.clone(), title: a.title.clone(), sub: Some(a.group.clone()), back: None, close: Msg::Drawer(false), body: award_detail(a) });
         }
         view
@@ -388,7 +398,7 @@ impl Page {
             let when = row![tx(format!("{}", i + 1), 13.0, 400, ink3()).width(44), tx(if wide { date::with_time(s.at()) } else { date::short(s.at()) }, 14.0, 400, ink2())].align_y(Alignment::Center);
             let mut r = row![container(when).width(Length::FillPortion(3)).padding([0, 8]), container(time).width(Length::FillPortion(2)).padding([0, 8]), dim(ao5[i])].align_y(Alignment::Center);
             if wide { r = r.push(dim(ao12[i])) }
-            column![container(r).height(40).center_y(40), ui::rule()].into()
+            column![press(if self.open && self.solve == Some(s.id) { Look::Tab { on: true } } else { Look::Ghost }, r).width(Length::Fill).height(40).padding(0).radius(8.0).on_press(Msg::Solve(s.id)), ui::rule()].into()
         }).collect();
         let count = if n > SHOWN { tf("{0} of {1}", &[&SHOWN, &n]) } else { n.to_string() };
         let solves_head = row![tx(t("Solves"), 13.0, 600, ink3()), Space::new().width(Length::Fill), tx(count, 13.0, 500, ink3())].align_y(Alignment::Center);

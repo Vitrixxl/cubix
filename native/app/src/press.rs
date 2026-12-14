@@ -234,6 +234,9 @@ impl<'a, Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for Press<
         }
         let t = Transformation::translate(c.x, c.y) * Transformation::scale(s) * Transformation::translate(-c.x, -c.y);
         let content = layout.children().next().unwrap();
+        // At rest the content is drawn as it is: a layer of its own for every button of a page full of them (a
+        // grid of cases) costs the frame its time. Only a button sinking or washed out needs one.
+        if p <= 0.001 && !disabled { return self.content.as_widget().draw(&tree.children[0], renderer, theme, style, content, cursor, viewport) }
         renderer.with_layer(*viewport, |r| {
             r.with_transformation(t, |r| {
                 let style = if disabled { renderer::Style { text_color: ink4() } } else { *style };

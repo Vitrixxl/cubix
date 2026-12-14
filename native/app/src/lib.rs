@@ -180,6 +180,8 @@ impl App {
             pull_due: true,
         };
         // Development: open a case to capture it.
+        // QBIX_SOLVE opens the last solve in the statistics, for the captures.
+        if std::env::var_os("QBIX_SOLVE").is_some() { (app.profile.solve, app.profile.open) = (app.ctx.store.solves.last().map(|s| s.id), true) }
         if let Ok(id) = std::env::var("QBIX_CASE") {
             app.ctx.store.settings.set_pref("algs.step.cfop", std::env::var("QBIX_STEP").unwrap_or_else(|_| "2".into()));
             app.algs.show(&id, &app.ctx);
@@ -487,15 +489,7 @@ impl App {
             let (open, key) = v.drawer.map_or((false, String::new()), |d| (d.open, d.key));
             (open, key, tab)
         }
-        match self.section {
-            Section::Timer => of(self.timer.view(&self.ctx)),
-            Section::Algs => of(self.algs.view(&self.ctx)),
-            Section::Training => of(self.training.view(&self.ctx)),
-            Section::Profile => of(self.profile.view(&self.ctx)),
-            Section::Challenges => of(self.challenges.view(&self.ctx)),
-            Section::Social => of(self.social.view(&self.ctx)),
-            _ => (false, String::new(), 0),
-        }
+        of(self.page(self.section))
     }
 
     /// After every message: the shell's springs follow the page, the toast shows what the page said.
@@ -537,7 +531,14 @@ impl App {
         Section::Timer => self.timer.view(&self.ctx).map(Message::Timer),
         Section::Algs => self.algs.view(&self.ctx).map(Message::Algs),
         Section::Training => self.training.view(&self.ctx).map(Message::Training),
-        Section::Profile => self.profile.view(&self.ctx).map(Message::Profile),
+        Section::Profile => {
+            let mut view = self.profile.view(&self.ctx).map(Message::Profile);
+            // A solve of the statistics opens as the timer shows it: its verdict, its comment, deleting it.
+            if let Some(s) = self.profile.solve.and_then(|id| self.ctx.store.get(id)) {
+                view.drawer = Some(page::Drawer { open: self.profile.open, key: format!("solve:{}", s.id), title: timer::fmt_solve_of(s), sub: Some(qbix_core::date::with_time(s.at())), back: None, close: Message::Profile(profile::Msg::Drawer(false)), body: self.timer.solve_view(s.id, &self.ctx).map(Message::Timer) });
+            }
+            view
+        }
         Section::Settings => self.settings.view(&self.ctx).map(Message::Settings),
         Section::Challenges => self.challenges.view(&self.ctx).map(Message::Challenges),
         Section::Social => self.social.view(&self.ctx).map(Message::Social),
