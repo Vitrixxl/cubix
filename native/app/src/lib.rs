@@ -102,6 +102,11 @@ struct App {
     menu: Spring,
     content: Spring,
     drawer_key: String,
+    /// A section was just entered: its page is not a change of page.
+    entered: bool,
+    /// The page shown (its place among the section's pages) and where the entering one slides from.
+    tab: usize,
+    slide: iced::Vector,
     enter: Spring,
     toast: Spring,
     toast_text: Option<(String, Option<ToastAction>)>,
@@ -155,6 +160,9 @@ impl App {
             menu: Spring::smooth(if std::env::var_os("QBIX_MENU").is_some() { 1.0 } else { 0.0 }),
             content: Spring::smooth(1.0),
             drawer_key: String::new(),
+            tab: 0,
+            entered: true,
+            slide: iced::Vector::new(0.0, 1.0),
             enter: Spring::smooth(1.0),
             toast: Spring::smooth(0.0),
             toast_text: None,
@@ -210,7 +218,12 @@ impl App {
             Message::Go(s) => {
                 if s == Section::Devices { self.radio = true }
                 if s != self.section {
+                    // The sections in the navigation's order: along the bottom of a phone, down the desktop's rail.
+                    let place = |x: Section| shell::MAIN.iter().map(|m| m.0).chain(shell::REST.iter().map(|r| r.0)).position(|y| y == x).unwrap_or(0) as f32;
+                    let way = (place(s) - place(self.section)).signum();
+                    self.slide = if self.ctx.phone { iced::Vector::new(way, 0.0) } else { iced::Vector::new(0.0, way) };
                     self.section = s;
+                    self.entered = true;
                     self.enter.set(0.0);
                     self.enter.to(1.0);
                     // The new page's drawer, when it was left open, slides in again.
@@ -457,20 +470,23 @@ impl App {
         Task::none()
     }
 
-    /// The page's drawer: whether it is open, and what it shows.
-    fn page_drawer(&self) -> (bool, String) {
-        let d = match self.section {
-            Section::Timer => self.timer.view(&self.ctx).drawer.map(|d| (d.open, d.key)),
-            Section::Algs => self.algs.view(&self.ctx).drawer.map(|d| (d.open, d.key)),
-            Section::Training => self.training.view(&self.ctx).drawer.map(|d| (d.open, d.key)),
-            Section::Profile => self.profile.view(&self.ctx).drawer.map(|d| (d.open, d.key)),
-            Section::Challenges => self.challenges.view(&self.ctx).drawer.map(|d| (d.open, d.key)),
-            Section::Social => self.social.view(&self.ctx).drawer.map(|d| (d.open, d.key)),
-            _ => None,
-        };
-        d.unwrap_or((false, String::new()))
+    /// The page's drawer (whether it is open, and what it shows) and which of the section's pages is shown.
+    fn page_drawer(&self) -> (bool, String, usize) {
+        fn of<M>(v: page::View<'_, M>) -> (bool, String, usize) {
+            let tab = v.tabs.iter().position(|t| t.2).unwrap_or(0);
+            let (open, key) = v.drawer.map_or((false, String::new()), |d| (d.open, d.key));
+            (open, key, tab)
+        }
+        match self.section {
+            Section::Timer => of(self.timer.view(&self.ctx)),
+            Section::Algs => of(self.algs.view(&self.ctx)),
+            Section::Training => of(self.training.view(&self.ctx)),
+            Section::Profile => of(self.profile.view(&self.ctx)),
+            Section::Challenges => of(self.challenges.view(&self.ctx)),
+            Section::Social => of(self.social.view(&self.ctx)),
+            _ => (false, String::new(), 0),
+        }
     }
-
 
     /// After every message: the shell's springs follow the page, the toast shows what the page said.
     fn after(&mut self) {
@@ -480,7 +496,13 @@ impl App {
             Section::Training => self.training.refresh_stats(&self.ctx),
             _ => {}
         }
-        let (open, key) = self.page_drawer();
+        let (open, key, tab) = self.page_drawer();
+        // Another page of the same section slides in from its side.
+        if tab != self.tab {
+            if !self.entered { self.slide = iced::Vector::new(if tab > self.tab { 1.0 } else { -1.0 }, 0.0); self.enter.set(0.0); self.enter.to(1.0) }
+            self.tab = tab;
+        }
+        self.entered = false;
         self.drawer.to(if open { 1.0 } else { 0.0 });
         if key != self.drawer_key {
             if self.drawer.value > 0.05 && !self.drawer_key.is_empty() {
@@ -517,7 +539,7 @@ impl App {
         shell::frame(shell::Frame {
             section: self.section,
             view,
-            motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value },
+            motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, slide: self.slide },
             phone: self.ctx.phone,
             toast: self.toast_text.clone().map(|(text, action)| (text, action.map(Message::Toast))),
             go: Message::Go,

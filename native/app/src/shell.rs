@@ -51,6 +51,8 @@ pub struct Motion {
     pub toast: f32,
     /// A phone's menu of pages or sections, rising.
     pub menu: f32,
+    /// Where the entering page comes from: a direction, each part -1, 0 or 1.
+    pub slide: Vector,
 }
 
 pub struct Frame<'a, M> {
@@ -76,10 +78,11 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
     let mut layers: Vec<Element<'a, M>> = vec![Backdrop.into()];
     let View { title, lead, tabs, tools, body, drawer, overlay, .. } = view;
 
-    // The body arrives from below and out of the ground.
+    // The body slides in from where it was asked for (the next section or page from one side, the previous from
+    // the other) and out of the ground.
     let e = motion.enter.clamp(0.0, 1.0);
     let body: Element<'a, M> = stack![
-        float(container(body).width(Length::Fill).height(Length::Fill)).translate(move |_, _| Vector::new(0.0, 6.0 * (1.0 - e))),
+        float(container(body).width(Length::Fill).height(Length::Fill)).translate(move |_, _| motion.slide * (32.0 * (1.0 - e))),
         container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(sheet(), (1.0 - e) * 0.92).into()), ..Default::default() }),
     ]
     .into();
@@ -190,7 +193,7 @@ fn side_drawer<'a, M: Clone + 'a>(d: Drawer<'a, M>, open: f32, content: f32) -> 
     let c = (content * w).clamp(0.0, 1.0);
     let f = c * c;
     let inner = column![drawer_head(d.title, d.sub, d.back, d.close, f), stack![d.body, container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(sheet(), (1.0 - f) * 0.9).into()), ..Default::default() })]].spacing(18).height(Length::Fill);
-    let body = float(container(inner).width(DRAWER - 57.0).height(Length::Fill)).translate(move |_, _| Vector::new(20.0 * (1.0 - c), 0.0));
+    let body = float(container(inner).width(DRAWER - 57.0).height(Length::Fill)).translate(move |_, _| Vector::new(48.0 * (1.0 - c), 0.0));
     let rule = container(Space::new()).width(1).height(Length::Fill).style(move |_| container::Style { background: Some(fade(line(), w.min(1.0)).into()), ..Default::default() });
     container(row![rule, container(body).padding(Padding { top: 30.0, right: 28.0, bottom: 24.0, left: 28.0 })].width(DRAWER * w).height(Length::Fill)).clip(true).into()
 }
