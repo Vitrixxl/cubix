@@ -348,5 +348,11 @@
  "A new version is available": "Eine neue Version ist verfügbar",
  "Update": "Aktualisieren",
  "Downloading the update…": "Update wird heruntergeladen…",
- "The update could not be installed": "Das Update konnte nicht installiert werden"
+ "The update could not be installed": "Das Update konnte nicht installiert werden",
+ "Daily goals": "Tagesziele",
+ "Training cases": "Trainingsfälle",
+ "Cases learned": "Gelernte Fälle",
+ "{0} of {1} today": "{0} von {1} heute",
+ "{0} today · no goal": "{0} heute · kein Ziel",
+ "Daily goal reached: {0}": "Tagesziel erreicht: {0}"
 }

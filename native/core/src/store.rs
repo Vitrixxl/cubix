@@ -188,6 +188,8 @@ pub struct Store {
     pub solves: Vec<Solve>,
     /// Learned cases and the algorithms they were learned with (empty: none chosen).
     pub learned: BTreeMap<String, Vec<String>>,
+    /// The local day each case was learned on this device, for the daily goal.
+    pub learned_on: BTreeMap<String, i64>,
     /// The order of the learning groups of each track (F2L, OLL, PLL).
     pub group_order: BTreeMap<String, Vec<String>>,
     /// The account's personal entries (the onboarding's answers, goals…), by key.
@@ -457,6 +459,7 @@ impl Store {
     pub fn is_learned(&self, case: &str) -> bool { self.learned.contains_key(case) }
 
     pub fn set_learned(&mut self, case: &str, learned: bool, algs: Vec<String>) {
+        if !learned { self.learned_on.remove(case); } else if !self.learned.contains_key(case) { self.learned_on.insert(case.into(), crate::date::today()); }
         if learned { self.learned.insert(case.into(), algs.clone()); } else { self.learned.remove(case); }
         let mut body = json!({ "caseId": case, "learned": learned });
         if learned && !algs.is_empty() { body["algs"] = json!(algs) }
@@ -498,6 +501,7 @@ impl Store {
         self.sessions.clear();
         self.solves.clear();
         self.learned.clear();
+        self.learned_on.clear();
         self.group_order.clear();
         self.journey.clear();
         self.outbox.clear();

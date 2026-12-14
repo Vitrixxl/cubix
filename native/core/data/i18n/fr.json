@@ -348,5 +348,11 @@
  "A new version is available": "Une nouvelle version est disponible",
  "Update": "Mettre à jour",
  "Downloading the update…": "Téléchargement de la mise à jour…",
- "The update could not be installed": "La mise à jour n’a pas pu être installée"
+ "The update could not be installed": "La mise à jour n’a pas pu être installée",
+ "Daily goals": "Objectifs du jour",
+ "Training cases": "Cas d’entraînement",
+ "Cases learned": "Cas appris",
+ "{0} of {1} today": "{0} sur {1} aujourd’hui",
+ "{0} today · no goal": "{0} aujourd’hui · pas d’objectif",
+ "Daily goal reached: {0}": "Objectif du jour atteint : {0}"
 }

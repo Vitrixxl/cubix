@@ -49,6 +49,8 @@ pub enum Msg {
     WebCancel,
     Category(&'static str),
     Award(String),
+    /// A daily goal's target, moved by so many steps.
+    Goal(&'static str, i32),
     Drawer(bool),
     /// The order of the statistics' solves: `new`, `old`, `fast` or `slow`.
     Sort(&'static str),
@@ -217,6 +219,10 @@ impl Page {
                 self.open = !(self.open && self.solve == Some(id));
                 self.solve = Some(id);
             }
+            Msg::Goal(key, steps) => {
+                qbix_core::goals::step(&mut ctx.store, key, steps);
+                ctx.changed();
+            }
             Msg::Drawer(open) => self.open = open,
         }
         Task::none()
@@ -300,7 +306,7 @@ impl Page {
         .align_y(Alignment::Center);
 
         let c = ctx.store.settings.context.clone();
-        let main = column![who, records(ctx, &c), streak(ctx)].spacing(32);
+        let main = column![who, goals(ctx), records(ctx, &c), streak(ctx)].spacing(32);
 
         let mut days: HashMap<i64, usize> = HashMap::new();
         for s in &ctx.store.solves {
@@ -545,6 +551,19 @@ pub fn records<'a, M: 'a>(ctx: &Ctx, c: &Context) -> Element<'a, M> {
     let times: Vec<Option<f64>> = standard(ctx, c).into_iter().map(Solve::value).collect();
     let best_of = |n: usize| rolling(&times, n).into_iter().flatten().reduce(f64::min);
     ui::sec(format!("{} · {}", t("Records"), c.label()), None, ui::stats(vec![(t("Single"), fmt_time(best(&times))), ("Ao5".into(), fmt_time(best_of(5))), ("Ao12".into(), fmt_time(best_of(12)))]))
+}
+
+/// The daily goals: how far today is, and the two buttons that move each target.
+fn goals<'a>(ctx: &Ctx) -> Element<'a, Msg> {
+    use qbix_core::goals::{GOALS, target, today};
+    let done = today(&ctx.store);
+    let lines = GOALS.iter().zip(done).map(|(&(key, name, _), n)| {
+        let goal = target(&ctx.store, key);
+        let step = |sign: &'static str, steps: i32| press(Look::Soft, tx(sign, 17.0, 600, ink())).width(36).height(36).radius(10.0).padding(0).on_press_maybe((steps > 0 || goal > 0).then_some(Msg::Goal(key, steps)));
+        let bar: Element<'a, Msg> = if goal > 0 { ui::bar(n as f32 / goal as f32, if n >= goal { ok() } else { acc() }, 4.0) } else { Space::new().into() };
+        ui::line(t(name)).sub(if goal > 0 { tf("{0} of {1} today", &[&n, &goal]) } else { tf("{0} today · no goal", &[&n]) }).right(row![container(bar).width(if ctx.phone { 56 } else { 110 }), step("−", -1), step("+", 1)].spacing(8).align_y(Alignment::Center)).into()
+    }).collect();
+    ui::sec(t("Daily goals"), None, ui::rows(lines))
 }
 
 /// The days practised in a row, now and at best, and every solve counted.

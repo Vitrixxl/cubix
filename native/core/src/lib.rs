@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod cube;
 pub mod daily;
 pub mod date;
+pub mod goals;
 pub mod i18n;
 pub mod import;
 pub mod live;
