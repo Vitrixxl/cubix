@@ -290,6 +290,8 @@ impl App {
                 self.moving = moving;
                 Task::batch([task.map(Message::Timer), training_task.map(Message::Training), challenges_task.map(Message::Challenges)])
             }
+            // Android's back button closes what Escape closes.
+            Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::BrowserBack), modified_key, physical_key, location, modifiers, text, repeat }) => self.update(Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), modified_key, physical_key, location, modifiers, text, repeat })),
             Message::Key(event) => match self.section {
                 Section::Timer => self.timer.key(event, &mut self.ctx).map(Message::Timer),
                 Section::Training => self.training.key(event, &mut self.ctx).map(Message::Training),
@@ -601,7 +603,7 @@ impl App {
             motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, slide: self.slide },
             phone: self.ctx.phone,
             height: self.ctx.height,
-            toast: self.toast_text.clone().map(|(text, action)| (text, action.map(Message::Toast))),
+            toast: self.toast_text.clone().map(|(text, action)| (text, action.map(|a| (qbix_core::t(if a == ToastAction::Update { "Update" } else { "Undo" }), Message::Toast(a))))),
             go: Message::Go,
             sync: shell::sync_badge(&self.ctx.sync, pending),
             menu: if self.menu.value > 0.002 { self.sub_menu } else { shell::Menu::Closed },

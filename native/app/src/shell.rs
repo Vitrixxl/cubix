@@ -65,7 +65,8 @@ pub struct Frame<'a, M> {
     pub phone: bool,
     /// The window's height: a low one has the rail reach the header's line.
     pub height: f32,
-    pub toast: Option<(String, Option<M>)>,
+    /// The toast's text and, if it has a button, its name and what it does.
+    pub toast: Option<(String, Option<(String, M)>)>,
     pub go: fn(Section) -> M,
     pub sync: Option<(char, String)>,
     /// A phone's menu: which one is open, and what opens or closes it.
@@ -220,11 +221,11 @@ fn bottom_sheet<'a, M: Clone + 'a>(d: Drawer<'a, M>, open: f32, content: f32) ->
     stack![scrim, moved].into()
 }
 
-fn toast_layer<'a, M: Clone + 'a>(text: String, action: Option<M>, t: f32, phone: bool) -> Element<'a, M> {
+fn toast_layer<'a, M: Clone + 'a>(text: String, action: Option<(String, M)>, t: f32, phone: bool) -> Element<'a, M> {
     let t = t.clamp(0.0, 1.0);
     // The toast is the ground inverted: the ink as its fill, the ground as its text.
     let mut content = row![tx(text, 14.0, 500, fade(sheet(), t))].spacing(18).align_y(Alignment::Center);
-    if let Some(m) = action { content = content.push(press(Look::Ghost, tx(qbix_core::t("Undo"), 14.0, 700, fade(sheet(), t))).height(30).padding([0, 8]).on_press(m)) }
+    if let Some((name, m)) = action { content = content.push(press(Look::Ghost, tx(name, 14.0, 700, fade(sheet(), t))).height(30).padding([0, 8]).on_press(m)) }
     let body = surface(crate::surface::Material { fill: ink(), radius: 10.0, shadow: 0.3, blur: 24.0 }, content).padding([8, 14]).opacity(t);
     let body = float(opaque(body)).translate(move |_, _| Vector::new(0.0, 12.0 * (1.0 - t)));
     container(body).width(Length::Fill).height(Length::Fill).align_x(if phone { Alignment::Center } else { Alignment::End }).align_y(Alignment::End).padding(Padding { bottom: if phone { 110.0 } else { 32.0 }, right: if phone { 0.0 } else { 32.0 }, ..Padding::ZERO }).into()
