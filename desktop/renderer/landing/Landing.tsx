@@ -18,7 +18,9 @@ import { localePath } from "../../../src/client/lib/route";
 
 const COFFEE = "https://buymeacoffee.com/vitrixxl";
 /** The native apps (native/package.sh), built into the site's download/ at each deployment. */
-const DOWNLOADS = { android: "/download/qbix.apk", linux: "/download/qbix-linux-x86_64.tar.gz" };
+const DOWNLOADS = { android: "/download/qbix.apk" };
+/** The desktop app is built where it runs: one line clones the code and runs native/install.sh. */
+const LINUX = "git clone --depth 1 https://github.com/Vitrixxl/cubix && cubix/native/install.sh";
 /** The study « Répéter ou mélanger » (in French), copied into the site by desktop/web.ts, and the survey behind it. */
 const STUDY = { pdf: "/repeter-ou-melanger.pdf", survey: "/enquete" };
 const SHOT = "/assets/landing/";
@@ -105,9 +107,8 @@ function Downloads() {
         <DownloadButton main href={DOWNLOADS.android} className="mt-auto self-start">{tr("Download for Android")}</DownloadButton>
       </Card>
       <Card id="linux" icon={Monitor} title={tr("Linux")}>
-        <p>{tr("Unpack the archive and run its install script: Qbix joins your applications.")}</p>
-        <code className="rounded-[10px] bg-muted px-3 py-2.5 font-mono text-xs break-all text-foreground">tar xf qbix-linux-x86_64.tar.gz && qbix/install.sh</code>
-        <DownloadButton main href={DOWNLOADS.linux} className="mt-auto self-start">{tr("Download for Linux")}</DownloadButton>
+        <p>{tr("Qbix is built on your computer: this line fetches its code, builds it (Rust is needed) and adds Qbix to your applications.")}</p>
+        <code className="rounded-[10px] bg-muted px-3 py-2.5 font-mono text-xs break-all text-foreground select-all">{LINUX}</code>
       </Card>
       <Card id="study" icon={FileText} title={tr("Study: repeat or mix?")} className="md:col-span-2">
         <p>{tr("Which way of practising makes algorithms stick: drilling one case at a time, or mixing them? Our research report (in French), with the data of its survey.")}</p>
@@ -170,7 +171,10 @@ export function Landing() {
             <p className="landing-in max-w-[46ch] text-base leading-relaxed text-muted-foreground [--i:1]">{tr("Time your solves, learn your first one step by step, play every algorithm in 3D, drill what you learned and race your friends. Free, without ads or premium tier.")}</p>
             <div className="landing-in flex flex-wrap items-center gap-2 [--i:2]">
               <DownloadButton main href={DOWNLOADS.android} icon={Smartphone}>{tr("Download for Android")}</DownloadButton>
-              <DownloadButton href={DOWNLOADS.linux} icon={Monitor}>{tr("Download for Linux")}</DownloadButton>
+              <a href="#linux" className="btn inline-flex h-11 items-center gap-2 rounded-[10px] px-4 text-sm font-semibold whitespace-nowrap">
+                <Monitor className="size-4" aria-hidden="true" />
+                {tr("Install on Linux")}
+              </a>
             </div>
             <p className="landing-in text-[13px] text-muted-foreground [--i:3]">{tr("No account needed · works offline")}</p>
           </div>
@@ -249,7 +253,10 @@ export function Landing() {
             <h2 className={cn(TITLE, "max-w-[12ch]")}>{tr("Ready for your next PB?")}</h2>
             <div className="flex flex-wrap gap-2">
               <DownloadButton main href={DOWNLOADS.android} icon={Smartphone}>{tr("Download for Android")}</DownloadButton>
-              <DownloadButton href={DOWNLOADS.linux} icon={Monitor}>{tr("Download for Linux")}</DownloadButton>
+              <a href="#linux" className="btn inline-flex h-11 items-center gap-2 rounded-[10px] px-4 text-sm font-semibold whitespace-nowrap">
+                <Monitor className="size-4" aria-hidden="true" />
+                {tr("Install on Linux")}
+              </a>
             </div>
           </div>
           <div className="sheet rounded-[14px] p-6 md:p-8">

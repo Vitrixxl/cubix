@@ -213,8 +213,8 @@ impl<'a, Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for Press<
         let s = 1.0 - 0.03 * p;
         let c = b.center();
         let scaled = Rectangle { x: c.x - b.width * s / 2.0, y: c.y - b.height * s / 2.0, width: b.width * s, height: b.height * s };
-        // Small buttons round a little less.
-        let radius = (if self.radius == 10.0 && b.height <= 34.0 { 8.0 } else { self.radius }).min(b.height / 2.0) * s;
+        // Round, soft to the eye: every button rounds 1.4 times what it asks (small ones a little less).
+        let radius = ((if self.radius == 10.0 && b.height <= 34.0 { 8.0 } else { self.radius }) * 1.4).min(b.height / 2.0) * s;
         // What cannot be pressed says so: half its strength, and no answer to the pointer.
         let disabled = !self.enabled() && self.forced.is_none();
         let strength = if disabled { 0.45 } else { 1.0 } * self.opacity;

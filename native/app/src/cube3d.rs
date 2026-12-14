@@ -7,13 +7,14 @@ use qbix_core::cube::Cube;
 
 const fn hex(rgb: u32) -> Color { Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8) }
 
-/// The cases' scheme, by the face a sticker started on (U D F B R L): yellow top, blue front, red right.
-pub const CASE: [Color; 6] = [hex(0xf5d453), hex(0xf4f1ec), hex(0x5f8fe3), hex(0x4fbf7f), hex(0xe25c62), hex(0xf79a49)];
+/// The cases' scheme, by the face a sticker started on (U D F B R L): yellow top, blue front, red right. The web
+/// app's colours (src/shared/cubeAppearance.ts).
+pub const CASE: [Color; 6] = [hex(0xf5dc72), hex(0xefe9e1), hex(0x6f9be6), hex(0x5cc98a), hex(0xe3666b), hex(0xf8a258)];
 /// A scramble's scheme, white on top and green in front, as the WCA holds it.
-pub const WCA: [Color; 6] = [hex(0xf6f4ef), hex(0xf5d453), hex(0x4fbf7f), hex(0x5f8fe3), hex(0xe25c62), hex(0xf79a49)];
-pub const GREY: Color = hex(0xc8cad8);
-const DIM: Color = hex(0xb4b6c8);
-pub const BODY: Color = hex(0x2c2f55);
+pub const WCA: [Color; 6] = [hex(0xefe9e1), hex(0xf5dc72), hex(0x5cc98a), hex(0x6f9be6), hex(0xe3666b), hex(0xf8a258)];
+pub const GREY: Color = hex(0x6e6e78);
+const DIM: Color = hex(0x4c4c56);
+pub const BODY: Color = hex(0x121216);
 
 /// The pieces a case shows (src/shared/cubeAppearance.ts's masks, the ones the catalogue uses).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,7 +81,7 @@ pub struct View3 {
 }
 
 impl Default for View3 {
-    fn default() -> Self { Self { yaw: -0.62, pitch: 0.52, turning: None } }
+    fn default() -> Self { Self { yaw: -std::f32::consts::FRAC_PI_4, pitch: 0.55, turning: None } }
 }
 
 fn rotate(v: [f32; 3], axis: usize, a: f32) -> [f32; 3] {
@@ -93,101 +94,113 @@ fn rotate(v: [f32; 3], axis: usize, a: f32) -> [f32; 3] {
     }
 }
 
-/// Draws `cube` in 3D, filling `size`.
+/// Draws `cube` in 3D, filling `size`, as the web app paints it (src/shared/cubeScene.ts): flat colours on a dark
+/// body, the stickers reaching the cube's edges and a hairline apart from their neighbours, their free corners
+/// rounded, the cube's own corners softened, seen from five cube widths away.
 pub fn draw(frame: &mut Frame, size: Size, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &View3) {
     let n = cube.n as i32;
-    let nf = n as f32;
-    // Doubled coordinates to the unit cube: half size 1.
-    let unit = 1.0 / nf;
+    // Doubled coordinates to the unit cube: half size 1, a cubie's half `unit`.
+    let unit = 1.0 / n as f32;
     let eye = |p: [f32; 3]| rotate(rotate(p, 1, view.yaw), 0, view.pitch);
-    let scale = size.width.min(size.height) * 0.30;
+    let scale = size.width.min(size.height) * 0.2564;
     let centre = Point::new(size.width / 2.0, size.height / 2.0);
     let project = |p: [f32; 3]| {
-        let k = 5.5 / (5.5 - p[2]);
+        let k = 10.0 / (10.0 - p[2]);
         Point::new(centre.x + p[0] * scale * k, centre.y - p[1] * scale * k)
     };
     let turn = |p: [f32; 3], cubie: [i32; 3]| match &view.turning {
         Some((axis, layers, angle)) if layers.contains(&cubie[*axis]) => rotate(p, *axis, *angle),
         _ => p,
     };
-    struct Quad {
+    struct Shape {
         depth: f32,
         points: Vec<Point>,
         fill: Color,
+        line: bool,
     }
-    let mut quads: Vec<Quad> = vec![];
-    let light = {
-        let l = [-0.35f32, 0.8, 0.5];
-        let m = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
-        [l[0] / m, l[1] / m, l[2] / m]
+    let mut shapes: Vec<Shape> = vec![];
+    const CORNERS: [(f32, f32); 4] = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
+    // A point of a face's plane, on the screen.
+    let at = |cubie: [i32; 3], centre: [f32; 3], u: usize, v: usize, du: f32, dv: f32| {
+        let mut p = centre;
+        p[u] += du;
+        p[v] += dv;
+        project(eye(turn(p, cubie)))
     };
-    let shade = |c: Color, normal: [f32; 3], amount: f32| {
-        let d = (normal[0] * light[0] + normal[1] * light[1] + normal[2] * light[2]).max(0.0);
-        let k = 1.0 - amount + amount * (0.55 + 0.45 * d);
-        Color { r: c.r * k, g: c.g * k, b: c.b * k, a: c.a }
-    };
-    // A face's outline, its corners rounded: the corners of the square (±h on u and v) cut by `r`.
-    let face = |cubie: [i32; 3], centre: [f32; 3], u: [f32; 3], v: [f32; 3], h: f32, r: f32| -> Vec<Point> {
+    // A face's outline: how far it reaches on each side of its two axes (+u, -u, +v, -v) and how round each corner is.
+    let outline = |cubie: [i32; 3], centre: [f32; 3], u: usize, v: usize, reach: [f32; 4], round: [f32; 4]| -> Vec<Point> {
         let mut pts = vec![];
-        let corners = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
-        for (i, (cu, cv)) in corners.iter().enumerate() {
+        for (i, (cu, cv)) in CORNERS.iter().enumerate() {
+            let (hu, hv, r) = (reach[if *cu > 0.0 { 0 } else { 1 }], reach[if *cv > 0.0 { 2 } else { 3 }], round[i]);
+            if r <= 0.0 {
+                pts.push(at(cubie, centre, u, v, cu * hu, cv * hv));
+                continue;
+            }
             let start = std::f32::consts::FRAC_PI_2 * i as f32;
-            for k in 0..=3 {
-                let a = start + std::f32::consts::FRAC_PI_2 * k as f32 / 3.0;
-                let (du, dv) = (cu * (h - r) + r * a.cos(), cv * (h - r) + r * a.sin());
-                let p = [centre[0] + u[0] * du + v[0] * dv, centre[1] + u[1] * du + v[1] * dv, centre[2] + u[2] * du + v[2] * dv];
-                pts.push(project(eye(turn(p, cubie))));
+            for k in 0..=6 {
+                let a = start + std::f32::consts::FRAC_PI_2 * k as f32 / 6.0;
+                pts.push(at(cubie, centre, u, v, cu * (hu - r) + r * a.cos(), cv * (hv - r) + r * a.sin()));
             }
         }
         pts
     };
-    let axes = |axis: usize| -> ([f32; 3], [f32; 3]) {
-        let mut u = [0.0; 3];
-        let mut v = [0.0; 3];
-        u[(axis + 1) % 3] = 1.0;
-        v[(axis + 2) % 3] = 1.0;
-        (u, v)
-    };
-    // The cubies: those on the surface, each a dark body.
-    let mut cubies = vec![];
-    for x in (-(n - 1)..=n - 1).step_by(2) {
-        for y in (-(n - 1)..=n - 1).step_by(2) {
-            for z in (-(n - 1)..=n - 1).step_by(2) {
-                if x.abs() == n - 1 || y.abs() == n - 1 || z.abs() == n - 1 { cubies.push([x, y, z]) }
-            }
-        }
-    }
-    for c in &cubies {
-        let cf = [c[0] as f32 * unit, c[1] as f32 * unit, c[2] as f32 * unit];
-        for axis in 0..3 {
-            for sign in [-1.0f32, 1.0] {
-                let mut normal = [0.0; 3];
-                normal[axis] = sign;
-                let rn = eye(turn(normal, *c));
-                if rn[2] <= 0.0 { continue }
-                let mut centre = cf;
-                centre[axis] += sign * unit;
-                let (u, v) = axes(axis);
-                let depth = eye(turn(centre, *c))[2];
-                quads.push(Quad { depth, points: face(*c, centre, u, v, unit * 0.995, unit * 0.18), fill: shade(BODY, rn, 0.5) });
+    let edge = n - 1;
+    // The cubies of the surface, each a dark body: only the cube's own corners are softened.
+    for x in (-edge..=edge).step_by(2) {
+        for y in (-edge..=edge).step_by(2) {
+            for z in (-edge..=edge).step_by(2) {
+                let c = [x, y, z];
+                if !c.iter().any(|v| v.abs() == edge) { continue }
+                let cf = c.map(|v| v as f32 * unit);
+                for axis in 0..3 {
+                    for sign in [-1i32, 1] {
+                        let mut normal = [0.0; 3];
+                        normal[axis] = sign as f32;
+                        if eye(turn(normal, c))[2] <= 0.0 { continue }
+                        let mut centre = cf;
+                        centre[axis] += sign as f32 * unit;
+                        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                        let tip = c[axis] == sign * edge;
+                        let round = CORNERS.map(|(cu, cv)| if tip && c[u] == cu as i32 * edge && c[v] == cv as i32 * edge { unit * 0.24 } else { 0.0 });
+                        shapes.push(Shape { depth: eye(turn(centre, c))[2], points: outline(c, centre, u, v, [unit; 4], round), fill: BODY, line: false });
+                    }
+                }
             }
         }
     }
     for (pos, normal, colour_of) in cube.stickers() {
         let axis = normal.iter().position(|v| *v != 0).unwrap();
         let mut cubie = pos;
-        cubie[axis] = normal[axis] * (n - 1);
-        let rn = eye(turn(normal.map(|v| v as f32), cubie));
-        if rn[2] <= 0.0 { continue }
-        let mut centre = [pos[0] as f32 * unit, pos[1] as f32 * unit, pos[2] as f32 * unit];
+        cubie[axis] = normal[axis] * edge;
+        if eye(turn(normal.map(|v| v as f32), cubie))[2] <= 0.0 { continue }
+        let mut centre = pos.map(|v| v as f32 * unit);
         centre[axis] += normal[axis] as f32 * 0.004;
-        let (u, v) = axes(axis);
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
         let depth = eye(turn(centre, cubie))[2] + 0.001;
-        let fill = shade(colour(scheme, mask, n, pos, colour_of), rn, 0.32);
-        quads.push(Quad { depth, points: face(cubie, centre, u, v, unit * 0.88, unit * 0.28), fill });
+        // A side on the cube's edge reaches it; the others stop short of the neighbour.
+        let out = [pos[u] == edge, pos[u] == -edge, pos[v] == edge, pos[v] == -edge];
+        let reach = out.map(|o| if o { unit } else { unit * 0.9 });
+        let corner_piece = (out[0] || out[1]) && (out[2] || out[3]);
+        let round = CORNERS.map(|(cu, cv)| match (out[if cu > 0.0 { 0 } else { 1 }], out[if cv > 0.0 { 2 } else { 3 }]) {
+            (true, true) => unit * 0.24,
+            (false, false) => unit * if corner_piece { 0.24 } else { 0.52 },
+            _ => 0.0,
+        });
+        shapes.push(Shape { depth, points: outline(cubie, centre, u, v, reach, round), fill: colour(scheme, mask, n, pos, colour_of), line: false });
+        // A hairline of the body along the cube's edges, where two faces' stickers meet.
+        for (side, &on) in out.iter().enumerate() {
+            if !on { continue }
+            let s = if side % 2 == 0 { unit } else { -unit };
+            let ends = if side < 2 { [at(cubie, centre, u, v, s, -unit), at(cubie, centre, u, v, s, unit)] } else { [at(cubie, centre, u, v, -unit, s), at(cubie, centre, u, v, unit, s)] };
+            shapes.push(Shape { depth: depth + 0.001, points: ends.to_vec(), fill: BODY, line: true });
+        }
     }
-    quads.sort_by(|a, b| a.depth.total_cmp(&b.depth));
-    for q in quads {
+    shapes.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+    for q in shapes {
+        if q.line {
+            frame.stroke(&Path::line(q.points[0], q.points[1]), iced::widget::canvas::Stroke::default().with_color(q.fill).with_width(1.0));
+            continue;
+        }
         let path = Path::new(|b| {
             b.move_to(q.points[0]);
             for p in &q.points[1..] {

@@ -169,7 +169,7 @@ pub fn item<'a, M: Clone + 'a>(glyph: Option<char>, title: String, sub: Option<S
 pub fn field<'a, M: Clone + 'a>(placeholder: &str, value: &str, on_input: impl Fn(String) -> M + 'a) -> text_input::TextInput<'a, M> {
     text_input(placeholder, value).on_input(on_input).size(15.0).font(crate::theme::text(400)).padding([10, 12]).style(|_, status| {
         let focused = matches!(status, text_input::Status::Focused { .. });
-        text_input::Style { background: sunken().into(), border: iced::Border { radius: 10.0.into(), width: if focused { 1.5 } else { 1.0 }, color: if focused { acc() } else { crate::theme::line() } }, icon: ink3(), placeholder: ink3(), value: ink(), selection: fade(acc(), 0.3) }
+        text_input::Style { background: sunken().into(), border: iced::Border { radius: 14.0.into(), width: if focused { 1.5 } else { 1.0 }, color: if focused { acc() } else { crate::theme::line() } }, icon: ink3(), placeholder: ink3(), value: ink(), selection: fade(acc(), 0.3) }
     })
 }
 
@@ -195,7 +195,7 @@ pub fn segments<'a, M: Clone + 'a>(items: Vec<(String, M, bool)>) -> Element<'a,
 
 /// Segments sharing the width they are given (`fill`), or as wide as their names.
 pub fn segments_of<'a, M: Clone + 'a>(items: Vec<(String, M, bool)>, fill: bool) -> Element<'a, M> {
-    let h = if phone() { 36 } else { 32 };
+    let h = if phone() { 40 } else { 32 };
     let t = track(row(items.into_iter().map(|(name, m, on)| press(Look::Tab { on }, tx(name, 14.0, 500, if on { ink() } else { ink3() })).width(if fill { Length::Fill } else { Length::Shrink }).height(h).radius(8.0).padding([0, if fill { 4 } else { 14 }]).on_press(m).into())));
     if fill { t.width(Length::Fill).into() } else { t.into() }
 }
@@ -206,7 +206,7 @@ pub fn phone() -> bool { PHONE.load(std::sync::atomic::Ordering::Relaxed) }
 pub fn set_phone(on: bool) { PHONE.store(on, std::sync::atomic::Ordering::Relaxed) }
 /// A tool of the page's bar: a quiet icon on the desktop, a filled square under the thumb on a phone.
 pub fn tool_look() -> Look { if phone() { Look::Soft } else { Look::Ghost } }
-pub fn tool_size() -> f32 { if phone() { 40.0 } else { 36.0 } }
+pub fn tool_size() -> f32 { if phone() { 44.0 } else { 36.0 } }
 
 /// A hairline across.
 pub fn rule<'a, M: 'a>() -> Element<'a, M> {
@@ -215,7 +215,7 @@ pub fn rule<'a, M: 'a>() -> Element<'a, M> {
 
 /// The track a set of segments sits in.
 pub fn track<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> container::Container<'a, M> {
-    container(content).padding(2).style(|_| container::Style { background: Some(crate::theme::track().into()), border: iced::border::rounded(10), ..Default::default() })
+    container(content).padding(2).style(|_| container::Style { background: Some(crate::theme::track().into()), border: iced::border::rounded(13), ..Default::default() })
 }
 
 /// Space that takes what is left.

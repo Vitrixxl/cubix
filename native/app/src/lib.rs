@@ -99,6 +99,7 @@ struct App {
     gallery: Option<gallery::Gallery>,
     // The shell's motion.
     drawer: Spring,
+    menu: Spring,
     content: Spring,
     drawer_key: String,
     enter: Spring,
@@ -151,6 +152,7 @@ impl App {
             help: help::Page::new(),
             gallery,
             drawer: Spring::smooth(0.0),
+            menu: Spring::smooth(if std::env::var_os("QBIX_MENU").is_some() { 1.0 } else { 0.0 }),
             content: Spring::smooth(1.0),
             drawer_key: String::new(),
             enter: Spring::smooth(1.0),
@@ -178,18 +180,22 @@ impl App {
         (app, Task::batch([task.map(Message::Timer), first, Task::done(Message::SyncTick), iced::system::theme().map(Message::SystemTheme)]))
     }
 
-    fn springs(&mut self) -> [&mut Spring; 4] { [&mut self.drawer, &mut self.content, &mut self.enter, &mut self.toast] }
+    fn springs(&mut self) -> [&mut Spring; 5] { [&mut self.drawer, &mut self.content, &mut self.enter, &mut self.toast, &mut self.menu] }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let before = theme::revision();
         if let Message::Pick(m) = message {
-            self.sub_menu = shell::Menu::Closed;
+            self.menu.to(0.0);
+            self.moving = true;
             return self.update(*m);
         }
         let task = match message {
             Message::Pick(_) => Task::none(),
             Message::SubMenu(open) => {
-                self.sub_menu = open;
+                // A menu closing keeps what it shows until it is gone.
+                if open != shell::Menu::Closed { self.sub_menu = open }
+                self.menu.to(if open == shell::Menu::Closed { 0.0 } else { 1.0 });
+                self.moving = true;
                 Task::none()
             }
             Message::SystemTheme(mode) => {
@@ -207,9 +213,8 @@ impl App {
                     self.section = s;
                     self.enter.set(0.0);
                     self.enter.to(1.0);
-                    // The new page's drawer is where it was left, without sliding.
-                    let open = self.drawer_open();
-                    self.drawer.set(if open { 1.0 } else { 0.0 });
+                    // The new page's drawer, when it was left open, slides in again.
+                    self.drawer.set(0.0);
                     if s == Section::Training { return self.training.enter(&mut self.ctx).map(Message::Training) }
                     if s == Section::Profile { return self.profile.enter(&self.ctx).map(Message::Profile) }
                     if s == Section::Social { return self.social.enter(&self.ctx).map(Message::Social) }
@@ -466,7 +471,6 @@ impl App {
         d.unwrap_or((false, String::new()))
     }
 
-    fn drawer_open(&self) -> bool { self.page_drawer().0 }
 
     /// After every message: the shell's springs follow the page, the toast shows what the page said.
     fn after(&mut self) {
@@ -491,7 +495,7 @@ impl App {
             self.toast.to(1.0);
             self.toast_until = Some(Instant::now() + Duration::from_secs(5));
         }
-        let shell_moving = [&self.drawer, &self.content, &self.enter, &self.toast].iter().any(|s| !s.settled());
+        let shell_moving = [&self.drawer, &self.content, &self.enter, &self.toast, &self.menu].iter().any(|s| !s.settled());
         self.moving |= shell_moving || self.toast_until.is_some() || self.timer.busy() || self.training.busy() || self.challenges.busy() || self.challenges.tournaments.busy();
         if !self.moving { self.last_frame = None }
     }
@@ -513,12 +517,12 @@ impl App {
         shell::frame(shell::Frame {
             section: self.section,
             view,
-            motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value },
+            motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value },
             phone: self.ctx.phone,
             toast: self.toast_text.clone().map(|(text, action)| (text, action.map(Message::Toast))),
             go: Message::Go,
             sync: shell::sync_badge(&self.ctx.sync, pending),
-            menu: self.sub_menu,
+            menu: if self.menu.value > 0.002 { self.sub_menu } else { shell::Menu::Closed },
             user: self.ctx.username(),
             signed_in: self.ctx.store.signed_in(),
             on_menu: Message::SubMenu,

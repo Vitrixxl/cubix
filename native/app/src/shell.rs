@@ -49,6 +49,8 @@ pub struct Motion {
     pub content: f32,
     pub enter: f32,
     pub toast: f32,
+    /// A phone's menu of pages or sections, rising.
+    pub menu: f32,
 }
 
 pub struct Frame<'a, M> {
@@ -93,8 +95,8 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
         let mut tools = tools.into_iter();
         let first = tools.next();
         let tools: Vec<Element<'a, M>> = tools.collect();
-        let lift = if first.is_some() || !tabs.is_empty() { 50.0 } else { 0.0 };
-        let mut thumb = row![].spacing(8).align_y(Alignment::Center).height(40);
+        let lift = if first.is_some() || !tabs.is_empty() { 54.0 } else { 0.0 };
+        let mut thumb = row![].spacing(8).align_y(Alignment::Center).height(44);
         if let Some(first) = first { thumb = thumb.push(first) }
         // Two pages share the row; more of them stand behind the name of the one shown, in a menu that rises.
         let mut pages: Option<Element<'a, M>> = None;
@@ -105,9 +107,9 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
         } else {
             let current = tabs.iter().find(|t| t.2).map(|t| t.0.clone()).unwrap_or_default();
             if menu == Menu::Pages {
-                pages = Some(column(tabs.into_iter().map(|(name, m, on)| press(Look::Tab { on }, row![tx(name, 16.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Space::new().width(Length::Fill), icon(icon::CHECK, 16.0, if on { ink() } else { iced::Color::TRANSPARENT })].align_y(Alignment::Center)).width(Length::Fill).height(48).radius(10.0).padding([0, 12]).on_press(pick(m)).into())).spacing(2).into());
+                pages = Some(column(tabs.into_iter().map(|(name, m, on)| press(Look::Tab { on }, row![tx(name, 16.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Space::new().width(Length::Fill), icon(icon::CHECK, 16.0, if on { ink() } else { iced::Color::TRANSPARENT })].align_y(Alignment::Center)).width(Length::Fill).height(52).radius(10.0).padding([0, 16]).on_press(pick(m)).into())).spacing(2).into());
             }
-            thumb.push(press(Look::Soft, row![tx(current, 14.0, 600, fade(ink(), a)), Space::new().width(Length::Fill), icon(icon::CHEVRON_UP, 15.0, fade(ink3(), a))].align_y(Alignment::Center)).width(Length::Fill).height(40).radius(10.0).padding([0, 12]).on_press(on_menu(if menu == Menu::Pages { Menu::Closed } else { Menu::Pages })))
+            thumb.push(press(Look::Soft, row![tx(current, 14.0, 600, fade(ink(), a)), Space::new().width(Length::Fill), icon(icon::CHEVRON_UP, 15.0, fade(ink3(), a))].align_y(Alignment::Center)).width(Length::Fill).height(44).radius(10.0).padding([0, 16]).on_press(on_menu(if menu == Menu::Pages { Menu::Closed } else { Menu::Pages })))
         };
         for tool in tools { thumb = thumb.push(tool) }
         let (top, bottom) = if cfg!(target_os = "android") { (40.0, 30.0) } else { (12.0, 16.0) };
@@ -126,7 +128,7 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
         layers.push(container(dock.push(row![capsule, more].spacing(10))).padding(Padding { right: 16.0, bottom, left: 16.0, ..Padding::ZERO }).width(Length::Fill).height(Length::Fill).align_y(Alignment::End).into());
         if let Some(d) = drawer { layers.push(bottom_sheet(d, motion.drawer, motion.content)) }
         if menu == Menu::Sections { pages = Some(sections(section, user, signed_in, sync, move |s| pick(go(s)))) }
-        if let Some(list) = pages { layers.push(popover(true, list, 1.0, on_menu(Menu::Closed), 0.0, 0.0)) }
+        if let Some(list) = pages { layers.push(popover(true, list, motion.menu, on_menu(Menu::Closed), 0.0, 0.0)) }
     } else {
         // The section's pages: a segmented control on the title's line.
         if !tabs.is_empty() { head = head.push(Space::new().width(14)).push(ui::segments(tabs)) }
@@ -160,12 +162,12 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
 fn sections<'a, M: Clone + 'a>(section: Section, user: String, signed_in: bool, sync: Option<(char, String)>, go: impl Fn(Section) -> M) -> Element<'a, M> {
     let face: Element<'a, M> = if signed_in { ui::avatar(&user, 44.0) } else { container(icon(icon::USER, 20.0, ink3())).width(44).height(44).center(44).style(|_| container::Style { background: Some(track().into()), border: iced::border::rounded(22), ..Default::default() }).into() };
     let status = sync.map_or_else(|| if signed_in { t("Synchronized") } else { t("Sign in to keep your times everywhere") }, |s| s.1);
-    let who = row![face, column![tx(if signed_in { user } else { t("Not signed in") }, 17.0, 600, ink()), ui::small(status)].spacing(2).width(Length::Fill)].spacing(12).align_y(Alignment::Center).padding([4, 12]);
+    let who = row![face, column![tx(if signed_in { user } else { t("Not signed in") }, 17.0, 600, ink()), ui::small(status)].spacing(2).width(Length::Fill)].spacing(12).align_y(Alignment::Center).padding([4, 16]);
     let mut col = column![who].spacing(2);
     for &(s, g, name, sub) in &REST {
         let on = s == section;
         let words = column![tx(t(name), 16.0, if on { 600 } else { 500 }, ink()), tx(t(sub), 13.0, 400, ink3())].spacing(1).width(Length::Fill);
-        col = col.push(press(Look::Tab { on }, row![icon(g, 20.0, if on { ink() } else { ink3() }), words, icon(icon::CHECK, 16.0, if on { ink() } else { iced::Color::TRANSPARENT })].spacing(14).align_y(Alignment::Center)).width(Length::Fill).height(56).radius(10.0).padding([0, 12]).on_press(go(s)));
+        col = col.push(press(Look::Tab { on }, row![icon(g, 20.0, if on { ink() } else { ink3() }), words, icon(icon::CHECK, 16.0, if on { ink() } else { iced::Color::TRANSPARENT })].spacing(14).align_y(Alignment::Center)).width(Length::Fill).height(60).radius(10.0).padding([0, 16]).on_press(go(s)));
     }
     col.into()
 }
@@ -178,6 +180,8 @@ fn drawer_head<'a, M: Clone + 'a>(title: String, sub: Option<String>, back: Opti
 }
 
 const DRAWER: f32 = 360.0;
+/// How far a phone's sheet hangs under the screen: its bottom corners are never seen.
+const FOOT: f32 = 24.0;
 
 fn side_drawer<'a, M: Clone + 'a>(d: Drawer<'a, M>, open: f32, content: f32) -> Element<'a, M> {
     let w = open.max(0.0);
@@ -198,10 +202,10 @@ fn bottom_sheet<'a, M: Clone + 'a>(d: Drawer<'a, M>, open: f32, content: f32) ->
     let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(ink(), 0.22 * o.min(1.0)).into()), ..Default::default() })).on_press(close);
     let grab = container(Space::new()).width(40).height(4).style(|_| container::Style { background: Some(line2().into()), border: iced::border::rounded(9), ..Default::default() });
     let inner = column![container(grab).width(Length::Fill).center_x(Length::Fill), drawer_head(d.title, d.sub, d.back, d.close, c), d.body].spacing(16).height(Length::Fill);
-    let pane = opaque(surface(bottom_surface(), inner).padding(Padding { top: 12.0, right: 20.0, bottom: 28.0, left: 20.0 }).width(Length::Fill).height(Length::Fill));
-    // Inset from the screen's edges, its corners following the screen's, as Apple's sheets at partial height.
-    let placed = column![Space::new().height(Length::FillPortion(2)), container(pane).padding(Padding { top: 0.0, right: 6.0, bottom: 6.0, left: 6.0 }).height(Length::FillPortion(6))];
-    let moved = float(placed).translate(move |_, viewport| Vector::new(0.0, viewport.height * 0.8 * (1.0 - o)));
+    let pane = opaque(surface(bottom_surface(), inner).padding(Padding { top: 12.0, right: 20.0, bottom: 28.0 + FOOT, left: 20.0 }).width(Length::Fill).height(Length::Fill));
+    // Across the whole screen and against its bottom: only its top corners show, its foot hangs under the screen.
+    let placed = column![Space::new().height(Length::FillPortion(1)), container(pane).height(Length::FillPortion(7))];
+    let moved = float(placed).translate(move |_, viewport| Vector::new(0.0, FOOT + viewport.height * 0.9 * (1.0 - o)));
     stack![scrim, moved].into()
 }
 
@@ -222,9 +226,11 @@ pub fn popover<'a, M: Clone + 'a>(phone: bool, content: impl Into<Element<'a, M>
     if phone {
         let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(iced::Color::BLACK, 0.45 * m).into()), ..Default::default() })).on_press(close);
         let grab = container(Space::new()).width(40).height(4).style(|_| container::Style { background: Some(line2().into()), border: iced::border::rounded(9), ..Default::default() });
-        let panel = surface(bottom_surface(), column![container(grab).width(Length::Fill).center_x(Length::Fill), content.into()].spacing(8)).padding(Padding { top: 12.0, right: 12.0, bottom: 20.0, left: 12.0 }).width(Length::Fill).opacity(m);
-        let panel = float(opaque(panel)).translate(move |_, _| Vector::new(0.0, 40.0 * (1.0 - m)));
-        return stack![scrim, container(panel).width(Length::Fill).height(Length::Fill).align_y(Alignment::End).padding(6)].into();
+        let foot = if cfg!(target_os = "android") { 30.0 } else { 16.0 } + FOOT;
+        let panel = surface(bottom_surface(), column![container(grab).width(Length::Fill).center_x(Length::Fill), content.into()].spacing(8)).padding(Padding { top: 12.0, right: 12.0, bottom: foot, left: 12.0 }).width(Length::Fill);
+        // It rises from under the screen, whole, and leaves the same way.
+        let panel = float(opaque(panel)).translate(move |_, viewport| Vector::new(0.0, FOOT + viewport.height * 0.6 * (1.0 - m)));
+        return stack![scrim, container(panel).width(Length::Fill).height(Length::Fill).align_y(Alignment::End)].into();
     }
     let panel = surface(float_surface(), content).padding(6).opacity(m);
     let panel = float(opaque(panel)).scale(0.94 + 0.06 * m).translate(move |_, _| Vector::new(0.0, -10.0 * (1.0 - m)));
