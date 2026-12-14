@@ -63,6 +63,8 @@ pub struct Frame<'a, M> {
     pub flip: bool,
     pub motion: Motion,
     pub phone: bool,
+    /// The window's height: a low one has the rail reach the header's line.
+    pub height: f32,
     pub toast: Option<(String, Option<M>)>,
     pub go: fn(Section) -> M,
     pub sync: Option<(char, String)>,
@@ -76,7 +78,7 @@ pub struct Frame<'a, M> {
 }
 
 pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
-    let Frame { section, view, leaving, flip, motion, phone, toast, go, sync, menu, on_menu, pick, user, signed_in } = f;
+    let Frame { section, view, leaving, flip, motion, phone, height, toast, go, sync, menu, on_menu, pick, user, signed_in } = f;
     let a = view.chrome;
     let mut layers: Vec<Element<'a, M>> = vec![Backdrop.into()];
     let View { title, lead, tabs, tools, body, drawer, overlay, .. } = view;
@@ -142,8 +144,10 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
             Some(d) => side_drawer(d, motion.drawer, motion.content),
             None => Space::new().width(0).into(),
         };
-        let main = column![container(head).padding(Padding { top: 30.0, right: 40.0, bottom: 0.0, left: 40.0 }), container(body).padding(Padding { top: 14.0, right: 40.0, bottom: 24.0, left: 40.0 }).width(Length::Fill).height(Length::Fill)].width(Length::Fill).height(Length::Fill);
-        layers.push(container(row![main, side]).padding(Padding { left: 108.0, ..Padding::ZERO }).width(Length::Fill).height(Length::Fill).into());
+        let main = column![container(head).padding(Padding { top: 30.0, right: 40.0, bottom: 0.0, left: if height >= 700.0 { 28.0 } else { 148.0 } }), container(body).padding(Padding { top: 14.0, right: 40.0, bottom: 24.0, left: 148.0 }).width(Length::Fill).height(Length::Fill)].width(Length::Fill).height(Length::Fill);
+        // The header starts at the window's left edge, over the rail (which sits lower, centred) unless the window is
+        // too low for both; the body keeps clear of the rail.
+        layers.push(container(row![main, side]).width(Length::Fill).height(Length::Fill).into());
         // The navigation: a vertical capsule of seven icons, then two round buttons. Their names come as tooltips.
         let cell = |s: Section, g: char, name: String| -> Element<'a, M> {
             let on = section == s;

@@ -578,6 +578,7 @@ impl App {
             flip: self.flip,
             motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, slide: self.slide },
             phone: self.ctx.phone,
+            height: self.ctx.height,
             toast: self.toast_text.clone().map(|(text, action)| (text, action.map(Message::Toast))),
             go: Message::Go,
             sync: shell::sync_badge(&self.ctx.sync, pending),
