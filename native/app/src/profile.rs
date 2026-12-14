@@ -3,10 +3,10 @@
 //! to sign in here, the device keeping its solves until then.
 use crate::charts::{Heat, Trend};
 use crate::ctx::{Ctx, spawn};
-use crate::icon;
+use crate::icon::{self, icon};
 use crate::page::{Drawer, View};
 use crate::picker;
-use crate::press::Look;
+use crate::press::{Look, press};
 use crate::shell;
 use crate::spring::Spring;
 use crate::theme::*;
@@ -50,6 +50,8 @@ pub enum Msg {
     Category(&'static str),
     Award(String),
     Drawer(bool),
+    /// The order of the statistics' solves: `new`, `old`, `fast` or `slow`.
+    Sort(&'static str),
 }
 
 pub struct Page {
@@ -69,14 +71,15 @@ pub struct Page {
     revision: u64,
     history: canvas::Cache,
     heat: canvas::Cache,
+    spread: canvas::Cache,
 }
 
 impl Page {
     /// Draws its charts again, in the theme's new colours.
-    pub fn restyle(&mut self) { self.history.clear(); self.heat.clear(); }
+    pub fn restyle(&mut self) { self.history.clear(); self.heat.clear(); self.spread.clear(); }
 
     pub fn new() -> Self {
-        Self { config: None, web: None, with: "google", name: String::new(), busy: false, error: None, menu: Spring::smooth(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, history: canvas::Cache::new(), heat: canvas::Cache::new() }
+        Self { config: None, web: None, with: "google", name: String::new(), busy: false, error: None, menu: Spring::smooth(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, history: canvas::Cache::new(), heat: canvas::Cache::new(), spread: canvas::Cache::new() }
     }
 
     fn tab(ctx: &Ctx) -> Tab {
@@ -111,6 +114,7 @@ impl Page {
             self.revision = ctx.store.revision;
             self.history.clear();
             self.heat.clear();
+            self.spread.clear();
         }
     }
 
@@ -132,6 +136,11 @@ impl Page {
                 ctx.store.settings.set_pref("profile.context", serde_json::to_string(&c).unwrap_or_default());
                 ctx.changed();
                 self.history.clear();
+                self.spread.clear();
+            }
+            Msg::Sort(by) => {
+                ctx.store.settings.set_pref("profile.sort", by);
+                ctx.changed();
             }
             Msg::Name(n) => {
                 self.name = n.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(24).collect();
@@ -326,7 +335,10 @@ impl Page {
         }
         let dnf = values.iter().filter(|v| v.is_none()).count();
         let n = values.len();
-        let chart = canvas(OwnedTrend { times: values.clone(), averages: rolling(&values, if n > 200 { 50 } else { 12.min(n.max(3)) }), cache: &self.history }).width(Length::Fill).height(150);
+        let kept: Vec<f64> = values.iter().flatten().copied().collect();
+        let chart = canvas(OwnedTrend { times: values.clone(), averages: rolling(&values, if n > 200 { 50 } else { 12.min(n.max(3)) }), cache: &self.history }).width(Length::Fill).height(if ctx.phone { 150 } else { 170 });
+        let median = { let mut s = kept.clone(); s.sort_by(f64::total_cmp); s.get(s.len() / 2).copied() };
+        let spread = canvas(crate::charts::Spread { times: kept, cache: &self.spread }).width(Length::Fill).height(if ctx.phone { 110 } else { 170 });
         // Sessions, newest first.
         let mut sessions: Vec<(i64, Vec<&Solve>)> = vec![];
         for s in &solves {
@@ -341,13 +353,61 @@ impl Page {
             let v: Vec<Option<f64>> = list.iter().map(|s| s.value()).collect();
             ui::line(crate::timer::session_title(&ctx.store, Some(id))).sub(format!("{} · {}", date::short(list[0].at()), qbix_core::i18n::plural(list.len(), "{0} solve", "{0} solves"))).value(format!("{} · {}", fmt_time(best(&v)), fmt_time(mean(&v)))).into()
         }).collect());
-        let main = column![
-            ui::sec(format!("{} · {}", t("Bests and current"), c.label()), None, table),
-            ui::sec(t("Volume"), None, ui::stats(vec![(t("Solves"), n.to_string()), (t("Mean"), fmt_time(mean(&values))), ("DNF".into(), format!("{:.1}%", dnf as f64 * 100.0 / n as f64))])),
-        ]
-        .spacing(32);
-        let side = column![ui::sec(t("History"), ui::aside(format!("{} – {}", fmt_time(best(&values)), fmt_time(values.iter().flatten().copied().reduce(f64::max)))), chart), ui::sec(t("Sessions"), ui::aside(format!("{} · {}", t("best"), t("mean"))), list)].spacing(32);
-        ui::cols(ctx.phone, main, side)
+
+        // Every solve, in the order its headers ask for: pressing one sorts by it, pressing it again turns it round.
+        let sort = ctx.store.settings.pref("profile.sort").unwrap_or("new");
+        let mut order: Vec<usize> = (0..n).collect();
+        match sort {
+            "old" => {}
+            "fast" | "slow" => {
+                // A DNF has no time: last either way.
+                order.sort_by(|a, b| match (values[*a], values[*b]) {
+                    (Some(x), Some(y)) => if sort == "fast" { x.total_cmp(&y) } else { y.total_cmp(&x) },
+                    (x, y) => y.is_some().cmp(&x.is_some()),
+                });
+            }
+            _ => order.reverse(),
+        }
+        let (ao5, ao12) = (rolling(&values, 5), rolling(&values, 12));
+        let record = best(&values);
+        // ponytail: the first 300 of the order are listed, a row a solve; a list drawing only what shows if more are wanted.
+        const SHOWN: usize = 300;
+        let wide = !ctx.phone;
+        let head = |label: String, first: &'static str, second: &'static str| -> Element<'a, Msg> {
+            let on = sort == first || sort == second;
+            let glyph = if sort == second { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN };
+            press(Look::Ghost, row![tx(label, 12.0, 600, if on { ink() } else { ink3() }), icon(glyph, 12.0, if on { ink() } else { iced::Color::TRANSPARENT })].spacing(4).align_y(Alignment::Center)).height(30).padding([0, 8]).radius(8.0).on_press(Msg::Sort(if sort == first { second } else { first })).into()
+        };
+        let plain = |label: String| tx(label, 12.0, 600, ink3()).width(Length::Fill);
+        let mut heads = row![container(head(t("Date"), "new", "old")).width(Length::FillPortion(3)), container(head(t("Time"), "fast", "slow")).width(Length::FillPortion(2)), plain("Ao5".into()).width(Length::FillPortion(2))].align_y(Alignment::Center);
+        if wide { heads = heads.push(plain("Ao12".into()).width(Length::FillPortion(2))) }
+        let lines: Vec<Element<'a, Msg>> = order.iter().take(SHOWN).map(|&i| {
+            let s = solves[i];
+            let time = tx(qbix_core::time::fmt_solve(s.time_ms, s.penalty), 15.0, 600, if values[i].is_some() && values[i] == record { ok() } else { ink() });
+            let dim = |v: Option<f64>| tx(fmt_time(v), 14.0, 400, ink3()).width(Length::FillPortion(2));
+            let when = row![tx(format!("{}", i + 1), 13.0, 400, ink3()).width(44), tx(if wide { date::with_time(s.at()) } else { date::short(s.at()) }, 14.0, 400, ink2())].align_y(Alignment::Center);
+            let mut r = row![container(when).width(Length::FillPortion(3)).padding([0, 8]), container(time).width(Length::FillPortion(2)).padding([0, 8]), dim(ao5[i])].align_y(Alignment::Center);
+            if wide { r = r.push(dim(ao12[i])) }
+            column![container(r).height(40).center_y(40), ui::rule()].into()
+        }).collect();
+        let count = if n > SHOWN { tf("{0} of {1}", &[&SHOWN, &n]) } else { n.to_string() };
+        let solves_head = row![tx(t("Solves"), 13.0, 600, ink3()), Space::new().width(Length::Fill), tx(count, 13.0, 500, ink3())].align_y(Alignment::Center);
+        let range = format!("{} – {}", fmt_time(best(&values)), fmt_time(values.iter().flatten().copied().reduce(f64::max)));
+        let history = ui::sec(t("History"), ui::aside(range), chart);
+        let distribution = ui::sec(t("Distribution"), ui::aside(format!("{} {} · {} {}", t("mean"), fmt_time(mean(&values)), t("median"), fmt_time(median))), spread);
+        let bests = ui::sec(format!("{} · {}", t("Bests and current"), c.label()), None, table);
+        let volume = ui::sec(t("Volume"), None, ui::stats(vec![(t("Solves"), n.to_string()), (t("Mean"), fmt_time(mean(&values))), ("DNF".into(), format!("{:.1}%", dnf as f64 * 100.0 / n as f64))]));
+        let sessions = ui::sec(t("Sessions"), ui::aside(format!("{} · {}", t("best"), t("mean"))), list);
+        if ctx.phone {
+            let all = column![solves_head, heads, ui::rule(), column(lines)].spacing(6);
+            return ui::scroll(column![history, bests, distribution, volume, all, sessions].spacing(32).padding(Padding { right: 10.0, bottom: 16.0, ..Padding::ZERO })).height(Length::Fill).into();
+        }
+        // The desktop: the charts over the solves, which take the height left and scroll alone; the figures aside.
+        let all = column![solves_head, heads, ui::rule(), ui::scroll(container(column(lines)).padding(Padding { right: 12.0, ..Padding::ZERO })).height(Length::Fill)].spacing(6).height(Length::Fill);
+        let main = column![row![container(history).width(Length::FillPortion(3)), container(distribution).width(Length::FillPortion(2))].spacing(32), all].spacing(28).height(Length::Fill);
+        let side = column![bests, volume, sessions].spacing(32);
+        let vr = container(Space::new()).width(1).height(Length::Fill).style(|_| container::Style { background: Some(crate::theme::line().into()), ..Default::default() });
+        column![ui::rule(), row![container(main).padding(Padding { top: 24.0, right: 32.0, bottom: 0.0, left: 0.0 }).width(Length::Fill).height(Length::Fill), vr, container(ui::scroll(container(side).padding(Padding { top: 24.0, right: 12.0, bottom: 24.0, left: 32.0 })).height(Length::Fill)).width(400)].height(Length::Fill)].height(Length::Fill).into()
     }
 
     fn training<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
@@ -515,6 +575,6 @@ struct OwnedTrend<'a> {
 impl canvas::Program<Msg> for OwnedTrend<'_> {
     type State = ();
     fn draw(&self, state: &(), renderer: &iced::Renderer, theme: &iced::Theme, bounds: iced::Rectangle, cursor: iced::mouse::Cursor) -> Vec<canvas::Geometry> {
-        canvas::Program::<Msg>::draw(&Trend { times: &self.times, averages: &self.averages, cache: self.cache }, state, renderer, theme, bounds, cursor)
+        canvas::Program::<Msg>::draw(&Trend { times: &self.times, averages: &self.averages, axis: true, cache: self.cache }, state, renderer, theme, bounds, cursor)
     }
 }

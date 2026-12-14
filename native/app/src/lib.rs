@@ -107,6 +107,9 @@ struct App {
     /// The page shown (its place among the section's pages) and where the entering one slides from.
     tab: usize,
     slide: iced::Vector,
+    /// The section just left, sliding out, and the place the shown one takes in the shell's stack.
+    from: Option<Section>,
+    flip: bool,
     enter: Spring,
     toast: Spring,
     toast_text: Option<(String, Option<ToastAction>)>,
@@ -162,8 +165,11 @@ impl App {
             drawer_key: String::new(),
             tab: 0,
             entered: true,
-            slide: iced::Vector::new(0.0, 1.0),
-            enter: Spring::smooth(1.0),
+            slide: if std::env::var("QBIX_FROM").as_deref() == Ok("x") { iced::Vector::new(1.0, 0.0) } else { iced::Vector::new(0.0, 1.0) },
+            // QBIX_FROM stops a page change part way, the timer on its way out, for the captures.
+            from: std::env::var_os("QBIX_FROM").map(|_| Section::Timer),
+            flip: false,
+            enter: Spring::smooth(if std::env::var_os("QBIX_FROM").is_some() { 0.4 } else { 1.0 }),
             toast: Spring::smooth(0.0),
             toast_text: None,
             toast_until: None,
@@ -224,6 +230,8 @@ impl App {
                     let place = |x: Section| shell::MAIN.iter().map(|m| m.0).chain(shell::REST.iter().map(|r| r.0)).position(|y| y == x).unwrap_or(0) as f32;
                     let way = (place(s) - place(self.section)).signum();
                     self.slide = if self.ctx.phone { iced::Vector::new(way, 0.0) } else { iced::Vector::new(0.0, way) };
+                    self.from = Some(self.section);
+                    self.flip = !self.flip;
                     self.section = s;
                     self.entered = true;
                     self.enter.set(0.0);
@@ -501,7 +509,7 @@ impl App {
         let (open, key, tab) = self.page_drawer();
         // Another page of the same section slides in from its side.
         if tab != self.tab {
-            if !self.entered { self.slide = iced::Vector::new(if tab > self.tab { 1.0 } else { -1.0 }, 0.0); self.enter.set(0.0); self.enter.to(1.0) }
+            if !self.entered { self.from = None; self.slide = iced::Vector::new(if tab > self.tab { 1.0 } else { -1.0 }, 0.0); self.enter.set(0.0); self.enter.to(1.0) }
             self.tab = tab;
         }
         self.entered = false;
@@ -524,23 +532,30 @@ impl App {
         if !self.moving { self.last_frame = None }
     }
 
+    fn page(&self, section: Section) -> page::View<'_, Message> {
+        match section {
+        Section::Timer => self.timer.view(&self.ctx).map(Message::Timer),
+        Section::Algs => self.algs.view(&self.ctx).map(Message::Algs),
+        Section::Training => self.training.view(&self.ctx).map(Message::Training),
+        Section::Profile => self.profile.view(&self.ctx).map(Message::Profile),
+        Section::Settings => self.settings.view(&self.ctx).map(Message::Settings),
+        Section::Challenges => self.challenges.view(&self.ctx).map(Message::Challenges),
+        Section::Social => self.social.view(&self.ctx).map(Message::Social),
+        Section::Help => self.help.view(&self.ctx).map(Message::Help),
+        Section::Devices => self.devices.view(&self.ctx).map(Message::Devices),
+        }
+    }
+
     fn view(&self) -> Element<'_, Message> {
         if let Some(g) = &self.gallery { return g.view().map(Message::Gallery) }
-        let view = match self.section {
-            Section::Timer => self.timer.view(&self.ctx).map(Message::Timer),
-            Section::Algs => self.algs.view(&self.ctx).map(Message::Algs),
-            Section::Training => self.training.view(&self.ctx).map(Message::Training),
-            Section::Profile => self.profile.view(&self.ctx).map(Message::Profile),
-            Section::Settings => self.settings.view(&self.ctx).map(Message::Settings),
-            Section::Challenges => self.challenges.view(&self.ctx).map(Message::Challenges),
-            Section::Social => self.social.view(&self.ctx).map(Message::Social),
-            Section::Help => self.help.view(&self.ctx).map(Message::Help),
-            Section::Devices => self.devices.view(&self.ctx).map(Message::Devices),
-        };
+        let view = self.page(self.section);
+        let leaving = self.from.filter(|_| self.enter.value < 1.0).map(|s| self.page(s).body);
         let pending = self.ctx.store.outbox.len();
         shell::frame(shell::Frame {
             section: self.section,
             view,
+            leaving,
+            flip: self.flip,
             motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, slide: self.slide },
             phone: self.ctx.phone,
             toast: self.toast_text.clone().map(|(text, action)| (text, action.map(Message::Toast))),

@@ -8,6 +8,8 @@ use iced::{Point, Rectangle, Renderer, Size, Theme};
 pub struct Trend<'a> {
     pub times: &'a [Option<f64>],
     pub averages: &'a [Option<f64>],
+    /// Its scale written at the left: three times, a faint line across at each.
+    pub axis: bool,
     pub cache: &'a Cache,
 }
 
@@ -21,12 +23,20 @@ impl<Message> canvas::Program<Message> for Trend<'_> {
             // The scale leaves out the slowest tenth, so one bad solve does not flatten the rest.
             let mut sorted = kept.clone();
             sorted.sort_by(f64::total_cmp);
-            let lo = sorted[0];
+            // Nor the fastest fiftieth: a timer stopped by mistake would do the same from below.
+            let lo = sorted[sorted.len() / 50];
             let hi = sorted[((sorted.len() as f64 * 0.9) as usize).min(sorted.len() - 1)].max(lo + 1.0);
             let (w, h) = (frame.width(), frame.height());
             let n = self.times.len();
-            let x = |i: usize| 4.0 + (w - 8.0) * i as f32 / (n - 1).max(1) as f32;
-            let y = |t: f64| 5.0 + (h - 10.0) * (1.0 - ((t.min(hi) - lo) / (hi - lo)) as f32);
+            let left = if self.axis { 52.0 } else { 4.0 };
+            let x = |i: usize| left + (w - left - 4.0) * i as f32 / (n - 1).max(1) as f32;
+            let y = |t: f64| 5.0 + (h - 10.0) * (1.0 - ((t.clamp(lo, hi) - lo) / (hi - lo)) as f32);
+            if self.axis {
+                for v in [lo, (lo + hi) / 2.0, hi] {
+                    frame.fill(&Path::rectangle(Point::new(left, y(v).round()), Size::new(w - left, 1.0)), line());
+                    frame.fill_text(label(qbix_core::time::fmt_time(Some(v)), Point::new(0.0, y(v)), iced::alignment::Vertical::Center));
+                }
+            }
             let best = self.times.iter().enumerate().filter_map(|(i, t)| t.map(|t| (i, t))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|b| b.0);
             // The solves as dots, while they are few enough to tell apart: past that, the line alone reads better.
             for (i, t) in self.times.iter().enumerate().filter(|_| n <= 400) {
@@ -88,3 +98,48 @@ impl<Message> canvas::Program<Message> for Heat<'_> {
     }
 }
 
+
+/// A small muted text of a chart.
+fn label(content: String, position: Point, align_y: iced::alignment::Vertical) -> canvas::Text {
+    canvas::Text { content, position, color: ink3(), size: 12.0.into(), font: text(500), align_y, ..canvas::Text::default() }
+}
+
+/// How the times spread: a bar for each slice of time between the best and the slowest kept (the slowest twentieth
+/// left out, as one bad solve would flatten the rest), the slice of the mean in the accent.
+pub struct Spread<'a> {
+    pub times: Vec<f64>,
+    pub cache: &'a Cache,
+}
+
+impl<Message> canvas::Program<Message> for Spread<'_> {
+    type State = ();
+
+    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<Geometry> {
+        vec![self.cache.draw(renderer, bounds.size(), |frame: &mut Frame| {
+            if self.times.len() < 2 { return }
+            let mut sorted = self.times.clone();
+            sorted.sort_by(f64::total_cmp);
+            // Nor the fastest fiftieth: a timer stopped by mistake would do the same from below.
+            let lo = sorted[sorted.len() / 50];
+            let hi = sorted[((sorted.len() as f64 * 0.95) as usize).min(sorted.len() - 1)].max(lo + 1.0);
+            let (w, h) = (frame.width(), frame.height() - 20.0);
+            let bins = ((w / 22.0) as usize).clamp(6, 28);
+            let slot = |t: f64| ((((t.max(lo) - lo) / (hi - lo)) * bins as f64) as usize).min(bins - 1);
+            let mut counts = vec![0usize; bins];
+            for t in sorted.iter().filter(|t| **t <= hi) { counts[slot(*t)] += 1 }
+            let most = counts.iter().copied().max().unwrap_or(1).max(1) as f32;
+            let mean = slot(sorted.iter().sum::<f64>() / sorted.len() as f64);
+            let wide = (w - 3.0 * (bins as f32 - 1.0)) / bins as f32;
+            for (i, c) in counts.iter().enumerate() {
+                let tall = if *c == 0 { 2.0 } else { (h * *c as f32 / most).max(3.0) };
+                let colour = if *c == 0 { track() } else if i == mean { acc() } else { fade(acc(), 0.38) };
+                frame.fill(&Path::rounded_rectangle(Point::new(i as f32 * (wide + 3.0), h - tall), Size::new(wide, tall), 3.0.into()), colour);
+            }
+            let fmt = |v: f64| qbix_core::time::fmt_time(Some(v));
+            let under = Point::new(0.0, h + 6.0);
+            frame.fill_text(label(fmt(lo), under, iced::alignment::Vertical::Top));
+            frame.fill_text(canvas::Text { align_x: iced::alignment::Horizontal::Center.into(), ..label(fmt((lo + hi) / 2.0), Point::new(w / 2.0, under.y), iced::alignment::Vertical::Top) });
+            frame.fill_text(canvas::Text { align_x: iced::alignment::Horizontal::Right.into(), ..label(fmt(hi), Point::new(w, under.y), iced::alignment::Vertical::Top) });
+        })]
+    }
+}

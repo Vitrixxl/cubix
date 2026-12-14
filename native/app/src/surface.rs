@@ -186,3 +186,59 @@ impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'a, M
 impl<'a, Message: 'a> From<Surface<'a, Message>> for Element<'a, Message> {
     fn from(s: Surface<'a, Message>) -> Self { Element::new(s) }
 }
+
+/// A page on its way in or out: its content drawn moved by `by` (a share of its own size each way), cut at its
+/// frame (a margin's width further at the sides). Only a `live` one takes what is pressed.
+pub struct Slide<'a, Message> {
+    content: Element<'a, Message>,
+    by: Vector,
+    live: bool,
+}
+
+pub fn slide<'a, Message>(content: impl Into<Element<'a, Message>>, by: Vector, live: bool) -> Slide<'a, Message> { Slide { content: content.into(), by, live } }
+
+impl<'a, Message> Widget<Message, iced::Theme, iced::Renderer> for Slide<'a, Message> {
+    fn size(&self) -> Size<Length> { Size::new(Length::Fill, Length::Fill) }
+    fn children(&self) -> Vec<Tree> { vec![Tree::new(&self.content)] }
+    fn diff(&self, tree: &mut Tree) { tree.diff_children(std::slice::from_ref(&self.content)) }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::padded(limits, Length::Fill, Length::Fill, Padding::ZERO, |l| self.content.as_widget_mut().layout(&mut tree.children[0], renderer, l))
+    }
+
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer, operation: &mut dyn Operation) {
+        self.content.as_widget_mut().operate(&mut tree.children[0], layout.children().next().unwrap(), renderer, operation)
+    }
+
+    fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &iced::Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
+        if !self.live && !matches!(event, Event::Window(_)) { return }
+        self.content.as_widget_mut().update(&mut tree.children[0], event, layout.children().next().unwrap(), cursor, renderer, clipboard, shell, viewport)
+    }
+
+    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &iced::Renderer) -> mouse::Interaction {
+        if !self.live { return mouse::Interaction::None }
+        self.content.as_widget().mouse_interaction(&tree.children[0], layout.children().next().unwrap(), cursor, viewport, renderer)
+    }
+
+    fn draw(&self, tree: &Tree, renderer: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+        let b = layout.bounds();
+        let by = Vector::new((self.by.x * (b.width + 80.0)).round(), (self.by.y * b.height).round());
+        if by.x.abs() >= b.width + 80.0 || by.y.abs() >= b.height { return }
+        let child = layout.children().next().unwrap();
+        if by == Vector::ZERO { return self.content.as_widget().draw(&tree.children[0], renderer, theme, style, child, cursor, viewport) }
+        // What the content may draw in is told to it too, moved back with it: a layer it opens itself (a button's)
+        // would otherwise show outside the frame.
+        let clip = Rectangle { x: b.x - 40.0, width: b.width + 80.0, ..b };
+        let Some(seen) = (clip - by).intersection(&(*viewport - by)) else { return };
+        renderer.with_layer(clip, |r| r.with_translation(by, |r| self.content.as_widget().draw(&tree.children[0], r, theme, style, child, mouse::Cursor::Unavailable, &seen)));
+    }
+
+    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &iced::Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        if !self.live { return None }
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout.children().next().unwrap(), renderer, viewport, translation)
+    }
+}
+
+impl<'a, Message: 'a> From<Slide<'a, Message>> for Element<'a, Message> {
+    fn from(s: Slide<'a, Message>) -> Self { Element::new(s) }
+}

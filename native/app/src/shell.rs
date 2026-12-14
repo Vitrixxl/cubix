@@ -58,6 +58,9 @@ pub struct Motion {
 pub struct Frame<'a, M> {
     pub section: Section,
     pub view: View<'a, M>,
+    /// The body of the section just left, while it slides out, and which of the two places the new one takes.
+    pub leaving: Option<Element<'a, M>>,
+    pub flip: bool,
     pub motion: Motion,
     pub phone: bool,
     pub toast: Option<(String, Option<M>)>,
@@ -73,19 +76,18 @@ pub struct Frame<'a, M> {
 }
 
 pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
-    let Frame { section, view, motion, phone, toast, go, sync, menu, on_menu, pick, user, signed_in } = f;
+    let Frame { section, view, leaving, flip, motion, phone, toast, go, sync, menu, on_menu, pick, user, signed_in } = f;
     let a = view.chrome;
     let mut layers: Vec<Element<'a, M>> = vec![Backdrop.into()];
     let View { title, lead, tabs, tools, body, drawer, overlay, .. } = view;
 
-    // The body slides in from where it was asked for (the next section or page from one side, the previous from
-    // the other) and out of the ground.
+    // A page change is whole: the page left goes out one way as the new one comes in from the other (the next
+    // section or page from one side, the previous from the other). Each keeps its place in the stack while it shows,
+    // so that what it holds (how far it was scrolled) stays with it on its way out.
     let e = motion.enter.clamp(0.0, 1.0);
-    let body: Element<'a, M> = stack![
-        float(container(body).width(Length::Fill).height(Length::Fill)).translate(move |_, _| motion.slide * (32.0 * (1.0 - e))),
-        container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(sheet(), (1.0 - e) * 0.92).into()), ..Default::default() }),
-    ]
-    .into();
+    let entering: Element<'a, M> = crate::surface::slide(body, motion.slide * (1.0 - e), true).into();
+    let leaving: Element<'a, M> = crate::surface::slide(leaving.filter(|_| e < 1.0).unwrap_or_else(|| Space::new().into()), motion.slide * -e, false).into();
+    let body: Element<'a, M> = if flip { stack![entering, leaving] } else { stack![leaving, entering] }.into();
 
     // The header: the section's name (or what the page puts in its place). On a phone it is only read.
     let bare = phone && lead.is_none() && title.is_empty();

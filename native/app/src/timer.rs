@@ -623,7 +623,11 @@ impl Page {
                 mouse_area(content).on_press(Msg::Press).on_release(Msg::Release).into()
             }
         };
-        column![container(container(self.info(ctx)).max_width(820)).width(Length::Fill).center_x(Length::Fill), pad].height(Length::Fill).into()
+        let (scramble, figures) = self.info(ctx);
+        let wide = |e: Element<'a, Msg>| container(container(e).max_width(820)).width(Length::Fill).center_x(Length::Fill);
+        // A phone reads everything at the top, the pad under the thumb; the desktop, played from the keyboard, keeps
+        // the scramble at the top and its figures at the bottom, the time between them.
+        if ctx.phone { column![scramble, figures, pad].height(Length::Fill).into() } else { column![wide(scramble), pad, wide(figures)].height(Length::Fill).into() }
     }
 
     fn scramble_text<'a>(&self, s: &str, alpha: f32, ctx: &Ctx) -> Element<'a, Msg> {
@@ -633,8 +637,9 @@ impl Page {
         text(s.replace(' ', if ctx.phone { "\u{2004}" } else { "\u{2002}" })).size(size).line_height(1.5).font(crate::theme::text(400)).color(fade(ink(), alpha)).align_x(if ctx.phone { Alignment::Start } else { Alignment::Center }).width(Length::Fill).into()
     }
 
-    /// What there is to read, at the top: the scramble, the averages, the last solve's verdict, the session.
-    fn info<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+    /// What there is to read: the scramble, then the figures (the averages, the last solves, the last solve's
+    /// verdict, the session).
+    fn info<'a>(&'a self, ctx: &'a Ctx) -> (Element<'a, Msg>, Element<'a, Msg>) {
         let a = self.chrome();
         let phone = ctx.phone;
         let s = self.swap.value.clamp(0.0, 1.0);
@@ -656,11 +661,12 @@ impl Page {
             stats = stats.push(container(column![tx(label, 12.0, 400, fade(ink3(), a)), tx(fmt_time(v), if phone { 22.0 } else { 26.0 }, 600, fade(ink(), a))].spacing(1)).width(Length::Fill).center_y(Length::Fill).padding([0, 14]));
         }
 
-        let mut col = column![scrambles, ui::boxed(stats, a)];
+        let mut col = column![];
+        if !phone { col = col.push(container(self.verdict(ctx)).width(Length::Fill).center_x(Length::Fill)).push(Space::new().height(14)) }
+        col = col.push(ui::boxed(stats, a));
         // The last five solves of the session, the newest first: each opens its solve.
         let last: Vec<Element<'a, Msg>> = self.current_session(&ctx.store).map_or_else(Vec::new, |id| ctx.store.solves_of(id).rev().take(5).enumerate().map(|(i, s)| press(Look::Ghost, tx(fmt_time(s.value()), if phone { 14.0 } else { 15.0 }, if i == 0 { 600 } else { 500 }, fade(if i == 0 { ink() } else { ink3() }, a))).width(Length::Fill).height(34).padding(0).opacity(a).on_press(Msg::Drawer(Some(Pane::Solve(s.id)))).into()).collect());
         if !last.is_empty() { col = col.push(Space::new().height(6)).push(row(last).spacing(4)) }
-        if !phone { col = col.push(Space::new().height(12)).push(container(self.verdict(ctx)).width(Length::Fill).center_x(Length::Fill)) }
         if Self::mode(ctx) == "multi-blind" && !matches!(self.timer.phase, Phase::Running) {
             col = col.push(container(row![tx(t("Cubes"), 13.0, 400, fade(ink3(), a)), ui::field("2", &self.cubes, Msg::Cubes).width(64).padding([5, 10])].spacing(8).align_y(Alignment::Center)).padding(ui::padding_top(10.0)));
         }
@@ -669,7 +675,7 @@ impl Page {
             let n = session.map_or(0, |s| ctx.store.solves_of(s).count());
             col = col.push(press(Look::Ghost, row![tx(format!("{} · {}", session_title(&ctx.store, session), qbix_core::i18n::plural(n, "{0} solve", "{0} solves")), 13.0, 400, fade(ink3(), a)), Space::new().width(Length::Fill), icon(icon::CHEVRON_RIGHT, 14.0, fade(ink3(), a))].align_y(Alignment::Center)).width(Length::Fill).height(40).padding(0).opacity(a).on_press(Msg::Drawer(Some(Pane::Session))));
         }
-        col.into()
+        (scrambles.into(), col.into())
     }
 
     /// The verdict of the last solve, while it is the one shown; the next scramble; deleting it.
@@ -1025,7 +1031,7 @@ struct OwnedTrend<'a> {
 impl canvas::Program<Msg> for OwnedTrend<'_> {
     type State = ();
     fn draw(&self, state: &(), renderer: &iced::Renderer, theme: &iced::Theme, bounds: iced::Rectangle, cursor: iced::mouse::Cursor) -> Vec<canvas::Geometry> {
-        canvas::Program::<Msg>::draw(&Trend { times: &self.times, averages: &self.averages, cache: self.cache }, state, renderer, theme, bounds, cursor)
+        canvas::Program::<Msg>::draw(&Trend { times: &self.times, averages: &self.averages, axis: false, cache: self.cache }, state, renderer, theme, bounds, cursor)
     }
 }
 
