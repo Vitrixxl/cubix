@@ -344,5 +344,9 @@
  "{0}: {1} solves imported, {2} left out": "{0}: {1} Solves importiert, {2} ausgelassen",
  "mean": "Mittel",
  "Mean": "Mittel",
- "Solves": "Lösungen"
+ "Solves": "Lösungen",
+ "A new version is available": "Eine neue Version ist verfügbar",
+ "Update": "Aktualisieren",
+ "Downloading the update…": "Update wird heruntergeladen…",
+ "The update could not be installed": "Das Update konnte nicht installiert werden"
 }

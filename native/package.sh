@@ -8,5 +8,5 @@ dest=$(realpath -m "$1")
 cd "$(dirname "$0")"
 mkdir -p "$dest"
 ./android/build.sh all
-cp "${CARGO_TARGET_DIR:-target}/qbix.apk" "$dest/qbix.apk"
+cp "${CARGO_TARGET_DIR:-target}/qbix.apk" "${CARGO_TARGET_DIR:-target}/qbix.json" "$dest/"
 ls -la "$dest"

@@ -26,6 +26,8 @@ pub enum Msg {
     RandomAuf,
     /// How the training's cases come: random, least, slowest, due.
     Order(&'static str),
+    /// Handled by the app: installs the build the server offers.
+    Update,
     Server(String),
     SaveServer,
     Username(String),
@@ -97,6 +99,7 @@ impl Page {
                 ctx.store.settings.training_order = o.into();
                 ctx.changed();
             }
+            Msg::Update => {}
             Msg::Server(s) => self.server = Some(s),
             Msg::SaveServer => {
                 if let Some(s) = self.server.take() {
@@ -245,7 +248,7 @@ impl Page {
             ui::line(t("Export all solves")).sub(qbix_core::i18n::plural(ctx.store.solves.len(), "{0} solve", "{0} solves")).right(row![ui::button(Look::Soft, None, "CSV".into(), true).on_press(Msg::Export("csv")), ui::button(Look::Soft, None, "JSON".into(), true).on_press(Msg::Export("json"))].spacing(8)).into(),
             stacked(t("Import"), Some(format!("{}, Qbix", qbix_core::import::APPS.join(", "))), column![row![ui::field("/home/…/cstimer.txt", &self.import_path, Msg::ImportPath).on_submit(Msg::Import).width(Length::Fill), ui::button(Look::Soft, None, t("Import"), false).on_press_maybe((!self.import_path.trim().is_empty()).then_some(Msg::Import))].spacing(8).align_y(Alignment::Center), ui::small(t("Give the file's path, or drop it on the window. Duplicates are skipped and the sessions in the file are kept."))].spacing(8).into()),
         ];
-        let about = vec![ui::line(t("Licences")).sub("Hanken Grotesk (OFL) · Lucide (ISC)".into()).into(), ui::line(t("Version")).value(env!("CARGO_PKG_VERSION").to_string()).into()];
+        let about = vec![ui::line(t("Licences")).sub("Hanken Grotesk (OFL) · Lucide (ISC)".into()).into(), if ctx.update { ui::line(t("Version")).sub(t("A new version is available")).right(ui::button(Look::Primary, None, t("Update"), true).on_press(Msg::Update)).into() } else { ui::line(t("Version")).value(env!("CARGO_PKG_VERSION").to_string()).into() }];
 
         let mut left = column![ui::sec(t("Account"), None, ui::rows(account)), ui::sec(t("Appearance"), None, ui::rows(appearance)), ui::sec(t("Timer"), None, ui::rows(timer))].spacing(32);
         if let Some(e) = &self.error { left = left.push(tx(e.clone(), 13.0, 500, bad())) }

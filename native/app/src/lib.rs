@@ -69,6 +69,9 @@ enum Message {
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     Wake,
     Toast(ToastAction),
+    /// The build the server offers.
+    Latest(Option<u64>),
+    Installed(bool),
     SyncTick,
     Pushed(Vec<String>, Result<sync::PushResult, ApiError>),
     Pulled(Result<sync::Page, ApiError>),
@@ -202,7 +205,10 @@ impl App {
             Section::Challenges => app.challenges.enter(&app.ctx).map(Message::Challenges),
             _ => Task::none(),
         };
-        (app, Task::batch([task.map(Message::Timer), first, Task::done(Message::SyncTick), iced::system::theme().map(Message::SystemTheme)]))
+        // A build made to be served asks the server whether it offers a newer one.
+        let server = app.ctx.store.settings.server.clone();
+        let latest = if ctx::build() > 0 { Task::perform(ctx::spawn(move || qbix_core::api::latest_build(&server)), Message::Latest) } else { Task::none() };
+        (app, Task::batch([task.map(Message::Timer), first, latest, Task::done(Message::SyncTick), iced::system::theme().map(Message::SystemTheme)]))
     }
 
     fn springs(&mut self) -> [&mut Spring; 5] { [&mut self.drawer, &mut self.content, &mut self.enter, &mut self.toast, &mut self.menu] }
@@ -320,6 +326,22 @@ impl App {
             Message::Toast(ToastAction::UndoDelete) => {
                 self.timer.undo(&mut self.ctx);
                 self.toast_until = Some(Instant::now());
+                Task::none()
+            }
+            Message::Latest(build) => {
+                if build.is_some_and(|b| b > ctx::build()) {
+                    self.ctx.update = true;
+                    self.ctx.toast_with(qbix_core::t("A new version is available"), ToastAction::Update);
+                }
+                Task::none()
+            }
+            Message::Toast(ToastAction::Update) | Message::Settings(settings::Msg::Update) => {
+                self.ctx.toast(qbix_core::t("Downloading the update…"));
+                let url = format!("{}/download/qbix.apk", self.ctx.store.settings.server.trim_end_matches('/'));
+                Task::perform(ctx::spawn(move || ctx::install(&url)), Message::Installed)
+            }
+            Message::Installed(ok) => {
+                if !ok { self.ctx.toast(qbix_core::t("The update could not be installed")) }
                 Task::none()
             }
             Message::Timer(m) => self.timer.update(m, &mut self.ctx).map(Message::Timer),

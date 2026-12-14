@@ -344,5 +344,9 @@
  "{0}: {1} solves imported, {2} left out": "{0} : {1} résolutions importées, {2} écartées",
  "mean": "moyenne",
  "Mean": "Moyenne",
- "Solves": "Résolutions"
+ "Solves": "Résolutions",
+ "A new version is available": "Une nouvelle version est disponible",
+ "Update": "Mettre à jour",
+ "Downloading the update…": "Téléchargement de la mise à jour…",
+ "The update could not be installed": "La mise à jour n’a pas pu être installée"
 }

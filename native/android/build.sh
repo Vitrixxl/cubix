@@ -12,6 +12,8 @@ JAR=$(ls "$SDK"/platforms/*/android.jar | tail -1)
 export CARGO_HOME=$T/cargo RUSTUP_HOME=$T/rustup PATH=$T/cargo/bin:$T/jdk/bin:$PATH JAVA_HOME=$T/jdk
 tgt=${CARGO_TARGET_DIR:-target}
 out=$tgt/android
+# The build number, in the app and in the APK: the minute of the last commit that changed the app.
+export QBIX_BUILD=${QBIX_BUILD:-$(( $(git log -1 --format=%ct -- .) / 60 ))}
 rm -rf $out && mkdir -p $out/lib
 build() { # target abi clang
   t=$1; up=$(echo "$t" | tr a-z- A-Z_)
@@ -23,7 +25,7 @@ build() { # target abi clang
 case $abis in x86_64|all) build x86_64-linux-android x86_64 x86_64-linux-android ;; esac
 case $abis in arm64|all) build aarch64-linux-android arm64-v8a aarch64-linux-android ;; esac
 "$BT/aapt2" compile --dir android/res -o $out/res.zip
-"$BT/aapt2" link -o $out/base.apk --manifest android/AndroidManifest.xml -I "$JAR" $out/res.zip
+"$BT/aapt2" link -o $out/base.apk --manifest android/AndroidManifest.xml --version-code $QBIX_BUILD -I "$JAR" $out/res.zip
 python3 -c "
 import os, sys, zipfile
 z = zipfile.ZipFile(sys.argv[1], 'a', zipfile.ZIP_DEFLATED)
@@ -36,4 +38,6 @@ z.close()" $out/base.apk $out/lib
 key=$T/debug.keystore
 [ -f $key ] || keytool -genkeypair -keystore $key -storepass android -keypass android -alias qbix -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Qbix debug" >/dev/null 2>&1
 "$BT/apksigner" sign --ks $key --ks-pass pass:android --key-pass pass:android --out $tgt/qbix.apk $out/aligned.apk
+# What the installed app reads to know a newer build is served.
+echo "{\"build\": $QBIX_BUILD}" > $tgt/qbix.json
 echo "$tgt/qbix.apk ($(du -h $tgt/qbix.apk | cut -f1))"

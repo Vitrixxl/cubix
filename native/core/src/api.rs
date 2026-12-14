@@ -35,6 +35,12 @@ pub struct Api {
 
 fn agent(timeout: u64) -> ureq::Agent { ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(timeout))).build().into() }
 
+/// The build of the Android app the server offers (download/qbix.json, written beside the APK), if it says.
+pub fn latest_build(server: &str) -> Option<u64> {
+    let mut response = agent(15).get(format!("{}/download/qbix.json", server.trim_end_matches('/'))).call().ok()?;
+    response.body_mut().read_json::<Value>().ok()?.get("build")?.as_u64()
+}
+
 impl Api {
     pub fn new(server: &str, token: Option<String>) -> Self { Self { base: server.trim_end_matches('/').to_string() + "/api", token } }
 

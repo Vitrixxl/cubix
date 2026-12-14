@@ -19,6 +19,8 @@ pub enum SyncState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToastAction {
     UndoDelete,
+    /// Downloads the build the server offers and hands it to the system's installer.
+    Update,
 }
 
 /// The smart cube: what the radio sees and, once one is connected, its state as it turns.
@@ -49,6 +51,8 @@ pub struct Ctx {
     /// How open the drawer is (0–1), for what is placed beside it.
     pub drawer: f32,
     pub toast: Option<(String, Option<ToastAction>)>,
+    /// The server offers a newer build than this one.
+    pub update: bool,
     /// The account's changes should come down now (a sign-in).
     pub pull: bool,
     /// The app's socket, once connected (messages sent while it is down are dropped).
@@ -60,7 +64,7 @@ pub struct Ctx {
 impl Ctx {
     pub fn new(store: Store) -> Self {
         let sync = if store.signed_in() { SyncState::Offline } else { SyncState::Local };
-        Self { store, sync, phone: false, width: 1440.0, height: 900.0, drawer: 0.0, toast: None, pull: false, live: None, ble: None, smart: Smart::default() }
+        Self { store, sync, phone: false, width: 1440.0, height: 900.0, drawer: 0.0, toast: None, update: false, pull: false, live: None, ble: None, smart: Smart::default() }
     }
 
     /// The store changed: it is written now, and goes up at the next synchronisation.
@@ -84,6 +88,61 @@ pub fn spawn<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> im
         let _ = tx.send(work());
     });
     async move { rx.await.expect("the worker thread ended") }
+}
+
+/// This build's number (the minute of the last commit that changed the app), 0 when it was not built to be served.
+pub fn build() -> u64 { option_env!("QBIX_BUILD").and_then(|b| b.parse().ok()).unwrap_or(0) }
+
+/// Installs the app found at an address. Only Android's build is served: elsewhere the app is built where it runs.
+#[cfg(not(target_os = "android"))]
+pub fn install(url: &str) -> bool { open_url(url) }
+
+/// Installs the app found at an address: the system downloads it, then its installer is shown the file.
+#[cfg(target_os = "android")]
+pub fn install(url: &str) -> bool {
+    use jni::objects::{JObject, JValue};
+    const APK: &str = "application/vnd.android.package-archive";
+    let android = ndk_context::android_context();
+    let run = |env: &mut jni::JNIEnv| -> jni::errors::Result<bool> {
+        // SAFETY: the activity is the process's own, alive as long as it is.
+        let activity = unsafe { JObject::from_raw(android.context().cast()) };
+        let (service, address, mime, name) = (env.new_string("download")?, env.new_string(url)?, env.new_string(APK)?, env.new_string("qbix.apk")?);
+        let downloads = env.call_method(&activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&service)])?.l()?;
+        // The last update's file goes first: the system would keep both under two names.
+        let folder = env.call_method(&activity, "getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;", &[JValue::Object(&JObject::null())])?.l()?;
+        let old = env.new_object("java/io/File", "(Ljava/io/File;Ljava/lang/String;)V", &[JValue::Object(&folder), JValue::Object(&name)])?;
+        env.call_method(&old, "delete", "()Z", &[])?;
+        let uri = env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&address)])?.l()?;
+        let request = env.new_object("android/app/DownloadManager$Request", "(Landroid/net/Uri;)V", &[JValue::Object(&uri)])?;
+        env.call_method(&request, "setMimeType", "(Ljava/lang/String;)Landroid/app/DownloadManager$Request;", &[JValue::Object(&mime)])?;
+        env.call_method(&request, "setDestinationInExternalFilesDir", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Landroid/app/DownloadManager$Request;", &[JValue::Object(&activity), JValue::Object(&JObject::null()), JValue::Object(&name)])?;
+        let id = env.call_method(&downloads, "enqueue", "(Landroid/app/DownloadManager$Request;)J", &[JValue::Object(&request)])?.j()?;
+        // ponytail: asked twice a second for five minutes, a failed download only seen as that time running out; the
+        // download's status row if people wait on bad networks.
+        for _ in 0..600 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let file = env.call_method(&downloads, "getUriForDownloadedFile", "(J)Landroid/net/Uri;", &[JValue::Long(id)])?.l()?;
+            if file.is_null() { continue }
+            let action = env.new_string("android.intent.action.VIEW")?;
+            let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)])?;
+            env.call_method(&intent, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&file), JValue::Object(&mime)])?;
+            // A task of its own, and the installer may read the file.
+            env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(0x1000_0001)])?;
+            env.call_method(&activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)])?;
+            return Ok(true);
+        }
+        Ok(false)
+    };
+    // SAFETY: the VM is the process's own.
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(android.vm().cast()) }) else { return false };
+    let Ok(mut env) = vm.attach_current_thread() else { return false };
+    let done = run(&mut env);
+    // An exception left pending would end the process at the next call into the VM.
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    done.inspect_err(|e| eprintln!("install: {e}")).unwrap_or(false)
 }
 
 /// Opens an address in the person's browser.
