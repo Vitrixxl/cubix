@@ -571,7 +571,7 @@ impl App {
             body
         });
         let pending = self.ctx.store.outbox.len();
-        shell::frame(shell::Frame {
+        let frame = shell::frame(shell::Frame {
             section: self.section,
             view,
             leaving,
@@ -587,7 +587,12 @@ impl App {
             signed_in: self.ctx.store.signed_in(),
             on_menu: Message::SubMenu,
             pick: |m| Message::Pick(Box::new(m)),
-        })
+        });
+        // While a solve runs the whole window is the pad: a press stops it wherever it lands, on a faded button too.
+        if self.section == Section::Timer && self.timer.running() {
+            return iced::widget::stack![frame, iced::widget::mouse_area(iced::widget::Space::new().width(iced::Length::Fill).height(iced::Length::Fill)).on_press(Message::Timer(timer::Msg::Press)).on_release(Message::Timer(timer::Msg::Release))].into();
+        }
+        frame
     }
 
     fn subscription(&self) -> Subscription<Message> {

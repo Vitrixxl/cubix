@@ -530,6 +530,7 @@ impl Page {
     }
 
     /// Whether the timer is in the middle of something a page change would lose.
+    pub fn running(&self) -> bool { self.timer.phase == Phase::Running }
     pub fn busy(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Inspecting | Phase::Holding | Phase::Ready) || self.fmc.is_some() }
 
     pub fn set_inspection(&mut self, on: bool, hold_ms: u64) {
