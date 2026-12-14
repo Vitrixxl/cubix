@@ -601,10 +601,7 @@ impl Page {
             (Kind::Average, _) => self.average_view(ctx),
             (_, Some("cross")) => self.cross_view(ctx),
             (_, Some("learn")) => self.learn_view(ctx),
-            (_, Some(_)) => match self.current.as_deref().and_then(|id| catalog().case(id)) {
-                Some(c) => container(container(self.flash_card(c, ctx)).max_width(560)).center_x(Length::Fill).into(),
-                None => Space::new().into(),
-            },
+            (_, Some(_)) => self.recog_view(ctx),
             (Kind::Steps, _) => self.steps_view(ctx),
             (Kind::Blind, _) => self.blind_view(ctx),
             (Kind::Recognition, _) => self.recognition_view(ctx),
@@ -1042,18 +1039,48 @@ impl Page {
         self.stage(ctx, last.map(|&(ms, p)| fmt_solve(ms, p)), Space::new().into(), foot)
     }
 
-    /// The daily cross + 1: a state to plan, found or not; its shortest solutions on demand.
+    /// What a module without a timer fills the window with: what to look at in the middle, the answers under the thumb.
+    fn focus<'a>(&'a self, ctx: &'a Ctx, top: Element<'a, Msg>, middle: Element<'a, Msg>, foot: Element<'a, Msg>) -> Element<'a, Msg> {
+        column![top, container(middle).center(Length::Fill), container(foot).max_width(if ctx.phone { f32::INFINITY } else { 420.0 })].align_x(Alignment::Center).height(Length::Fill).into()
+    }
+
+    /// Two answers side by side, each as wide as the other.
+    fn answers<'a>(&'a self, no: Msg, yes: Msg, yes_name: String) -> Element<'a, Msg> {
+        row![ui::button(Look::Danger, None, t("Missed"), false).width(Length::Fill).height(56).on_press(no), ui::button(Look::Primary, None, yes_name, false).width(Length::Fill).height(56).on_press(yes)].spacing(10).into()
+    }
+
+    /// The daily recognition: the case large in the middle, its seconds running out, then its name and whether it was known.
+    fn recog_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let Some(c) = self.current.as_deref().and_then(|id| catalog().case(id)) else { return Space::new().into() };
+        let seconds = Self::seconds(ctx);
+        let gone = ((self.now - self.shown_at).as_secs_f32() / seconds as f32).clamp(0.0, 1.0);
+        let mut middle = column![diagram::case(c, if ctx.phone { 240.0 } else { 300.0 }, diagram::cache_of(&format!("case:{}", c.id)))].spacing(18).align_x(Alignment::Center);
+        let foot: Element<'a, Msg> = if self.revealed {
+            let alg = ctx.store.learned.get(&c.id).and_then(|v| v.first().cloned()).or_else(|| c.algorithms.first().map(|x| x.display())).unwrap_or_default();
+            middle = middle.push(tx(format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 22.0, 600, ink())).push(tx(alg, 17.0, 600, ink()).align_x(Alignment::Center));
+            self.answers(Msg::Knew(false), Msg::Knew(true), t("Got it"))
+        } else {
+            middle = middle.push(container(ui::bar(1.0 - gone, acc(), 4.0)).width(240)).push(ui::small(tf("{0} s left for this case", &[&format!("{:.1}", seconds as f32 * (1.0 - gone))])));
+            ui::button(Look::Primary, Some(icon::EYE), t("Reveal"), false).width(Length::Fill).height(56).on_press(Msg::Reveal).into()
+        };
+        self.focus(ctx, Space::new().into(), middle.into(), foot)
+    }
+
+    /// The daily cross + 1: the scramble at the top, the state to plan in the middle, found or not under the thumb; its
+    /// shortest solutions on demand.
     fn cross_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let n = routine::cross_moves(&ctx.store);
-        let cube: Element<'a, Msg> = if self.scramble.is_empty() { Space::new().height(170).into() } else { iced::widget::canvas(crate::diagram::Moves { setup: self.scramble.clone(), n: 3, mask: crate::cube3d::Mask::Full, top: false, wca: true, cache: crate::diagram::cache_of(&format!("steps:{}", self.asked)) }).width(170).height(170).into() };
-        let solutions: Element<'a, Msg> = match (&self.solutions, self.revealed) {
-            (Some(list), true) => ui::rows(list.iter().map(|(m, slot)| ui::alg_line(steps::held(m)).value(slot.clone()).into()).collect()),
-            (None, true) => ui::small(t("Searching the shortest solutions…")).into(),
-            _ => ui::small(t("White on the bottom, green in front: the solutions are written as you hold the cube.")).into(),
-        };
-        let d = routine::today(&ctx.store);
-        let answer = row![ui::button(Look::Danger, None, t("Missed"), false).on_press(Msg::Found(false)), ui::button(Look::Primary, None, t("Found"), false).on_press(Msg::Found(true))].spacing(8);
-        let card = ui::card(column![self.scramble_line(ctx), cube, tx(tf("Cross + 1 in {0} moves", &[&n]), 15.0, 600, ink()), answer, ui::button(Look::Ghost, Some(icon::EYE), if self.revealed { t("Hide") } else { t("Show the shortest solutions") }, true).on_press(Msg::Reveal), ui::small(tf("{0} found of {1}", &[&d.found, &d.tried]))].spacing(14).align_x(Alignment::Center)).width(Length::Fill).padding([24, 16]).center_x(Length::Fill);
-        ui::scroll(container(column![card, ui::sec(t("Solutions"), None, solutions)].spacing(32).max_width(560)).center_x(Length::Fill)).height(Length::Fill).into()
+        let side = if ctx.phone { 230.0 } else { 280.0 };
+        let cube: Element<'a, Msg> = if self.scramble.is_empty() { Space::new().height(side).into() } else { iced::widget::canvas(crate::diagram::Moves { setup: self.scramble.clone(), n: 3, mask: crate::cube3d::Mask::Full, top: false, wca: true, cache: crate::diagram::cache_of(&format!("steps:{}", self.asked)) }).width(side).height(side).into() };
+        let mut middle = column![cube, tx(tf("Cross + 1 in {0} moves", &[&n]), 17.0, 600, ink())].spacing(14).align_x(Alignment::Center);
+        if self.revealed {
+            middle = middle.push(match &self.solutions {
+                Some(list) => container(ui::rows(list.iter().map(|(m, slot)| ui::alg_line(steps::held(m)).value(slot.clone()).into()).collect())).max_width(420).into(),
+                None => Element::from(ui::small(t("Searching the shortest solutions…"))),
+            });
+        }
+        let scramble = text(if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.replace(' ', "\u{2004}") }).size(if ctx.phone { 20.0 } else { 27.0 }).line_height(1.5).font(crate::theme::text(600)).color(fade(ink(), self.swap.value.clamp(0.0, 1.0))).align_x(if ctx.phone { Alignment::Start } else { Alignment::Center }).width(Length::Fill);
+        let foot = column![ui::button(Look::Ghost, Some(icon::EYE), if self.revealed { t("Hide") } else { t("Show the shortest solutions") }, true).on_press(Msg::Reveal), self.answers(Msg::Found(false), Msg::Found(true), t("Found"))].spacing(10).align_x(Alignment::Center);
+        self.focus(ctx, container(scramble).padding(Padding { top: 8.0, ..Padding::ZERO }).into(), middle.into(), foot.into())
     }
 }
