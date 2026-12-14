@@ -67,6 +67,9 @@ fn palette(accent: &str, dark: bool) -> Palette {
     let (acc, on_acc, w, k) = (hex(acc), hex(on_acc), Color::WHITE, Color::BLACK);
     // The neutrals: ground, three steps above it, a hairline, text and muted text.
     let (ground, s1, s2, s3, line, ink, mute, ok, bad, warn) = if dark { (hex(0x0e0f11), hex(0x151619), hex(0x1e2023), hex(0x2b2d32), hex(0x25272b), hex(0xededf0), hex(0x8c8f9a), hex(0x4cc38a), hex(0xf2766d), hex(0xe8a94a)) } else { (hex(0xfcfcfd), hex(0xf5f5f7), hex(0xececf0), w, hex(0xe3e3e8), hex(0x1a1b1f), hex(0x676a76), hex(0x12805a), hex(0xc9372c), hex(0xa86a00)) };
+    // The neutrals lean a little towards the accent: the ground and what sits on it change with the theme, quietly.
+    let lean = |c: Color| mix(c, acc, if dark { 0.05 } else { 0.035 });
+    let (ground, s1, s2, s3, line) = (lean(ground), lean(s1), lean(s2), lean(s3), lean(line));
     Palette {
         ground,
         sheet: ground,
@@ -74,8 +77,8 @@ fn palette(accent: &str, dark: bool) -> Palette {
         raised: s3,
         track: s2,
         soft: s1,
-        glass: if dark { hex(0x26282d) } else { w },
-        glass_edge: if dark { hex(0x3a3c42) } else { hex(0xe3e3e8) },
+        glass: lean(if dark { hex(0x26282d) } else { w }),
+        glass_edge: lean(if dark { hex(0x3a3c42) } else { hex(0xe3e3e8) }),
         ink,
         ink2: mix(ink, mute, 0.6),
         ink3: mute,
