@@ -211,8 +211,10 @@ pub fn level(xp: u32) -> (u32, u32, u32) {
 }
 
 /// The current run of days practised in a row (today or yesterday counts as current), and the longest.
-pub fn streak(store: &Store) -> (u32, u32) {
-    let mut days: Vec<i64> = store.solves.iter().map(|s| crate::date::day(s.at())).collect();
+pub fn streak(store: &Store) -> (u32, u32) { runs(store.solves.iter().map(|s| crate::date::day(s.at())).collect()) }
+
+/// The run of days in a row that reaches today or yesterday, and the longest run.
+pub fn runs(mut days: Vec<i64>) -> (u32, u32) {
     days.sort();
     days.dedup();
     let (mut longest, mut run) = (0u32, 0u32);
@@ -220,8 +222,7 @@ pub fn streak(store: &Store) -> (u32, u32) {
         run = if i > 0 && days[i - 1] == d - 1 { run + 1 } else { 1 };
         longest = longest.max(run);
     }
-    let today = crate::date::today();
-    let current = if days.last().is_some_and(|l| *l >= today - 1) { run } else { 0 };
+    let current = if days.last().is_some_and(|l| *l >= crate::date::today() - 1) { run } else { 0 };
     (current, longest)
 }
 

@@ -29,10 +29,12 @@ pub struct View<'a, M> {
     pub chrome: f32,
     /// What a phone adds to the round button's menu: its name, what is chosen now, and what opens the choice.
     pub more: Option<(String, String, M)>,
+    /// The body takes the whole window: no header, no navigation (a training module running).
+    pub solo: bool,
 }
 
 impl<'a, M: 'a> View<'a, M> {
-    pub fn new(title: String, body: impl Into<Element<'a, M>>) -> Self { Self { title, lead: None, tabs: vec![], tools: vec![], body: body.into(), drawer: None, overlay: None, chrome: 1.0, more: None } }
+    pub fn new(title: String, body: impl Into<Element<'a, M>>) -> Self { Self { title, lead: None, tabs: vec![], tools: vec![], body: body.into(), drawer: None, overlay: None, chrome: 1.0, more: None, solo: false } }
 
     pub fn map<N: 'a>(self, f: impl Fn(M) -> N + Clone + 'a) -> View<'a, N>
     where
@@ -48,6 +50,7 @@ impl<'a, M: 'a> View<'a, M> {
             overlay: self.overlay.map(|o| o.map(f.clone())),
             chrome: self.chrome,
             more: self.more.map(|(n, v, m)| (n, v, f(m))),
+            solo: self.solo,
         }
     }
 }

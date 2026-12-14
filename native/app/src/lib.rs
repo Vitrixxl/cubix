@@ -199,7 +199,11 @@ impl App {
             app.algs.show(&id, &app.ctx);
         }
         let first = match app.section {
-            Section::Training => app.training.enter(&mut app.ctx).map(Message::Training),
+            // QBIX_MODULE starts a module of the daily training, for the captures.
+            Section::Training => match std::env::var("QBIX_MODULE").ok().and_then(|m| qbix_core::routine::MODULES.iter().find(|x| x.0 == m)) {
+                Some(m) => app.training.update(training::Msg::Start(Some(m.0)), &mut app.ctx).map(Message::Training),
+                None => app.training.enter(&mut app.ctx).map(Message::Training),
+            },
             Section::Profile => app.profile.enter(&app.ctx).map(Message::Profile),
             Section::Social => app.social.enter(&app.ctx).map(Message::Social),
             Section::Challenges => app.challenges.enter(&app.ctx).map(Message::Challenges),
@@ -225,7 +229,6 @@ impl App {
             self.moving = true;
             self.before = self.ctx.store.settings.prefs.clone();
         }
-        let (met, revision) = ((!matches!(message, Message::Frame(_))).then(|| qbix_core::goals::met(&self.ctx.store)), self.ctx.store.revision);
         let task = match message {
             Message::Pick(_) => Task::none(),
             Message::SubMenu(open) => {
@@ -439,11 +442,6 @@ impl App {
                 Task::none()
             }
         };
-        // A daily goal reached by what just happened is said once.
-        if let Some(met) = met.filter(|_| self.ctx.store.revision != revision) {
-            let now = qbix_core::goals::met(&self.ctx.store);
-            if let Some(i) = (0..3).find(|&i| now[i] && !met[i]) { self.ctx.toast(qbix_core::tf("Daily goal reached: {0}", &[&qbix_core::t(qbix_core::goals::GOALS[i].1)])) }
-        }
         // A new theme: the drawings kept in the old colours are drawn again.
         if theme::revision() != before {
             self.timer.restyle();
@@ -628,6 +626,9 @@ impl App {
             pick: |m| Message::Pick(Box::new(m)),
         });
         // While a solve runs the whole window is the pad: a press stops it wherever it lands, on a faded button too.
+        if self.section == Section::Training && self.training.running() {
+            return iced::widget::stack![frame, iced::widget::mouse_area(iced::widget::Space::new().width(iced::Length::Fill).height(iced::Length::Fill)).on_press(Message::Training(training::Msg::Press)).on_release(Message::Training(training::Msg::Release))].into();
+        }
         if self.section == Section::Timer && self.timer.running() {
             return iced::widget::stack![frame, iced::widget::mouse_area(iced::widget::Space::new().width(iced::Length::Fill).height(iced::Length::Fill)).on_press(Message::Timer(timer::Msg::Press)).on_release(Message::Timer(timer::Msg::Release))].into();
         }

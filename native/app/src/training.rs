@@ -19,12 +19,16 @@ use qbix_core::store::NewSolve;
 use qbix_core::time::{Penalty, fmt_solve, fmt_time};
 use qbix_core::timer::{Phase, Stop, Timer};
 use qbix_core::training::{self, CaseStats};
-use qbix_core::{steps, t, tf};
+use qbix_core::{routine, steps, t, tf};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
+    /// The daily training: its modules, and the one running.
+    Daily,
+    /// A daily module's average: never a tab of its own.
+    Average,
     Cases,
     Steps,
     Recognition,
@@ -56,12 +60,25 @@ pub enum Msg {
     Seconds(u32),
     /// How the cases come: random, least, slowest, due.
     Order(String),
+    /// The daily training: a module chosen or not, started (None: the next one to do), stopped.
+    Module(&'static str),
+    Start(Option<&'static str>),
+    Stop,
+    /// One of the daily training's settings.
+    Set(&'static str, String),
+    /// A set the daily recognition draws from, or not.
+    RecogSet(String),
+    Found(bool),
+    AvgPenalty(Penalty),
+    AvgDelete,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Pane {
     Choose,
     ByCase,
+    /// The sets of a daily module: `learn` or `recog`.
+    Sets(&'static str),
 }
 
 pub struct Page {
@@ -88,6 +105,11 @@ pub struct Page {
     now: Instant,
     stats: HashMap<String, CaseStats>,
     stats_revision: u64,
+    /// The daily module running, and whether the next one follows it.
+    module: Option<&'static str>,
+    chain: bool,
+    /// The training just ended: its figures show.
+    recap: bool,
 }
 
 fn seed(n: u64) -> u64 { qbix_core::store::now_ms().rotate_left(13) ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15) }
@@ -120,6 +142,9 @@ impl Page {
             now: Instant::now(),
             stats: HashMap::new(),
             stats_revision: u64::MAX,
+            module: None,
+            chain: false,
+            recap: false,
         }
     }
 
@@ -129,7 +154,19 @@ impl Page {
             Some("recognition") => Kind::Recognition,
             Some("review") => Kind::Review,
             Some("blind") => Kind::Blind,
-            _ => Kind::Cases,
+            Some("cases") => Kind::Cases,
+            _ => Kind::Daily,
+        }
+    }
+
+    /// How the page behaves: the tab shown, or what the daily module running is made of.
+    fn acts(&self, ctx: &Ctx) -> Kind {
+        match (Self::kind(ctx), self.module) {
+            (Kind::Daily, Some("learn")) => Kind::Cases,
+            (Kind::Daily, Some("recog")) => Kind::Recognition,
+            (Kind::Daily, Some("cross")) => Kind::Steps,
+            (Kind::Daily, Some(_)) => Kind::Average,
+            (k, _) => k,
         }
     }
 
@@ -139,19 +176,22 @@ impl Page {
 
     /// The cases this round draws from: the pool, or the cases due for a review.
     fn round(&self, ctx: &Ctx) -> Vec<String> {
-        match Self::kind(ctx) {
-            Kind::Review => training::due_cases(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64).into_iter().filter(|id| catalog().case(id).is_some_and(|c| c.puzzle() == Self::puzzle(ctx))).collect(),
+        match (self.acts(ctx), self.module) {
+            (_, Some("learn")) => routine::learn_pool(&ctx.store),
+            (_, Some("recog")) => routine::recog_pool(&ctx.store, &Self::puzzle(ctx)),
+            (Kind::Review, _) => training::due_cases(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64).into_iter().filter(|id| catalog().case(id).is_some_and(|c| c.puzzle() == Self::puzzle(ctx))).collect(),
             _ => Self::pool(ctx),
         }
     }
 
-    fn target(ctx: &Ctx) -> (&'static steps::Spec, u32) {
+    fn target(&self, ctx: &Ctx) -> (&'static steps::Spec, u32) {
+        if self.module.is_some() { return (steps::spec("xcross").unwrap(), routine::cross_moves(&ctx.store)) }
         let kind = ctx.store.settings.pref("training.steps").unwrap_or("cross-5");
         steps::of_type(kind).unwrap_or_else(|| steps::of_type("cross-5").unwrap())
     }
 
-    fn steps_context(ctx: &Ctx) -> Context {
-        let (s, n) = Self::target(ctx);
+    fn steps_context(&self, ctx: &Ctx) -> Context {
+        let (s, n) = self.target(ctx);
         Context::new("333", "standard", &if s.moves.is_empty() { s.id.to_string() } else { format!("{}-{n}", s.id) })
     }
 
@@ -165,8 +205,10 @@ impl Page {
     /// The page shown: its stats read again, a case or a step ready.
     pub fn enter(&mut self, ctx: &mut Ctx) -> Task<Msg> {
         self.refresh_stats(ctx);
-        match Self::kind(ctx) {
-            Kind::Steps | Kind::Blind if self.scramble.is_empty() || self.current.is_some() => self.next(ctx),
+        // Sent to another tab from elsewhere, the module running is left.
+        if Self::kind(ctx) != Kind::Daily { self.module = None }
+        match self.acts(ctx) {
+            Kind::Steps | Kind::Blind | Kind::Average if self.scramble.is_empty() || self.current.is_some() => self.next(ctx),
             Kind::Cases | Kind::Review | Kind::Recognition if self.current.as_ref().is_none_or(|c| !self.round(ctx).contains(c)) => self.next(ctx),
             _ => Task::none(),
         }
@@ -181,14 +223,24 @@ impl Page {
         self.asked += 1;
         self.swap.set(0.0);
         self.swap.to(1.0);
-        if Self::kind(ctx) == Kind::Blind {
+        if self.acts(ctx) == Kind::Daily {
+            self.current = None;
+            self.scramble.clear();
+            return Task::none();
+        }
+        if self.acts(ctx) == Kind::Average {
+            self.current = None;
+            let (asked, seed, c) = (self.asked, seed(self.asked), ctx.store.settings.context.clone());
+            return Task::perform(crate::ctx::spawn(move || qbix_core::scramble(&qbix_core::scramble::competition_event(&c), seed)), move |s| Msg::Scrambled(asked, s));
+        }
+        if self.acts(ctx) == Kind::Blind {
             self.current = None;
             let (asked, seed) = (self.asked, seed(self.asked));
             return Task::perform(crate::ctx::spawn(move || qbix_core::scramble("333bf", seed)), move |s| Msg::Scrambled(asked, s));
         }
-        if Self::kind(ctx) == Kind::Steps {
+        if self.acts(ctx) == Kind::Steps {
             self.current = None;
-            let (s, n) = Self::target(ctx);
+            let (s, n) = self.target(ctx);
             let (asked, seed) = (self.asked, seed(self.asked));
             return Task::perform(crate::ctx::spawn(move || steps::scramble(s, n, &mut qbix_core::Rng::new(seed))), move |s| Msg::Scrambled(asked, s));
         }
@@ -214,7 +266,7 @@ impl Page {
         let random = (seed(self.asked) % round.len() as u64) as usize;
         let others = || (0..round.len()).filter(|&i| round.len() == 1 || self.current.as_ref() != Some(&round[i]));
         let stat = |i: usize| self.stats.get(&round[i]);
-        let picked = match ctx.store.settings.training_order.as_str() {
+        let picked = match if self.module.is_some() { "random" } else { ctx.store.settings.training_order.as_str() } {
             "least" => others().min_by_key(|&i| stat(i).map_or(0, |s| s.count)),
             // A case never timed has no mean: it comes first.
             "slowest" => others().max_by(|&a, &b| stat(a).and_then(|s| s.mean).unwrap_or(f64::MAX).total_cmp(&stat(b).and_then(|s| s.mean).unwrap_or(f64::MAX))),
@@ -233,9 +285,16 @@ impl Page {
     }
 
     fn stopped(&mut self, stop: Stop, ctx: &mut Ctx) -> Task<Msg> {
+        if self.acts(ctx) == Kind::Average {
+            routine::today_mut(&mut ctx.store).avg.push((stop.ms, stop.penalty));
+            routine::settle(&mut ctx.store);
+            self.revealed = true;
+            ctx.changed();
+            return if routine::done(&ctx.store, "avg") { self.finish(ctx) } else { Task::none() };
+        }
         let new = NewSolve { time_ms: stop.ms, penalty: stop.penalty, scramble: Some(self.scramble.clone()), case_id: self.current.clone(), ..Default::default() };
-        let id = if Self::kind(ctx) == Kind::Steps {
-            let c = Self::steps_context(ctx);
+        let id = if self.acts(ctx) == Kind::Steps {
+            let c = self.steps_context(ctx);
             let session = ctx.store.session(&c);
             ctx.store.add(Some(session), &c, new)
         } else {
@@ -245,8 +304,40 @@ impl Page {
         };
         self.last = Some(id);
         self.revealed = true;
+        let ended = self.module == Some("learn") && {
+            let ended = routine::learn_tried(&mut ctx.store);
+            if routine::today(&ctx.store).learn == routine::LEARN_ALONE { ctx.toast(t("Now among the cases you already know")) }
+            ended
+        };
         ctx.changed();
         self.refresh_stats(ctx);
+        if ended { self.finish(ctx) } else { Task::none() }
+    }
+
+    /// A daily module starts: its cases drawn, its first try ready.
+    fn start(&mut self, module: &'static str, ctx: &mut Ctx) -> Task<Msg> {
+        let puzzle = Self::puzzle(ctx);
+        if module == "learn" && routine::learn_cases(&mut ctx.store, &puzzle).is_empty() {
+            ctx.toast(t("Every case of this puzzle is learned"));
+            return Task::none();
+        }
+        self.module = Some(module);
+        self.open = false;
+        (self.known, self.missed) = (0, 0);
+        self.current = None;
+        self.scramble.clear();
+        self.next(ctx)
+    }
+
+    /// The module running is done for today: the next one follows when they were started together.
+    fn finish(&mut self, ctx: &mut Ctx) -> Task<Msg> {
+        self.module = None;
+        self.current = None;
+        self.scramble.clear();
+        self.timer.reset();
+        if let Some(m) = routine::next(&ctx.store).filter(|_| self.chain) { return self.start(m, ctx) }
+        // Nothing follows: the figures, kept out of the way until now.
+        self.recap = true;
         Task::none()
     }
 
@@ -259,7 +350,7 @@ impl Page {
         let mut task = Task::none();
         if let Some(stop) = self.timer.tick(now) { task = self.stopped(stop, ctx) }
         // Recognition: the card turns over once its seconds are gone.
-        if Self::kind(ctx) == Kind::Recognition && self.current.is_some() && !self.revealed {
+        if self.acts(ctx) == Kind::Recognition && self.current.is_some() && !self.revealed {
             if now - self.shown_at >= Duration::from_secs(Self::seconds(ctx) as u64) { self.revealed = true } else { moving = true }
         }
         self.follow();
@@ -275,6 +366,8 @@ impl Page {
         self.focus.to((phase == Phase::Running) as u8 as f32);
     }
 
+    /// Whether a try is being timed: the whole window then stops it.
+    pub fn running(&self) -> bool { self.timer.phase == Phase::Running }
     pub fn busy(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready) }
 
     pub fn update(&mut self, msg: Msg, ctx: &mut Ctx) -> Task<Msg> {
@@ -283,13 +376,14 @@ impl Page {
         let mut task = Task::none();
         match msg {
             Msg::Kind(k) => {
-                ctx.store.settings.set_pref("training.kind", match k { Kind::Cases => "cases", Kind::Steps => "steps", Kind::Recognition => "recognition", Kind::Review => "review", Kind::Blind => "blind" });
+                (self.module, self.recap) = (None, false);
+                ctx.store.settings.set_pref("training.kind", match k { Kind::Daily | Kind::Average => "daily", Kind::Cases => "cases", Kind::Steps => "steps", Kind::Recognition => "recognition", Kind::Review => "review", Kind::Blind => "blind" });
                 ctx.changed();
                 self.current = None;
                 self.scramble.clear();
                 task = self.enter(ctx);
             }
-            Msg::Press if self.menu_open || Self::kind(ctx) == Kind::Recognition => {}
+            Msg::Press if self.menu_open || matches!(self.acts(ctx), Kind::Recognition | Kind::Daily) || self.module == Some("cross") => {}
             Msg::Press => {
                 if self.timer.phase == Phase::Stopped && self.revealed && self.timer.phase != Phase::Running {
                     // After a solve, a press goes on to the next case, then holds.
@@ -303,8 +397,8 @@ impl Page {
             Msg::Next => task = self.next(ctx),
             Msg::Reveal => {
                 self.revealed = !self.revealed;
-                if Self::kind(ctx) == Kind::Steps && self.solutions.is_none() {
-                    let (s, _) = Self::target(ctx);
+                if self.acts(ctx) == Kind::Steps && self.solutions.is_none() {
+                    let (s, _) = self.target(ctx);
                     let (asked, scramble) = (self.asked, self.scramble.clone());
                     task = Task::perform(crate::ctx::spawn(move || steps::solutions(&scramble, s, 4)), move |r| Msg::Solutions(asked, r));
                 }
@@ -370,7 +464,7 @@ impl Page {
                 task = self.next(ctx);
             }
             Msg::Moves(n) => {
-                let (s, _) = Self::target(ctx);
+                let (s, _) = self.target(ctx);
                 ctx.store.settings.set_pref("training.steps", format!("{}-{n}", s.id));
                 ctx.changed();
                 task = self.next(ctx);
@@ -385,7 +479,59 @@ impl Page {
             Msg::Solutions(asked, r) => if asked == self.asked { self.solutions = Some(r) },
             Msg::Knew(k) => {
                 if k { self.known += 1 } else { self.missed += 1 }
+                if self.module == Some("recog") {
+                    let d = routine::today_mut(&mut ctx.store);
+                    d.recog += 1;
+                    d.recog_known += k as u32;
+                    // A card left open does not count for more than half a minute.
+                    d.recog_ms += (now - self.shown_at).as_millis().min(30_000) as u64;
+                    routine::settle(&mut ctx.store);
+                    ctx.changed();
+                    if routine::done(&ctx.store, "recog") { return self.finish(ctx) }
+                }
                 task = self.next(ctx);
+            }
+            Msg::Module(m) => {
+                routine::toggle(&mut ctx.store, m);
+                ctx.changed();
+            }
+            Msg::Start(m) => {
+                self.chain = m.is_none();
+                if let Some(m) = m.or_else(|| routine::next(&ctx.store)) { task = self.start(m, ctx) }
+            }
+            Msg::Stop => {
+                (self.module, self.recap) = (None, false);
+                self.timer.reset();
+                self.current = None;
+                self.scramble.clear();
+            }
+            Msg::Set(key, value) => {
+                ctx.store.settings.set_pref(key, value);
+                // Another set to learn from: today's cases are drawn again, unless they were begun.
+                if key == "daily.learn.set" && routine::today(&ctx.store).learn == 0 { routine::today_mut(&mut ctx.store).learn_cases.clear() }
+                routine::settle(&mut ctx.store);
+                ctx.changed();
+            }
+            Msg::RecogSet(set) => {
+                let mut sets = routine::recog_sets(&ctx.store);
+                if sets.contains(&set) { sets.retain(|s| *s != set) } else { sets.push(set) }
+                ctx.store.settings.set_pref("daily.recog.sets", sets.join(","));
+                ctx.changed();
+            }
+            Msg::Found(found) => {
+                if let Some(moves) = routine::cross_answered(&mut ctx.store, found) { ctx.toast(tf("Next step: cross + 1 in {0} moves", &[&moves])) }
+                ctx.changed();
+                task = if routine::done(&ctx.store, "cross") { self.finish(ctx) } else { self.next(ctx) };
+            }
+            Msg::AvgPenalty(p) => {
+                if let Some(last) = routine::today_mut(&mut ctx.store).avg.last_mut() { last.1 = if last.1 == p { Penalty::None } else { p } }
+                ctx.changed();
+            }
+            Msg::AvgDelete => {
+                routine::today_mut(&mut ctx.store).avg.pop();
+                routine::settle(&mut ctx.store);
+                self.revealed = false;
+                ctx.changed();
             }
             Msg::Order(o) => {
                 ctx.store.settings.training_order = o;
@@ -412,7 +558,15 @@ impl Page {
             keyboard::Event::KeyPressed { key, .. } => {
                 if self.timer.phase == Phase::Running {
                     if let Some(stop) = self.timer.press(now) { task = self.stopped(stop, ctx) }
-                } else if Self::kind(ctx) == Kind::Recognition {
+                } else if self.module == Some("cross") {
+                    match key.as_ref() {
+                        Key::Named(Named::Space) => return self.update(Msg::Found(true), ctx),
+                        Key::Named(Named::Backspace) | Key::Character("x") => return self.update(Msg::Found(false), ctx),
+                        Key::Character("h") => return self.update(Msg::Reveal, ctx),
+                        _ => {}
+                    }
+                } else if self.acts(ctx) == Kind::Daily {
+                } else if self.acts(ctx) == Kind::Recognition {
                     match key.as_ref() {
                         Key::Named(Named::Space) => return self.update(if self.revealed { Msg::Knew(true) } else { Msg::Reveal }, ctx),
                         Key::Named(Named::Backspace) | Key::Character("x") => return self.update(Msg::Knew(false), ctx),
@@ -438,20 +592,44 @@ impl Page {
     fn chrome(&self) -> f32 { 1.0 - self.focus.value.clamp(0.0, 1.0) }
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
-        let kind = Self::kind(ctx);
+        let (kind, acts) = (Self::kind(ctx), self.acts(ctx));
         let a = self.chrome();
         let due = training::due_cases(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64).len();
-        let body: Element<'a, Msg> = match kind {
-            Kind::Steps => self.steps_view(ctx),
-            Kind::Blind => self.blind_view(ctx),
-            Kind::Recognition => self.recognition_view(ctx),
+        let body: Element<'a, Msg> = match (acts, self.module) {
+            (Kind::Daily, _) if self.recap => self.recap_view(ctx),
+            (Kind::Daily, _) => self.daily_view(ctx),
+            (Kind::Average, _) => self.average_view(ctx),
+            (_, Some("cross")) => self.cross_view(ctx),
+            (_, Some("learn")) => self.learn_view(ctx),
+            (_, Some(_)) => match self.current.as_deref().and_then(|id| catalog().case(id)) {
+                Some(c) => container(container(self.flash_card(c, ctx)).max_width(560)).center_x(Length::Fill).into(),
+                None => Space::new().into(),
+            },
+            (Kind::Steps, _) => self.steps_view(ctx),
+            (Kind::Blind, _) => self.blind_view(ctx),
+            (Kind::Recognition, _) => self.recognition_view(ctx),
             _ => self.cases_view(ctx),
+        };
+        // A module running takes the whole window: what leaves it at the top left, then how far it is.
+        let body: Element<'a, Msg> = match self.module.and_then(|m| routine::MODULES.iter().find(|x| x.0 == m)) {
+            Some(&(m, name)) => {
+                let (n, of) = routine::progress(&ctx.store, m);
+                let count = if m == "recog" && routine::recog_goal(&ctx.store).0 { format!("{} / {} min", n / 60, of / 60) } else { format!("{n} / {of}") };
+                let quit = press(Look::Soft, icon(icon::CLOSE, 20.0, fade(ink(), a))).width(44).height(44).radius(22.0).padding(0).opacity(a).on_press(Msg::Stop);
+                let bar = row![quit, tx(t(name), 15.0, 600, fade(ink(), a)), container(ui::bar(n as f32 / of.max(1) as f32, fade(acc(), a), 4.0)).width(Length::Fill), tx(count, 13.0, 500, fade(ink3(), a))].spacing(12).align_y(Alignment::Center);
+                column![bar, body].spacing(16).height(Length::Fill).into()
+            }
+            None => body,
         };
         let mut view = View::new(t("Training"), body);
         view.chrome = a;
-        view.tabs = vec![(t("Cases"), Msg::Kind(Kind::Cases), kind == Kind::Cases), (t("Steps"), Msg::Kind(Kind::Steps), kind == Kind::Steps), (t("Recognition"), Msg::Kind(Kind::Recognition), kind == Kind::Recognition), (if due > 0 { format!("{} · {due}", t("Review")) } else { t("Review") }, Msg::Kind(Kind::Review), kind == Kind::Review), (t("Blind"), Msg::Kind(Kind::Blind), kind == Kind::Blind)];
+        if self.module.is_some() || (self.recap && kind == Kind::Daily) {
+            view.solo = true;
+            return view;
+        }
+        view.tabs = vec![(t("Daily"), Msg::Kind(Kind::Daily), kind == Kind::Daily), (t("Cases"), Msg::Kind(Kind::Cases), kind == Kind::Cases), (t("Steps"), Msg::Kind(Kind::Steps), kind == Kind::Steps), (t("Recognition"), Msg::Kind(Kind::Recognition), kind == Kind::Recognition), (if due > 0 { format!("{} · {due}", t("Review")) } else { t("Review") }, Msg::Kind(Kind::Review), kind == Kind::Review), (t("Blind"), Msg::Kind(Kind::Blind), kind == Kind::Blind)];
         let puzzle = Self::puzzle(ctx);
-        if !matches!(kind, Kind::Steps | Kind::Blind) {
+        if !matches!(acts, Kind::Steps | Kind::Blind | Kind::Average) {
             view.tools.push(crate::picker::button(t(&qbix_core::puzzles::puzzle(&puzzle).label), self.menu_open, a, Msg::Menu(!self.menu_open)));
             view.tools.push(ui::hint(press(if self.open { Look::Tonal } else { ui::tool_look() }, icon(icon::CHART, 18.0, fade(if self.open { acc_ink() } else { ink3() }, a))).width(ui::tool_size()).height(ui::tool_size()).radius(10.0).padding(0).opacity(a).on_press(Msg::Drawer(Some(if self.open { self.pane } else { Pane::ByCase }))), t("By case"), iced::widget::tooltip::Position::Bottom));
             view.drawer = Some(self.drawer(ctx));
@@ -473,8 +651,7 @@ impl Page {
     fn stage_time<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
         let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { self.last.and_then(|id| ctx.store.get(id)).map_or("0.00".into(), |s| fmt_solve(s.time_ms, s.penalty)) };
-        let base = if self.timer.phase == Phase::Running && is_dark() { acc() } else { ink() };
-        let colour = mix(mix(base, bad(), self.hold.value), ok(), self.ready.value);
+        let colour = mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value);
         text(digits).size(if ctx.phone { 60.0 } else { 84.0 }).font(display(600)).color(colour).line_height(1.0).into()
     }
 
@@ -511,8 +688,8 @@ impl Page {
 
     /// Cases and Review: the try in its card and the last tries; beside it, what the round draws from.
     fn cases_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        let review = Self::kind(ctx) == Kind::Review;
-        let recognition = Self::kind(ctx) == Kind::Recognition;
+        let review = self.acts(ctx) == Kind::Review;
+        let recognition = self.acts(ctx) == Kind::Recognition;
         if ctx.phone && !review && !recognition && self.current.is_none() {
             return column![ui::scroll(container(self.round_side(ctx)).padding(Padding { right: 8.0, bottom: 8.0, ..Padding::ZERO })).height(Length::Fill), ui::button(Look::Primary, None, t("Choose cases"), false).width(Length::Fill).height(50).on_press(Msg::Drawer(Some(Pane::Choose)))].spacing(12).into();
         }
@@ -593,7 +770,7 @@ impl Page {
 
     /// Steps: the step, its number of moves and its solutions; beside them the state to solve, in its card.
     fn steps_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
-        let (spec, n) = Self::target(ctx);
+        let (spec, n) = self.target(ctx);
         let mut targets = column![].spacing(8);
         for method in ["CFOP", "ZZ", "Roux", "Petrus"] {
             let items: Vec<(String, Msg, bool)> = steps::specs().iter().filter(|s| s.method == method).map(|s| (t(s.label), Msg::Target(s.id.to_string()), s.id == spec.id)).collect();
@@ -677,6 +854,17 @@ impl Page {
         let (title, body) = match self.pane {
             Pane::Choose => (t("Choose cases"), self.choose_view(ctx)),
             Pane::ByCase => (t("By case"), self.by_case_view(ctx)),
+            Pane::Sets(module) => {
+                let (learn, puzzle) = (module == "learn", Self::puzzle(ctx));
+                let (one, many) = (ctx.store.settings.pref("daily.learn.set").unwrap_or(""), routine::recog_sets(&ctx.store));
+                let auto = if learn { one.is_empty() } else { many.is_empty() };
+                let mut list = column![ui::line(t("Let the app choose")).sub(if learn { t("The set you are in the middle of") } else { t("The cases you learned") }).right(crate::press::switch(auto, Msg::Set(if learn { "daily.learn.set" } else { "daily.recog.sets" }, String::new())))];
+                for s in catalog().sets_of(&puzzle) {
+                    let on = if learn { one == s.id } else { many.contains(&s.id) };
+                    list = list.push(ui::line(t(&s.label)).sub(qbix_core::i18n::plural(s.count, "{0} case", "{0} cases")).right(crate::press::switch(on, if learn { Msg::Set("daily.learn.set", if on { String::new() } else { s.id.clone() }) } else { Msg::RecogSet(s.id.clone()) })));
+                }
+                return Drawer { open: self.open, key: format!("{:?}", self.pane), title: t(if learn { "Set to learn" } else { "Sets to recognise" }), sub: None, back: None, close: Msg::Drawer(None), body: ui::scroll(list.padding(Padding { right: 10.0, ..Padding::ZERO })).height(Length::Fill).into() };
+            }
         };
         let sub = Some(qbix_core::i18n::plural(Self::pool(ctx).len(), "{0} case chosen", "{0} cases chosen"));
         Drawer { open: self.open, key: format!("{:?}", self.pane), title, sub, back: None, close: Msg::Drawer(None), body }
@@ -713,5 +901,159 @@ impl Page {
         let list = column(rows.into_iter().map(|(c, s)| ui::line(c.title().to_string()).lead(diagram::case(c, 40.0, diagram::cache_of(&format!("small:{}", c.id)))).sub(s.map_or_else(|| t("Not trained yet"), |s| tf("{0} attempts · best {1}", &[&s.count, &fmt_time(s.best)]))).value(fmt_time(s.and_then(|s| s.mean))).into()));
         ui::scroll(list.padding(Padding { right: 10.0, ..Padding::ZERO })).height(Length::Fill).into()
     }
-}
 
+    /// The daily training: each module, chosen or not, with what it asks for; beside them, today and the streak.
+    fn daily_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let store = &ctx.store;
+        let chosen = routine::chosen(store);
+        let set_name = |id: &str| catalog().set(id).map_or_else(|| t("The app chooses"), |s| t(&s.label));
+        let pills = |key: &'static str, now: String, items: Vec<(String, String)>| ui::pills(items.into_iter().map(|(label, v)| { let on = v == now; (label, Msg::Set(key, v), on) }).collect());
+        let module = |m: &'static str, name: &str, about: String, options: Element<'a, Msg>| {
+            let (n, of) = routine::progress(store, m);
+            let done = n >= of;
+            let go = ui::button(if done { Look::Ghost } else { Look::Soft }, done.then_some(icon::CHECK), if done { t("Done") } else if n > 0 { t("Continue") } else { t("Start") }, true).on_press_maybe((!done).then_some(Msg::Start(Some(m))));
+            ui::sec(t(name), Some(crate::press::switch(chosen.contains(&m), Msg::Module(m)).into()), column![row![container(ui::small(about)).width(Length::Fill), go].spacing(12).align_y(Alignment::Center), options].spacing(10))
+        };
+        let d = routine::today(store);
+        let learning = d.learn_cases.iter().filter_map(|c| catalog().case(c)).map(|c| c.title().to_string()).collect::<Vec<_>>().join(", ");
+        let learn = module("learn", "Learn new cases", if learning.is_empty() { t("Two cases you do not know, alone at first, then among those you know.") } else { tf("Today: {0}", &[&learning]) },
+            ui::rows(vec![ui::line(t("Set")).value(set_name(store.settings.pref("daily.learn.set").unwrap_or(""))).on(Some(Msg::Drawer(Some(Pane::Sets("learn"))))).into()]));
+        let (minutes, amount) = routine::recog_goal(store);
+        let sets = routine::recog_sets(store);
+        let recog = module("recog", "Recognition", t("Flash cards: name the case before the time runs out."), column![
+            pills("daily.recog.goal", format!("{}{amount}", if minutes { 'm' } else { 'c' }), [10, 20, 50].iter().map(|n| (qbix_core::i18n::plural(*n, "{0} case", "{0} cases"), format!("c{n}"))).chain([2, 5, 10].iter().map(|n| (format!("{n} min"), format!("m{n}")))).collect()),
+            ui::rows(vec![ui::line(t("Cases")).value(if sets.is_empty() { t("The app chooses") } else { sets.iter().map(|s| set_name(s)).collect::<Vec<_>>().join(", ") }).on(Some(Msg::Drawer(Some(Pane::Sets("recog"))))).into()]),
+        ].spacing(10).into());
+        let avg = module("avg", "Average", tf("Full solves of {0}, kept apart from the timer's.", &[&store.settings.context.label()]), pills("daily.avg.n", routine::avg_n(store).to_string(), [5, 12, 25, 50].iter().map(|n| (format!("Ao{n}"), n.to_string())).collect()));
+        let cross = module("cross", "Cross + 1", tf("Plan the cross and a first pair. {0} perfect days in a row add a move.", &[&routine::CROSS_DAYS]), column![
+            pills("daily.cross.count", routine::cross_count(store).to_string(), [5, 10, 20].iter().map(|n| (qbix_core::i18n::plural(*n, "{0} state", "{0} states"), n.to_string())).collect()),
+            pills("daily.cross.moves", routine::cross_moves(store).to_string(), routine::CROSS_MOVES.iter().map(|n| (tf("{0} moves", &[n]), n.to_string())).collect()),
+        ].spacing(10).into());
+        // On a phone, today and its button come first.
+        if ctx.phone { return ui::cols(true, self.today_box(ctx), column![learn, recog, avg, cross, self.figures(ctx)].spacing(32)) }
+        ui::cols(false, column![learn, recog, avg, cross].spacing(32), self.today_side(ctx))
+    }
+
+    /// The training ended: what today's modules gave, the streak, the average beside the days before.
+    fn recap_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let d = routine::today(&ctx.store);
+        let mut lines: Vec<Element<'a, Msg>> = vec![];
+        if d.learn > 0 {
+            let cases = d.learn_cases.iter().filter_map(|c| catalog().case(c)).map(|c| c.title().to_string()).collect::<Vec<_>>().join(", ");
+            lines.push(ui::line(t("Learn new cases")).sub(cases).value(if d.learn >= routine::LEARN_TRIES { t("Learned") } else { format!("{} / {}", d.learn, routine::LEARN_TRIES) }).into());
+        }
+        if d.recog > 0 { lines.push(ui::line(t("Recognition")).sub(qbix_core::i18n::plural(d.recog as usize, "{0} case", "{0} cases")).value(tf("{0} found of {1}", &[&d.recog_known, &d.recog])).into()) }
+        if d.tried > 0 { lines.push(ui::line(t("Cross + 1")).sub(tf("{0} moves", &[&d.cross_moves])).value(tf("{0} found of {1}", &[&d.found, &d.tried])).into()) }
+        let title = if routine::next(&ctx.store).is_none() && !routine::chosen(&ctx.store).is_empty() { t("Done for today") } else { t("Training") };
+        let mut col = column![ui::h2(title)].spacing(32).max_width(560);
+        if !lines.is_empty() { col = col.push(ui::rows(lines)) }
+        col = col.push(self.figures(ctx)).push(ui::button(Look::Primary, None, t("Done"), false).width(Length::Fill).height(50).on_press(Msg::Stop));
+        ui::scroll(container(col).center_x(Length::Fill).padding(Padding { top: 24.0, right: 10.0, ..Padding::ZERO })).height(Length::Fill).into()
+    }
+
+    /// Beside the daily training: today's modules, the streak, the average beside the days before.
+    fn today_side<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> { column![self.today_box(ctx), self.figures(ctx)].spacing(32).into() }
+
+    /// Today's modules, how far each is, and what starts them.
+    fn today_box<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let store = &ctx.store;
+        let chosen = routine::chosen(store);
+        let lines: Vec<Element<'a, Msg>> = chosen.iter().filter_map(|m| routine::MODULES.iter().find(|x| x.0 == *m)).map(|&(m, name)| {
+            let (n, of) = routine::progress(store, m);
+            ui::line(t(name)).right(container(ui::bar(n as f32 / of.max(1) as f32, if n >= of { ok() } else { acc() }, 4.0)).width(90)).into()
+        }).collect();
+        let next = routine::next(store);
+        let mut today = column![].spacing(14);
+        if self.module.is_none() {
+            let label = if chosen.is_empty() { t("Choose your modules") } else if next.is_none() { t("Done for today") } else { t("Start the training") };
+            today = today.push(ui::button(Look::Primary, None, label, false).width(Length::Fill).on_press_maybe(next.map(|_| Msg::Start(None))));
+        }
+        if !lines.is_empty() { today = today.push(ui::rows(lines)) }
+        ui::sec(t("Today"), None, today)
+    }
+
+    /// The training's streak, and the day's average beside the days before.
+    fn figures<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let store = &ctx.store;
+        let chosen = routine::chosen(store);
+        let (current, longest) = routine::streak(store);
+        let days_of = |n: u32| qbix_core::i18n::plural(n as usize, "{0} day", "{0} days");
+        let d = routine::today(store);
+        let [yesterday, week, month] = routine::evolution(store);
+        // Today's counts once it has all its times.
+        let now = d.average().filter(|_| routine::done(store, "avg"));
+        // Against the day before: faster in green, slower in red.
+        let change = match (now, yesterday) { (Some(a), Some(b)) => format!(" ({}{:.2})", if a <= b { "−" } else { "+" }, (a - b).abs() / 1000.0), _ => String::new() };
+        let mut col = column![ui::sec(t("Streak"), None, ui::stats(vec![(t("Current"), days_of(current)), (t("Longest"), days_of(longest)), (t("Today"), format!("{} / {}", chosen.iter().filter(|m| routine::done(store, m)).count(), chosen.len()))]))].spacing(32);
+        if !chosen.contains(&"avg") && d.avg.is_empty() { return col.into() }
+        col = col.push(
+            ui::sec(t("Average"), ui::aside(format!("{} / {}", d.avg.len(), routine::avg_n(store))), ui::rows(vec![
+                ui::line(t("Today")).value(format!("{}{change}", fmt_time(now))).into(),
+                ui::line(t("Yesterday")).value(fmt_time(yesterday)).into(),
+                ui::line(t("Last 7 days")).value(fmt_time(week)).into(),
+                ui::line(t("Last 30 days")).value(fmt_time(month)).into(),
+            ])),
+        );
+        col.into()
+    }
+
+    /// A module's try laid out as on the timer: the scramble at the top, the rest of the window the pad with the time
+    /// in its middle, what there is to press at its foot (gone while a solve runs).
+    fn stage<'a>(&'a self, ctx: &'a Ctx, last: Option<String>, under: Element<'a, Msg>, foot: Element<'a, Msg>) -> Element<'a, Msg> {
+        let a = self.chrome();
+        let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
+        let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { last.unwrap_or_else(|| "0.00".into()) };
+        let size = if ctx.phone { 112.0 } else { 200.0 } * if digits.len() > 5 { 0.8 } else { 1.0 };
+        let time = text(digits).size(size).font(display(600)).color(mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value)).line_height(1.0);
+        let scramble = text(if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.replace(' ', "\u{2004}") }).size(if ctx.phone { 20.0 } else { 27.0 }).line_height(1.5).font(crate::theme::text(600)).color(fade(ink(), self.swap.value.clamp(0.0, 1.0) * a)).align_x(if ctx.phone { Alignment::Start } else { Alignment::Center }).width(Length::Fill);
+        let middle = container(column![time, under, tx(self.pad_hint(ctx), 13.0, 400, ink3())].spacing(10).align_x(Alignment::Center)).center(Length::Fill);
+        let foot: Element<'a, Msg> = if a > 0.5 { container(foot).center_x(Length::Fill).into() } else { Space::new().height(84).into() };
+        column![container(scramble).padding(Padding { top: 8.0, bottom: 16.0, ..Padding::ZERO }), mouse_area(column![middle, foot].spacing(10)).on_press(Msg::Press).on_release(Msg::Release)].height(Length::Fill).into()
+    }
+
+    /// Learning: the case and its algorithm in view while it is learned alone, hidden until asked for afterwards.
+    fn learn_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let Some(c) = self.current.as_deref().and_then(|id| catalog().case(id)) else { return Space::new().into() };
+        let alone = routine::today(&ctx.store).learn < routine::LEARN_ALONE;
+        let a = self.chrome();
+        let under: Element<'a, Msg> = if self.revealed || alone {
+            let alg = ctx.store.learned.get(&c.id).and_then(|v| v.first().cloned()).or_else(|| c.algorithms.first().map(|x| x.display())).unwrap_or_default();
+            column![diagram::case(c, 110.0, diagram::cache_of(&format!("case:{}", c.id))), tx(c.title().to_string(), 15.0, 600, fade(ink(), a)), tx(alg, 16.0, 600, fade(ink(), a)).align_x(Alignment::Center)].spacing(6).align_x(Alignment::Center).into()
+        } else {
+            ui::small(t("The case stays hidden until you reveal it.")).into()
+        };
+        let mut actions = row![].spacing(8);
+        if !alone { actions = actions.push(ui::button(Look::Soft, Some(icon::EYE), if self.revealed { t("Hide case") } else { t("Reveal case") }, false).on_press(Msg::Reveal)) }
+        let foot = column![actions.push(ui::button(Look::Soft, None, t("Next case"), false).on_press(Msg::Next)), self.fixes(ctx)].spacing(8).align_x(Alignment::Center);
+        self.stage(ctx, self.last.and_then(|id| ctx.store.get(id)).map(|s| fmt_solve(s.time_ms, s.penalty)), under, foot.into())
+    }
+
+    /// The daily average: full solves, their times under the last one.
+    fn average_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let d = routine::today(&ctx.store);
+        let last = d.avg.last().filter(|_| self.revealed);
+        let foot: Element<'a, Msg> = match last {
+            Some(&(_, penalty)) => {
+                let fix = |label: &'static str, p: Penalty| press(if penalty == p { Look::Tonal } else { Look::Soft }, tx(label, 13.0, 600, if penalty == p { acc_ink() } else { ink() })).height(40).padding([0, 16]).on_press(Msg::AvgPenalty(p));
+                row![fix("+2", Penalty::Plus2), fix("DNF", Penalty::Dnf), ui::button(Look::Soft, None, t("Delete last try"), false).on_press(Msg::AvgDelete)].spacing(8).into()
+            }
+            None => Space::new().height(40).into(),
+        };
+        self.stage(ctx, last.map(|&(ms, p)| fmt_solve(ms, p)), Space::new().into(), foot)
+    }
+
+    /// The daily cross + 1: a state to plan, found or not; its shortest solutions on demand.
+    fn cross_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {
+        let n = routine::cross_moves(&ctx.store);
+        let cube: Element<'a, Msg> = if self.scramble.is_empty() { Space::new().height(170).into() } else { iced::widget::canvas(crate::diagram::Moves { setup: self.scramble.clone(), n: 3, mask: crate::cube3d::Mask::Full, top: false, wca: true, cache: crate::diagram::cache_of(&format!("steps:{}", self.asked)) }).width(170).height(170).into() };
+        let solutions: Element<'a, Msg> = match (&self.solutions, self.revealed) {
+            (Some(list), true) => ui::rows(list.iter().map(|(m, slot)| ui::alg_line(steps::held(m)).value(slot.clone()).into()).collect()),
+            (None, true) => ui::small(t("Searching the shortest solutions…")).into(),
+            _ => ui::small(t("White on the bottom, green in front: the solutions are written as you hold the cube.")).into(),
+        };
+        let d = routine::today(&ctx.store);
+        let answer = row![ui::button(Look::Danger, None, t("Missed"), false).on_press(Msg::Found(false)), ui::button(Look::Primary, None, t("Found"), false).on_press(Msg::Found(true))].spacing(8);
+        let card = ui::card(column![self.scramble_line(ctx), cube, tx(tf("Cross + 1 in {0} moves", &[&n]), 15.0, 600, ink()), answer, ui::button(Look::Ghost, Some(icon::EYE), if self.revealed { t("Hide") } else { t("Show the shortest solutions") }, true).on_press(Msg::Reveal), ui::small(tf("{0} found of {1}", &[&d.found, &d.tried]))].spacing(14).align_x(Alignment::Center)).width(Length::Fill).padding([24, 16]).center_x(Length::Fill);
+        ui::scroll(container(column![card, ui::sec(t("Solutions"), None, solutions)].spacing(32).max_width(560)).center_x(Length::Fill)).height(Length::Fill).into()
+    }
+}

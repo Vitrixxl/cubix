@@ -82,7 +82,7 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
     let Frame { section, view, leaving, flip, motion, phone, height, toast, go, sync, menu, on_menu, pick, user, signed_in } = f;
     let a = view.chrome;
     let mut layers: Vec<Element<'a, M>> = vec![Backdrop.into()];
-    let View { title, lead, tabs, tools, body, drawer, overlay, more: about, .. } = view;
+    let View { title, lead, tabs, tools, body, drawer, overlay, more: about, solo, .. } = view;
 
     // A page change is whole: the page left goes out one way as the new one comes in from the other (the next
     // section or page from one side, the previous from the other). Each keeps its place in the stack while it shows,
@@ -97,7 +97,10 @@ pub fn frame<'a, M: Clone + 'a>(f: Frame<'a, M>) -> Element<'a, M> {
     let lead: Element<'a, M> = lead.unwrap_or_else(|| tx(title, if phone { 24.0 } else { 26.0 }, 600, fade(ink(), a)).into());
     let mut head = row![lead].spacing(8).align_y(Alignment::Center).height(40);
 
-    if phone {
+    if solo {
+        let (top, bottom, sides) = if !phone { (30.0, 24.0, 40.0) } else if cfg!(target_os = "android") { (40.0, 30.0, 20.0) } else { (12.0, 16.0, 20.0) };
+        layers.push(container(body).padding(Padding { top, right: sides, bottom, left: sides }).width(Length::Fill).height(Length::Fill).into());
+    } else if phone {
         // Everything to press sits under the thumb, in a row over the capsule: what the page is about (its first
         // tool), its pages, its other tools.
         let mut tools = tools.into_iter();
