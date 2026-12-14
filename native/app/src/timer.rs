@@ -684,7 +684,7 @@ impl Page {
         let last = self.last(&ctx.store).filter(|_| matches!(self.timer.phase, Phase::Idle | Phase::Stopped) && self.multi.is_none());
         let seg = |label: &'static str, p: Penalty| -> Element<'a, Msg> {
             let on = last.is_some_and(|l| l.penalty == p);
-            press(Look::Tab { on }, tx(label, 14.0, 500, fade(if on { ink() } else { ink3() }, a))).width(Length::Fill).height(h).radius(9.0).padding(0).opacity(a).on_press_maybe(last.map(|l| Msg::Penalty(l.id, p))).into()
+            press(Look::Tab { on }, tx(label, 14.0, 500, fade(if on { ink() } else { ink3() }, a))).width(Length::Fill).height(if phone { h - 6 } else { h }).radius(9.0).padding(0).opacity(a).on_press_maybe(last.map(|l| Msg::Penalty(l.id, p))).into()
         };
         let tool = |glyph: char, tip: String, m: Option<Msg>| ui::hint(press(ui::tool_look(), icon(glyph, 18.0, fade(ink3(), a))).width(h).height(h).radius(9.0).padding(0).opacity(a).on_press_maybe(m), tip, iced::widget::tooltip::Position::Bottom);
         let segs = row![seg("OK", Penalty::None), seg("+2", Penalty::Plus2), seg("DNF", Penalty::Dnf)].spacing(if phone { 2 } else { 6 });
@@ -972,7 +972,7 @@ fn verdict<'a>(id: i64, penalty: Penalty, a: f32, height: f32) -> Element<'a, Ms
         let colour = fade(if on { ink() } else { ink2() }, a);
         let mut content = row![].spacing(6).align_y(Alignment::Center);
         if let Some(g) = glyph.filter(|_| on) { content = content.push(icon(g, 14.0, colour)) }
-        press(Look::Tab { on }, content.push(tx(label, 13.5, if on { 650 } else { 500 }, colour))).height(height).radius(9.0).padding([0, 14]).opacity(a).on_press(Msg::Penalty(id, p)).into()
+        press(Look::Tab { on }, content.push(tx(label, 13.5, if on { 650 } else { 500 }, colour))).height(height).radius(9.0).padding([0, 20]).opacity(a).on_press(Msg::Penalty(id, p)).into()
     };
     ui::track(row![seg("OK".into(), Some(icon::CHECK), Penalty::None), seg("+2".into(), None, Penalty::Plus2), seg("DNF".into(), None, Penalty::Dnf)].spacing(2)).into()
 }

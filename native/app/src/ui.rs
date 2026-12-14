@@ -203,8 +203,9 @@ pub fn segments<'a, M: Clone + 'a>(items: Vec<(String, M, bool)>) -> Element<'a,
 
 /// Segments sharing the width they are given (`fill`), or as wide as their names.
 pub fn segments_of<'a, M: Clone + 'a>(items: Vec<(String, M, bool)>, fill: bool) -> Element<'a, M> {
-    let h = if phone() { 40 } else { 32 };
-    let t = track(row(items.into_iter().map(|(name, m, on)| press(Look::Tab { on }, tx(name, 14.0, 500, if on { ink() } else { ink3() })).width(if fill { Length::Fill } else { Length::Shrink }).height(h).radius(8.0).padding([0, if fill { 4 } else { 14 }]).on_press(m).into())));
+    // The track's room around its segments is part of its height: 44 on a phone, 40 on the desktop.
+    let h = if phone() { 36 } else { 32 };
+    let t = track(row(items.into_iter().map(|(name, m, on)| press(Look::Tab { on }, tx(name, 14.0, 500, if on { ink() } else { ink3() })).width(if fill { Length::Fill } else { Length::Shrink }).height(h).radius(8.0).padding([0, if fill { 6 } else { 18 }]).on_press(m).into())).spacing(2));
     if fill { t.width(Length::Fill).into() } else { t.into() }
 }
 
@@ -223,7 +224,7 @@ pub fn rule<'a, M: 'a>() -> Element<'a, M> {
 
 /// The track a set of segments sits in.
 pub fn track<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> container::Container<'a, M> {
-    container(content).padding(2).style(|_| container::Style { background: Some(crate::theme::track().into()), border: iced::border::rounded(13), ..Default::default() })
+    container(content).padding(4).style(|_| container::Style { background: Some(crate::theme::track().into()), border: iced::border::rounded(15), ..Default::default() })
 }
 
 /// Space that takes what is left.
