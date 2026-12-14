@@ -630,9 +630,9 @@ impl Page {
 
     fn scramble_text<'a>(&self, s: &str, alpha: f32, ctx: &Ctx) -> Element<'a, Msg> {
         let long = s.len() > 180;
-        let size = if ctx.phone { if long { 13.5 } else { 18.0 } } else if long { 16.0 } else if s.len() > 90 { 19.0 } else { 22.0 };
+        let size = if ctx.phone { if long { 14.5 } else { 20.0 } } else if long { 18.0 } else if s.len() > 90 { 22.0 } else { 27.0 };
         // Moves stand apart; the line is centred on the desktop, where it is long enough.
-        text(s.replace(' ', if ctx.phone { "\u{2004}" } else { "\u{2002}" })).size(size).line_height(1.5).font(crate::theme::text(400)).color(fade(ink(), alpha)).align_x(if ctx.phone { Alignment::Start } else { Alignment::Center }).width(Length::Fill).into()
+        text(s.replace(' ', if ctx.phone { "\u{2004}" } else { "\u{2002}" })).size(size).line_height(1.5).font(crate::theme::text(600)).color(fade(ink(), alpha)).align_x(if ctx.phone { Alignment::Start } else { Alignment::Center }).width(Length::Fill).into()
     }
 
     /// What there is to read: the scramble, then the figures (the averages, the last solves, the last solve's
