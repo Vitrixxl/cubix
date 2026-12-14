@@ -663,8 +663,8 @@ impl Page {
         if !phone { col = col.push(container(self.verdict(ctx)).width(Length::Fill).center_x(Length::Fill)).push(Space::new().height(14)) }
         col = col.push(ui::boxed(stats, a));
         // The last five solves of the session, the newest first: each opens its solve.
-        let last: Vec<Element<'a, Msg>> = self.current_session(&ctx.store).map_or_else(Vec::new, |id| ctx.store.solves_of(id).rev().take(5).enumerate().map(|(i, s)| press(Look::Ghost, tx(fmt_time(s.value()), if phone { 14.0 } else { 15.0 }, if i == 0 { 600 } else { 500 }, fade(if i == 0 { ink() } else { ink3() }, a))).width(Length::Fill).height(34).padding(0).opacity(a).on_press(Msg::Drawer(Some(Pane::Solve(s.id)))).into()).collect());
-        if !last.is_empty() { col = col.push(Space::new().height(6)).push(row(last).spacing(4)) }
+        let last: Vec<Element<'a, Msg>> = self.current_session(&ctx.store).map_or_else(Vec::new, |id| ctx.store.solves_of(id).rev().take(5).enumerate().map(|(i, s)| press(Look::Soft, tx(fmt_time(s.value()), if phone { 15.0 } else { 17.0 }, 600, fade(if i == 0 { ink() } else { ink2() }, a))).width(Length::Fill).height(if phone { 36 } else { 40 }).radius(10.0).padding(0).opacity(a).on_press(Msg::Drawer(Some(Pane::Solve(s.id)))).into()).collect());
+        if !last.is_empty() { col = col.push(Space::new().height(8)).push(row(last).spacing(6)) }
         if Self::mode(ctx) == "multi-blind" && !matches!(self.timer.phase, Phase::Running) {
             col = col.push(container(row![tx(t("Cubes"), 13.0, 400, fade(ink3(), a)), ui::field("2", &self.cubes, Msg::Cubes).width(64).padding([5, 10])].spacing(8).align_y(Alignment::Center)).padding(ui::padding_top(10.0)));
         }

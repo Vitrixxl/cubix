@@ -252,8 +252,7 @@ impl Page {
         let right = column![ui::sec(t("Training"), None, ui::rows(training)), ui::sec(t("Data"), None, ui::rows(data)), ui::sec(t("About"), None, ui::rows(about))].spacing(32);
         // Two equal columns on the desktop, a hairline between them; one after the other on a phone.
         let body: Element<'a, Msg> = if ctx.phone { ui::scroll(column![left, right].spacing(32).padding(Padding { right: 10.0, bottom: 16.0, ..Padding::ZERO })).height(Length::Fill).into() } else {
-            let vr = container(Space::new()).width(1).height(Length::Fill).style(|_| container::Style { background: Some(line().into()), ..Default::default() });
-            column![ui::rule(), row![ui::scroll(container(left).padding(Padding { top: 24.0, right: 32.0, bottom: 24.0, left: 0.0 })).height(Length::Fill), vr, ui::scroll(container(right).padding(Padding { top: 24.0, right: 12.0, bottom: 24.0, left: 32.0 })).height(Length::Fill)].height(Length::Fill)].height(Length::Fill).into()
+            row![ui::scroll(container(left).padding(Padding { top: 10.0, right: 16.0, bottom: 24.0, left: 0.0 })).height(Length::Fill), ui::pane(ui::scroll(container(right).padding(ui::PANE)).height(Length::Fill)).width(Length::Fill)].spacing(24).height(Length::Fill).into()
         };
         let mut view = View::new(t("Settings"), body);
         if self.confirm.value > 0.002 {

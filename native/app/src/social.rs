@@ -330,8 +330,7 @@ impl Page {
         if ctx.phone {
             if self.open_chat.is_some() { thread } else { list }
         } else {
-            let vr = container(Space::new()).width(1).height(Length::Fill).style(|_| container::Style { background: Some(line().into()), ..Default::default() });
-            column![ui::rule(), row![container(list).padding(Padding { top: 24.0, right: 20.0, ..Padding::ZERO }).width(Length::Fill).height(Length::Fill), vr, container(thread).padding(Padding { top: 24.0, left: 32.0, ..Padding::ZERO }).width(440).height(Length::Fill)].height(Length::Fill)].height(Length::Fill).into()
+            row![container(list).padding(Padding { top: 10.0, ..Padding::ZERO }).width(Length::Fill).height(Length::Fill), ui::pane(container(thread).padding(Padding { top: 22.0, right: 18.0, bottom: 22.0, left: 24.0 })).width(440)].spacing(24).height(Length::Fill).into()
         }
     }
 

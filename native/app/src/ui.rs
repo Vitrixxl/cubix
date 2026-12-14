@@ -126,11 +126,19 @@ pub fn boxed<'a, M: 'a>(content: impl Into<Element<'a, M>>, a: f32) -> container
     container(content).width(Length::Fill).clip(true).style(move |_| container::Style { background: Some(fade(sunken(), a).into()), border: iced::Border { radius: 12.0.into(), width: 1.0, color: fade(crate::theme::line(), a) }, ..Default::default() })
 }
 
-/// A page in two columns on the desktop, a hairline between them and one above; one after the other on a phone.
+/// The room inside a pane, around what scrolls in it.
+pub const PANE: Padding = Padding { top: 22.0, right: 14.0, bottom: 22.0, left: 24.0 };
+
+/// What stands beside a page's main column on the desktop: a pane of its own, floating on the ground as the
+/// navigation does, where a hairline would cut the window in boxes.
+pub fn pane<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> container::Container<'a, M> {
+    container(content).height(Length::Fill).padding(Padding { right: 6.0, ..Padding::ZERO }).clip(true).style(|_| container::Style { background: Some(sunken().into()), border: iced::border::rounded(20), ..Default::default() })
+}
+
+/// A page in two columns on the desktop, the second in a pane; one after the other on a phone.
 pub fn cols<'a, M: 'a>(phone: bool, main: impl Into<Element<'a, M>>, side: impl Into<Element<'a, M>>) -> Element<'a, M> {
     if phone { return scroll(column![main.into(), side.into()].spacing(32).padding(Padding { right: 10.0, bottom: 16.0, ..Padding::ZERO })).height(Length::Fill).into() }
-    let vr = container(Space::new()).width(1).height(Length::Fill).style(|_| container::Style { background: Some(crate::theme::line().into()), ..Default::default() });
-    column![rule(), row![scroll(container(main).padding(Padding { top: 24.0, right: 32.0, bottom: 24.0, left: 0.0 })).height(Length::Fill), vr, container(scroll(container(side).padding(Padding { top: 24.0, right: 12.0, bottom: 24.0, left: 32.0 })).height(Length::Fill)).width(400)].height(Length::Fill)].height(Length::Fill).into()
+    row![scroll(container(main).padding(Padding { top: 10.0, right: 16.0, bottom: 24.0, left: 0.0 })).height(Length::Fill), pane(scroll(container(side).padding(PANE)).height(Length::Fill)).width(400)].spacing(24).height(Length::Fill).into()
 }
 
 /// A plain button of the app: 40 tall, or 32 when `small`.

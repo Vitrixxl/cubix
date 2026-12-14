@@ -416,8 +416,7 @@ impl Page {
         let all = column![solves_head, heads, ui::rule(), ui::scroll(container(column(lines)).padding(Padding { right: 12.0, ..Padding::ZERO })).height(Length::Fill)].spacing(6).height(Length::Fill);
         let main = column![row![container(history).width(Length::FillPortion(3)), container(distribution).width(Length::FillPortion(2))].spacing(32), all].spacing(28).height(Length::Fill);
         let side = column![bests, volume, sessions].spacing(32);
-        let vr = container(Space::new()).width(1).height(Length::Fill).style(|_| container::Style { background: Some(crate::theme::line().into()), ..Default::default() });
-        column![ui::rule(), row![container(main).padding(Padding { top: 24.0, right: 32.0, bottom: 0.0, left: 0.0 }).width(Length::Fill).height(Length::Fill), vr, container(ui::scroll(container(side).padding(Padding { top: 24.0, right: 12.0, bottom: 24.0, left: 32.0 })).height(Length::Fill)).width(400)].height(Length::Fill)].height(Length::Fill).into()
+        row![container(main).padding(Padding { top: 10.0, ..Padding::ZERO }).width(Length::Fill).height(Length::Fill), ui::pane(ui::scroll(container(side).padding(ui::PANE)).height(Length::Fill)).width(400)].spacing(32).height(Length::Fill).into()
     }
 
     fn training<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Msg> {

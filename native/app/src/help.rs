@@ -103,8 +103,7 @@ impl Page {
             view.lead = Some(row![press(Look::Ghost, icon(icon::BACK, 18.0, ink3())).width(36).height(36).radius(9.0).padding(0).on_press(Msg::Back), tx(t("Help"), 24.0, 600, ink())].spacing(6).align_y(Alignment::Center).into());
             return view;
         }
-        let vr = container(iced::widget::Space::new()).width(1).height(Length::Fill).style(|_| container::Style { background: Some(line().into()), ..Default::default() });
-        let body = column![ui::rule(), row![container(ui::scroll(container(list).padding(Padding { right: 12.0, ..Padding::ZERO })).height(Length::Fill)).padding(Padding { top: 24.0, right: 20.0, ..Padding::ZERO }).width(340), vr, container(content).padding(Padding { top: 24.0, left: 32.0, ..Padding::ZERO }).width(Length::Fill)].height(Length::Fill)].height(Length::Fill);
+        let body = row![ui::pane(ui::scroll(container(list).padding(Padding { top: 16.0, right: 10.0, bottom: 16.0, left: 14.0 })).height(Length::Fill)).width(340), container(content).padding(Padding { top: 10.0, ..Padding::ZERO }).width(Length::Fill)].spacing(32).height(Length::Fill);
         View::new(t("Help"), body)
     }
 }

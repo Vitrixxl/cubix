@@ -198,10 +198,11 @@ fn side_drawer<'a, M: Clone + 'a>(d: Drawer<'a, M>, open: f32, content: f32) -> 
     if w <= 0.002 { return Space::new().width(0).into() }
     let c = (content * w).clamp(0.0, 1.0);
     let f = c * c;
-    let inner = column![drawer_head(d.title, d.sub, d.back, d.close, f), stack![d.body, container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(sheet(), (1.0 - f) * 0.9).into()), ..Default::default() })]].spacing(18).height(Length::Fill);
-    let body = float(container(inner).width(DRAWER - 57.0).height(Length::Fill)).translate(move |_, _| Vector::new(48.0 * (1.0 - c), 0.0));
-    let rule = container(Space::new()).width(1).height(Length::Fill).style(move |_| container::Style { background: Some(fade(line(), w.min(1.0)).into()), ..Default::default() });
-    container(row![rule, container(body).padding(Padding { top: 30.0, right: 28.0, bottom: 24.0, left: 28.0 })].width(DRAWER * w).height(Length::Fill)).clip(true).into()
+    let inner = column![drawer_head(d.title, d.sub, d.back, d.close, f), stack![d.body, container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(fade(sunken(), (1.0 - f) * 0.9).into()), ..Default::default() })]].spacing(18).height(Length::Fill);
+    let body = float(container(inner).width(DRAWER - 64.0).height(Length::Fill)).translate(move |_, _| Vector::new(48.0 * (1.0 - c), 0.0));
+    // A pane floating at the window's right, as the navigation does at its left: no hairline cuts the window.
+    let pane = container(body).padding(Padding { top: 22.0, right: 24.0, bottom: 22.0, left: 24.0 }).width(DRAWER - 16.0).height(Length::Fill).clip(true).style(|_| container::Style { background: Some(sunken().into()), border: iced::border::rounded(20), ..Default::default() });
+    container(container(pane).padding(Padding { top: 16.0, right: 16.0, bottom: 16.0, left: 0.0 }).width(DRAWER).height(Length::Fill)).width(DRAWER * w).height(Length::Fill).clip(true).into()
 }
 
 fn bottom_sheet<'a, M: Clone + 'a>(d: Drawer<'a, M>, open: f32, content: f32) -> Element<'a, M> {
