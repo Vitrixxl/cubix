@@ -10,8 +10,9 @@ bun run deploy:bg --status   # le déploiement en cours et le dernier log
 
 `scripts/deploy-background.ts` pousse `main`, extrait le commit dans un worktree
 sous `~/.cache/cubix-deploy`, puis y lance `bun run deploy` (`scripts/deploy.ts`,
-avec `--no-push`) détaché : le site est construit ici (`dist/deploy`) et envoyé
-dans le repo du Pi (hors git), où `dist/web` pointe vers lui, puis
+avec `--no-push`) détaché : l’app native est construite ici (`dist/deploy/download`)
+et envoyée dans le repo du Pi (hors git), où `dist/web` pointe vers elle (l’app web
+n’est plus construite ni déployée : celle du serveur reste telle quelle), puis
 `ssh vitrix@82.67.236.74 pihost update cubix` reconstruit l'API, dont le conteneur
 monte `dist/web`, et le script attend que le serveur réponde avec ce commit et
 serve le site. Un `pihost update` lancé à la main reprend le dernier

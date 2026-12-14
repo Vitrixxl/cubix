@@ -1,8 +1,9 @@
 /**
- * Deploy the current `main` commit: push, build the web app on this machine (it took minutes on the Pi) and send it to
- * the server's repository, outside git; when the API changed since the commit the server runs, rebuild it on the
- * Raspberry Pi through pihost meanwhile and wait until it answers with this commit; then point dist/web, which its
- * container reads at every request (compose.yaml), at the new build, and check the server gives it.
+ * Deploy the current `main` commit: push, build the native app on this machine and send it to the server's
+ * repository, outside git; when the API changed since the commit the server runs, rebuild it on the Raspberry Pi
+ * through pihost meanwhile and wait until it answers with this commit; then point dist/web, which its container reads
+ * at every request (compose.yaml), at the new build, and check the server gives it. The web app is no longer built:
+ * the one the server has stays as it is, only its download/ directory changes.
  *
  *   bun scripts/deploy.ts              full deployment
  *   bun scripts/deploy.ts --no-push    main is pushed already (scripts/deploy-background.ts deploys a copy of it)
@@ -10,7 +11,7 @@
  * `CUBIX_PI` (ssh target) and `CUBIX_ORIGIN` (public API) override the defaults.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 
@@ -47,9 +48,9 @@ if (!noPush) run("git", ["push"]);
 const running = String((await release())?.commit ?? "");
 const known = running !== "" && spawnSync("git", ["cat-file", "-e", `${running}^{commit}`], { cwd: root }).status === 0;
 const api = !known || spawnSync("git", ["diff", "--quiet", running, "HEAD", "--", "go-api", "data", "Dockerfile", "compose.yaml", ".dockerignore"], { cwd: root }).status !== 0;
-console.log(api ? "The API changed: the server is rebuilt." : `The API is unchanged since ${running.slice(0, 7)}: only the web app is deployed.`);
+console.log(api ? "The API changed: the server is rebuilt." : `The API is unchanged since ${running.slice(0, 7)}: only the app to download is deployed.`);
 // The API's image builds on the Pi meanwhile, as pihost builds it (same project, files and build arguments): pihost
-// then finds it in its cache. Its output goes to a log, so it does not interleave with the web app's build.
+// then finds it in its cache. Its output goes to a log, so it does not interleave with the app's build.
 const pi = `/srv/pihost/apps/${APP}`;
 const PREBUILD_LOG = resolve(root, "dist/prebuild.log");
 mkdirSync(resolve(root, "dist"), { recursive: true });
@@ -58,10 +59,9 @@ const prebuild = api && new Promise<number>((done) => {
   spawn("ssh", [PI, `set -e; git -C ${pi}/repo pull --ff-only -q; CUBIX_BUILD_NUMBER=${build} CUBIX_COMMIT=${head} docker compose --project-name pihost-${APP} --project-directory ${pi}/repo -f ${pi}/repo/compose.yaml -f ${pi}/override.yaml build --quiet`], { stdio: ["ignore", log, log] })
     .on("exit", (code) => done(code ?? 1));
 });
-// Away from dist/web, which the development server serves; never against a local API.
+// Away from dist/web, which the development server serves.
 const WEB = resolve(root, "dist/deploy");
-const { EXPO_PUBLIC_API_ORIGIN: _, ...env } = process.env;
-run("bun", ["desktop/web.ts", WEB], { CUBIX_PRERENDER_JOBS: "3", ...env });
+rmSync(WEB, { recursive: true, force: true });
 // The native apps the landing page offers (native/package.sh), built into the main checkout's target so that only what
 // changed since the last deployment is compiled again.
 run("sh", ["native/package.sh", join(WEB, "download")], { ...process.env, CARGO_TARGET_DIR: resolve(process.env.ROOT ?? root, "native/target") });
@@ -77,12 +77,12 @@ const served = new Map(spawnSync("ssh", [PI, `cat ${dist}/files/"$(readlink ${di
   .split("\n").filter(Boolean).map((line) => line.split("\t") as [string, string]));
 // Sorted: each page beside its neighbours, whose likeness zstd finds again (it halves what goes).
 const changed = [...sums].filter(([path, sum]) => served.get(path) !== sum).map(([path]) => path).sort();
-writeFileSync(join(WEB, ".files"), [...sums].map((entry) => entry.join("\t")).join("\n") + "\n");
-writeFileSync(join(WEB, ".gone"), [...served.keys()].filter((path) => !sums.has(path)).map((path) => path + "\n").join(""));
-writeFileSync(resolve(root, "dist/deploy.list"), [".files", ".gone", ...changed].join("\n") + "\n");
+// The build served keeps everything this one does not bring (the web app as it was last built).
+writeFileSync(join(WEB, ".files"), [...new Map([...served, ...sums])].map((entry) => entry.join("\t")).join("\n") + "\n");
+writeFileSync(resolve(root, "dist/deploy.list"), [".files", ...changed].join("\n") + "\n");
 console.log(`Sending ${changed.length} of ${sums.size} files.`);
 // tar replaces a file it extracts over by a new one: a hard-linked file of the build served stays as it is.
-run("bash", ["-o", "pipefail", "-c", `tar -C "${WEB}" -cf - --verbatim-files-from -T "${resolve(root, "dist/deploy.list")}" | zstd -3 -T0 -q | ssh ${PI} 'set -e; mkdir -p ${dist}/files; cd ${dist}; rm -rf next; ${served.size ? "cp -al web/. next" : "mkdir next"}; zstd -dcq | tar -xf - -C next; cd next; xargs -r -d "\\n" rm -f -- < .gone; rm .gone; name=web-$(date +%s); mv .files ../files/$name; cd ..; mv next $name'`]);
+run("bash", ["-o", "pipefail", "-c", `tar -C "${WEB}" -cf - --verbatim-files-from -T "${resolve(root, "dist/deploy.list")}" | zstd -3 -T0 -q | ssh ${PI} 'set -e; mkdir -p ${dist}/files; cd ${dist}; rm -rf next; ${served.size ? "cp -al web/. next" : "mkdir next"}; zstd -dcq | tar -xf - -C next; cd next; name=web-$(date +%s); mv .files ../files/$name; cd ..; mv next $name'`]);
 if (prebuild) {
   // pihost builds it again if that failed, and shows why.
   if ((await prebuild) !== 0) console.warn(`Building the API ahead on the Pi failed: ${PREBUILD_LOG}\n${readFileSync(PREBUILD_LOG, "utf8").slice(-2000)}`);
@@ -103,9 +103,8 @@ if (api) {
   }
   console.log(`Server runs ${head.slice(0, 7)}.`);
 }
-// The service worker names the build's version: the server must give this build's.
-const worker = await fetch(ORIGIN + "/sw.js", { signal: AbortSignal.timeout(10000) }).then((r) => (r.ok ? r.text() : null)).catch(() => null);
-if (worker !== readFileSync(resolve(WEB, "sw.js"), "utf8")) { console.error(`${ORIGIN}/sw.js is not this build's.`); process.exit(1); }
-const page = await fetch(ORIGIN + "/", { signal: AbortSignal.timeout(10000) }).catch(() => null);
-if (!page?.ok || !(await page.text()).includes('id="root"')) { console.error(`The web app is not served at ${ORIGIN}/ (${page?.status ?? "no answer"}).`); process.exit(1); }
-console.log("Web app served.");
+// The server must give this build's app.
+const mine = readFileSync(resolve(WEB, "download/qbix.json"), "utf8");
+const theirs = await fetch(ORIGIN + "/download/qbix.json", { signal: AbortSignal.timeout(10000) }).then((r) => (r.ok ? r.text() : null)).catch(() => null);
+if (theirs !== mine) { console.error(`${ORIGIN}/download/qbix.json is not this build's.`); process.exit(1); }
+console.log("App served.");

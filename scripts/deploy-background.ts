@@ -55,10 +55,9 @@ for (const dir of ["node_modules", "mobile/node_modules"]) {
 
 const log = join(logs, `${new Date().toISOString().replace(/[:.]/g, "-")}-${head.slice(0, 7)}.log`);
 const out = openSync(log, "a");
-// The phone app's generated files (its postinstall), which the web app bundles, are not in git; then the deployment,
-// then the copy goes.
+// The deployment, then the copy goes.
 const script = `
-cd "$COPY/mobile" && bun scripts/build-scrambler.ts && bun scripts/build-cases.ts && bun scripts/build-scan.ts && cd "$COPY" && bun scripts/deploy.ts --no-push "$@"
+cd "$COPY" && bun scripts/deploy.ts --no-push "$@"
 status=$?
 if [ $status -eq 0 ]; then message="Cubix ${head.slice(0, 7)} is deployed"; else message="Cubix ${head.slice(0, 7)} failed to deploy (status $status): $LOG"; fi
 echo "$message"
