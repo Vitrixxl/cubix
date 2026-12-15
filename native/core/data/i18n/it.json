@@ -381,12 +381,16 @@
  "Your training follows its steps.": "Il tuo allenamento ne segue i passaggi.",
  "What do you want to learn?": "Cosa vuoi imparare?",
  "Two new cases a day, in this order.": "Due nuovi casi al giorno, in quest'ordine.",
- "How long a day?": "Quanto tempo al giorno?",
  "You can change each part afterwards.": "Potrai cambiare ogni parte dopo.",
  "Set up my training": "Prepara il mio allenamento",
  "Plan": "Piano",
  "The next set of your plan": "Il prossimo set del tuo piano",
- "Two new cases": "Due nuovi casi",
- "New cases, then recognition": "Nuovi casi, poi riconoscimento",
- "New cases, recognition and an average": "Nuovi casi, riconoscimento e una media"
+ "How do you want to train?": "Come vuoi allenarti?",
+ "Time a day": "Tempo al giorno",
+ "What to train": "Cosa allenare",
+ "Nothing chosen to learn": "Niente scelto da imparare",
+ "Two new cases a day": "Due nuovi casi al giorno",
+ "Name the case before the time runs out": "Nomina il caso prima che finisca il tempo",
+ "Full solves, apart from the timer's": "Risoluzioni complete, a parte quelle del timer",
+ "Plan the cross and a first pair": "Pianifica la croce e una prima coppia"
 }

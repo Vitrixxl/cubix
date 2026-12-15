@@ -76,6 +76,7 @@ pub enum Msg {
     SetupMethod(String),
     SetupSet(String),
     SetupTime(u8),
+    SetupModule(&'static str),
     SetupStep(u8),
     SetupDone,
     SetupSkip,
@@ -134,6 +135,7 @@ struct Setup {
     method: String,
     sets: Vec<String>,
     time: u8,
+    modules: Vec<&'static str>,
 }
 
 impl Setup {
@@ -142,9 +144,19 @@ impl Setup {
         let puzzle = Page::puzzle(ctx);
         let method = Page::method(ctx).map_or_else(String::new, |m| m.id.clone());
         let sets = routine::plan(&ctx.store, &puzzle).filter(|p| !p.is_empty()).unwrap_or_else(|| Self::main_sets(ctx, &method));
-        let time = match routine::chosen(&ctx.store).len() { 0 | 2 => 1, 1 => 0, _ => 2 };
-        Self { step: 0, method, sets, time }
+        let time = match routine::recog_goal(&ctx.store) { (false, n) if n <= 10 => 0, (false, n) if n >= 50 => 2, (true, m) if m >= 5 => 2, _ => 1 };
+        let chosen = routine::chosen(&ctx.store);
+        let modules = if chosen.is_empty() { vec!["learn", "recog"] } else { chosen };
+        Self { step: 0, method, sets, time, modules }
     }
+
+    /// The modules a method trains: Cross + 1 only where a solve begins with the cross.
+    fn offered(&self) -> impl Iterator<Item = &'static (&'static str, &'static str)> + '_ {
+        routine::MODULES.iter().filter(|(m, _)| *m != "cross" || matches!(self.method.as_str(), "cfop" | "beginner"))
+    }
+
+    /// The modules kept: those chosen that the method trains, and new cases only with sets to learn.
+    fn kept(&self) -> Vec<&'static str> { self.offered().map(|m| m.0).filter(|m| self.modules.contains(m) && (*m != "learn" || !self.sets.is_empty())).collect() }
 
     /// The sets a method's steps name, but those beyond it, without those already learned.
     fn main_sets(ctx: &Ctx, method: &str) -> Vec<String> {
@@ -597,6 +609,10 @@ impl Page {
                 if s.sets.contains(&set) { s.sets.retain(|x| *x != set) } else { s.sets.push(set) }
             }
             Msg::SetupTime(n) => self.setup.get_or_insert_with(|| Setup::new(ctx)).time = n,
+            Msg::SetupModule(m) => {
+                let s = self.setup.get_or_insert_with(|| Setup::new(ctx));
+                if s.modules.contains(&m) { s.modules.retain(|x| *x != m) } else { s.modules.push(m) }
+            }
             Msg::SetupStep(n) => self.setup.get_or_insert_with(|| Setup::new(ctx)).step = n,
             Msg::SetupSkip => {
                 let puzzle = Self::puzzle(ctx);
@@ -613,13 +629,12 @@ impl Page {
                 let order: Vec<String> = qbix_core::methods::get(&puzzle, &s.method).map(|m| qbix_core::methods::sets(m, &puzzle).into_iter().flat_map(|(_, sets)| sets).map(|x| x.id.clone()).collect()).unwrap_or_default();
                 let plan: Vec<String> = order.into_iter().filter(|id| s.sets.contains(id)).collect();
                 prefs.set_pref(&format!("training.plan.{puzzle}"), plan.join(","));
-                // The time a day makes the modules: new cases first, then recognition, then an average and the cross.
-                let mut modules: Vec<&str> = match s.time { 0 => vec!["learn"], 1 => vec!["learn", "recog"], _ => vec!["learn", "recog", "avg"] };
-                if s.time >= 2 && matches!(s.method.as_str(), "cfop" | "beginner") { modules.push("cross") }
-                if plan.is_empty() { modules.retain(|m| *m != "learn") }
-                if modules.is_empty() { modules.push("avg") }
-                prefs.set_pref("daily.modules", modules.join(","));
-                prefs.set_pref("daily.avg.n", if s.time >= 2 { "12" } else { "5" });
+                // The modules chosen, each as long as the time a day allows.
+                prefs.set_pref("daily.modules", s.kept().join(","));
+                let i = s.time.min(2) as usize;
+                prefs.set_pref("daily.recog.goal", ["c10", "c20", "c50"][i]);
+                prefs.set_pref("daily.avg.n", ["5", "5", "12"][i]);
+                prefs.set_pref("daily.cross.count", ["5", "10", "20"][i]);
                 // What to learn and recognise comes from the plan now.
                 prefs.set_pref("daily.learn.set", String::new());
                 prefs.set_pref("daily.recog.sets", String::new());
@@ -835,7 +850,7 @@ impl Page {
         let steps: Vec<u8> = if groups.is_empty() { vec![0, 2] } else { vec![0, 1, 2] };
         let at = steps.iter().position(|x| *x == s.step).unwrap_or(0);
         let (next, last) = (steps.get(at + 1).copied(), at + 1 == steps.len());
-        let start = if last { (t("Set up my training"), true, Msg::SetupDone) } else { (t("Continue"), !s.method.is_empty(), Msg::SetupStep(next.unwrap_or(2))) };
+        let start = if last { (t("Set up my training"), !s.kept().is_empty(), Msg::SetupDone) } else { (t("Continue"), !s.method.is_empty(), Msg::SetupStep(next.unwrap_or(2))) };
         let first_time = routine::plan(&ctx.store, &puzzle).is_none();
         let head = |ui: &mut Ui, out: &mut Vec<Msg>| {
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -852,7 +867,7 @@ impl Page {
             let (title, sub) = match s.step {
                 0 => (tf("How do you solve the {0}?", &[&p]), t("Your training follows its steps.")),
                 1 => (t("What do you want to learn?"), t("Two new cases a day, in this order.")),
-                _ => (t("How long a day?"), t("You can change each part afterwards.")),
+                _ => (t("How do you want to train?"), t("You can change each part afterwards.")),
             };
             kit::h2(ui, title);
             kit::small(ui, sub);
@@ -877,9 +892,15 @@ impl Page {
                     }
                 }
                 _ => {
-                    let choices = [("5 min", "Two new cases"), ("15 min", "New cases, then recognition"), ("30 min", "New cases, recognition and an average")];
-                    for (i, (time, what)) in choices.into_iter().enumerate() {
-                        if kit::option(ui, time, t(what), s.time == i as u8) { out.push(Msg::SetupTime(i as u8)) }
+                    kit::label(ui, t("Time a day"));
+                    let times: Vec<(String, bool)> = ["5 min", "15 min", "30 min"].iter().enumerate().map(|(i, x)| (x.to_string(), s.time == i as u8)).collect();
+                    if let Some(i) = kit::segments_of(ui, &times, true) { out.push(Msg::SetupTime(i as u8)) }
+                    ui.add_space(12.0);
+                    kit::label(ui, t("What to train"));
+                    for (m, name) in s.offered() {
+                        let what = match *m { "learn" if s.sets.is_empty() => "Nothing chosen to learn", "learn" => "Two new cases a day", "recog" => "Name the case before the time runs out", "avg" => "Full solves, apart from the timer's", _ => "Plan the cross and a first pair" };
+                        let on = s.modules.contains(m) && (*m != "learn" || !s.sets.is_empty());
+                        if kit::option(ui, t(name), t(what), on) && (*m != "learn" || !s.sets.is_empty()) { out.push(Msg::SetupModule(m)) }
                     }
                 }
             }
