@@ -383,6 +383,8 @@ impl App {
             // QBIX_MODULE starts a module of the daily training, for the captures.
             Section::Training => match std::env::var("QBIX_MODULE").ok().and_then(|m| qbix_core::routine::MODULES.iter().find(|x| x.0 == m)) {
                 Some(m) if self.entered => self.training.update(training::Msg::Start(Some(m.0)), &mut self.ctx).map(Message::Training),
+                // QBIX_ZEN starts the tab's training, for the captures.
+                None if self.entered && std::env::var_os("QBIX_ZEN").is_some() => self.training.update(training::Msg::Begin, &mut self.ctx).map(Message::Training),
                 _ => self.training.enter(&mut self.ctx).map(Message::Training),
             },
             Section::Profile => self.profile.enter(&self.ctx).map(Message::Profile),

@@ -606,3 +606,12 @@ pub fn centre_row<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, sp
     remembered(ui, key, Some(vec2(used, 0.0)));
     r
 }
+
+/// A choice that is on or off by its own look, not by a switch beside it: chosen, it is tinted with the accent and
+/// edged with it, its title in full ink; not chosen, it is only outlined. True when pressed.
+pub fn option(ui: &mut Ui, title: impl Into<String>, sub: impl Into<String>, on: bool) -> bool {
+    let (title, sub) = (title.into(), sub.into());
+    let mut lines = vec![(title.clone(), 15.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() })];
+    if !sub.is_empty() { lines.push((sub, 13.0, 400, ink3())) }
+    press(Look::Chip { on }, vec![Bit::Lines(lines, 2.0), Bit::Fill]).width(W::Fill).height(None).padding(14.0, 12.0).radius(10.0).id(("option", title)).show(ui).clicked()
+}

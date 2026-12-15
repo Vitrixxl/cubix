@@ -4,7 +4,7 @@ use crate::ctx::{Ctx, spawn};
 use crate::icon;
 use crate::kit::{self, tx};
 use crate::page::{View, piece};
-use crate::press::{Look, W, press, switch};
+use crate::press::{Look, W, press};
 use crate::shell;
 use crate::spring::Spring;
 use crate::task::Task;
@@ -341,9 +341,12 @@ fn stacked(ui: &mut Ui, title: String, sub: Option<String>, control: impl FnOnce
     kit::rule(ui);
 }
 
-/// An on/off setting: its title, what it says, its switch.
+/// An on/off setting: chosen or not by its own look, between the lines around it.
 fn toggle(ui: &mut Ui, title: &str, sub: &str, on: bool, m: Msg, out: &mut Vec<Msg>) {
-    kit::line(t(title)).sub(t(sub)).right(|ui| if switch(ui, on).clicked() { out.push(m) }).show(ui);
+    ui.add_space(10.0);
+    if kit::option(ui, t(title), t(sub), on) { out.push(m) }
+    ui.add_space(10.0);
+    kit::rule(ui);
 }
 
 /// A field and the button that saves it (Enter does too).

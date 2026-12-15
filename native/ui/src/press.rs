@@ -1,6 +1,5 @@
 //! Everything you can press: one widget whose hover and press are springs, so each button answers the pointer at
-//! once and settles smoothly; it sinks a little when pressed, and says when it cannot be pressed. `switch` is the
-//! on/off toggle.
+//! once and settles smoothly; it sinks a little when pressed, and says when it cannot be pressed.
 //!
 //! What a button holds is a row of `Bit`s (texts, icons, room that grows), measured first so the button can size
 //! itself around them, as iced's widget did.
@@ -288,30 +287,6 @@ fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, r: f32, opacity: f32,
         let veil = if colour.a > 0.5 { colour } else { sheet() };
         fill(painter, scaled, corner, fade(veil, 0.55 * opacity));
     }
-}
-
-/// An on/off switch whose knob glides to its side.
-pub fn switch(ui: &mut Ui, on: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::click());
-    let id = response.id;
-    let dt = ui.input(|i| i.stable_dt).min(1.0 / 20.0);
-    let hover = response.hovered() && !cfg!(target_os = "android");
-    let (k, h, moving) = ui.data_mut(|d| {
-        let s = d.get_temp_mut_or_insert_with(id.with("switch"), || (Spring::quick(if on { 1.0 } else { 0.0 }), Spring::quick(0.0)));
-        s.0.to(if on { 1.0 } else { 0.0 });
-        s.1.to(if hover { 1.0 } else { 0.0 });
-        let moving = s.0.step(dt) | s.1.step(dt);
-        (s.0.value, s.1.value, moving)
-    });
-    if moving { ui.ctx().request_repaint() }
-    // Off, a veil of ink that reads on any surface; on, the accent.
-    let colour = mix(mix(raised(), ink(), 0.1 + 0.06 * h), mix(acc(), ink(), 0.1 * h), k);
-    let painter = ui.painter();
-    fill(painter, rect, 12.0, colour);
-    let d = 18.0;
-    let x = rect.left() + 3.0 + (rect.width() - d - 6.0) * k;
-    painter.circle_filled(Pos2::new(x + d / 2.0, rect.top() + 3.0 + d / 2.0), d / 2.0, egui::Color32::WHITE);
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Text drawn at a point, as the painter's `text` does, in the app's faces.
