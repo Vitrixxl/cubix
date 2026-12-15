@@ -168,6 +168,9 @@ impl Setup {
     }
 }
 
+/// A case drawn over the time, as large as the room it is given.
+type Picture<'a> = Box<dyn FnOnce(&mut Ui, f32) + 'a>;
+
 fn seed(n: u64) -> u64 { qbix_core::store::now_ms().rotate_left(13) ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15) }
 
 impl Page {
@@ -251,7 +254,14 @@ impl Page {
         self.setup.is_some() || (routine::plan(&ctx.store, &Self::puzzle(ctx)).is_none() && Self::method(ctx).is_some())
     }
 
-    pub fn pool(ctx: &Ctx) -> Vec<String> { ctx.store.settings.training_cases.get("picked").cloned().unwrap_or_default() }
+    pub fn pool(ctx: &Ctx) -> Vec<String> {
+        let only_learned = Self::only_learned(ctx);
+        // A case the catalog no longer has (renamed, removed) is left out.
+        Self::picked(ctx).into_iter().filter(|id| catalog().case(id).is_some() && (!only_learned || ctx.store.is_learned(id))).collect()
+    }
+
+    /// The cases chosen, learned or not: while the learned ones only are trained, the others wait in it.
+    fn picked(ctx: &Ctx) -> Vec<String> { ctx.store.settings.training_cases.get("picked").cloned().unwrap_or_default() }
 
     /// The cases this round draws from: the pool, or the cases due for a review.
     fn round(&self, ctx: &Ctx) -> Vec<String> {
@@ -509,7 +519,7 @@ impl Page {
                 task = self.next(ctx);
             }
             Msg::ToggleSet(set) => {
-                let mut pool = Self::pool(ctx);
+                let mut pool = Self::picked(ctx);
                 let only_learned = Self::only_learned(ctx);
                 let ids: Vec<String> = catalog().cases_of_set(&set).filter(|c| !only_learned || ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
                 if ids.iter().all(|id| pool.contains(id)) { pool.retain(|id| !ids.contains(id)) } else {
@@ -1076,8 +1086,8 @@ impl Page {
         let last = self.last.and_then(|id| ctx.store.get(id)).map(|s| fmt_solve(s.time_ms, s.penalty));
         // Without its setup, the case itself, turned by the random AUF as its moves would have.
         let drawn = !Self::setup_shown(ctx) && !self.scramble.is_empty();
-        let (shown, size) = (Self::shown(ctx), if ctx.phone { 210.0_f32 } else { 300.0 });
-        let picture: Option<Box<dyn FnOnce(&mut Ui) + '_>> = drawn.then(|| Box::new(move |ui: &mut Ui| { diagram::scrambled(ui, c, &self.scramble, size.min(ui.available_height() * 0.34), shown); }) as Box<dyn FnOnce(&mut Ui)>);
+        let (shown, size) = (Self::shown(ctx), if ctx.phone { ctx.width - 40.0 } else { 360.0_f32 });
+        let picture: Option<Picture> = drawn.then(|| Box::new(move |ui: &mut Ui, room: f32| { diagram::scrambled(ui, c, &self.scramble, size.min(room), shown); }) as Picture);
         self.stage(
             ui,
             ctx,
@@ -1476,41 +1486,42 @@ impl Page {
 
     /// A module's try laid out as on the timer: the scramble at the top, the rest of the window the pad with the time
     /// in its middle, what there is to press at its foot (gone while a solve runs).
-    fn stage(&self, ui: &mut Ui, ctx: &Ctx, last: Option<String>, out: &mut Vec<Msg>, picture: Option<Box<dyn FnOnce(&mut Ui) + '_>>, under: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
+    fn stage(&self, ui: &mut Ui, ctx: &Ctx, last: Option<String>, out: &mut Vec<Msg>, picture: Option<Picture>, under: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
         let a = self.chrome();
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
         let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { last.unwrap_or_else(|| "0.00".into()) };
         let size = if ctx.phone { 112.0 } else { 200.0 } * if digits.len() > 5 { 0.8 } else { 1.0 };
         ui.add_space(8.0);
         // The case drawn in place of the moves that make it, when its setup is not shown.
-        if let Some(picture) = picture {
-            ui.vertical_centered(picture);
-            return self.stage_rest(ui, ctx, digits, size, out, under, foot);
-        }
+        if picture.is_some() { return self.stage_rest(ui, ctx, digits, size, out, picture, under, foot) }
         let text = if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.replace(' ', "\u{2004}") };
         let scramble_size = if ctx.phone { 20.0 } else { 27.0 };
         let mut job = egui::text::LayoutJob::simple(text, egui::FontId::new(scramble_size, crate::theme::text(600)), fade(ink(), self.swap.value.clamp(0.0, 1.0) * a).into(), ui.available_width());
         job.halign = if ctx.phone { Align::Min } else { Align::Center };
         for section in &mut job.sections { section.format.line_height = Some(scramble_size * 1.5) }
         ui.with_layout(egui::Layout::top_down(if ctx.phone { Align::Min } else { Align::Center }), |ui| ui.add(egui::Label::new(job).selectable(false)));
-        self.stage_rest(ui, ctx, digits, size, out, under, foot)
+        self.stage_rest(ui, ctx, digits, size, out, None, under, foot)
     }
 
     /// The rest of a try under what it starts from: the pad with the time in its middle, what to press at its foot.
-    fn stage_rest(&self, ui: &mut Ui, ctx: &Ctx, digits: String, size: f32, out: &mut Vec<Msg>, under: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
+    #[allow(clippy::too_many_arguments)]
+    fn stage_rest(&self, ui: &mut Ui, ctx: &Ctx, digits: String, size: f32, out: &mut Vec<Msg>, picture: Option<Picture>, under: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
         let a = self.chrome();
         ui.add_space(16.0);
         let room = kit::rest(ui);
         let foot_h = 84.0;
         let middle = Rect::from_min_max(room.min, pos2(room.right(), room.bottom() - foot_h - 10.0));
-        // The time as large as the room under what is shown above it lets it be.
-        let size = size.min((middle.height() - 70.0) * 0.8).max(40.0);
+        // The case drawn, when it is, stands over the time, the two together in the middle; the time as large as the
+        // room left lets it be.
+        let picture_h = if picture.is_some() { (middle.height() * 0.42).min(middle.width()) } else { 0.0 };
+        let size = size.min((middle.height() - picture_h - 70.0) * 0.8).max(40.0);
         let (began, ended) = kit::hold(ui, middle, "module-pad");
         if began { out.push(Msg::Press) }
         if ended { out.push(Msg::Release) }
         kit::place(ui, middle, Align::Center, |ui| {
             kit::middle(ui, "module-time", |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
+                if let Some(picture) = picture { picture(ui, picture_h) }
                 let g = ui.fonts_mut(|f| f.layout_no_wrap(digits, egui::FontId::new(size, display(600)), mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value).into()));
                 let (r, _) = ui.allocate_exact_size(vec2(g.size().x, size), egui::Sense::hover());
                 ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, egui::Color32::WHITE);

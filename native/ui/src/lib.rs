@@ -573,6 +573,8 @@ impl App {
             Message::Challenges(m) => self.challenges.update(m, &mut self.ctx).map(Message::Challenges),
             Message::Algs(algs::Msg::Train(ids)) => {
                 self.ctx.store.settings.set_pref("training.kind", "cases");
+                // A set sent before any of its cases is learned is trained whole.
+                if ids.iter().any(|id| !self.ctx.store.is_learned(id)) { self.ctx.store.settings.set_pref("training.pick", "all") }
                 let task = self.training.update(training::Msg::Pool(ids), &mut self.ctx).map(Message::Training);
                 Task::batch([task, self.update(Message::Go(Section::Training))])
             }

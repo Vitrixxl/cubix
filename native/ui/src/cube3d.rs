@@ -249,6 +249,15 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
         }
     }
     shapes.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+    // With the far sides' stickers floating beside it, the cube stays in the middle of the room and is drawn as large
+    // as the stickers furthest from it, on any side, let it be.
+    if view.hints {
+        let reach = shapes.iter().flat_map(|f| f.points.iter()).fold(egui::Vec2::splat(1.0), |r, p| r.max((*p - centre).abs()));
+        let fit = (size.x / 2.0 / reach.x).min(size.y / 2.0 / reach.y).min(1.0 / 0.62) * 0.96;
+        for f in &mut shapes {
+            for p in &mut f.points { *p = centre + (*p - centre) * fit }
+        }
+    }
     shapes.into_iter().map(|q| if q.line { Shape::line_segment([q.points[0], q.points[1]], Stroke::new(1.0, q.fill)) } else { Shape::Path(PathShape { points: q.points, closed: true, fill: q.fill.into(), stroke: PathStroke::NONE }) }).collect()
 }
 

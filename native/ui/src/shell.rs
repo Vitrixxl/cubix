@@ -160,9 +160,12 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             });
         }
         draw_surface(ui.painter(), &nav_surface(), capsule, a);
-        let cell_w = capsule.width() / MAIN.len() as f32;
+        // Each lit tab keeps the same room to the capsule's edges across as down (as the round button's does): the
+        // first and the last stand as far from its ends as from its top, the others evenly between them.
+        let (inset, cell_w, cell_h) = (6.0, 56.0, 44.0);
+        let step = (capsule.width() - 2.0 * inset - cell_w) / (MAIN.len() - 1).max(1) as f32;
         for (i, &(s, g, _)) in MAIN.iter().enumerate() {
-            let cell = Rect::from_center_size(pos2(capsule.left() + cell_w * (i as f32 + 0.5), capsule.center().y), vec2(56.0, 42.0));
+            let cell = Rect::from_min_size(pos2(capsule.left() + inset + step * i as f32, capsule.center().y - cell_h / 2.0), vec2(cell_w, cell_h));
             let on = section == s;
             if press(Look::Nav { on }, vec![Bit::Icon(g, 22.0, fade(if on { ink() } else { ink3() }, a))]).radius(22.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id(("nav", i)).show_at(ui, cell).clicked() { out.push(go(s)) }
         }
