@@ -79,7 +79,7 @@ pub fn aside(ui: &mut Ui, s: impl Into<String>) { tx1(ui, s, 13.0, 500, ink3());
 /// What leads a line: drawn at a size.
 pub type Lead<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
 
-/// A line of a list: what leads it, its title and what it says, a value, what stands at its right; a hairline under it.
+/// A line of a list, a card: what leads it, its title and what it says, a value, what stands at its right.
 pub struct Line<'a> {
     lead: Option<Lead<'a>>,
     title: String,
@@ -118,13 +118,15 @@ impl<'a> Line<'a> {
         self
     }
 
-    /// Draws the line; true if it was pressed.
+    /// Draws the line, a card of its own; true if it was pressed.
     pub fn show(self, ui: &mut Ui) -> bool {
         // A line is at least 50 tall: one line of text gets more room around it than two.
-        let pad = if self.sub.is_some() || self.lead.is_some() { 8.0 } else { 15.0 };
-        let width = ui.available_width();
-        let top = ui.cursor().top();
+        let pad = if self.sub.is_some() || self.lead.is_some() { 10.0 } else { 15.0 };
+        let card = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 0.0));
+        let width = card.width() - 28.0;
+        let top = card.top();
         let id = ui.next_auto_id();
+        let ground = ui.painter().add(egui::Shape::Noop);
         // Its three parts are measured the frame before, by what they hold: the words take what the lead and the
         // right leave, and each is centred down the row.
         let keys = [id.with("lead"), id.with("words"), id.with("right")];
@@ -132,7 +134,8 @@ impl<'a> Line<'a> {
         let has_right = self.on || self.right.is_some() || self.value.is_some();
         let row_h = lead_s.y.max(words_s.y).max(right_s.y);
         ui.add_space(pad);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(card.width(), row_h), Sense::hover());
+        let rect = rect.shrink2(vec2(14.0, 0.0));
         let cy = rect.center().y;
         let mut x = rect.left();
         if let Some(lead) = self.lead {
@@ -165,24 +168,24 @@ impl<'a> Line<'a> {
         });
         remembered(ui, keys[1], Some(vec2(words, used.y)));
         ui.add_space(pad);
-        let rect = Rect::from_min_max(egui::pos2(rect.left(), top), egui::pos2(rect.right(), ui.cursor().top()));
+        let card = Rect::from_min_max(egui::pos2(card.left(), top), egui::pos2(card.right(), ui.cursor().top()));
+        let (mut h, mut p) = (0.0, 0.0);
         let pressed = self.on && {
-            let response = ui.interact(rect, id.with("line"), Sense::click());
-            let (h, p) = press::springs(ui, response.id, response.hovered() && !cfg!(target_os = "android"), response.is_pointer_button_down_on());
-            // Under the content: drawn after it, faint enough to show it through.
-            fill_rect(ui.painter(), rect, 0.0, fade(mix(track(), line2(), p), 0.5 * h.max(p)));
-            response.clicked()
+            let response = ui.interact(card, id.with("line"), Sense::click());
+            (h, p) = press::springs(ui, response.id, response.hovered() && !cfg!(target_os = "android"), response.is_pointer_button_down_on());
+            response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
         };
-        rule(ui);
+        // Under the content, drawn in the place kept for it.
+        let fill = mix(sunken(), mix(track(), line2(), p), h.max(p) * 0.6);
+        ui.painter().set(ground, egui::epaint::RectShape::new(card, 12, fill, Stroke::new(1.0, crate::theme::line()), egui::StrokeKind::Inside));
         pressed
     }
 }
 
-/// Lines under a first hairline.
+/// Lines one under the other, each a card, 6 apart.
 pub fn rows(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        rule(ui);
+        ui.spacing_mut().item_spacing.y = 6.0;
         add(ui);
     });
 }
@@ -698,7 +701,7 @@ pub fn pick(ui: &mut Ui, label: impl Into<String>, value: impl Into<String>) -> 
 pub fn option(ui: &mut Ui, title: impl Into<String>, sub: impl Into<String>, on: bool) -> bool {
     let (title, sub) = (title.into(), sub.into());
     let mut lines = vec![(title.clone(), 15.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() })];
-    if !sub.is_empty() { lines.push((sub, 13.0, 400, ink3())) }
+    if !sub.is_empty() { lines.push((sub, 13.0, 400, if on { acc_mute() } else { ink3() })) }
     press(Look::Chip { on }, vec![Bit::Lines(lines, 2.0), Bit::Fill]).width(W::Fill).height(None).padding(14.0, 12.0).radius(10.0).id(("option", title)).show(ui).clicked()
 }
 

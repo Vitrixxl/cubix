@@ -1059,7 +1059,6 @@ impl Page {
                     kit::scroll(ui, "session-solves", |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         egui::Frame::new().inner_margin(egui::Margin { right: 10, ..Default::default() }).show(ui, |ui| {
-                            kit::rule(ui);
                             for &(i, s) in solves.iter().rev().take(200) {
                                 let colour = match s.penalty {
                                     Penalty::Dnf => bad(),
@@ -1249,7 +1248,7 @@ fn verdict(ui: &mut Ui, id: i64, penalty: Penalty, a: f32, height: f32) -> Optio
     pressed
 }
 
-/// A solve in a list: its number, its time (with a mark when it has a comment), the average of five ending there.
+/// A solve in a list, a card: its number, its time (with a mark when it has a comment), the average of five ending there.
 fn solve_row(ui: &mut Ui, i: usize, s: &Solve, colour: Color, ao5: Option<f64>, commented: bool, number: f32) -> bool {
     let mut bits = vec![Bit::Paint(vec2(number, 16.0), Box::new({
         let n = format!("{}", i + 1);
@@ -1257,8 +1256,8 @@ fn solve_row(ui: &mut Ui, i: usize, s: &Solve, colour: Color, ao5: Option<f64>, 
     })), Bit::Text(fmt_solve_of(s), 15.0, 500, colour)];
     if commented { bits.push(Bit::Icon(icon::PENCIL, 13.0, ink3())) }
     bits.extend([Bit::Fill, Bit::Text(fmt_time(ao5), 14.0, 400, ink3()), Bit::Icon(icon::CHEVRON_RIGHT, 14.0, ink3())]);
-    let pressed = press(Look::Ghost, bits).width(W::Fill).height(42.0).radius(0.0).padding(0.0, 0.0).spacing(8.0).id(("solve", s.id)).show(ui).clicked();
-    kit::rule(ui);
+    let pressed = press(Look::Chip { on: false }, bits).width(W::Fill).height(44.0).radius(9.0).padding(14.0, 0.0).spacing(8.0).id(("solve", s.id)).show(ui).clicked();
+    ui.add_space(6.0);
     pressed
 }
 

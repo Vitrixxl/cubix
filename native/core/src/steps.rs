@@ -39,7 +39,7 @@ pub fn specs() -> &'static [Spec] {
         let eo = |edges: &'static [u8]| Pieces { edges, corners: &[], eo: true };
         vec![
             Spec { id: "cross", label: "Cross", method: "CFOP", moves: &[4, 5, 6], given: none.clone(), goal: vec![CROSS], pairs: 0 },
-            Spec { id: "xcross", label: "XCross", method: "CFOP", moves: &[5, 6, 7], given: none.clone(), goal: vec![CROSS], pairs: 1 },
+            Spec { id: "xcross", label: "XCross", method: "CFOP", moves: &[4, 5, 6, 7], given: none.clone(), goal: vec![CROSS], pairs: 1 },
             Spec { id: "xxcross", label: "XXCross", method: "CFOP", moves: &[6, 7, 8], given: none.clone(), goal: vec![CROSS], pairs: 2 },
             Spec { id: "f2l-only", label: "F2L", method: "CFOP", moves: &[], given: CROSS, goal: vec![], pairs: 0 },
             Spec { id: "lsll", label: "LSLL", method: "CFOP", moves: &[], given: p(&[0, 1, 2, 3, 8, 10, 11], &[0, 1, 2]), goal: vec![], pairs: 0 },

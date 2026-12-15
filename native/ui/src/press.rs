@@ -80,6 +80,13 @@ pub fn galley(ui: &Ui, s: String, size: f32, weight: u16, colour: Color, wrap: f
     ui.fonts_mut(|f| f.layout(s, font, colour.into(), wrap))
 }
 
+/// A text on one line, cut with an ellipsis past `width`.
+pub fn galley1(ui: &Ui, s: String, size: f32, weight: u16, colour: Color, width: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(s, FontId::new(size, crate::theme::text(weight)), colour.into());
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
 pub fn icon_galley(ui: &Ui, g: char, size: f32, colour: Color) -> Arc<egui::Galley> { ui.fonts_mut(|f| f.layout_no_wrap(g.to_string(), FontId::new(size, icons()), colour.into())) }
 
 /// Paints an icon with its drawing's middle at `centre`: the font's line around a glyph is not centred on it.

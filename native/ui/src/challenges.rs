@@ -901,8 +901,8 @@ impl Page {
         let person_row = |ui: &mut Ui, id: String, name: String, country: String, right: String, left: String, out: &mut Vec<Msg>| {
             let lead = Bit::Paint(vec2(40.0, 18.0), Box::new(move |p: &egui::Painter, r: Rect| { crate::press::label_at(p, r.left_center(), egui::Align2::LEFT_CENTER, left, 14.0, 400, ink3()); }));
             let bits = vec![lead, Bit::Text(format!("{} {name}", flag(&country)), 14.0, 600, ink()), Bit::Fill, Bit::Text(right, 14.0, 400, ink3()), Bit::Icon(icon::CHEVRON_RIGHT, 14.0, ink3())];
-            if press(Look::Ghost, bits).width(W::Fill).height(42.0).radius(0.0).padding(0.0, 0.0).spacing(12.0).id(("person", id.clone())).show(ui).clicked() { out.push(Msg::WcaOpen(format!("wca/persons/{id}"))) }
-            kit::rule(ui);
+            if press(Look::Chip { on: false }, bits).width(W::Fill).height(44.0).radius(9.0).padding(14.0, 0.0).spacing(12.0).id(("person", id.clone())).show(ui).clicked() { out.push(Msg::WcaOpen(format!("wca/persons/{id}"))) }
+            ui.add_space(6.0);
         };
         kit::scroll(ui, "wca", |ui| {
             egui::Frame::new().inner_margin(Margin { right: 12, bottom: 20, ..Margin::ZERO }).show(ui, |ui| {
@@ -912,7 +912,6 @@ impl Page {
                     WcaTab::Rankings => {
                         let rows = v["rows"].as_array().cloned().unwrap_or_default();
                         let pages = n(v, "pages");
-                        kit::rule(ui);
                         for r in &rows { person_row(ui, s(r, "id"), s(r, "name"), s(r, "country"), wca_result(&event, self.wca_kind, n(r, "best")), n(r, "rank").to_string(), out) }
                         ui.add_space(14.0);
                         kit::row(ui, 10.0, |ui| {
@@ -926,30 +925,31 @@ impl Page {
                             let ev = s(&r, "event");
                             let held = |k: &str| r.get(k).map(|h| (wca_result(&ev, k, n(h, "best")), h["holders"].as_array().map(|a| a.iter().map(|x| s(x, "name")).collect::<Vec<_>>().join(", ")).unwrap_or_default()));
                             let first = if ctx.phone { 96.0 } else { 180.0 };
-                            ui.add_space(9.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 16.0;
-                                ui.allocate_ui(vec2(first, 36.0), |ui| ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| tx(ui, label_of(&ev), 15.0, 500, ink())));
-                                let each = (ui.available_width() - 16.0) / 2.0;
-                                for x in [held("single"), held("average")] {
-                                    ui.allocate_ui(vec2(each, 36.0), |ui| {
-                                        ui.set_width(each);
-                                        if let Some((v, who)) = x {
-                                            ui.vertical(|ui| {
-                                                ui.spacing_mut().item_spacing.y = 1.0;
-                                                tx(ui, v, 15.0, 600, ink());
-                                                kit::small(ui, who);
-                                            });
-                                        }
-                                    });
-                                }
+                            kit::panel(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 16.0;
+                                    ui.allocate_ui(vec2(first, 36.0), |ui| ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| tx(ui, label_of(&ev), 15.0, 500, ink())));
+                                    let each = (ui.available_width() - 16.0) / 2.0;
+                                    for x in [held("single"), held("average")] {
+                                        ui.allocate_ui(vec2(each, 36.0), |ui| {
+                                            ui.set_width(each);
+                                            if let Some((v, who)) = x {
+                                                ui.vertical(|ui| {
+                                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                                    tx(ui, v, 15.0, 600, ink());
+                                                    kit::small(ui, who);
+                                                });
+                                            }
+                                        });
+                                    }
+                                });
                             });
-                            ui.add_space(9.0);
-                            kit::rule(ui);
+                            ui.add_space(6.0);
                         }
                     }
                     WcaTab::Competitions => {
                         for c in v["items"].as_array().cloned().unwrap_or_default() {
+                            ui.add_space(6.0);
                             if kit::item(ui, None, s(&c, "name"), Some(format!("{} {} · {} → {}", flag(&s(&c, "country")), s(&c, "city"), s(&c, "start"), s(&c, "end")))) { out.push(Msg::WcaOpen(format!("wca/competitions/{}", s(&c, "id")))) }
                         }
                     }

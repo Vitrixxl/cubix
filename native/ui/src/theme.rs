@@ -174,6 +174,9 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
     Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
 }
 
+/// What says less on something chosen (tinted with the accent): the accent, greyed.
+pub fn acc_mute() -> Color { mix(acc_ink(), ink3(), 0.55) }
+
 pub fn fade(c: Color, a: f32) -> Color { Color { a: c.a * a.clamp(0.0, 1.0), ..c } }
 
 /// The face of a weight: Hanken Grotesk at 400, 500, 600 or 700.

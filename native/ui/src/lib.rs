@@ -86,6 +86,8 @@ enum Message {
     Algs(algs::Msg),
     Social(social::Msg),
     Training(training::Msg),
+    /// What deletes asked first, answered: done, or left.
+    Confirm(bool),
 }
 
 pub struct App {
@@ -121,6 +123,11 @@ pub struct App {
     enter: Spring,
     toast: Spring,
     toast_text: Option<(String, Option<ToastAction>)>,
+    /// A deletion waiting for its confirmation: the question, then what it does; the dialog's motion; set while it is
+    /// done, once confirmed.
+    ask: Option<(String, Box<Message>)>,
+    asking: Spring,
+    confirmed: bool,
     toast_until: Option<Instant>,
     last_frame: Option<Instant>,
     moving: bool,
@@ -204,6 +211,9 @@ impl App {
             enter: Spring::smooth(1.0),
             toast: Spring::smooth(0.0),
             toast_text: None,
+            ask: None,
+            asking: Spring::smooth(0.0),
+            confirmed: false,
             toast_until: None,
             last_frame: None,
             moving: true,
@@ -398,12 +408,28 @@ impl App {
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 5] { [&mut self.drawer, &mut self.content, &mut self.enter, &mut self.toast, &mut self.menu] }
+    fn springs(&mut self) -> [&mut Spring; 6] { [&mut self.drawer, &mut self.content, &mut self.enter, &mut self.toast, &mut self.menu, &mut self.asking] }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         if let Message::Pick(m) = message {
             self.menu.to(0.0);
             self.moving = true;
+            return self.update(*m);
+        }
+        // What deletes something is asked first, in a dialog.
+        if let Some(question) = deletion(&message)
+            && !std::mem::take(&mut self.confirmed)
+        {
+            self.ask = Some((qbix_core::t(question), Box::new(message)));
+            self.asking.to(1.0);
+            self.moving = true;
+            return Task::none();
+        }
+        if let Message::Confirm(yes) = message {
+            self.asking.to(0.0);
+            self.moving = true;
+            let Some((_, m)) = self.ask.take().filter(|_| yes) else { return Task::none() };
+            self.confirmed = true;
             return self.update(*m);
         }
         // Any message may start a motion of a page's own: one frame finds out.
@@ -412,7 +438,7 @@ impl App {
             self.before = self.ctx.store.settings.prefs.clone();
         }
         let task = match message {
-            Message::Pick(_) => Task::none(),
+            Message::Pick(_) | Message::Confirm(_) => Task::none(),
             Message::SubMenu(open) => {
                 // A menu closing keeps what it shows until it is gone.
                 if open != shell::Menu::Closed { self.sub_menu = open }
@@ -468,6 +494,13 @@ impl App {
                 self.moving = moving;
                 Task::batch([task.map(Message::Timer), training_task.map(Message::Training), challenges_task.map(Message::Challenges)])
             }
+            // A deletion's question takes the keys: Escape or back leaves it, Enter confirms it.
+            Message::Key(keyboard::Event::KeyPressed { key, .. }) if self.ask.is_some() => match key {
+                keyboard::Key::Named(keyboard::key::Named::Escape | keyboard::key::Named::BrowserBack) => self.update(Message::Confirm(false)),
+                keyboard::Key::Named(keyboard::key::Named::Enter) => self.update(Message::Confirm(true)),
+                _ => Task::none(),
+            },
+            Message::Key(_) if self.ask.is_some() => Task::none(),
             // Android's back button closes the round button's menu, else the drawer open, else what Escape closes.
             Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::BrowserBack), modifiers, repeat }) => {
                 let close = self.page(self.section).drawer.filter(|d| d.open).map(|d| d.close);
@@ -776,7 +809,22 @@ impl App {
     }
 
     fn draw(&self, ui: &mut Ui, out: &mut Vec<Message>) {
-        let view = self.page(self.section);
+        let mut view = self.page(self.section);
+        // A deletion's question over the page, and over what it shows over itself.
+        if self.asking.value > 0.002 {
+            let (m, question, under) = (self.asking.value, self.ask.as_ref().map_or_else(String::new, |a| a.0.clone()), view.overlay.take());
+            view.overlay = Some(page::piece(move |ui: &mut Ui, out: &mut Vec<Message>| {
+                if let Some(under) = under { under(ui, out) }
+                shell::dialog(ui, m, Message::Confirm(false), 400.0, out, |ui, out| {
+                    ui.spacing_mut().item_spacing.y = 20.0;
+                    kit::h2(ui, question);
+                    kit::row(ui, 8.0, |ui| {
+                        if kit::button(press::Look::Danger, Some(icon::TRASH), qbix_core::t("Delete"), false).show(ui).clicked() { out.push(Message::Confirm(true)) }
+                        if kit::button(press::Look::Soft, None, qbix_core::t("Cancel"), false).show(ui).clicked() { out.push(Message::Confirm(false)) }
+                    });
+                });
+            }));
+        }
         // The page left: another section, or the same one as its prefs had it (another of its pages).
         let leaving = self.from.filter(|_| self.enter.value < 1.0).map(|s| {
             qbix_core::store::read_past(true);
@@ -816,4 +864,15 @@ impl App {
             if released { out.push(Message::Training(training::Msg::Release)) }
         }
     }
+}
+
+/// The question a message that deletes something asks first, if it does.
+fn deletion(m: &Message) -> Option<&'static str> {
+    Some(match m {
+        Message::Timer(timer::Msg::Delete(_)) => "Delete this solve?",
+        Message::Timer(timer::Msg::DeleteSession(_)) => "Delete this session and its solves?",
+        Message::Training(training::Msg::Delete | training::Msg::AvgDelete) => "Delete the last try?",
+        Message::Social(social::Msg::Unfriend(_)) => "Remove this friend?",
+        _ => return None,
+    })
 }

@@ -325,10 +325,9 @@ impl Page {
     }
 }
 
-/// A setting whose control is too wide for the line's right: its title, what it says, the control under them.
+/// A setting whose control is too wide for the line's right, a card: its title, what it says, the control under them.
 fn stacked(ui: &mut Ui, title: String, sub: Option<String>, control: impl FnOnce(&mut Ui)) {
-    ui.add_space(10.0);
-    ui.vertical(|ui| {
+    kit::panel(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
@@ -337,16 +336,11 @@ fn stacked(ui: &mut Ui, title: String, sub: Option<String>, control: impl FnOnce
         });
         control(ui);
     });
-    ui.add_space(10.0);
-    kit::rule(ui);
 }
 
-/// An on/off setting: chosen or not by its own look, between the lines around it.
+/// An on/off setting: chosen or not by its own look.
 fn toggle(ui: &mut Ui, title: &str, sub: &str, on: bool, m: Msg, out: &mut Vec<Msg>) {
-    ui.add_space(10.0);
     if kit::option(ui, t(title), t(sub), on) { out.push(m) }
-    ui.add_space(10.0);
-    kit::rule(ui);
 }
 
 /// A field and the button that saves it (Enter does too).

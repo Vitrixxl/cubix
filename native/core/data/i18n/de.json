@@ -415,5 +415,9 @@
  "Show the setup": "Setup anzeigen",
  "The moves that make the case; without them, the case is drawn": "Die Züge, die den Fall bilden; ohne sie wird der Fall gezeigt",
  "All cases": "Alle Fälle",
- "{0} of {1} chosen": "{0} von {1} gewählt"
+ "{0} of {1} chosen": "{0} von {1} gewählt",
+ "Delete this solve?": "Diese Zeit löschen?",
+ "Delete this session and its solves?": "Diese Session und ihre Zeiten löschen?",
+ "Delete the last try?": "Letzten Versuch löschen?",
+ "Remove this friend?": "Diesen Freund entfernen?"
 }

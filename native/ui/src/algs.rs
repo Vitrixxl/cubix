@@ -271,12 +271,13 @@ impl Page {
 
     /// A case in a grid: its diagram and its name in a tile. Once learned the tile says so at a glance: tinted and
     /// edged in green, a check in its corner, its name in full ink; a case still to learn stays plain, its name muted.
-    fn card(&self, ui: &mut Ui, ctx: &Ctx, c: &Case, size: f32, out: &mut Vec<Msg>) {
+    fn card(&self, ui: &mut Ui, ctx: &Ctx, c: &Case, size: f32, named: bool, out: &mut Vec<Msg>) {
         let learned = ctx.store.is_learned(&c.id);
         let on = self.open && self.case.as_deref() == Some(c.id.as_str());
         let inner = size + 22.0;
-        let name = crate::press::galley(ui, c.title().to_string(), 13.0, if learned { 600 } else { 500 }, if learned { ink() } else { ink3() }, inner);
-        let detail = c.detail().map(|d| crate::press::galley(ui, d.to_string(), 12.0, 400, ink3(), inner));
+        // One line each, cut where too long: every tile of a grid is as tall as the others.
+        let name = crate::press::galley1(ui, c.title().to_string(), 13.0, if learned { 600 } else { 500 }, if learned { ink() } else { ink3() }, inner);
+        let detail = named.then(|| crate::press::galley1(ui, c.detail().unwrap_or_default().to_string(), 12.0, 400, ink3(), inner));
         let h = 10.0 + size + 5.0 + name.size().y + detail.as_ref().map_or(0.0, |d| 5.0 + d.size().y) + 10.0;
         let (rect, _) = ui.allocate_exact_size(vec2(inner + 12.0, h), Sense::hover());
         if !ui.is_rect_visible(rect) { return }
@@ -298,9 +299,12 @@ impl Page {
 
     /// Tiles that wrap onto the next row, 8 apart.
     fn grid<'c>(&self, ui: &mut Ui, ctx: &Ctx, cases: impl IntoIterator<Item = &'c Case>, size: f32, out: &mut Vec<Msg>) {
+        // A line under every name when one of them has a name of its own.
+        let cases: Vec<&Case> = cases.into_iter().collect();
+        let named = cases.iter().any(|c| c.detail().is_some());
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            for c in cases { self.card(ui, ctx, c, size, out) }
+            for c in cases { self.card(ui, ctx, c, size, named, out) }
         });
     }
 
@@ -403,23 +407,22 @@ impl Page {
         let n = qbix_core::puzzles::puzzle(puzzle).cube_size;
         let mask = crate::cube3d::Mask::for_name(step.mask.as_deref());
         let alg_card = |ui: &mut Ui, a: &'static qbix_core::methods::MethodAlg| {
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                if let Some(n) = n {
-                    let setup = a.setup.clone().unwrap_or_else(|| qbix_core::alg::invert(&a.alg));
-                    diagram::moves(ui, &setup, n, mask, matches!(mask, crate::cube3d::Mask::Oll | crate::cube3d::Mask::Pll), false, 84.0);
-                }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    tx(ui, a.alg.clone(), 16.0, 600, ink());
-                    tx(ui, t(&a.name), 13.0, 400, ink3());
-                    if let Some(note) = &a.note { kit::small(ui, t(note)); }
-                    if !a.alternatives.is_empty() { kit::small(ui, format!("{} {}", t("Also:"), a.alternatives.join(" · "))); }
+            kit::panel(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    if let Some(n) = n {
+                        let setup = a.setup.clone().unwrap_or_else(|| qbix_core::alg::invert(&a.alg));
+                        diagram::moves(ui, &setup, n, mask, matches!(mask, crate::cube3d::Mask::Oll | crate::cube3d::Mask::Pll), false, 84.0);
+                    }
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        tx(ui, a.alg.clone(), 16.0, 600, ink());
+                        tx(ui, t(&a.name), 13.0, 400, ink3());
+                        if let Some(note) = &a.note { kit::small(ui, t(note)); }
+                        if !a.alternatives.is_empty() { kit::small(ui, format!("{} {}", t("Also:"), a.alternatives.join(" · "))); }
+                    });
                 });
             });
-            ui.add_space(10.0);
-            kit::rule(ui);
         };
         let prose = |ui: &mut Ui, s: String| {
             let mut job = egui::text::LayoutJob::simple(s, egui::FontId::new(16.0, text(400)), mix(ink(), ink3(), 0.25).into(), ui.available_width());
@@ -558,7 +561,7 @@ impl Page {
         ui.spacing_mut().item_spacing.y = 14.0;
         kit::small(ui, t("Choose the one you use: it is the one shown, played and trained."));
         kit::scroll(ui, "algorithms", |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.spacing_mut().item_spacing.y = 6.0;
             for a in &c.algorithms {
                 let on = a.executable() == current;
                 let mut meta = vec![];

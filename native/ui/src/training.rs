@@ -465,11 +465,12 @@ impl Page {
             Msg::Press if !self.zen && self.module.is_none() => {}
             Msg::Press if self.menu_open || matches!(self.acts(ctx), Kind::Recognition | Kind::Daily) || self.module == Some("cross") => {}
             Msg::Press => {
-                if self.timer.phase == Phase::Stopped && self.revealed && self.timer.phase != Phase::Running {
-                    // After a solve, a press goes on to the next case, then holds.
+                // After a solve, a press only goes on to the next case: it is seen before a hold starts its time.
+                if self.timer.phase == Phase::Stopped && self.revealed {
                     task = self.next(ctx);
+                } else if let Some(stop) = self.timer.press(now) {
+                    task = self.stopped(stop, ctx)
                 }
-                if let Some(stop) = self.timer.press(now) { task = self.stopped(stop, ctx) }
             }
             Msg::Release => {
                 if let Some(stop) = self.timer.release(now) { task = self.stopped(stop, ctx) }
@@ -1361,8 +1362,9 @@ impl Page {
             p.circle_filled(r.center(), 15.0, fill);
             if finished { kit::icon_at(p, r.center(), icon::CHECK, 16.0, ink_of) } else { p.text(r.center(), egui::Align2::CENTER_CENTER, (i + 1).to_string(), egui::FontId::new(14.0, text(600)), ink_of.into()); }
         }));
-        let lines = vec![(t(name), 15.0, 600, if finished { ink3() } else { ink() }), (detail, 13.0, 400, ink3())];
-        press(Look::Chip { on: next }, vec![disc, Bit::Lines(lines, 2.0), Bit::Fill, Bit::Text(count, 13.0, 500, if finished { ok() } else { ink3() })]).width(W::Fill).height(None).padding(14.0, 12.0).radius(12.0).id(("part", m)).show(ui).clicked()
+        let quiet = if next { acc_mute() } else { ink3() };
+        let lines = vec![(t(name), 15.0, 600, if finished { ink3() } else { ink() }), (detail, 13.0, 400, quiet)];
+        press(Look::Chip { on: next }, vec![disc, Bit::Lines(lines, 2.0), Bit::Fill, Bit::Text(count, 13.0, 500, if finished { ok() } else { quiet })]).width(W::Fill).height(None).padding(14.0, 12.0).radius(12.0).id(("part", m)).show(ui).clicked()
     }
 
     /// The daily training's settings, in their pane: the plan, then each module, chosen or not, its options under it.

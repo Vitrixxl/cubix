@@ -281,8 +281,10 @@ impl Play {
                 let mut aside = |ui: &mut Ui| kit::aside(ui, format!("{} · {}", players[0], players[1]));
                 // The solves played, the latest first: each player's time, the point's winner in green.
                 kit::sec(ui, t("Solves"), Some(&mut aside), |ui| {
-                    kit::rows(ui, |ui| {
-                        for (i, x) in solves.iter().enumerate().rev().take(12) {
+                    kit::panel(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for (k, (i, x)) in solves.iter().enumerate().rev().take(12).enumerate() {
+                            if k > 0 { kit::rule(ui) }
                             let w = x["winner"].as_i64();
                             kit::cells(ui, 42.0, &[0.15, 1.0, 1.0], |k, ui| {
                                 match k {
@@ -290,7 +292,6 @@ impl Play {
                                     _ => tx1(ui, result(x, k - 1), 14.0, 500, if w == Some(k as i64 - 1) { ok() } else { ink() }),
                                 };
                             });
-                            kit::rule(ui);
                         }
                     });
                 });

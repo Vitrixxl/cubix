@@ -37,6 +37,8 @@ pub enum Msg {
     AddFriend(String),
     Accept(String),
     Remove(String),
+    /// A friend removed (asked first, unlike a request declined).
+    Unfriend(String),
     Done(Result<Value, ApiError>),
     Group(i64),
     GroupLoaded(Result<Value, ApiError>),
@@ -176,7 +178,7 @@ impl Page {
             Msg::Found(r) => self.found = r.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default(),
             Msg::AddFriend(name) => return call(ctx, "POST", "social/friends".into(), json!({ "username": name })),
             Msg::Accept(id) => return call(ctx, "POST", format!("social/friends/{id}/accept"), json!({})),
-            Msg::Remove(id) => return call(ctx, "DELETE", format!("social/friends/{id}"), json!({})),
+            Msg::Remove(id) | Msg::Unfriend(id) => return call(ctx, "DELETE", format!("social/friends/{id}"), json!({})),
             Msg::Done(r) => {
                 match r {
                     Ok(_) => ctx.toast(t("Done")),
@@ -449,7 +451,7 @@ impl Page {
                                 ui.spacing_mut().item_spacing.x = 2.0;
                                 let b = |ui: &mut Ui, g| press(Look::Ghost, vec![Bit::Icon(g, 17.0, ink3())]).width(W::Fixed(36.0)).height(36.0).radius(9.0).padding(0.0, 0.0).show(ui).clicked();
                                 if b(ui, icon::CHAT) { pressed = Some(Msg::Chat(id.clone())) }
-                                if b(ui, icon::CLOSE) { pressed = Some(Msg::Remove(id.clone())) }
+                                if b(ui, icon::CLOSE) { pressed = Some(Msg::Unfriend(id.clone())) }
                             });
                             out.extend(pressed);
                         }
