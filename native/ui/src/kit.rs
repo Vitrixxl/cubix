@@ -188,7 +188,12 @@ pub fn rows(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 
 /// An icon of Lucide's font, as a label.
-pub fn icon_label(ui: &mut Ui, g: char, size: f32, colour: Color) -> Response { ui.add(egui::Label::new(RichText::new(g.to_string()).size(size).family(icons()).color(colour)).selectable(false)) }
+pub fn icon_label(ui: &mut Ui, g: char, size: f32, colour: Color) -> Response {
+    let galley = crate::press::icon_galley(ui, g, size, colour);
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    crate::press::paint_icon(ui.painter(), rect.center(), galley);
+    response
+}
 
 /// Numbers three across, each under its label, hairlines between them.
 pub fn stats(ui: &mut Ui, list: Vec<(String, String)>) {
@@ -296,7 +301,10 @@ pub fn tile(ui: &mut Ui, size: f32, r: f32, bg: Color, draw: impl FnOnce(&egui::
 }
 
 /// An icon centred at a point.
-pub fn icon_at(painter: &egui::Painter, at: egui::Pos2, g: char, size: f32, colour: Color) { painter.text(at, egui::Align2::CENTER_CENTER, g.to_string(), egui::FontId::new(size, icons()), colour.into()); }
+pub fn icon_at(painter: &egui::Painter, at: egui::Pos2, g: char, size: f32, colour: Color) {
+    let galley = painter.fonts_mut(|f| f.layout_no_wrap(g.to_string(), egui::FontId::new(size, icons()), colour.into()));
+    crate::press::paint_icon(painter, at, galley);
+}
 
 /// A row to press: an icon, a title and what it says, an arrow. True if pressed.
 pub fn item(ui: &mut Ui, glyph: Option<char>, title: impl Into<String>, sub: Option<String>) -> bool {
@@ -389,15 +397,21 @@ pub fn bar(ui: &mut Ui, ratio: f32, colour: Color, height: f32) -> Response {
 /// down: egui does it for a finger, `coast` for a touchpad (whose system sends no momentum of its own, but on a Mac).
 pub fn scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R { scroll_of(ui, id, false, add) }
 
+/// A scroll as tall as what it holds, up to `max`.
+pub fn scroll_upto<R>(ui: &mut Ui, id: &str, max: f32, add: impl FnOnce(&mut Ui) -> R) -> R { area(ui, id, egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]), add) }
+
 /// A scroll kept at its bottom while it is there (a conversation, whose newest message is last).
-pub fn scroll_of<R>(ui: &mut Ui, id: &str, bottom: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn scroll_of<R>(ui: &mut Ui, id: &str, bottom: bool, add: impl FnOnce(&mut Ui) -> R) -> R { area(ui, id, egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(bottom), add) }
+
+/// A scroll in the app's style: a thin bar floating over the content, flung by a touchpad.
+fn area<R>(ui: &mut Ui, id: &str, scroll: egui::ScrollArea, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope(|ui| {
         let s = &mut ui.spacing_mut().scroll;
         *s = egui::style::ScrollStyle::floating();
         s.bar_width = 5.0;
         s.floating_width = 5.0;
         s.bar_inner_margin = 2.0;
-        egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).stick_to_bottom(bottom).show(ui, |ui| {
+        scroll.id_salt(id).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if !cfg!(target_os = "macos") { coast(ui, id) }
             add(ui)

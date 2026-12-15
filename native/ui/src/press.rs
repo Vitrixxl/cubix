@@ -58,6 +58,7 @@ impl From<f32> for W {
 
 enum Sized {
     Galley(Arc<egui::Galley>),
+    Icon(Arc<egui::Galley>),
     Stack(Vec<Arc<egui::Galley>>, f32),
     Fill,
     Paint(Vec2, Box<dyn FnOnce(&egui::Painter, Rect)>),
@@ -66,7 +67,7 @@ enum Sized {
 impl Sized {
     fn size(&self) -> Vec2 {
         match self {
-            Sized::Galley(g) => g.size(),
+            Sized::Galley(g) | Sized::Icon(g) => g.size(),
             Sized::Stack(lines, gap) => vec2(lines.iter().map(|g| g.size().x).fold(0.0, f32::max), lines.iter().map(|g| g.size().y).sum::<f32>() + gap * lines.len().saturating_sub(1) as f32),
             Sized::Fill => Vec2::ZERO,
             Sized::Paint(s, _) => *s,
@@ -81,6 +82,16 @@ pub fn galley(ui: &Ui, s: String, size: f32, weight: u16, colour: Color, wrap: f
 
 pub fn icon_galley(ui: &Ui, g: char, size: f32, colour: Color) -> Arc<egui::Galley> { ui.fonts_mut(|f| f.layout_no_wrap(g.to_string(), FontId::new(size, icons()), colour.into())) }
 
+/// Paints an icon with its drawing's middle at `centre`: the font's line around a glyph is not centred on it.
+pub fn paint_icon(painter: &egui::Painter, centre: Pos2, g: Arc<egui::Galley>) {
+    let drawn = g.rows.first().and_then(|placed| {
+        let glyph = placed.row.glyphs.first()?;
+        (!glyph.uv_rect.is_nothing()).then(|| Rect::from_min_size(placed.pos + glyph.pos.to_vec2() + glyph.uv_rect.offset, glyph.uv_rect.size))
+    });
+    let middle = drawn.map_or_else(|| g.rect.center(), |r| r.center());
+    painter.galley(centre - middle.to_vec2(), g, egui::Color32::WHITE);
+}
+
 /// A row of bits laid out in `rect`: measured, the room left shared by the `Fill`s, each centred across.
 pub struct RowLayout {
     bits: Vec<Sized>,
@@ -91,7 +102,7 @@ impl RowLayout {
     pub fn new(ui: &Ui, bits: Vec<Bit>, spacing: f32, wrap: f32) -> Self {
         let bits = bits.into_iter().map(|b| match b {
             Bit::Text(s, size, w, c) => Sized::Galley(galley(ui, s, size, w, c, f32::INFINITY)),
-            Bit::Icon(g, size, c) => Sized::Galley(icon_galley(ui, g, size, c)),
+            Bit::Icon(g, size, c) => Sized::Icon(icon_galley(ui, g, size, c)),
             Bit::Fill => Sized::Fill,
             Bit::Lines(lines, gap) => Sized::Stack(lines.into_iter().map(|(s, size, w, c)| galley(ui, s, size, w, c, wrap)).collect(), gap),
             Bit::Paint(size, f) => Sized::Paint(size, f),
@@ -124,6 +135,7 @@ impl RowLayout {
             let s = bit.size();
             match bit {
                 Sized::Galley(g) => painter.galley(pos2(x, cy - s.y / 2.0), g, egui::Color32::WHITE),
+                Sized::Icon(g) => paint_icon(painter, pos2(x + s.x / 2.0, cy), g),
                 Sized::Stack(lines, gap) => {
                     let mut y = cy - s.y / 2.0;
                     for g in lines {

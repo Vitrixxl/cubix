@@ -837,7 +837,7 @@ impl Page {
         let (next, last) = (steps.get(at + 1).copied(), at + 1 == steps.len());
         let start = if last { (t("Set up my training"), true, Msg::SetupDone) } else { (t("Continue"), !s.method.is_empty(), Msg::SetupStep(next.unwrap_or(2))) };
         let first_time = routine::plan(&ctx.store, &puzzle).is_none();
-        Self::config(ui, "setup", out, start, |ui, out| {
+        let head = |ui: &mut Ui, out: &mut Vec<Msg>| {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), egui::Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
@@ -856,7 +856,9 @@ impl Page {
             };
             kit::h2(ui, title);
             kit::small(ui, sub);
-            ui.add_space(12.0);
+        };
+        let choices = |ui: &mut Ui, out: &mut Vec<Msg>| {
+            ui.spacing_mut().item_spacing.y = 8.0;
             match s.step {
                 0 => {
                     for m in qbix_core::methods::solving(&puzzle) {
@@ -881,6 +883,30 @@ impl Page {
                     }
                 }
             }
+        };
+        // On a phone, the settings' column with the button under the thumb; on a desktop, the questions in the middle of
+        // the window, the button under the choices.
+        if ctx.phone {
+            return Self::config(ui, "setup", out, start, |ui, out| {
+                ui.spacing_mut().item_spacing.y = 20.0;
+                kit::column(ui, 0.0, |ui| head(ui, out));
+                kit::column(ui, 0.0, |ui| choices(ui, out));
+            });
+        }
+        let room = kit::rest(ui);
+        let w = room.width().min(560.0);
+        let column = Rect::from_min_size(pos2(room.center().x - w / 2.0, room.top()), vec2(w, room.height()));
+        kit::place(ui, column, Align::Min, |ui| {
+            kit::middle(ui, "setup", |ui| {
+                ui.spacing_mut().item_spacing.y = 20.0;
+                kit::column(ui, 0.0, |ui| head(ui, out));
+                // What does not fit scrolls, the button staying in sight.
+                kit::scroll_upto(ui, "setup", (room.height() - 220.0).max(160.0), |ui| egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 0.0, |ui| choices(ui, out))));
+                let (label, enabled, m) = start;
+                egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
+                    if kit::button(if enabled { Look::Primary } else { Look::Soft }, None, label, false).width(W::Fill).height(50.0).enabled(enabled).show(ui).clicked() { out.push(m) }
+                });
+            });
         });
     }
 
