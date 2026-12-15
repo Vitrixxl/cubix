@@ -139,9 +139,9 @@ pub fn install(url: &str) -> bool {
     done.inspect_err(|e| eprintln!("install: {e}")).unwrap_or(false)
 }
 
-/// Opens an address in the person's browser.
+/// Opens an address in the person's browser (the system's: xdg-open on Linux, UIKit's on the iPhone).
 #[cfg(not(target_os = "android"))]
-pub fn open_url(url: &str) -> bool { std::process::Command::new("xdg-open").arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_ok() }
+pub fn open_url(url: &str) -> bool { webbrowser::open(url).is_ok() }
 
 /// Opens an address in the person's browser: an ACTION_VIEW intent started from the activity.
 #[cfg(target_os = "android")]

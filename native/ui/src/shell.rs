@@ -85,13 +85,20 @@ pub fn area<R>(ui: &mut Ui, rect: Rect, clip: Rect, f: impl FnOnce(&mut Ui) -> R
     }).inner
 }
 
-/// The insets of the system's bars on Android (the status bar, the gesture line), where nothing is pressed.
-fn bars(phone: bool) -> (f32, f32) { if !phone { (0.0, 0.0) } else if cfg!(target_os = "android") { (40.0, 30.0) } else { (12.0, 16.0) } }
+/// The room the system's bars take at the top and the bottom of a phone (the status bar, the gesture line), where
+/// nothing is pressed: Android's, the iPhone's as it says (its notch, its home line), a phone-sized window's margins.
+fn bars(ui: &Ui, phone: bool) -> (f32, f32) {
+    if !phone { return (0.0, 0.0) }
+    if cfg!(target_os = "android") { return (40.0, 30.0) }
+    let (whole, safe) = (ui.ctx().viewport_rect(), ui.ctx().content_rect());
+    ((safe.top() - whole.top()).max(0.0) + 12.0, (whole.bottom() - safe.bottom()).max(0.0) + 16.0)
+}
 
 pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     let Frame { section, view, leaving, flip, motion, phone, height, toast, go, sync, menu, on_menu, pick, user, signed_in } = f;
     let a = view.chrome;
-    let window = ui.max_rect();
+    // The whole window, under the notch and the home line too; what is placed in it keeps clear of them.
+    let window = ui.ctx().viewport_rect();
     fill(ui.painter(), window, 0.0, ground()[0]);
     let View { title, lead, tabs, tools, body, drawer, overlay, more: about, solo, .. } = view;
 
@@ -100,7 +107,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         let rect = Rect::from_min_max(window.min + vec2(sides, top), window.max - vec2(sides, bottom));
         bodies(ui, rect, body, leaving, flip, &motion, out);
     } else if phone {
-        let (top, bottom) = bars(true);
+        let (top, bottom) = bars(ui, true);
         // Everything to press sits under the thumb, in a row over the capsule: what the page is about (its first
         // tool), its pages, its other tools.
         let mut tools = tools.into_iter();

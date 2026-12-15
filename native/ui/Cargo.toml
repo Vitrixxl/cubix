@@ -18,6 +18,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 btleplug = "0.11"
+webbrowser = "1"
 
 # The system's dark mode on Linux (the desktop portal), which winit does not say.
 [target.'cfg(target_os = "linux")'.dependencies]

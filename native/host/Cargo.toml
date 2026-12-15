@@ -20,10 +20,15 @@ egui-wgpu = { version = "0.38", features = ["winit"] }
 winit = { version = "0.30", default-features = false }
 pollster = "0.4"
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita", "rwh_06"] }
 egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
 egui-winit = { version = "0.38", default-features = false, features = ["android-native-activity"] }
+
+# The iPhone (and a Mac): UIKit's window and Metal, through winit and wgpu.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+egui-winit = { version = "0.38", default-features = false }
