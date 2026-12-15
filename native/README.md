@@ -46,7 +46,11 @@ Development helpers: `QBIX_SECTION=algs|training|challenges|social|profile|setti
 ./android/build.sh            # x86_64 and arm64 → target/qbix.apk
 ./android/build.sh arm64      # a phone only
 adb install -r target/qbix.apk
+./android/build.sh play       # → target/qbix.aab, for the Play Store
 ```
 
 A NativeActivity, no Java. The script uses a Rust toolchain with the Android targets and a JDK kept in
 `~/.local/share/qbix-toolchain` (apart from the system's), the SDK and NDK of `~/Android/Sdk`, and signs with a debug key.
+The site's APK installs its own updates; the Play build has neither the build number nor the permission to install, so
+Play brings them. It is signed with the upload key `upload.keystore` of that folder (its password in `upload.pass`),
+made on the first run: keep a copy of both, Play knows the app's uploads by it.

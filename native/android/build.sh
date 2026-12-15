@@ -1,9 +1,11 @@
 #!/bin/sh
-# Builds the Android app (NativeActivity, no Java): ./build.sh [x86_64|arm64|all] → target/qbix.apk
+# Builds the Android app (NativeActivity, no Java): ./build.sh [x86_64|arm64|all] → target/qbix.apk, the site's APK,
+# which installs its own updates; ./build.sh play → target/qbix.aab, for the Play Store, which brings them instead.
 # The Rust toolchain with the Android targets and a JDK live in ~/.local/share/qbix-toolchain, apart from the system's.
 set -e
 cd "$(dirname "$0")/.."
 abis=${1:-all}
+play=; [ "$abis" = play ] && play=1 abis=all
 T=$HOME/.local/share/qbix-toolchain
 SDK=${ANDROID_HOME:-$HOME/Android/Sdk}
 NDK=$(ls -d "$SDK"/ndk/* | tail -1)/toolchains/llvm/prebuilt/linux-x86_64/bin
@@ -14,11 +16,13 @@ export CARGO_HOME=$T/cargo RUSTUP_HOME=$T/rustup PATH=$T/cargo/bin:$T/jdk/bin:$P
 command -v sccache >/dev/null && export RUSTC_WRAPPER=sccache
 tgt=${CARGO_TARGET_DIR:-target}
 out=$tgt/android
-# The build number, in the app and in the APK: the minute of the last commit that changed the app.
-export QBIX_BUILD=${QBIX_BUILD:-$(( $(git log -1 --format=%ct -- .) / 60 ))}
+# The build number, in the APK and in the site's app: the minute of the last commit that changed the app. An app that
+# was not given it never asks the site for a newer one.
+code=${QBIX_BUILD:-$(( $(git log -1 --format=%ct -- .) / 60 ))}
+if [ $play ]; then unset QBIX_BUILD; else export QBIX_BUILD=$code; fi
 lib=qbixhost
 rm -rf $out && mkdir -p $out/lib
-sed "s/android:value=\"qbix\"/android:value=\"$lib\"/" android/AndroidManifest.xml > $out/AndroidManifest.xml
+sed "s/android:value=\"qbix\"/android:value=\"$lib\"/" android/AndroidManifest.xml | if [ $play ]; then grep -v REQUEST_INSTALL_PACKAGES; else cat; fi > $out/AndroidManifest.xml
 build() { # target abi clang
   t=$1; up=$(echo "$t" | tr a-z- A-Z_)
   export CC_$(echo "$t" | tr - _)=$NDK/${3}30-clang AR_$(echo "$t" | tr - _)=$NDK/llvm-ar CARGO_TARGET_${up}_LINKER=$NDK/${3}30-clang
@@ -29,6 +33,29 @@ build() { # target abi clang
 case $abis in x86_64|all) build x86_64-linux-android x86_64 x86_64-linux-android ;; esac
 case $abis in arm64|all) build aarch64-linux-android arm64-v8a aarch64-linux-android ;; esac
 "$BT/aapt2" compile --dir android/res -o $out/res.zip
+if [ $play ]; then
+  # The bundle: the module's files as aapt2 writes them for it, which bundletool gathers, signed with the upload key.
+  bt=$T/bundletool-1.18.3.jar
+  [ -f $bt ] || curl -sSfL -o $bt https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
+  "$BT/aapt2" link --proto-format -o $out/proto.zip --manifest $out/AndroidManifest.xml --version-code $code -I "$JAR" $out/res.zip
+  python3 -c "
+import os, sys, zipfile
+z = zipfile.ZipFile(sys.argv[3], 'w', zipfile.ZIP_DEFLATED)
+for e in zipfile.ZipFile(sys.argv[1]).infolist():
+    z.writestr('manifest/' + e.filename if e.filename == 'AndroidManifest.xml' else e.filename, zipfile.ZipFile(sys.argv[1]).read(e))
+for root, _, files in os.walk(sys.argv[2]):
+    for f in files:
+        path = os.path.join(root, f)
+        z.write(path, os.path.relpath(path, os.path.dirname(sys.argv[2])))
+z.close()" $out/proto.zip $out/lib $out/base.zip
+  rm -f $tgt/qbix.aab && java -jar $bt build-bundle --modules=$out/base.zip --output=$tgt/qbix.aab
+  # The upload key: Play signs the app with its own, and knows the app's uploads by this one. Keep both files safe.
+  key=$T/upload.keystore pass=$T/upload.pass
+  [ -f $key ] || { (umask 077; head -c 24 /dev/urandom | base64 > $pass); keytool -genkeypair -keystore $key -storepass "$(cat $pass)" -alias upload -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Qbix" >/dev/null 2>&1; }
+  jarsigner -keystore $key -storepass "$(cat $pass)" $tgt/qbix.aab upload >/dev/null
+  echo "$tgt/qbix.aab ($(du -h $tgt/qbix.aab | cut -f1)), version $code"
+  exit
+fi
 "$BT/aapt2" link -o $out/base.apk --manifest $out/AndroidManifest.xml --version-code $QBIX_BUILD -I "$JAR" $out/res.zip
 python3 -c "
 import os, sys, zipfile
