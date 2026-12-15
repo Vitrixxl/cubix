@@ -51,7 +51,7 @@ pub fn draw_case(ui: &Ui, rect: Rect, c: &Case) {
         }
         None => match picture(ui, c) {
             Some(t) => {
-                let s = t.size_vec2();
+                let s = t.resolution_vec2();
                 let k = (size / s.x).min(size / s.y);
                 ui.painter().image(t.id(), Rect::from_center_size(rect.center(), s * k), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
             }

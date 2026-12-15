@@ -1,7 +1,7 @@
 # Qbix native
 
-The app in Rust, one code for the desktop (Linux, Wayland or X11) and Android: [iced](https://github.com/Santuzius/iced)
-(its Android fork) on wgpu, no web view. It talks to the same Go API as the web app (`go-api`).
+The app in Rust, one code for the desktop (Linux, Wayland or X11), Android and the iPhone: [egui](https://github.com/emilk/egui)
+on wgpu, drawn by the app itself, no web view. It talks to the same Go API as the web app (`go-api`).
 
 - `core/`: everything without an interface. Puzzles and events (`data/puzzles.json`), scrambles of every type
   (`scrambler/`), step training (cross, XCross, EOLine…), the algorithm catalogue (`data/catalog.json`) and the solving
@@ -9,12 +9,16 @@ The app in Rust, one code for the desktop (Linux, Wayland or X11) and Android: [
   (`/api/sync`), the app's socket (duel, matches, messages), the daily scramble (the web's exactly), awards and levels,
   spaced repetition, blindfolded memo (Speffz), the analysis of smart cube solves (CFOP steps), other timers' exports,
   and the smart cubes' protocols (GAN, MoYu, QiYi, Giiker, GoCube), tested on captures of real cubes.
-- `app/`: the interface. The shell (a capsule of icons without labels: along the bottom of a phone with a round
+- `ui/`: the interface, in egui. Each page keeps its state and answers messages (`update`); a frame draws the pages
+  from their state and hands what was pressed back as messages; work away from the interface (`Task`) comes back as
+  messages too. The shell (a capsule of icons without labels: along the bottom of a phone with a round
   button for the rest, down the left of the desktop; a section's pages as a segmented control on the title's line, or
   as a menu at its right on a phone), the pages (Timer, Training, Algs, Challenges, Social, Profile, Settings, Guides,
-  Smart cubes), their shared pieces (`ui.rs`: sections, lines under hairlines, stats, cards, two columns), the look
+  Smart cubes), their shared pieces (`kit.rs`: sections, lines under hairlines, stats, cards, two columns), the look
   (`theme.rs`: a flat neutral ground by night or by day, one accent out of seven, Hanken Grotesk; no gradient, no
   glow), the 3D cube and the case diagrams, the Bluetooth radio (btleplug, desktop only).
+- `host/`: the app in a window of its own (winit, egui-winit, egui-wgpu), on the desktop and as Android's
+  NativeActivity; the desktop binary is `qbix`.
 - `core/data/`: the methods and the guides exported from `src/` (`bun native/core/data/export-methods.ts`,
   `export-guides.ts`); the interface's translations are read from `src/client/i18n`, then from `core/data/i18n`
   for the texts only this app has.
@@ -22,7 +26,7 @@ The app in Rust, one code for the desktop (Linux, Wayland or X11) and Android: [
 ## Run
 
 ```sh
-cargo run --release -p qbix          # the app
+cargo run --release -p qbix-host    # the app
 cargo test --release                 # the tests
 QBIX_DATA_DIR=/tmp/qbix cargo run …  # with data apart (the default: ~/.local/share/qbix)
 ```

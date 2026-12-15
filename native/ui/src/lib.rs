@@ -20,6 +20,7 @@ mod picker;
 mod profile;
 mod press;
 mod shell;
+mod social;
 mod spring;
 mod settings;
 mod surface;
@@ -27,6 +28,7 @@ mod task;
 mod theme;
 mod timer;
 mod tournaments;
+mod training;
 
 use ctx::{Ctx, SyncState, ToastAction};
 use egui::{Ui, Vec2};
@@ -82,6 +84,8 @@ enum Message {
     Profile(profile::Msg),
     Challenges(challenges::Msg),
     Algs(algs::Msg),
+    Social(social::Msg),
+    Training(training::Msg),
 }
 
 pub struct App {
@@ -95,6 +99,8 @@ pub struct App {
     profile: profile::Page,
     challenges: challenges::Page,
     algs: algs::Page,
+    social: social::Page,
+    training: training::Page,
     /// The radio runs once the smart cubes were asked for.
     radio: bool,
     // The shell's motion.
@@ -135,6 +141,12 @@ pub struct App {
     size: Vec2,
 }
 
+/// The system's dark mode as a platform without it in the window reports it (Android): 0 not said, 1 light, 2 dark.
+static SYSTEM_DARK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Tells the app the system's mode, from a platform that watches it itself (Android's configuration).
+pub fn system_dark(dark: bool) { SYSTEM_DARK.store(if dark { 2 } else { 1 }, Ordering::Relaxed) }
+
 impl Default for App {
     fn default() -> Self { Self::new() }
 }
@@ -147,6 +159,7 @@ impl App {
         qbix_core::i18n::set_language(&language);
         let ctx = Ctx::new(store);
         let (timer, task) = timer::Page::new(&ctx);
+        let training = training::Page::new(&ctx);
         let section = match std::env::var("QBIX_SECTION").as_deref() {
             Ok("training") => Section::Training,
             Ok("algs") => Section::Algs,
@@ -175,6 +188,8 @@ impl App {
             profile: profile::Page::new(),
             challenges: challenges::Page::new(),
             algs: algs::Page::new(),
+            social: social::Page::new(),
+            training,
             radio: section == Section::Devices,
             drawer: Spring::smooth(0.0),
             menu: Spring::smooth(if std::env::var_os("QBIX_MENU").is_some() { 1.0 } else { 0.0 }),
@@ -286,9 +301,12 @@ impl App {
             self.size = size;
             self.queue.push_back(Message::Resized(size));
         }
-        // Elsewhere the window says it (Linux's comes from the portal, in `new`).
-        if !cfg!(target_os = "linux")
-            && let Some(dark) = ui.input(|i| i.raw.system_theme).map(|t| t == egui::Theme::Dark)
+        // The window says it, or the platform did (Linux's comes from the portal, in `new`).
+        let told = match SYSTEM_DARK.load(Ordering::Relaxed) {
+            0 => ui.input(|i| i.raw.system_theme).map(|t| t == egui::Theme::Dark).filter(|_| !cfg!(target_os = "linux")),
+            v => Some(v == 2),
+        };
+        if let Some(dark) = told
             && self.dark != Some(dark)
         {
             self.dark = Some(dark);
@@ -362,8 +380,14 @@ impl App {
     /// What a section asks for as it is entered (its figures read again, what it shows loaded).
     fn enter_section(&mut self) -> Task<Message> {
         match self.section {
+            // QBIX_MODULE starts a module of the daily training, for the captures.
+            Section::Training => match std::env::var("QBIX_MODULE").ok().and_then(|m| qbix_core::routine::MODULES.iter().find(|x| x.0 == m)) {
+                Some(m) if self.entered => self.training.update(training::Msg::Start(Some(m.0)), &mut self.ctx).map(Message::Training),
+                _ => self.training.enter(&mut self.ctx).map(Message::Training),
+            },
             Section::Profile => self.profile.enter(&self.ctx).map(Message::Profile),
             Section::Challenges => self.challenges.enter(&self.ctx).map(Message::Challenges),
+            Section::Social => self.social.enter(&self.ctx).map(Message::Social),
             _ => Task::none(),
         }
     }
@@ -426,6 +450,8 @@ impl App {
                 moving |= self.settings.step_motion(dt);
                 moving |= self.profile.step_motion(dt);
                 moving |= self.algs.step_motion(dt);
+                let (training_moving, training_task) = self.training.step(dt, at, &mut self.ctx);
+                moving |= training_moving;
                 let (challenges_moving, challenges_task) = self.challenges.step(dt, at, &mut self.ctx);
                 moving |= challenges_moving | self.challenges.tournaments.step(dt, at, &self.ctx);
                 if self.toast_until.is_some_and(|u| at >= u) {
@@ -434,7 +460,7 @@ impl App {
                 }
                 moving |= self.toast_until.is_some();
                 self.moving = moving;
-                Task::batch([task.map(Message::Timer), challenges_task.map(Message::Challenges)])
+                Task::batch([task.map(Message::Timer), training_task.map(Message::Training), challenges_task.map(Message::Challenges)])
             }
             // Android's back button closes the round button's menu, else the drawer open, else what Escape closes.
             Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::BrowserBack), modifiers, repeat }) => {
@@ -449,6 +475,7 @@ impl App {
             }
             Message::Key(event) => match self.section {
                 Section::Timer => self.timer.key(event, &mut self.ctx).map(Message::Timer),
+                Section::Training => self.training.key(event, &mut self.ctx).map(Message::Training),
                 Section::Challenges if self.challenges.tournaments.play.is_some() => {
                     self.challenges.tournaments.key(&event, &self.ctx);
                     Task::none()
@@ -460,6 +487,7 @@ impl App {
                         match self.section {
                             Section::Profile => self.profile.escape(),
                             Section::Algs => self.algs.escape(),
+                            Section::Social => self.social.escape(),
                             _ => {}
                         }
                     }
@@ -501,9 +529,10 @@ impl App {
             Message::Timer(m) => self.timer.update(m, &mut self.ctx).map(Message::Timer),
             Message::Profile(m) => self.profile.update(m, &mut self.ctx).map(Message::Profile),
             Message::Challenges(m) => self.challenges.update(m, &mut self.ctx).map(Message::Challenges),
-            Message::Algs(algs::Msg::Train(_ids)) => {
-                // The training is not ported yet: the cases wait there.
-                self.update(Message::Go(Section::Training))
+            Message::Algs(algs::Msg::Train(ids)) => {
+                self.ctx.store.settings.set_pref("training.kind", "cases");
+                let task = self.training.update(training::Msg::Pool(ids), &mut self.ctx).map(Message::Training);
+                Task::batch([task, self.update(Message::Go(Section::Training))])
             }
             Message::Algs(algs::Msg::TrainSteps(kind)) => {
                 self.ctx.store.settings.set_pref("training.steps", kind);
@@ -511,6 +540,13 @@ impl App {
                 self.update(Message::Go(Section::Training))
             }
             Message::Algs(m) => self.algs.update(m, &mut self.ctx).map(Message::Algs),
+            Message::Social(social::Msg::Play(id)) => {
+                self.ctx.store.settings.set_pref("challenges.tab", "tournaments");
+                self.challenges.tournaments.play = Some(tournaments::Play::new(id, &self.ctx));
+                self.update(Message::Go(Section::Challenges))
+            }
+            Message::Social(m) => self.social.update(m, &mut self.ctx).map(Message::Social),
+            Message::Training(m) => self.training.update(m, &mut self.ctx).map(Message::Training),
             Message::Help(m) => self.help.update(m, &mut self.ctx).map(Message::Help),
             Message::Devices(m) => self.devices.update(m, &mut self.ctx).map(Message::Devices),
             Message::Settings(m) => {
@@ -534,6 +570,7 @@ impl App {
             Message::Live(LiveIn::Event(qbix_core::live::Event::Message(v))) => match v["channel"].as_str().unwrap_or("") {
                 "duel" => self.challenges.live(&v, &mut self.ctx).map(Message::Challenges),
                 "match" => self.challenges.tournaments.live(&v, &self.ctx).map(|m| Message::Challenges(challenges::Msg::Tournaments(m))),
+                "social" => self.social.live(&v, &self.ctx).map(Message::Social),
                 "sync" => {
                     self.pull_due = true;
                     Task::none()
@@ -668,7 +705,11 @@ impl App {
 
     /// After every message: the shell's springs follow the page, the toast shows what the page said.
     fn after(&mut self) {
-        if self.section == Section::Profile { self.profile.refresh(&self.ctx) }
+        match self.section {
+            Section::Profile => self.profile.refresh(&self.ctx),
+            Section::Training => self.training.refresh_stats(&self.ctx),
+            _ => {}
+        }
         let (open, key, tab) = self.page_drawer();
         // Another page of the same section slides in from its side.
         if tab != self.tab {
@@ -698,7 +739,7 @@ impl App {
             self.toast_until = Some(Instant::now() + Duration::from_secs(5));
         }
         let shell_moving = [&self.drawer, &self.content, &self.enter, &self.toast, &self.menu].iter().any(|s| !s.settled());
-        self.moving |= shell_moving || self.toast_until.is_some() || self.timer.busy() || self.challenges.busy() || self.challenges.tournaments.busy();
+        self.moving |= shell_moving || self.toast_until.is_some() || self.timer.busy() || self.training.busy() || self.challenges.busy() || self.challenges.tournaments.busy();
         if !self.moving { self.last_frame = None }
     }
 
@@ -708,6 +749,8 @@ impl App {
             Section::Settings => self.settings.view(&self.ctx).map(Message::Settings),
             Section::Help => self.help.view(&self.ctx).map(Message::Help),
             Section::Algs => self.algs.view(&self.ctx).map(Message::Algs),
+            Section::Social => self.social.view(&self.ctx).map(Message::Social),
+            Section::Training => self.training.view(&self.ctx).map(Message::Training),
             Section::Challenges => self.challenges.view(&self.ctx).map(Message::Challenges),
             Section::Profile => {
                 let mut view = self.profile.view(&self.ctx).map(Message::Profile);
@@ -720,9 +763,6 @@ impl App {
                 view
             }
             Section::Devices => self.devices.view(&self.ctx).map(Message::Devices),
-            other => page::View::new(qbix_core::t(&format!("{other:?}")), |ui: &mut Ui, _: &mut Vec<Message>| {
-                kit::middle(ui, "todo", |ui| kit::empty(ui, qbix_core::t("Coming soon"), String::new()));
-            }),
         }
     }
 
@@ -755,10 +795,16 @@ impl App {
         };
         shell::frame(ui, frame, out);
         // While a solve runs the whole window is the pad: a press stops it wherever it lands, on a faded button too.
+        let (pressed, released) = ui.input(|i| (i.pointer.any_pressed(), i.pointer.any_released()));
         if self.section == Section::Timer && self.timer.running() {
-            let (pressed, released) = ui.input(|i| (i.pointer.any_pressed(), i.pointer.any_released()));
+            out.retain(|m| !matches!(m, Message::Timer(timer::Msg::Press | timer::Msg::Release)));
             if pressed { out.push(Message::Timer(timer::Msg::Press)) }
             if released { out.push(Message::Timer(timer::Msg::Release)) }
+        }
+        if self.section == Section::Training && self.training.running() {
+            out.retain(|m| !matches!(m, Message::Training(training::Msg::Press | training::Msg::Release)));
+            if pressed { out.push(Message::Training(training::Msg::Press)) }
+            if released { out.push(Message::Training(training::Msg::Release)) }
         }
     }
 }

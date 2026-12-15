@@ -56,14 +56,12 @@ struct Palette {
     raised: Color,
     /// The track of a segmented control, a plain button.
     track: Color,
-    soft: Color,
     /// What floats: the navigation, menus, dialogs.
     glass: Color,
     glass_edge: Color,
     ink: Color,
     ink2: Color,
     ink3: Color,
-    ink4: Color,
     line: Color,
     line2: Color,
     acc: Color,
@@ -75,13 +73,10 @@ struct Palette {
     acc_ink: Color,
     on_acc: Color,
     ok: Color,
-    ok_soft: Color,
     warn: Color,
-    warn_soft: Color,
     bad: Color,
     bad_soft: Color,
     bad_soft2: Color,
-    bad_ink: Color,
     shade: Color,
     dark: bool,
 }
@@ -100,13 +95,11 @@ fn palette(accent: &str, dark: bool) -> Palette {
         sunken: s1,
         raised: s3,
         track: s2,
-        soft: s1,
         glass: lean(if dark { hex(0x26282d) } else { w }),
         glass_edge: lean(if dark { hex(0x3a3c42) } else { hex(0xe3e3e8) }),
         ink,
         ink2: mix(ink, mute, 0.6),
         ink3: mute,
-        ink4: mix(mute, ground, 0.45),
         line,
         line2: mix(line, ink, 0.1),
         acc,
@@ -119,13 +112,10 @@ fn palette(accent: &str, dark: bool) -> Palette {
         acc_ink: if dark { acc } else { mix(acc, k, 0.42) },
         on_acc,
         ok,
-        ok_soft: mix(ground, ok, 0.16),
         warn,
-        warn_soft: mix(ground, warn, 0.16),
         bad,
         bad_soft: mix(ground, bad, 0.14),
         bad_soft2: mix(ground, bad, 0.22),
-        bad_ink: bad,
         shade: if dark { k } else { hex(0x1e202d) },
         dark,
     }
@@ -177,7 +167,7 @@ pub fn ground() -> [Color; 4] { [PALETTE.read().unwrap().ground; 4] }
 macro_rules! colours {
     ($($name:ident),*) => { $(pub fn $name() -> Color { PALETTE.read().unwrap().$name })* };
 }
-colours!(sheet, glass, glass_edge, on_acc, sunken, raised, track, soft, ink, ink2, ink3, ink4, line, line2, acc, acc_hi, acc_lo, acc_edge, acc_tint, acc_tint2, acc_ink, ok, ok_soft, warn, warn_soft, bad, bad_soft, bad_soft2, bad_ink, shade);
+colours!(sheet, glass, glass_edge, on_acc, sunken, raised, track, ink, ink2, ink3, line, line2, acc, acc_hi, acc_lo, acc_edge, acc_tint, acc_tint2, acc_ink, ok, warn, bad, bad_soft, bad_soft2, shade);
 
 pub fn mix(a: Color, b: Color, t: f32) -> Color {
     let t = t.clamp(0.0, 1.0);

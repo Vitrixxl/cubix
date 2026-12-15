@@ -38,16 +38,12 @@ pub enum Bit {
     Icon(char, f32, Color),
     /// Room that takes what the others leave.
     Fill,
-    /// A fixed gap.
-    Gap(f32),
     /// Lines over one another (a title and what it says), each a text, `gap` apart; as wide as what is left.
     Lines(Vec<(String, f32, u16, Color)>, f32),
     /// Something drawn of its own, at a size.
     Paint(Vec2, Box<dyn FnOnce(&egui::Painter, Rect)>),
 }
 
-pub fn text(s: impl Into<String>, size: f32, weight: u16, colour: Color) -> Bit { Bit::Text(s.into(), size, weight, colour) }
-pub fn icon(g: char, size: f32, colour: Color) -> Bit { Bit::Icon(g, size, colour) }
 
 /// How wide a button is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,7 +61,6 @@ enum Sized {
     Galley(Arc<egui::Galley>),
     Stack(Vec<Arc<egui::Galley>>, f32),
     Fill,
-    Gap(f32),
     Paint(Vec2, Box<dyn FnOnce(&egui::Painter, Rect)>),
 }
 
@@ -75,7 +70,6 @@ impl Sized {
             Sized::Galley(g) => g.size(),
             Sized::Stack(lines, gap) => vec2(lines.iter().map(|g| g.size().x).fold(0.0, f32::max), lines.iter().map(|g| g.size().y).sum::<f32>() + gap * lines.len().saturating_sub(1) as f32),
             Sized::Fill => Vec2::ZERO,
-            Sized::Gap(w) => vec2(*w, 0.0),
             Sized::Paint(s, _) => *s,
         }
     }
@@ -100,7 +94,6 @@ impl RowLayout {
             Bit::Text(s, size, w, c) => Sized::Galley(galley(ui, s, size, w, c, f32::INFINITY)),
             Bit::Icon(g, size, c) => Sized::Galley(icon_galley(ui, g, size, c)),
             Bit::Fill => Sized::Fill,
-            Bit::Gap(w) => Sized::Gap(w),
             Bit::Lines(lines, gap) => Sized::Stack(lines.into_iter().map(|(s, size, w, c)| galley(ui, s, size, w, c, wrap)).collect(), gap),
             Bit::Paint(size, f) => Sized::Paint(size, f),
         }).collect();

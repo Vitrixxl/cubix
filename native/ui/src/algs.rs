@@ -207,7 +207,7 @@ impl Page {
         let step_i = Self::step_index(ctx);
         let body_puzzle = puzzle.clone();
         let mut view = View::new(t("Algs"), move |ui: &mut Ui, out: &mut Vec<Msg>| match (method, Self::step(ctx)) {
-            (Some(_), Some(step)) if !self.query.trim().is_empty() => self.search(ui, ctx, &body_puzzle, out),
+            (Some(_), Some(_)) if !self.query.trim().is_empty() => self.search(ui, ctx, &body_puzzle, out),
             (Some(_), Some(step)) if !step.sets.is_empty() => self.cases(ui, ctx, step, out),
             (Some(_), Some(step)) => self.explain(ui, ctx, step, &body_puzzle, out),
             _ => kit::middle(ui, "no-method", |ui| kit::empty(ui, t("No method yet"), t("This puzzle's algorithms are coming."))),

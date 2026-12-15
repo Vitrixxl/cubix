@@ -132,7 +132,7 @@ export const sitemap = (pages: string[] = []) => `<?xml version="1.0" encoding="
 ${LANGUAGES.map(({ id }) => `  <url><loc>${SITE}${landingPath(id)}</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>\n`).join("")}${LEGAL_DOCUMENTS.map(({ path }) => `  <url><loc>${SITE}${path}</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>\n`).join("")}${appPages(pages)}</urlset>
 `;
 
-/** The native app's colours (native/app/src/theme.rs) as the page's theme variables: by night, the default. */
+/** The native app's colours (native/ui/src/theme.rs) as the page's theme variables: by night, the default. */
 export const THEME: Record<string, string> = {
   background: "#0e0f11",
   foreground: "#ededf0",

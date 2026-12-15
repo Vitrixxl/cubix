@@ -25,9 +25,6 @@ pub fn small(ui: &mut Ui, s: impl Into<String>) -> Response { tx(ui, s, 13.0, 40
 /// The label over a block.
 pub fn label(ui: &mut Ui, s: impl Into<String>) -> Response { tx(ui, s, 13.0, 600, ink3()) }
 
-/// Room between what comes before and after.
-pub fn gap(ui: &mut Ui, h: f32) { ui.add_space(h) }
-
 /// Things one under the other, `spacing` apart, as wide as what holds them.
 pub fn column<R>(ui: &mut Ui, spacing: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.vertical(|ui| {
@@ -40,14 +37,6 @@ pub fn column<R>(ui: &mut Ui, spacing: f32, add: impl FnOnce(&mut Ui) -> R) -> R
 pub fn row<R>(ui: &mut Ui, spacing: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = spacing;
-        add(ui)
-    }).inner
-}
-
-/// Things one under the other, each centred.
-pub fn centred<R>(ui: &mut Ui, spacing: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing.y = spacing;
         add(ui)
     }).inner
 }
@@ -225,14 +214,6 @@ pub fn stats(ui: &mut Ui, list: Vec<(String, String)>) {
     });
 }
 
-/// A closed box: a hairline on its four sides, on a ground a shade off the page's.
-pub fn boxed<R>(ui: &mut Ui, a: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new().fill(fade(sunken(), a).into()).corner_radius(12).stroke(Stroke::new(1.0, fade(crate::theme::line(), a))).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        add(ui)
-    }).inner
-}
-
 /// The room inside a pane, around what scrolls in it: top, right, bottom, left.
 pub const PANE: Margin = Margin { top: 22, right: 14, bottom: 22, left: 24 };
 
@@ -389,9 +370,6 @@ pub fn set_phone(on: bool) { PHONE.store(on, std::sync::atomic::Ordering::Relaxe
 pub fn tool_look() -> Look { if phone() { Look::Soft } else { Look::Ghost } }
 pub fn tool_size() -> f32 { if phone() { 44.0 } else { 36.0 } }
 
-/// A tool: an icon in a square of the tool's size.
-pub fn tool(glyph: char) -> press::Press { press(tool_look(), vec![Bit::Icon(glyph, 18.0, ink2())]).width(W::Fixed(tool_size())).height(tool_size()).padding(0.0, 0.0) }
-
 /// A hairline across.
 pub fn rule(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -409,14 +387,17 @@ pub fn bar(ui: &mut Ui, ratio: f32, colour: Color, height: f32) -> Response {
 
 /// A vertical scroll in the app's style: a slim bar that shows only while it is used. Flung, it carries on and slows
 /// down: egui does it for a finger, `coast` for a touchpad (whose system sends no momentum of its own, but on a Mac).
-pub fn scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R { scroll_of(ui, id, false, add) }
+
+/// A scroll kept at its bottom while it is there (a conversation, whose newest message is last).
+pub fn scroll_of<R>(ui: &mut Ui, id: &str, bottom: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope(|ui| {
         let s = &mut ui.spacing_mut().scroll;
         *s = egui::style::ScrollStyle::floating();
         s.bar_width = 5.0;
         s.floating_width = 5.0;
         s.bar_inner_margin = 2.0;
-        egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).stick_to_bottom(bottom).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if !cfg!(target_os = "macos") { coast(ui, id) }
             add(ui)

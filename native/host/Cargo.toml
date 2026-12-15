@@ -8,6 +8,11 @@ version.workspace = true
 name = "qbixhost"
 crate-type = ["rlib", "cdylib"]
 
+# The desktop app, as the scripts and the launcher call it.
+[[bin]]
+name = "qbix"
+path = "src/main.rs"
+
 [dependencies]
 qbix-ui = { path = "../ui" }
 egui = { version = "0.38", default-features = false }

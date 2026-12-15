@@ -1,7 +1,7 @@
 #!/bin/sh
 # Captures the app headless, off the user's desktop: a hidden Wayland compositor (cage), the app in it, grim.
 #   ./shot.sh out.png [qbix args…]   (QBIX_SIZE=1440x900 by default; QBIX_WAIT seconds before the capture;
-#   QBIX_BIN=qbix-host for the host)
+#   QBIX_BIN to capture another binary)
 set -e
 out=$(realpath -m "$1"); shift
 dir=$(cd "$(dirname "$0")" && pwd)

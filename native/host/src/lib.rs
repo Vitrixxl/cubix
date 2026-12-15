@@ -53,6 +53,9 @@ impl ApplicationHandler<Wake> for Host {
             None => {
                 // `QBIX_BARE`: no title bar, for the captures (shot.sh), where the compositor has none to offer.
                 let attributes = Window::default_attributes().with_title("Qbix").with_inner_size(winit::dpi::LogicalSize::new(1440.0, 900.0)).with_min_inner_size(winit::dpi::LogicalSize::new(360.0, 600.0)).with_decorations(std::env::var_os("QBIX_BARE").is_none());
+                // The window's class on Linux, which the launcher and the window rules match.
+                #[cfg(target_os = "linux")]
+                let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(attributes, "qbix", "qbix");
                 let window = Arc::new(event_loop.create_window(attributes).expect("a window"));
                 let state = egui_winit::State::new(self.egui.clone(), ROOT, &window, Some(window.scale_factor() as f32), None, None);
                 self.window = Some((window.clone(), state));
@@ -115,9 +118,28 @@ pub fn run(event_loop: EventLoop<Wake>) {
 #[unsafe(no_mangle)]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
+    // A panic is told to the system's log: the process has no stderr there.
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(priority: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+    }
+    std::panic::set_hook(Box::new(|info| {
+        let text = std::ffi::CString::new(format!("{info}")).unwrap_or_default();
+        // SAFETY: two NUL-terminated strings that live through the call; 6 is ANDROID_LOG_ERROR.
+        unsafe { __android_log_write(6, c"qbix".as_ptr(), text.as_ptr()) };
+    }));
     if let Some(dir) = app.internal_data_path() {
         // SAFETY: set once, before any other thread starts.
         unsafe { std::env::set_var("QBIX_DATA_DIR", dir) };
     }
+    // The system's dark mode: read at start, then watched (Android tells winit, which does not pass it on).
+    let watched = app.clone();
+    std::thread::spawn(move || {
+        use winit::platform::android::activity::ndk::configuration::UiModeNight;
+        loop {
+            qbix_ui::system_dark(watched.config().ui_mode_night() == UiModeNight::Yes);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
     run(EventLoop::with_user_event().with_android_app(app).build().expect("an event loop"));
 }

@@ -635,7 +635,7 @@ impl Page {
                         });
                     });
                 },
-                |ui, out| {
+                |ui, _| {
                     kit::middle(ui, "comp-figures", |ui| {
                         ui.spacing_mut().item_spacing.y = 8.0;
                         kit::small(ui, t(if format == "bo3" { "Best" } else if format == "ao5" { "Average of 5" } else { "Mean of 3" }));

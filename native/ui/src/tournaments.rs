@@ -10,7 +10,7 @@ use crate::spring::Spring;
 use crate::task::Task;
 use crate::task::keyboard::{self, Key, key::Named};
 use crate::theme::*;
-use egui::{Margin, Ui, vec2};
+use egui::{Margin, Ui};
 use qbix_core::api::ApiError;
 use qbix_core::time::{Penalty, fmt_solve, fmt_time};
 use qbix_core::timer::{Phase, Stop, Timer};
