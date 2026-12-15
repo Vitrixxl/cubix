@@ -71,6 +71,15 @@ pub enum Msg {
     /// A set the daily recognition draws from, or not.
     RecogSet(String),
     Found(bool),
+    /// The training's setup: opened again, its method, a set to learn or not, the time a day, its step, its end.
+    SetupOpen,
+    SetupMethod(String),
+    SetupSet(String),
+    SetupTime(u8),
+    SetupStep(u8),
+    SetupDone,
+    SetupSkip,
+    SetupOpenClose,
     AvgPenalty(Penalty),
     AvgDelete,
 }
@@ -114,6 +123,35 @@ pub struct Page {
     recap: bool,
     /// A tab's training started: the window is the training's alone.
     zen: bool,
+    /// The setup open again, or begun (a puzzle without a plan shows it from its defaults until then).
+    setup: Option<Setup>,
+}
+
+/// The training's setup, a question a step: the method, the sets to learn in it, the time a day.
+#[derive(Clone)]
+struct Setup {
+    step: u8,
+    method: String,
+    sets: Vec<String>,
+    time: u8,
+}
+
+impl Setup {
+    /// From what is set already: the method of the algorithms, the plan, else the method's main sets not learned yet.
+    fn new(ctx: &Ctx) -> Self {
+        let puzzle = Page::puzzle(ctx);
+        let method = Page::method(ctx).map_or_else(String::new, |m| m.id.clone());
+        let sets = routine::plan(&ctx.store, &puzzle).filter(|p| !p.is_empty()).unwrap_or_else(|| Self::main_sets(ctx, &method));
+        let time = match routine::chosen(&ctx.store).len() { 0 | 2 => 1, 1 => 0, _ => 2 };
+        Self { step: 0, method, sets, time }
+    }
+
+    /// The sets a method's steps name, but those beyond it, without those already learned.
+    fn main_sets(ctx: &Ctx, method: &str) -> Vec<String> {
+        let puzzle = Page::puzzle(ctx);
+        let Some(m) = qbix_core::methods::get(&puzzle, method) else { return vec![] };
+        m.steps.iter().filter(|s| s.title != "Going further").flat_map(|s| s.sets.iter()).filter(|id| catalog().cases_of_set(id).any(|c| !ctx.store.is_learned(&c.id))).cloned().collect()
+    }
 }
 
 fn seed(n: u64) -> u64 { qbix_core::store::now_ms().rotate_left(13) ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15) }
@@ -150,6 +188,7 @@ impl Page {
             chain: false,
             recap: false,
             zen: false,
+            setup: None,
         }
     }
 
@@ -176,6 +215,27 @@ impl Page {
     }
 
     fn puzzle(ctx: &Ctx) -> String { ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string() }
+
+    /// The method trained on the puzzle, the one the algorithms show.
+    fn method(ctx: &Ctx) -> Option<&'static qbix_core::methods::Method> {
+        let p = Self::puzzle(ctx);
+        let all = qbix_core::methods::solving(&p);
+        let id = ctx.store.settings.pref(&format!("algs.method.{p}")).map(String::from).unwrap_or_else(|| if p == "333" { "cfop".into() } else { String::new() });
+        all.iter().find(|m| m.id == id).or(all.first()).copied()
+    }
+
+    /// The sets offered to train, under their headings: the method's by its steps, else the puzzle's by stage.
+    fn groups(ctx: &Ctx) -> Vec<(String, Vec<&'static qbix_core::catalog::Set>)> {
+        let puzzle = Self::puzzle(ctx);
+        let of_method = Self::method(ctx).map(|m| qbix_core::methods::sets(m, &puzzle)).unwrap_or_default();
+        if !of_method.is_empty() { return of_method.into_iter().map(|(step, sets)| (t(step), sets)).collect() }
+        catalog().stages(&puzzle).into_iter().map(|stage| (t(&stage), catalog().sets.iter().filter(|s| s.puzzle() == puzzle && s.stage == stage).collect())).collect()
+    }
+
+    /// Whether the setup shows: opened again, or the puzzle has methods and no plan yet.
+    fn setting_up(&self, ctx: &Ctx) -> bool {
+        self.setup.is_some() || (routine::plan(&ctx.store, &Self::puzzle(ctx)).is_none() && Self::method(ctx).is_some())
+    }
 
     pub fn pool(ctx: &Ctx) -> Vec<String> { ctx.store.settings.training_cases.get("picked").cloned().unwrap_or_default() }
 
@@ -421,6 +481,7 @@ impl Page {
             }
             Msg::Puzzle(p) => {
                 ctx.store.settings.set_pref("algs.puzzle", p);
+                self.setup = None;
                 self.menu_open = false;
                 self.menu.to(0.0);
                 ctx.changed();
@@ -524,6 +585,49 @@ impl Page {
                 routine::settle(&mut ctx.store);
                 ctx.changed();
             }
+            Msg::SetupOpen => self.setup = Some(Setup::new(ctx)),
+            Msg::SetupOpenClose => self.setup = None,
+            Msg::SetupMethod(m) => {
+                let s = self.setup.get_or_insert_with(|| Setup::new(ctx));
+                s.sets = Setup::main_sets(ctx, &m);
+                s.method = m;
+            }
+            Msg::SetupSet(set) => {
+                let s = self.setup.get_or_insert_with(|| Setup::new(ctx));
+                if s.sets.contains(&set) { s.sets.retain(|x| *x != set) } else { s.sets.push(set) }
+            }
+            Msg::SetupTime(n) => self.setup.get_or_insert_with(|| Setup::new(ctx)).time = n,
+            Msg::SetupStep(n) => self.setup.get_or_insert_with(|| Setup::new(ctx)).step = n,
+            Msg::SetupSkip => {
+                let puzzle = Self::puzzle(ctx);
+                if routine::plan(&ctx.store, &puzzle).is_none() { ctx.store.settings.set_pref(&format!("training.plan.{puzzle}"), String::new()) }
+                self.setup = None;
+                ctx.changed();
+            }
+            Msg::SetupDone => {
+                let s = self.setup.take().unwrap_or_else(|| Setup::new(ctx));
+                let puzzle = Self::puzzle(ctx);
+                let prefs = &mut ctx.store.settings;
+                prefs.set_pref(&format!("algs.method.{puzzle}"), s.method.clone());
+                // The plan in the method's order, whatever order the sets were chosen in.
+                let order: Vec<String> = qbix_core::methods::get(&puzzle, &s.method).map(|m| qbix_core::methods::sets(m, &puzzle).into_iter().flat_map(|(_, sets)| sets).map(|x| x.id.clone()).collect()).unwrap_or_default();
+                let plan: Vec<String> = order.into_iter().filter(|id| s.sets.contains(id)).collect();
+                prefs.set_pref(&format!("training.plan.{puzzle}"), plan.join(","));
+                // The time a day makes the modules: new cases first, then recognition, then an average and the cross.
+                let mut modules: Vec<&str> = match s.time { 0 => vec!["learn"], 1 => vec!["learn", "recog"], _ => vec!["learn", "recog", "avg"] };
+                if s.time >= 2 && matches!(s.method.as_str(), "cfop" | "beginner") { modules.push("cross") }
+                if plan.is_empty() { modules.retain(|m| *m != "learn") }
+                if modules.is_empty() { modules.push("avg") }
+                prefs.set_pref("daily.modules", modules.join(","));
+                prefs.set_pref("daily.avg.n", if s.time >= 2 { "12" } else { "5" });
+                // What to learn and recognise comes from the plan now.
+                prefs.set_pref("daily.learn.set", String::new());
+                prefs.set_pref("daily.recog.sets", String::new());
+                prefs.set_pref("training.kind", "daily");
+                if routine::today(&ctx.store).learn == 0 { routine::today_mut(&mut ctx.store).learn_cases.clear() }
+                routine::settle(&mut ctx.store);
+                ctx.changed();
+            }
             Msg::RecogSet(set) => {
                 let mut sets = routine::recog_sets(&ctx.store);
                 if sets.contains(&set) { sets.retain(|s| *s != set) } else { sets.push(set) }
@@ -623,7 +727,9 @@ impl Page {
         let (kind, acts) = (Self::kind(ctx), self.acts(ctx));
         let a = self.chrome();
         let due = training::due_cases(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64).len();
+        let setting_up = self.module.is_none() && !self.zen && !self.recap && self.setting_up(ctx);
         let body = move |ui: &mut Ui, out: &mut Vec<Msg>| match (acts, self.module) {
+            _ if setting_up => self.setup_view(ui, ctx, out),
             (Kind::Daily, _) if self.recap => self.recap_view(ui, ctx, out),
             (Kind::Daily, _) => self.daily_view(ui, ctx, out),
             (Kind::Average, _) => self.average_view(ui, ctx, out),
@@ -683,17 +789,20 @@ impl Page {
             view.solo = true;
             return view;
         }
-        view.tabs = vec![(t("Daily"), Msg::Kind(Kind::Daily), kind == Kind::Daily), (t("Cases"), Msg::Kind(Kind::Cases), kind == Kind::Cases), (t("Steps"), Msg::Kind(Kind::Steps), kind == Kind::Steps), (t("Recognition"), Msg::Kind(Kind::Recognition), kind == Kind::Recognition), (if due > 0 { format!("{} · {due}", t("Review")) } else { t("Review") }, Msg::Kind(Kind::Review), kind == Kind::Review), (t("Blind"), Msg::Kind(Kind::Blind), kind == Kind::Blind)];
+        if !setting_up { view.tabs = vec![(t("Daily"), Msg::Kind(Kind::Daily), kind == Kind::Daily), (t("Cases"), Msg::Kind(Kind::Cases), kind == Kind::Cases), (t("Steps"), Msg::Kind(Kind::Steps), kind == Kind::Steps), (t("Recognition"), Msg::Kind(Kind::Recognition), kind == Kind::Recognition), (if due > 0 { format!("{} · {due}", t("Review")) } else { t("Review") }, Msg::Kind(Kind::Review), kind == Kind::Review), (t("Blind"), Msg::Kind(Kind::Blind), kind == Kind::Blind)] }
         let puzzle = Self::puzzle(ctx);
-        if matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review) {
-            let (label, menu_open, open, pane) = (t(&qbix_core::puzzles::puzzle(&puzzle).label), self.menu_open, self.open, self.pane);
+        if setting_up || matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review) {
+            let (label, menu_open) = (t(&qbix_core::puzzles::puzzle(&puzzle).label), self.menu_open);
             view.tools.push(piece(move |ui, out| if crate::picker::button(ui, label, menu_open, a) { out.push(Msg::Menu(!menu_open)) }));
+        }
+        if !setting_up && matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review) {
+            let (open, pane) = (self.open, self.pane);
             view.tools.push(piece(move |ui, out| {
                 let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::CHART, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).radius(10.0).padding(0.0, 0.0).opacity(a).show(ui);
                 if kit::hint(r, t("By case")).clicked() { out.push(Msg::Drawer(Some(if open { pane } else { Pane::ByCase }))) }
             }));
         }
-        if !matches!(acts, Kind::Steps | Kind::Blind | Kind::Average) { view.drawer = Some(self.drawer(ctx)) }
+        if !setting_up && !matches!(acts, Kind::Steps | Kind::Blind | Kind::Average) { view.drawer = Some(self.drawer(ctx)) }
         if self.menu.value > 0.002 {
             let (m, phone) = (self.menu.value, ctx.phone);
             let right = if phone { 20.0 } else { 40.0 + 360.0 * ctx.drawer + 44.0 };
@@ -713,6 +822,66 @@ impl Page {
             }));
         }
         view
+    }
+
+    /// The setup, a question at a time: how the puzzle is solved, what to learn in that method, how long a day. Its
+    /// answers make the daily training, which is then changed as any.
+    fn setup_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        let s = self.setup.clone().unwrap_or_else(|| Setup::new(ctx));
+        let puzzle = Self::puzzle(ctx);
+        let method = qbix_core::methods::get(&puzzle, &s.method);
+        let groups = method.map(|m| qbix_core::methods::sets(m, &puzzle)).unwrap_or_default();
+        // A method without sets of its own has nothing to learn: its question is passed.
+        let steps: Vec<u8> = if groups.is_empty() { vec![0, 2] } else { vec![0, 1, 2] };
+        let at = steps.iter().position(|x| *x == s.step).unwrap_or(0);
+        let (next, last) = (steps.get(at + 1).copied(), at + 1 == steps.len());
+        let start = if last { (t("Set up my training"), true, Msg::SetupDone) } else { (t("Continue"), !s.method.is_empty(), Msg::SetupStep(next.unwrap_or(2))) };
+        let first_time = routine::plan(&ctx.store, &puzzle).is_none();
+        Self::config(ui, "setup", out, start, |ui, out| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), egui::Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                if at > 0 && press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 18.0, ink())]).width(W::Fixed(36.0)).height(36.0).radius(18.0).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::SetupStep(steps[at - 1])) }
+                kit::label(ui, tf("Step {0} of {1}", &[&(at + 1), &steps.len()]));
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let leave = if first_time { t("Skip") } else { t("Cancel") };
+                    if kit::button(Look::Ghost, None, leave, true).show(ui).clicked() { out.push(if first_time { Msg::SetupSkip } else { Msg::SetupOpenClose }) }
+                });
+            });
+            let p = t(&qbix_core::puzzles::puzzle(&puzzle).label);
+            let (title, sub) = match s.step {
+                0 => (tf("How do you solve the {0}?", &[&p]), t("Your training follows its steps.")),
+                1 => (t("What do you want to learn?"), t("Two new cases a day, in this order.")),
+                _ => (t("How long a day?"), t("You can change each part afterwards.")),
+            };
+            kit::h2(ui, title);
+            kit::small(ui, sub);
+            ui.add_space(12.0);
+            match s.step {
+                0 => {
+                    for m in qbix_core::methods::solving(&puzzle) {
+                        if kit::option(ui, t(&m.name), t(&m.summary), m.id == s.method) { out.push(Msg::SetupMethod(m.id.clone())) }
+                    }
+                }
+                1 => {
+                    for (i, (step, sets)) in groups.iter().enumerate() {
+                        if i > 0 { ui.add_space(10.0) }
+                        kit::label(ui, t(step));
+                        for set in sets {
+                            let learned = catalog().cases_of_set(&set.id).filter(|c| ctx.store.is_learned(&c.id)).count();
+                            let sub = if learned == 0 { qbix_core::i18n::plural(set.count, "{0} case", "{0} cases") } else if learned >= set.count { t("Learned") } else { tf("{0} of {1} learned", &[&learned, &set.count]) };
+                            if kit::option(ui, t(&set.label), sub, s.sets.contains(&set.id)) { out.push(Msg::SetupSet(set.id.clone())) }
+                        }
+                    }
+                }
+                _ => {
+                    let choices = [("5 min", "Two new cases"), ("15 min", "New cases, then recognition"), ("30 min", "New cases, recognition and an average")];
+                    for (i, (time, what)) in choices.into_iter().enumerate() {
+                        if kit::option(ui, time, t(what), s.time == i as u8) { out.push(Msg::SetupTime(i as u8)) }
+                    }
+                }
+            }
+        });
     }
 
     /// A training's settings, one column read from the top, and what starts it at their foot, under the thumb.
@@ -808,7 +977,7 @@ impl Page {
                 let items: Vec<(String, bool)> = choices.iter().map(|s| (format!("{s} s"), *s == seconds)).collect();
                 if let Some(i) = kit::pills(ui, &items) { out.push(Msg::Seconds(choices[i])) }
             });
-            kit::rows(ui, |ui| if kit::line(t("Cases")).value(qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")).on(true).show(ui) { out.push(Msg::Drawer(Some(Pane::Choose))) });
+            if kit::pick(ui, t("Cases"), qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")) { out.push(Msg::Drawer(Some(Pane::Choose))) }
         });
     }
 
@@ -1005,16 +1174,20 @@ impl Page {
             Pane::Choose => self.choose_view(ui, ctx, out),
             Pane::ByCase => self.by_case_view(ui, ctx),
             Pane::Sets(module) => {
-                let (learn, puzzle) = (module == "learn", Self::puzzle(ctx));
+                let learn = module == "learn";
                 let (one, many) = (ctx.store.settings.pref("daily.learn.set").unwrap_or(""), routine::recog_sets(&ctx.store));
                 let auto = if learn { one.is_empty() } else { many.is_empty() };
                 kit::scroll(ui, "sets", |ui| {
                     egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 8.0;
-                        if kit::option(ui, t("Let the app choose"), if learn { t("The set you are in the middle of") } else { t("The cases you learned") }, auto) { out.push(Msg::Set(if learn { "daily.learn.set" } else { "daily.recog.sets" }, String::new())) }
-                        for s in catalog().sets_of(&puzzle) {
-                            let on = if learn { one == s.id } else { many.contains(&s.id) };
-                            if kit::option(ui, t(&s.label), qbix_core::i18n::plural(s.count, "{0} case", "{0} cases"), on) { out.push(if learn { Msg::Set("daily.learn.set", if on { String::new() } else { s.id.clone() }) } else { Msg::RecogSet(s.id.clone()) }) }
+                        if kit::option(ui, t("Let the app choose"), if learn { t("The next set of your plan") } else { t("The cases you learned") }, auto) { out.push(Msg::Set(if learn { "daily.learn.set" } else { "daily.recog.sets" }, String::new())) }
+                        for (heading, sets) in Self::groups(ctx) {
+                            ui.add_space(10.0);
+                            kit::label(ui, heading);
+                            for s in sets {
+                                let on = if learn { one == s.id } else { many.contains(&s.id) };
+                                if kit::option(ui, t(&s.label), qbix_core::i18n::plural(s.count, "{0} case", "{0} cases"), on) { out.push(if learn { Msg::Set("daily.learn.set", if on { String::new() } else { s.id.clone() }) } else { Msg::RecogSet(s.id.clone()) }) }
+                            }
                         }
                     });
                 });
@@ -1043,12 +1216,12 @@ impl Page {
                 kit::scroll(ui, "choose", |ui| {
                     egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        for stage in catalog().stages(&puzzle) {
+                        for (heading, sets) in Self::groups(ctx) {
                             ui.add_space(18.0);
-                            kit::label(ui, t(&stage));
+                            kit::label(ui, heading);
                             ui.add_space(8.0);
                             ui.spacing_mut().item_spacing.y = 8.0;
-                            for s in catalog().sets_of(&puzzle).filter(|s| s.stage == stage) {
+                            for s in sets {
                                 let ids: Vec<&Case> = catalog().cases_of_set(&s.id).collect();
                                 let chosen = ids.iter().filter(|c| pool.contains(&c.id)).count();
                                 let on = chosen == ids.len() && chosen > 0;
@@ -1091,8 +1264,12 @@ impl Page {
             let names: Vec<(String, bool)> = items.iter().map(|(label, v)| (label.clone(), *v == now)).collect();
             if let Some(i) = kit::segments_of(ui, &names, true) { out.push(Msg::Set(key, items[i].1.clone())) }
         };
+        let plan = routine::plan(store, &Self::puzzle(ctx)).unwrap_or_default();
+        let plan_label = format!("{}{}", Self::method(ctx).map_or_else(String::new, |m| t(&m.name)), if plan.is_empty() { String::new() } else { format!(" · {}", plan.iter().map(|s| set_name(s)).collect::<Vec<_>>().join(", ")) });
         let modules = |ui: &mut Ui, out: &mut Vec<Msg>| {
             ui.spacing_mut().item_spacing.y = 8.0;
+            if kit::pick(ui, t("Plan"), plan_label.clone()) { out.push(Msg::SetupOpen) }
+            ui.add_space(16.0);
             for (m, name) in routine::MODULES {
                 let on = chosen.contains(&m);
                 let (n, of) = routine::progress(store, m);
@@ -1102,7 +1279,7 @@ impl Page {
                 if !on { continue }
                 match m {
                     "learn" => {
-                        if kit::line(t("Set")).value(set_name(store.settings.pref("daily.learn.set").unwrap_or(""))).on(true).show(ui) { out.push(Msg::Drawer(Some(Pane::Sets("learn")))) }
+                        if kit::pick(ui, t("Set"), set_name(store.settings.pref("daily.learn.set").unwrap_or(""))) { out.push(Msg::Drawer(Some(Pane::Sets("learn")))) }
                     }
                     "recog" => {
                         let (minutes, amount) = routine::recog_goal(store);
@@ -1111,7 +1288,7 @@ impl Page {
                         pills(ui, "daily.recog.goal", now.clone(), [10, 20, 50].iter().map(|n| (qbix_core::i18n::plural(*n, "{0} case", "{0} cases"), format!("c{n}"))).collect(), out);
                         pills(ui, "daily.recog.goal", now, [2, 5, 10].iter().map(|n| (format!("{n} min"), format!("m{n}"))).collect(), out);
                         let sets = routine::recog_sets(store);
-                        if kit::line(t("Cases")).value(if sets.is_empty() { t("The app chooses") } else { sets.iter().map(|s| set_name(s)).collect::<Vec<_>>().join(", ") }).on(true).show(ui) { out.push(Msg::Drawer(Some(Pane::Sets("recog")))) }
+                        if kit::pick(ui, t("Cases"), if sets.is_empty() { t("The app chooses") } else { sets.iter().map(|s| set_name(s)).collect::<Vec<_>>().join(", ") }) { out.push(Msg::Drawer(Some(Pane::Sets("recog")))) }
                     }
                     "avg" => pills(ui, "daily.avg.n", routine::avg_n(store).to_string(), [5, 12, 25, 50].iter().map(|n| (format!("Ao{n}"), n.to_string())).collect(), out),
                     _ => {

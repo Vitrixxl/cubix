@@ -376,5 +376,17 @@
  "Found": "Gefunden",
  "Cross + 1 in {0} moves": "Kreuz + 1 in {0} Zügen",
  "{0} found of {1}": "{0} von {1} gefunden",
- "Daily training": "Tägliches Training"
+ "Daily training": "Tägliches Training",
+ "How do you solve the {0}?": "Wie löst du den {0}?",
+ "Your training follows its steps.": "Dein Training folgt ihren Schritten.",
+ "What do you want to learn?": "Was möchtest du lernen?",
+ "Two new cases a day, in this order.": "Zwei neue Fälle am Tag, in dieser Reihenfolge.",
+ "How long a day?": "Wie lange am Tag?",
+ "You can change each part afterwards.": "Du kannst jeden Teil danach ändern.",
+ "Set up my training": "Mein Training einrichten",
+ "Plan": "Plan",
+ "The next set of your plan": "Das nächste Set deines Plans",
+ "Two new cases": "Zwei neue Fälle",
+ "New cases, then recognition": "Neue Fälle, dann Erkennung",
+ "New cases, recognition and an average": "Neue Fälle, Erkennung und ein Durchschnitt"
 }

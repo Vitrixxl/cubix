@@ -608,6 +608,14 @@ pub fn centre_row<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, sp
     r
 }
 
+/// A setting whose choice is made in a pane of its own: a button on the track's grey, as tall as a segmented control,
+/// its name at the left, what is chosen and a chevron at the right. True when pressed.
+pub fn pick(ui: &mut Ui, label: impl Into<String>, value: impl Into<String>) -> bool {
+    let label = label.into();
+    let bits = vec![Bit::Text(label.clone(), 14.0, 500, ink2()), Bit::Fill, Bit::Text(value.into(), 14.0, 500, ink()), Bit::Icon(icon::CHEVRON_RIGHT, 16.0, ink3())];
+    press(Look::Soft, bits).width(W::Fill).height(if phone() { 44.0 } else { 40.0 }).padding(14.0, 0.0).radius(12.0).id(("pick", label)).show(ui).clicked()
+}
+
 /// A choice that is on or off by its own look, not by a switch beside it: chosen, it is tinted with the accent and
 /// edged with it, its title in full ink; not chosen, it is only outlined. True when pressed.
 pub fn option(ui: &mut Ui, title: impl Into<String>, sub: impl Into<String>, on: bool) -> bool {

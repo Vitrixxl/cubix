@@ -37,7 +37,7 @@ person has signed in there. The server is set in Settings › Account (the produ
 `http://127.0.0.1:47130`: Profile signs in with any seeded username (dev, coach, lena_speed…).
 
 Development helpers: `QBIX_SECTION=algs|training|challenges|social|profile|settings|help|devices` opens on a page,
-`QBIX_STATE=session|solves|sessions|menu` on the timer's drawer or menu, `QBIX_CASE="OLL 27"` on a case;
+`QBIX_STATE=session|solves|sessions|menu` on the timer's drawer or menu, `QBIX_CASE="OLL 27"` on a case, `QBIX_SETUP=0|1|2` on a step of the training's setup;
 `./desk.sh out.png` runs it full screen on Hyprland and captures it.
 
 ## Android

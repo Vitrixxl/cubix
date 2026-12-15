@@ -65,6 +65,8 @@ pub fn recog_goal(store: &Store) -> (bool, u32) {
 }
 /// The sets recognition draws from (none: the app chooses).
 pub fn recog_sets(store: &Store) -> Vec<String> { store.settings.pref("daily.recog.sets").unwrap_or("").split(',').filter(|s| !s.is_empty()).map(String::from).collect() }
+/// The sets the training setup chose to learn on a puzzle, in order; None until it was set up there.
+pub fn plan(store: &Store, puzzle: &str) -> Option<Vec<String>> { store.settings.pref(&format!("training.plan.{puzzle}")).map(|v| v.split(',').filter(|s| !s.is_empty()).map(String::from).collect()) }
 pub fn avg_n(store: &Store) -> u32 { number(store, "daily.avg.n", 5) }
 pub fn cross_count(store: &Store) -> u32 { number(store, "daily.cross.count", 5) }
 pub fn cross_moves(store: &Store) -> u32 { number(store, "daily.cross.moves", 5).clamp(CROSS_MOVES[0], CROSS_MOVES[3]) }
@@ -101,7 +103,8 @@ pub fn settle(store: &mut Store) {
 pub fn streak(store: &Store) -> (u32, u32) { crate::achievements::runs(store.routine.iter().filter(|(_, d)| d.full).map(|(day, _)| *day).collect()) }
 
 /// The cases learned today, drawn once for the day: two unknown cases of one group, in the set chosen while it has
-/// some, else in the first set under way, else in the first set there is.
+/// some, else in the plan's first set under way, then its first set left, else the puzzle's first set under way, then
+/// its first set left.
 pub fn learn_cases(store: &mut Store, puzzle: &str) -> Vec<String> {
     let kept = today(store).learn_cases;
     if !kept.is_empty() { return kept }
@@ -109,7 +112,8 @@ pub fn learn_cases(store: &mut Store, puzzle: &str) -> Vec<String> {
     let open = |set: &str| cat.cases_of_set(set).any(|c| !store.is_learned(&c.id));
     let begun = |set: &str| cat.cases_of_set(set).any(|c| store.is_learned(&c.id));
     let wanted = store.settings.pref("daily.learn.set").filter(|s| open(s)).map(String::from);
-    let set = wanted.or_else(|| cat.sets_of(puzzle).find(|s| open(&s.id) && begun(&s.id)).map(|s| s.id.clone())).or_else(|| cat.sets_of(puzzle).find(|s| open(&s.id)).map(|s| s.id.clone()));
+    let plan = plan(store, puzzle).unwrap_or_default();
+    let set = wanted.or_else(|| plan.iter().find(|s| open(s) && begun(s)).or_else(|| plan.iter().find(|s| open(s))).cloned()).or_else(|| cat.sets_of(puzzle).find(|s| open(&s.id) && begun(&s.id)).map(|s| s.id.clone())).or_else(|| cat.sets_of(puzzle).find(|s| open(&s.id)).map(|s| s.id.clone()));
     let Some(set) = set else { return vec![] };
     let cases: Vec<String> = cat.groups(&set).into_iter().map(|(_, cases)| cases.into_iter().filter(|c| !store.is_learned(&c.id)).take(2).map(|c| c.id.clone()).collect::<Vec<_>>()).find(|g| !g.is_empty()).unwrap_or_default();
     today_mut(store).learn_cases = cases.clone();
@@ -142,7 +146,8 @@ pub fn learn_tried(store: &mut Store) -> bool {
     ended
 }
 
-/// The cases recognition shows: those of the sets chosen, else the learned ones, else the puzzle's first set.
+/// The cases recognition shows: those of the sets chosen, else the learned ones, else the plan's first set, else the
+/// puzzle's.
 pub fn recog_pool(store: &Store, puzzle: &str) -> Vec<String> {
     let cat = catalog();
     let sets = recog_sets(store);
@@ -150,7 +155,8 @@ pub fn recog_pool(store: &Store, puzzle: &str) -> Vec<String> {
     if !of_sets.is_empty() { return of_sets }
     let learned: Vec<String> = cat.cases.iter().filter(|c| c.puzzle() == puzzle && store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
     if !learned.is_empty() { return learned }
-    cat.sets_of(puzzle).next().map_or_else(Vec::new, |s| cat.cases_of_set(&s.id).map(|c| c.id.clone()).collect())
+    let first = plan(store, puzzle).and_then(|p| p.into_iter().next()).or_else(|| cat.sets_of(puzzle).next().map(|s| s.id.clone()));
+    first.map_or_else(Vec::new, |s| cat.cases_of_set(&s).map(|c| c.id.clone()).collect())
 }
 
 /// A cross + 1 answered. At the day's last one, if the last days it was done were all perfect at this number of
