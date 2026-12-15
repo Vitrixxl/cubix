@@ -515,7 +515,8 @@ pub fn middle<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, f: imp
     let size = remembered(ui, key, None);
     let top = room.top() + ((room.height() - size.y) / 2.0).max(0.0);
     let (r, used) = place(ui, Rect::from_min_max(egui::pos2(room.left(), top), room.max), Align::Center, f);
-    remembered(ui, key, Some(used));
+    // Only the height places it: a width that moves (a text easing in) does not measure the frame again.
+    remembered(ui, key, Some(vec2(0.0, used.y)));
     ui.advance_cursor_after_rect(room);
     r
 }

@@ -75,7 +75,10 @@ pub fn stats(store: &Store) -> HashMap<String, CaseStats> {
 
 /// The learned cases due for review now, in catalogue order.
 pub fn due_cases(store: &Store, stats: &HashMap<String, CaseStats>, now: i64) -> Vec<String> {
-    crate::catalog::catalog().cases.iter().filter(|c| store.is_learned(&c.id) && stats.get(&c.id).map_or(0, |s| s.due) <= now).map(|c| c.id.clone()).collect()
+    let cat = crate::catalog::catalog();
+    let mut due: Vec<usize> = store.learned.keys().filter(|id| stats.get(*id).map_or(0, |s| s.due) <= now).filter_map(|id| cat.place(id)).collect();
+    due.sort_unstable();
+    due.into_iter().map(|i| cat.cases[i].id.clone()).collect()
 }
 
 /// The learned cases trained at least three times and slower than their set's usual, the slowest against it first:
@@ -113,5 +116,17 @@ mod tests {
         assert!(two > one + 2 * day && two <= one + 3 * day + 1000);
         // A DNF when due: due again at once.
         assert_eq!(super::due(&[(Some(2000.0), t0), (None, one + 5)]), one + 5);
+    }
+
+    #[test]
+    fn lists_the_learned_cases_due_in_catalogue_order() {
+        let mut store = crate::store::Store::memory();
+        // "OLL 10" sorts before "OLL 9" by name, after it in the catalogue.
+        for id in ["PLL T", "OLL 10", "OLL 9", "OLL 21", "not a case"] {
+            store.set_learned(id, true, vec![]);
+        }
+        let mut stats = std::collections::HashMap::new();
+        stats.insert("OLL 21".to_string(), super::CaseStats { due: i64::MAX, ..Default::default() });
+        assert_eq!(super::due_cases(&store, &stats, 1), ["OLL 9", "OLL 10", "PLL T"]);
     }
 }

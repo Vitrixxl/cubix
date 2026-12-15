@@ -3,7 +3,7 @@
 //! cases' scheme (yellow on top, blue in front), and greyed where a case's stage does not look.
 use crate::theme::Color;
 use egui::epaint::{PathShape, PathStroke};
-use egui::{Painter, Pos2 as Point, Rect, Stroke};
+use egui::{Painter, Pos2 as Point, Rect, Shape, Stroke};
 use qbix_core::cube::Cube;
 
 const fn hex(rgb: u32) -> Color { Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8) }
@@ -119,7 +119,10 @@ fn rotate(v: [f32; 3], axis: usize, a: f32) -> [f32; 3] {
 /// Draws `cube` in 3D, filling `size`, as the web app paints it (src/shared/cubeScene.ts): flat colours on a dark
 /// body, the stickers reaching the cube's edges and a hairline apart from their neighbours, their free corners
 /// rounded, the cube's own corners softened, seen from five cube widths away.
-pub fn draw(painter: &Painter, rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &View3) {
+pub fn draw(painter: &Painter, rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &View3) { painter.extend(shapes(rect, cube, scheme, mask, view)) }
+
+/// What `draw` paints, back to front.
+pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &View3) -> Vec<Shape> {
     let size = rect.size();
     let n = cube.n as i32;
     // Doubled coordinates to the unit cube: half size 1, a cubie's half `unit`.
@@ -135,13 +138,13 @@ pub fn draw(painter: &Painter, rect: Rect, cube: &Cube, scheme: &[Color; 6], mas
         Some((axis, layers, angle)) if layers.contains(&cubie[*axis]) => rotate(p, *axis, *angle),
         _ => p,
     };
-    struct Shape {
+    struct Face {
         depth: f32,
         points: Vec<Point>,
         fill: Color,
         line: bool,
     }
-    let mut shapes: Vec<Shape> = vec![];
+    let mut shapes: Vec<Face> = vec![];
     const CORNERS: [(f32, f32); 4] = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
     // A point of a face's plane, on the screen.
     let at = |cubie: [i32; 3], centre: [f32; 3], u: usize, v: usize, du: f32, dv: f32| {
@@ -185,7 +188,7 @@ pub fn draw(painter: &Painter, rect: Rect, cube: &Cube, scheme: &[Color; 6], mas
                         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
                         let tip = c[axis] == sign * edge;
                         let round = CORNERS.map(|(cu, cv)| if tip && c[u] == cu as i32 * edge && c[v] == cv as i32 * edge { unit * 0.24 } else { 0.0 });
-                        shapes.push(Shape { depth: eye(turn(centre, c))[2], points: outline(c, centre, u, v, [unit; 4], round), fill: BODY, line: false });
+                        shapes.push(Face { depth: eye(turn(centre, c))[2], points: outline(c, centre, u, v, [unit; 4], round), fill: BODY, line: false });
                     }
                 }
             }
@@ -209,23 +212,17 @@ pub fn draw(painter: &Painter, rect: Rect, cube: &Cube, scheme: &[Color; 6], mas
             (false, false) => unit * if corner_piece { 0.24 } else { 0.52 },
             _ => 0.0,
         });
-        shapes.push(Shape { depth, points: outline(cubie, centre, u, v, reach, round), fill: colour(scheme, mask, kinds.get(&cubie).copied().unwrap_or_default(), colour_of), line: false });
+        shapes.push(Face { depth, points: outline(cubie, centre, u, v, reach, round), fill: colour(scheme, mask, kinds.get(&cubie).copied().unwrap_or_default(), colour_of), line: false });
         // A hairline of the body along the cube's edges, where two faces' stickers meet.
         for (side, &on) in out.iter().enumerate() {
             if !on { continue }
             let s = if side % 2 == 0 { unit } else { -unit };
             let ends = if side < 2 { [at(cubie, centre, u, v, s, -unit), at(cubie, centre, u, v, s, unit)] } else { [at(cubie, centre, u, v, -unit, s), at(cubie, centre, u, v, unit, s)] };
-            shapes.push(Shape { depth: depth + 0.001, points: ends.to_vec(), fill: BODY, line: true });
+            shapes.push(Face { depth: depth + 0.001, points: ends.to_vec(), fill: BODY, line: true });
         }
     }
     shapes.sort_by(|a, b| a.depth.total_cmp(&b.depth));
-    for q in shapes {
-        if q.line {
-            painter.line_segment([q.points[0], q.points[1]], Stroke::new(1.0, q.fill));
-            continue;
-        }
-        painter.add(PathShape { points: q.points, closed: true, fill: q.fill.into(), stroke: PathStroke::NONE });
-    }
+    shapes.into_iter().map(|q| if q.line { Shape::line_segment([q.points[0], q.points[1]], Stroke::new(1.0, q.fill)) } else { Shape::Path(PathShape { points: q.points, closed: true, fill: q.fill.into(), stroke: PathStroke::NONE }) }).collect()
 }
 
 /// Draws a last-layer case from above: the top face and, around it, the top row of each side.

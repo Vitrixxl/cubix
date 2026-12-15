@@ -4,7 +4,7 @@ use crate::cube3d::{self, Mask, View3};
 use crate::spring::Spring;
 use egui::{Rect, Sense, Ui, vec2};
 use qbix_core::alg;
-use qbix_core::catalog::Case;
+use qbix_core::catalog::{Case, catalog};
 use qbix_core::cube::Cube;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -43,6 +43,14 @@ pub fn draw_case(ui: &Ui, rect: Rect, c: &Case) {
     if !ui.is_rect_visible(rect) { return }
     let size = rect.width().min(rect.height());
     match c.size() {
+        // A catalogue's case in 3D: its picture made once, kept while it stays in sight.
+        Some(_) if !cube3d::top_view(&c.stage) && let Some(id) = catalog().case(&c.id).filter(|k| std::ptr::eq(*k, c)).map(|k| k.id.as_str()) => {
+            let mut shapes = ui.ctx().memory_mut(|m| m.caches.cache::<egui::cache::FrameCache<Vec<egui::Shape>, Pictures>>().get((id, size.to_bits())).clone());
+            for s in &mut shapes {
+                s.translate(rect.center().to_vec2());
+            }
+            ui.painter().extend(shapes);
+        }
         Some(n) => {
             let mut cube = Cube::solved(n);
             cube.apply(&alg::expand(&c.setup));
@@ -57,6 +65,21 @@ pub fn draw_case(ui: &Ui, rect: Rect, c: &Case) {
             }
             None => crate::kit::icon_at(ui.painter(), rect.center(), crate::icon::BOX, size * 0.4, crate::theme::ink3()),
         },
+    }
+}
+
+/// The 3D pictures of the cases in sight, by case and size, drawn around the origin: a grid of F2L cases is dozens of
+/// them, each hundreds of faces worked out from its setup. egui forgets those a frame did not draw.
+#[derive(Default)]
+struct Pictures;
+
+impl egui::cache::ComputerMut<(&'static str, u32), Vec<egui::Shape>> for Pictures {
+    fn compute(&mut self, (id, size): (&'static str, u32)) -> Vec<egui::Shape> {
+        let Some(c) = catalog().case(id) else { return vec![] };
+        let mut cube = Cube::solved(c.size().unwrap_or(3));
+        cube.apply(&alg::expand(&c.setup));
+        let side = f32::from_bits(size);
+        cube3d::shapes(Rect::from_center_size(egui::Pos2::ZERO, vec2(side, side)), &cube, &cube3d::CASE, Mask::for_stage(&c.stage), &View3::default())
     }
 }
 

@@ -1,7 +1,7 @@
 //! The profile: who you are, your records, your activity and your awards (Overview); every event's figures and history
 //! (Statistics); what you learned and trained (Training); every award (Awards); your races (Battles). A guest is asked
 //! to sign in here, the device keeping its solves until then.
-use crate::ctx::{Ctx, spawn};
+use crate::ctx::{Ctx, Memo, spawn};
 use crate::icon;
 use crate::kit::{self, tx, tx1};
 use crate::page::{Drawer, View, piece};
@@ -72,11 +72,81 @@ pub struct Page {
     revision: u64,
     /// The solve the statistics show in the drawer.
     pub solve: Option<i64>,
+    figures: Memo<(Context, String), Figures>,
+    /// The overview's: the solves of each day, the days in a row (now, at best), the timer's event's records.
+    activity: Memo<(Context, i64), (HashMap<i64, usize>, (u32, u32), [Option<f64>; 3])>,
+    /// The training tab's, for a puzzle: each set's line (name, what is learned and trained, the share learned, all
+    /// of it), the tries, the cases trained, those due, the slowest cases with their means.
+    trained: Memo<(String, i64), TrainedFigures>,
+}
+
+type TrainedFigures = (Vec<(String, String, f32, bool)>, usize, usize, usize, Vec<(&'static qbix_core::catalog::Case, f64)>);
+
+/// The statistics of an event, worked out once per change: every solve's time and its Ao5 and Ao12, the bests and
+/// current averages, the median, the sessions (the 30 newest: their first solve, their count, best and mean), the
+/// order the list is sorted in, and the line of the history.
+struct Figures {
+    values: Vec<Option<f64>>,
+    measures: [(String, Option<f64>, Option<f64>); 5],
+    kept: Vec<f64>,
+    median: Option<f64>,
+    sessions: Vec<(i64, usize, usize, Option<f64>, Option<f64>)>,
+    order: Vec<usize>,
+    ao5: Vec<Option<f64>>,
+    ao12: Vec<Option<f64>>,
+    averages: Vec<Option<f64>>,
+}
+
+impl Figures {
+    fn of(solves: &[&Solve], sort: &str) -> Self {
+        let values: Vec<Option<f64>> = solves.iter().map(|s| s.value()).collect();
+        let (ao5, ao12) = (rolling(&values, 5), rolling(&values, 12));
+        let best_of = |n: usize| rolling(&values, n).into_iter().flatten().reduce(f64::min);
+        let last = values.last().copied().flatten();
+        let measures = [(t("Single"), best(&values), last), ("Ao5".to_string(), ao5.iter().flatten().copied().reduce(f64::min), last_average(&values, 5)), ("Ao12".to_string(), ao12.iter().flatten().copied().reduce(f64::min), last_average(&values, 12)), ("Ao50".to_string(), best_of(50), last_average(&values, 50)), ("Ao100".to_string(), best_of(100), last_average(&values, 100))];
+        let n = values.len();
+        let kept: Vec<f64> = values.iter().flatten().copied().collect();
+        let median = {
+            let mut s = kept.clone();
+            s.sort_by(f64::total_cmp);
+            s.get(s.len() / 2).copied()
+        };
+        // Sessions, newest first.
+        let mut groups: Vec<(i64, Vec<usize>)> = vec![];
+        let mut at: HashMap<i64, usize> = HashMap::new();
+        for (i, s) in solves.iter().enumerate() {
+            let key = s.session_id.unwrap_or(0);
+            let g = *at.entry(key).or_insert_with(|| {
+                groups.push((key, vec![]));
+                groups.len() - 1
+            });
+            groups[g].1.push(i);
+        }
+        let sessions = groups.iter().rev().take(30).map(|(id, list)| {
+            let v: Vec<Option<f64>> = list.iter().map(|&i| values[i]).collect();
+            (*id, list[0], list.len(), best(&v), mean(&v))
+        }).collect();
+        // Every solve, in the order its headers ask for: pressing one sorts by it, pressing it again turns it round.
+        let mut order: Vec<usize> = (0..n).collect();
+        match sort {
+            "old" => {}
+            "fast" | "slow" => {
+                // A DNF has no time: last either way.
+                order.sort_by(|a, b| match (values[*a], values[*b]) {
+                    (Some(x), Some(y)) => if sort == "fast" { x.total_cmp(&y) } else { y.total_cmp(&x) },
+                    (x, y) => y.is_some().cmp(&x.is_some()),
+                });
+            }
+            _ => order.reverse(),
+        }
+        let averages = rolling(&values, if n > 200 { 50 } else { 12.min(n.max(3)) });
+        Self { values, measures, kept, median, sessions, order, ao5, ao12, averages }
+    }
 }
 
 impl Page {
     pub fn new() -> Self {
-        Self { config: None, web: None, with: "google", name: String::new(), busy: false, error: None, menu: Spring::smooth(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, solve: None }
+        Self { config: None, web: None, with: "google", name: String::new(), busy: false, error: None, menu: Spring::smooth(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, solve: None, figures: Default::default(), activity: Default::default(), trained: Default::default() }
     }
 
     fn tab(ctx: &Ctx) -> Tab {
@@ -302,10 +372,14 @@ impl Page {
         let name = ctx.username();
         let wca = ctx.store.user.as_ref().and_then(|u| u.wca_id.clone()).map_or_else(|| t("WCA ID not linked"), |id| format!("WCA {id}"));
         let c = ctx.store.settings.context.clone();
-        let mut days: HashMap<i64, usize> = HashMap::new();
-        for s in &ctx.store.solves {
-            *days.entry(date::day(s.at())).or_default() += 1;
-        }
+        let activity = self.activity.get(ctx, (c.clone(), date::today()), || {
+            let mut days: HashMap<i64, usize> = HashMap::new();
+            for s in &ctx.store.solves {
+                *days.entry(date::day(s.at())).or_default() += 1;
+            }
+            (days, achievements::streak(&ctx.store), bests(ctx, &c))
+        });
+        let (days, streak_days, bests) = &*activity;
         let active = days.len();
         let recent: Vec<&Award> = summary.map_or_else(Vec::new, |s| {
             let mut v: Vec<&Award> = s.awards.iter().filter(|a| a.unlocked).collect();
@@ -338,15 +412,15 @@ impl Page {
                         });
                     });
                 });
-                records(ui, ctx, &c);
-                streak(ui, ctx);
+                records(ui, &c, *bests);
+                streak(ui, ctx, *streak_days);
                 routine(ui, ctx);
             },
             |ui, out| {
                 ui.spacing_mut().item_spacing.y = 32.0;
                 if !ctx.store.signed_in() { kit::sec(ui, t("Account"), None, |ui| self.sign_in(ui, ctx, out)); }
                 let mut aside = |ui: &mut Ui| kit::aside(ui, qbix_core::i18n::plural(active, "{0} day practised", "{0} days practised"));
-                kit::sec(ui, t("Activity"), Some(&mut aside), |ui| crate::charts::heat(ui, &days, date::today(), 118.0));
+                kit::sec(ui, t("Activity"), Some(&mut aside), |ui| crate::charts::heat(ui, days, date::today(), 118.0));
                 let mut aside = |ui: &mut Ui| kit::aside(ui, tf("{0} of {1}", &[&summary.map_or(0, |s| s.unlocked), &summary.map_or(0, |s| s.awards.len())]));
                 kit::sec(ui, t("Badges"), Some(&mut aside), |ui| kit::rows(ui, |ui| for a in recent { self.award_row(ui, a, out) }));
             },
@@ -369,43 +443,11 @@ impl Page {
             kit::middle(ui, "no-stats", |ui| kit::empty(ui, t("No times yet"), tf("Your {0} solves will be counted here.", &[&c.label()])));
             return;
         }
-        let values: Vec<Option<f64>> = solves.iter().map(|s| s.value()).collect();
-        let best_of = |n: usize| rolling(&values, n).into_iter().flatten().reduce(f64::min);
-        let last = values.last().copied().flatten();
-        let measures = [(t("Single"), best(&values), last), ("Ao5".to_string(), best_of(5), last_average(&values, 5)), ("Ao12".to_string(), best_of(12), last_average(&values, 12)), ("Ao50".to_string(), best_of(50), last_average(&values, 50)), ("Ao100".to_string(), best_of(100), last_average(&values, 100))];
+        let sort = ctx.store.settings.pref("profile.sort").unwrap_or("new");
+        let figures = self.figures.get(ctx, (c.clone(), sort.to_string()), || Figures::of(&solves, sort));
+        let Figures { values, measures, kept, median, sessions, order, ao5, ao12, averages } = &*figures;
         let dnf = values.iter().filter(|v| v.is_none()).count();
         let n = values.len();
-        let kept: Vec<f64> = values.iter().flatten().copied().collect();
-        let median = {
-            let mut s = kept.clone();
-            s.sort_by(f64::total_cmp);
-            s.get(s.len() / 2).copied()
-        };
-        // Sessions, newest first.
-        let mut sessions: Vec<(i64, Vec<&Solve>)> = vec![];
-        for s in &solves {
-            let key = s.session_id.unwrap_or(0);
-            match sessions.iter_mut().find(|x| x.0 == key) {
-                Some(x) => x.1.push(s),
-                None => sessions.push((key, vec![s])),
-            }
-        }
-        sessions.reverse();
-        // Every solve, in the order its headers ask for: pressing one sorts by it, pressing it again turns it round.
-        let sort = ctx.store.settings.pref("profile.sort").unwrap_or("new");
-        let mut order: Vec<usize> = (0..n).collect();
-        match sort {
-            "old" => {}
-            "fast" | "slow" => {
-                // A DNF has no time: last either way.
-                order.sort_by(|a, b| match (values[*a], values[*b]) {
-                    (Some(x), Some(y)) => if sort == "fast" { x.total_cmp(&y) } else { y.total_cmp(&x) },
-                    (x, y) => y.is_some().cmp(&x.is_some()),
-                });
-            }
-            _ => order.reverse(),
-        }
-        let (ao5, ao12) = (rolling(&values, 5), rolling(&values, 12));
         let record = best(&values);
         // ponytail: the first 300 of the order are listed, a row a solve; a list drawing only what shows if more are wanted.
         const SHOWN: usize = 300;
@@ -431,6 +473,11 @@ impl Page {
                 let s = solves[i];
                 let on = self.open && self.solve == Some(s.id);
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), egui::Sense::click());
+                // A row scrolled out of sight takes its room and nothing more.
+                if !ui.is_rect_visible(rect) {
+                    kit::rule(ui);
+                    continue;
+                }
                 let (h, p) = crate::press::springs(ui, response.id, response.hovered() && !cfg!(target_os = "android"), response.is_pointer_button_down_on());
                 let fill = if on { raised() } else { fade(mix(track(), line2(), p), h.max(p)) };
                 crate::surface::fill(ui.painter(), rect, 11.0, fill);
@@ -460,13 +507,12 @@ impl Page {
             egui::Sides::new().show(ui, |ui| tx1(ui, t("Solves"), 13.0, 600, ink3()), |ui| tx1(ui, count.clone(), 13.0, 500, ink3()));
         };
         let range = format!("{} – {}", fmt_time(best(&values)), fmt_time(values.iter().flatten().copied().reduce(f64::max)));
-        let averages = rolling(&values, if n > 200 { 50 } else { 12.min(n.max(3)) });
         let history = |ui: &mut Ui| {
             let mut aside = |ui: &mut Ui| kit::aside(ui, range.clone());
             kit::sec(ui, t("History"), Some(&mut aside), |ui| crate::charts::trend(ui, &values, &averages, true, if ctx.phone { 150.0 } else { 170.0 }));
         };
         let distribution = |ui: &mut Ui| {
-            let mut aside = |ui: &mut Ui| kit::aside(ui, format!("{} {} · {} {}", t("mean"), fmt_time(mean(&values)), t("median"), fmt_time(median)));
+            let mut aside = |ui: &mut Ui| kit::aside(ui, format!("{} {} · {} {}", t("mean"), fmt_time(mean(&values)), t("median"), fmt_time(*median)));
             kit::sec(ui, t("Distribution"), Some(&mut aside), |ui| crate::charts::spread(ui, &kept, if ctx.phone { 110.0 } else { 170.0 }));
         };
         let side = |ui: &mut Ui| {
@@ -478,7 +524,7 @@ impl Page {
                     tx1(ui, ["", &t("Best"), &t("Current")][i].to_string(), 12.0, 500, ink3());
                 });
                 kit::rule(ui);
-                for (label, b, now) in &measures {
+                for (label, b, now) in measures {
                     kit::cells(ui, 42.0, &[1.0, 1.0, 1.0], |i, ui| {
                         match i {
                             0 => tx1(ui, label.clone(), 14.0, 400, ink()),
@@ -493,9 +539,8 @@ impl Page {
             let mut aside = |ui: &mut Ui| kit::aside(ui, format!("{} · {}", t("best"), t("mean")));
             kit::sec(ui, t("Sessions"), Some(&mut aside), |ui| {
                 kit::rows(ui, |ui| {
-                    for (id, list) in sessions.iter().take(30) {
-                        let v: Vec<Option<f64>> = list.iter().map(|s| s.value()).collect();
-                        kit::line(crate::timer::session_title(&ctx.store, Some(*id))).sub(format!("{} · {}", date::short(list[0].at()), qbix_core::i18n::plural(list.len(), "{0} solve", "{0} solves"))).value(format!("{} · {}", fmt_time(best(&v)), fmt_time(mean(&v)))).show(ui);
+                    for &(id, first, count, b, m) in sessions {
+                        kit::line(crate::timer::session_title(&ctx.store, Some(id))).sub(format!("{} · {}", date::short(solves[first].at()), qbix_core::i18n::plural(count, "{0} solve", "{0} solves"))).value(format!("{} · {}", fmt_time(b), fmt_time(m))).show(ui);
                     }
                 });
             });
@@ -546,23 +591,27 @@ impl Page {
     }
 
     fn training(&self, ui: &mut Ui, ctx: &Ctx) {
-        let stats = qbix_core::training::stats(&ctx.store);
         let puzzle = ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string();
-        let mut sets: Vec<(String, String, f32, bool)> = vec![];
-        for s in catalog().sets_of(&puzzle) {
-            let ids: Vec<&str> = catalog().cases_of_set(&s.id).map(|c| c.id.as_str()).collect();
-            let learned = ids.iter().filter(|i| ctx.store.is_learned(i)).count();
-            let trained: Vec<&qbix_core::training::CaseStats> = ids.iter().filter_map(|i| stats.get(*i)).collect();
-            let attempts: usize = trained.iter().map(|x| x.count).sum();
-            if learned == 0 && attempts == 0 && sets.len() >= 8 { continue }
-            let means: Vec<Option<f64>> = trained.iter().map(|x| x.mean).collect();
-            let sub = format!("{}{}", tf("{0} of {1} learned", &[&learned, &ids.len()]), if attempts > 0 { format!(" · {}", tf("{0} attempts · mean {1}", &[&attempts, &fmt_time(mean(&means))])) } else { String::new() });
-            sets.push((t(&s.label), sub, learned as f32 / ids.len().max(1) as f32, learned == ids.len()));
-        }
-        let tries: usize = stats.values().map(|s| s.count).sum();
-        let due = qbix_core::training::due_cases(&ctx.store, &stats, qbix_core::store::now_ms() as i64).len();
-        let mut slow: Vec<(&qbix_core::catalog::Case, f64)> = stats.iter().filter_map(|(id, s)| Some((catalog().case(id)?, s.mean?))).filter(|(c, _)| c.puzzle() == puzzle).collect();
-        slow.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let figures = self.trained.get(ctx, (puzzle.clone(), date::today()), || {
+            let stats = qbix_core::training::stats(&ctx.store);
+            let mut sets: Vec<(String, String, f32, bool)> = vec![];
+            for s in catalog().sets_of(&puzzle) {
+                let ids: Vec<&str> = catalog().cases_of_set(&s.id).map(|c| c.id.as_str()).collect();
+                let learned = ids.iter().filter(|i| ctx.store.is_learned(i)).count();
+                let trained: Vec<&qbix_core::training::CaseStats> = ids.iter().filter_map(|i| stats.get(*i)).collect();
+                let attempts: usize = trained.iter().map(|x| x.count).sum();
+                if learned == 0 && attempts == 0 && sets.len() >= 8 { continue }
+                let means: Vec<Option<f64>> = trained.iter().map(|x| x.mean).collect();
+                let sub = format!("{}{}", tf("{0} of {1} learned", &[&learned, &ids.len()]), if attempts > 0 { format!(" · {}", tf("{0} attempts · mean {1}", &[&attempts, &fmt_time(mean(&means))])) } else { String::new() });
+                sets.push((t(&s.label), sub, learned as f32 / ids.len().max(1) as f32, learned == ids.len()));
+            }
+            let tries: usize = stats.values().map(|s| s.count).sum();
+            let due = qbix_core::training::due_cases(&ctx.store, &stats, qbix_core::store::now_ms() as i64).len();
+            let mut slow: Vec<(&'static qbix_core::catalog::Case, f64)> = stats.iter().filter_map(|(id, s)| Some((catalog().case(id)?, s.mean?))).filter(|(c, _)| c.puzzle() == puzzle).collect();
+            slow.sort_by(|a, b| b.1.total_cmp(&a.1));
+            (sets, tries, stats.len(), due, slow)
+        });
+        let (sets, tries, trained, due, slow) = &*figures;
         let phone = ctx.phone;
         kit::cols(
             ui,
@@ -573,12 +622,12 @@ impl Page {
                 ui.spacing_mut().item_spacing.y = 32.0;
                 kit::sec(ui, t("Cases learned"), None, |ui| {
                     kit::rows(ui, |ui| {
-                        for (label, sub, ratio, done) in sets {
+                        for (label, sub, ratio, done) in sets.iter().cloned() {
                             kit::line(label).sub(sub).right(move |ui| kit::short_bar(ui, if phone { 70.0 } else { 110.0 }, ratio, if done { ok() } else { acc() })).show(ui);
                         }
                     });
                 });
-                kit::sec(ui, t("Training numbers"), None, |ui| kit::stats(ui, vec![(t("Tries"), tries.to_string()), (t("Cases trained"), stats.len().to_string()), (t("Due for review"), due.to_string())]));
+                kit::sec(ui, t("Training numbers"), None, |ui| kit::stats(ui, vec![(t("Tries"), tries.to_string()), (t("Cases trained"), trained.to_string()), (t("Due for review"), due.to_string())]));
             },
             |ui, _| {
                 kit::sec(ui, t("Slowest cases"), None, |ui| {
@@ -586,7 +635,7 @@ impl Page {
                         kit::small(ui, t("Each case's figures show here once trained."));
                     } else {
                         kit::rows(ui, |ui| {
-                            for (c, m) in slow.into_iter().take(6) {
+                            for &(c, m) in slow.iter().take(6) {
                                 kit::line(c.title().to_string()).lead(move |ui| { crate::diagram::case(ui, c, 40.0); }).sub(t(&c.set_label)).value(fmt_time(Some(m))).show(ui);
                             }
                         });
@@ -796,10 +845,15 @@ fn standard<'a>(ctx: &'a Ctx, c: &Context) -> Vec<&'a Solve> {
 }
 
 /// The records of an event: its best single, Ao5 and Ao12.
-pub fn records(ui: &mut Ui, ctx: &Ctx, c: &Context) {
+pub fn bests(ctx: &Ctx, c: &Context) -> [Option<f64>; 3] {
     let times: Vec<Option<f64>> = standard(ctx, c).into_iter().map(Solve::value).collect();
     let best_of = |n: usize| rolling(&times, n).into_iter().flatten().reduce(f64::min);
-    kit::sec(ui, format!("{} · {}", t("Records"), c.label()), None, |ui| kit::stats(ui, vec![(t("Single"), fmt_time(best(&times))), ("Ao5".into(), fmt_time(best_of(5))), ("Ao12".into(), fmt_time(best_of(12)))]));
+    [best(&times), best_of(5), best_of(12)]
+}
+
+/// The records of an event, as `bests` works them out.
+pub fn records(ui: &mut Ui, c: &Context, [single, ao5, ao12]: [Option<f64>; 3]) {
+    kit::sec(ui, format!("{} · {}", t("Records"), c.label()), None, |ui| kit::stats(ui, vec![(t("Single"), fmt_time(single)), ("Ao5".into(), fmt_time(ao5)), ("Ao12".into(), fmt_time(ao12))]));
 }
 
 /// The daily training: the days it was done in full in a row, and how far today is.
@@ -812,8 +866,7 @@ fn routine(ui: &mut Ui, ctx: &Ctx) {
 }
 
 /// The days practised in a row, now and at best, and every solve counted.
-pub fn streak(ui: &mut Ui, ctx: &Ctx) {
-    let (current, longest) = achievements::streak(&ctx.store);
+pub fn streak(ui: &mut Ui, ctx: &Ctx, (current, longest): (u32, u32)) {
     let days_of = |n: u32| qbix_core::i18n::plural(n as usize, "{0} day", "{0} days");
     kit::sec(ui, t("Streak"), None, |ui| kit::stats(ui, vec![(t("Current"), days_of(current)), (t("Longest"), days_of(longest)), (t("Solves"), ctx.store.solves.len().to_string())]));
 }

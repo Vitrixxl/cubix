@@ -128,6 +128,8 @@ pub struct Page {
     wca_open: Option<(String, Option<Result<Value, String>>)>,
     open: bool,
     pub tournaments: tournaments::Page,
+    /// The records shown over a phone's duel card while there is no duel yet.
+    bests: crate::ctx::Memo<qbix_core::puzzles::Context, [Option<f64>; 3]>,
 }
 
 pub fn label_of(event: &str) -> String { qbix_core::puzzles::event(event).map_or_else(|| event.to_string(), |e| t(&e.label)) }
@@ -157,6 +159,7 @@ impl Page {
             wca_open: None,
             open: false,
             tournaments: tournaments::Page::new(),
+            bests: Default::default(),
         }
     }
 
@@ -655,7 +658,7 @@ impl Page {
                         if empty {
                             ui.spacing_mut().item_spacing.y = 16.0;
                             // The last solves scroll in what is left, so they come last.
-                            crate::profile::records(ui, ctx, &c);
+                            crate::profile::records(ui, &c, *self.bests.get(ctx, c.clone(), || crate::profile::bests(ctx, &c)));
                             past(ui);
                             crate::profile::last_solves(ui, ctx, &c);
                         } else {

@@ -8,22 +8,22 @@ pub const LANGUAGES: [(&str, &str); 5] = [("en", "English"), ("fr", "Français")
 static CURRENT: RwLock<&'static str> = RwLock::new("en");
 
 fn table(language: &str) -> Option<&'static HashMap<String, String>> {
-    static TABLES: OnceLock<HashMap<&'static str, HashMap<String, String>>> = OnceLock::new();
-    let tables = TABLES.get_or_init(|| {
-        // The texts shared with the web, then those only this app has (core/data/i18n).
-        let parse = |shared: &str, own: &str| {
-            let mut table = serde_json::from_str::<HashMap<String, String>>(shared).unwrap_or_default();
-            table.extend(serde_json::from_str::<HashMap<String, String>>(own).unwrap_or_default());
-            table
-        };
-        HashMap::from([
-            ("fr", parse(include_str!("../../../src/client/i18n/fr.json"), include_str!("../data/i18n/fr.json"))),
-            ("es", parse(include_str!("../../../src/client/i18n/es.json"), include_str!("../data/i18n/es.json"))),
-            ("it", parse(include_str!("../../../src/client/i18n/it.json"), include_str!("../data/i18n/it.json"))),
-            ("de", parse(include_str!("../../../src/client/i18n/de.json"), include_str!("../data/i18n/de.json"))),
-        ])
-    });
-    tables.get(language)
+    // The texts shared with the web, then those only this app has (core/data/i18n); each language read the first time
+    // it is asked for, the others left unread.
+    static TABLES: [OnceLock<HashMap<String, String>>; 4] = [const { OnceLock::new() }; 4];
+    let sources: [(&str, &str, &str); 4] = [
+        ("fr", include_str!("../../../src/client/i18n/fr.json"), include_str!("../data/i18n/fr.json")),
+        ("es", include_str!("../../../src/client/i18n/es.json"), include_str!("../data/i18n/es.json")),
+        ("it", include_str!("../../../src/client/i18n/it.json"), include_str!("../data/i18n/it.json")),
+        ("de", include_str!("../../../src/client/i18n/de.json"), include_str!("../data/i18n/de.json")),
+    ];
+    let i = sources.iter().position(|s| s.0 == language)?;
+    Some(TABLES[i].get_or_init(|| {
+        let (_, shared, own) = sources[i];
+        let mut table = serde_json::from_str::<HashMap<String, String>>(shared).unwrap_or_default();
+        table.extend(serde_json::from_str::<HashMap<String, String>>(own).unwrap_or_default());
+        table
+    }))
 }
 
 pub fn set_language(language: &str) { *CURRENT.write().unwrap() = LANGUAGES.iter().find(|l| l.0 == language).map_or("en", |l| l.0) }

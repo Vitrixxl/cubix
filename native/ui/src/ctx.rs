@@ -15,6 +15,28 @@ pub enum SyncState {
     Error(String),
 }
 
+/// What a view works out from the store (averages over thousands of solves), kept from one frame to the next until the
+/// store changes or `key` does (the event, the order shown). Views draw from `&self`, hence the cell.
+pub struct Memo<K, V>(std::cell::RefCell<Option<(u64, K, std::rc::Rc<V>)>>);
+
+impl<K, V> Default for Memo<K, V> {
+    fn default() -> Self { Self(Default::default()) }
+}
+
+impl<K: PartialEq, V> Memo<K, V> {
+    pub fn get(&self, ctx: &Ctx, key: K, work: impl FnOnce() -> V) -> std::rc::Rc<V> {
+        let mut kept = self.0.borrow_mut();
+        match &*kept {
+            Some((revision, k, v)) if *revision == ctx.store.revision && *k == key => v.clone(),
+            _ => {
+                let v = std::rc::Rc::new(work());
+                *kept = Some((ctx.store.revision, key, v.clone()));
+                v
+            }
+        }
+    }
+}
+
 /// What the toast's button does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToastAction {

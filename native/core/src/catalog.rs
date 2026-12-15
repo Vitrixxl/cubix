@@ -8,16 +8,10 @@ use std::sync::OnceLock;
 pub struct Alg {
     pub alg: String,
     #[serde(default)]
-    pub source: String,
-    #[serde(default)]
     pub votes: Option<i32>,
-    #[serde(default)]
-    pub stm: Option<u32>,
     #[serde(default)]
     #[serde(rename = "gen")]
     pub generator: Option<String>,
-    #[serde(default)]
-    pub youtube: Option<String>,
     /// The turn of the top to make before the algorithm, from the case as its setup shows it.
     #[serde(default)]
     pub pre_auf: Option<String>,
@@ -99,6 +93,8 @@ pub struct Catalog {
     pub sets: Vec<Set>,
     pub cases: Vec<Case>,
     by_id: HashMap<String, usize>,
+    /// Each set's cases, in the catalogue's order (a set's cases are not all side by side in it).
+    by_set: HashMap<String, Vec<usize>>,
 }
 
 pub fn catalog() -> &'static Catalog {
@@ -106,15 +102,21 @@ pub fn catalog() -> &'static Catalog {
     C.get_or_init(|| {
         let raw: Raw = serde_json::from_str(include_str!("../../../data/catalog.json")).expect("data/catalog.json");
         let by_id = raw.cases.iter().enumerate().map(|(i, c)| (c.id.clone(), i)).collect();
-        Catalog { sets: raw.sets, cases: raw.cases, by_id }
+        let mut by_set: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, c) in raw.cases.iter().enumerate() {
+            by_set.entry(c.set.clone()).or_default().push(i);
+        }
+        Catalog { sets: raw.sets, cases: raw.cases, by_id, by_set }
     })
 }
 
 impl Catalog {
     pub fn case(&self, id: &str) -> Option<&Case> { self.by_id.get(id).map(|&i| &self.cases[i]) }
+    /// Where a case is in the catalogue's order.
+    pub fn place(&self, id: &str) -> Option<usize> { self.by_id.get(id).copied() }
     pub fn set(&self, id: &str) -> Option<&Set> { self.sets.iter().find(|s| s.id == id) }
     pub fn sets_of<'a>(&'a self, puzzle: &'a str) -> impl Iterator<Item = &'a Set> { self.sets.iter().filter(move |s| s.puzzle() == puzzle) }
-    pub fn cases_of_set<'a>(&'a self, set: &'a str) -> impl Iterator<Item = &'a Case> { self.cases.iter().filter(move |c| c.set == set) }
+    pub fn cases_of_set<'a>(&'a self, set: &str) -> impl Iterator<Item = &'a Case> + use<'a> { self.by_set.get(set).into_iter().flatten().map(|&i| &self.cases[i]) }
     /// The stages of a puzzle's sets, in their order.
     pub fn stages(&self, puzzle: &str) -> Vec<String> {
         let mut out: Vec<String> = vec![];
@@ -126,7 +128,7 @@ impl Catalog {
     /// The groups of a set's cases, in order, with their cases.
     pub fn groups<'a>(&'a self, set: &str) -> Vec<(String, Vec<&'a Case>)> {
         let mut out: Vec<(String, Vec<&Case>)> = vec![];
-        for c in self.cases.iter().filter(|c| c.set == set) {
+        for c in self.cases_of_set(set) {
             match out.iter_mut().find(|g| g.0 == c.group) {
                 Some(g) => g.1.push(c),
                 None => out.push((c.group.clone(), vec![c])),
