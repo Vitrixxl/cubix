@@ -100,10 +100,16 @@ pub struct View3 {
     pub pitch: f32,
     /// The axis, the layers (doubled coordinates) and the angle (radians, counter-clockwise about the axis).
     pub turning: Option<(usize, Vec<i32>, f32)>,
+    /// The stickers of the sides turned away that matter to the case, drawn floating beyond them, the cube smaller.
+    pub hints: bool,
 }
 
 impl Default for View3 {
-    fn default() -> Self { Self { yaw: -std::f32::consts::FRAC_PI_4, pitch: 0.55, turning: None } }
+    fn default() -> Self { Self { yaw: -std::f32::consts::FRAC_PI_4, pitch: 0.55, turning: None, hints: false } }
+}
+
+impl View3 {
+    pub fn hinted(hints: bool) -> Self { Self { hints, ..Self::default() } }
 }
 
 fn rotate(v: [f32; 3], axis: usize, a: f32) -> [f32; 3] {
@@ -128,7 +134,7 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
     // Doubled coordinates to the unit cube: half size 1, a cubie's half `unit`.
     let unit = 1.0 / n as f32;
     let eye = |p: [f32; 3]| rotate(rotate(p, 1, view.yaw), 0, view.pitch);
-    let scale = size.x.min(size.y) * 0.2564;
+    let scale = size.x.min(size.y) * 0.2564 * if view.hints { 0.62 } else { 1.0 };
     let centre = rect.center();
     let project = |p: [f32; 3]| {
         let k = 10.0 / (10.0 - p[2]);
@@ -195,10 +201,31 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
         }
     }
     let kinds = pieces(cube);
+    // A piece in its place, turned right: each of its stickers the colour of the centre it faces.
+    let centres = cube.centres();
+    let home = |normal: [i32; 3], c: u8| qbix_core::cube::FACES.iter().position(|f| f.0 == normal).is_some_and(|i| centres[i] == c);
+    let mut solved: std::collections::HashMap<[i32; 3], bool> = Default::default();
+    for (pos, normal, c) in cube.stickers() {
+        let ok = home(normal, c);
+        solved.entry(cubie_of(pos, normal, edge)).and_modify(|s| *s &= ok).or_insert(ok);
+    }
     for (pos, normal, colour_of) in cube.stickers() {
         let axis = normal.iter().position(|v| *v != 0).unwrap();
         let cubie = cubie_of(pos, normal, edge);
-        if eye(turn(normal.map(|v| v as f32), cubie))[2] <= 0.0 { continue }
+        if eye(turn(normal.map(|v| v as f32), cubie))[2] <= 0.0 {
+            // A sticker turned away: drawn beyond its side, smaller, when it tells something of the case (a piece
+            // the mask shows, of the last layer or out of its place); never the bottom's.
+            let piece = kinds.get(&cubie).copied().unwrap_or_default();
+            let fill = colour(scheme, mask, piece, colour_of);
+            if !view.hints || normal[1] == -1 || fill == GREY || fill == DIM || (!piece.last && solved.get(&cubie).copied().unwrap_or(true)) { continue }
+            const SHRINK: f32 = 0.85;
+            let mut centre = pos.map(|v| v as f32 * unit * SHRINK);
+            centre[axis] = normal[axis] as f32 * 2.6;
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let far = [99; 3];
+            shapes.push(Face { depth: eye(centre)[2], points: outline(far, centre, u, v, [unit * 0.86 * SHRINK; 4], [unit * 0.2; 4]), fill, line: false });
+            continue;
+        }
         let mut centre = pos.map(|v| v as f32 * unit);
         centre[axis] += normal[axis] as f32 * 0.004;
         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);

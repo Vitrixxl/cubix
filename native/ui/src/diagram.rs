@@ -31,39 +31,42 @@ fn picture(ui: &Ui, c: &Case) -> Option<egui::TextureHandle> {
     })
 }
 
-/// A case's picture at `size`.
-pub fn case(ui: &mut Ui, c: &Case, size: f32) -> egui::Response { case_in(ui, c, size, false) }
+/// How a case is drawn: in 3D even when its stage reads from above (`solid`), and with the stickers of the sides
+/// turned away that matter to it (`hints`).
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Shown {
+    pub solid: bool,
+    pub hints: bool,
+}
 
-/// A case's picture, in 3D even when its stage is looked at from above (`solid`).
-pub fn case_in(ui: &mut Ui, c: &Case, size: f32, solid: bool) -> egui::Response {
+/// A case's picture at `size`.
+pub fn case(ui: &mut Ui, c: &Case, size: f32) -> egui::Response { case_in(ui, c, size, Shown::default()) }
+
+/// A case's picture at `size`, drawn as `shown`.
+pub fn case_in(ui: &mut Ui, c: &Case, size: f32, shown: Shown) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    draw_case_in(ui, rect, c, solid);
+    draw_case_in(ui, rect, c, shown);
     response
 }
 
 /// A case's picture drawn in `rect`.
-pub fn draw_case(ui: &Ui, rect: Rect, c: &Case) { draw_case_in(ui, rect, c, false) }
+pub fn draw_case(ui: &Ui, rect: Rect, c: &Case) { draw_case_in(ui, rect, c, Shown::default()) }
 
 /// A case's picture drawn in `rect`: in 3D, or from above for the stages seen so (the last layer's) unless `solid`.
-pub fn draw_case_in(ui: &Ui, rect: Rect, c: &Case, solid: bool) {
-    let top = cube3d::top_view(&c.stage) && !solid;
+pub fn draw_case_in(ui: &Ui, rect: Rect, c: &Case, shown: Shown) {
+    let top = cube3d::top_view(&c.stage) && !shown.solid;
     if !ui.is_rect_visible(rect) { return }
     let size = rect.width().min(rect.height());
     match c.size() {
         // A catalogue's case in 3D: its picture made once, kept while it stays in sight.
         Some(_) if !top && let Some(id) = catalog().case(&c.id).filter(|k| std::ptr::eq(*k, c)).map(|k| k.id.as_str()) => {
-            let mut shapes = ui.ctx().memory_mut(|m| m.caches.cache::<egui::cache::FrameCache<Vec<egui::Shape>, Pictures>>().get((id, size.to_bits())).clone());
+            let mut shapes = ui.ctx().memory_mut(|m| m.caches.cache::<egui::cache::FrameCache<Vec<egui::Shape>, Pictures>>().get((id, size.to_bits(), shown.hints)).clone());
             for s in &mut shapes {
                 s.translate(rect.center().to_vec2());
             }
             ui.painter().extend(shapes);
         }
-        Some(n) => {
-            let mut cube = Cube::solved(n);
-            cube.apply(&alg::expand(&c.setup));
-            let mask = Mask::for_stage(&c.stage);
-            if top { cube3d::draw_top(ui.painter(), rect, &cube, &cube3d::CASE, mask) } else { cube3d::draw(ui.painter(), rect, &cube, &cube3d::CASE, mask, &View3::default()) }
-        }
+        Some(_) => scrambled_in(ui, rect, c, &c.setup, shown),
         None => match picture(ui, c) {
             Some(t) => {
                 let s = t.resolution_vec2();
@@ -75,18 +78,32 @@ pub fn draw_case_in(ui: &Ui, rect: Rect, c: &Case, solid: bool) {
     }
 }
 
-/// The 3D pictures of the cases in sight, by case and size, drawn around the origin: a grid of F2L cases is dozens of
-/// them, each hundreds of faces worked out from its setup. egui forgets those a frame did not draw.
+/// A case after other moves than its setup (a turn of the top before it), with its mask, drawn as `shown`.
+pub fn scrambled(ui: &mut Ui, c: &Case, moves: &str, size: f32, shown: Shown) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    if ui.is_rect_visible(rect) { scrambled_in(ui, rect, c, moves, shown) }
+    response
+}
+
+fn scrambled_in(ui: &Ui, rect: Rect, c: &Case, moves: &str, shown: Shown) {
+    let mut cube = Cube::solved(c.size().unwrap_or(3));
+    cube.apply(&alg::expand(moves));
+    let mask = Mask::for_stage(&c.stage);
+    if cube3d::top_view(&c.stage) && !shown.solid { cube3d::draw_top(ui.painter(), rect, &cube, &cube3d::CASE, mask) } else { cube3d::draw(ui.painter(), rect, &cube, &cube3d::CASE, mask, &View3::hinted(shown.hints)) }
+}
+
+/// The 3D pictures of the cases in sight, by case, size and hints, drawn around the origin: a grid of F2L cases is
+/// dozens of them, each hundreds of faces worked out from its setup. egui forgets those a frame did not draw.
 #[derive(Default)]
 struct Pictures;
 
-impl egui::cache::ComputerMut<(&'static str, u32), Vec<egui::Shape>> for Pictures {
-    fn compute(&mut self, (id, size): (&'static str, u32)) -> Vec<egui::Shape> {
+impl egui::cache::ComputerMut<(&'static str, u32, bool), Vec<egui::Shape>> for Pictures {
+    fn compute(&mut self, (id, size, hints): (&'static str, u32, bool)) -> Vec<egui::Shape> {
         let Some(c) = catalog().case(id) else { return vec![] };
         let mut cube = Cube::solved(c.size().unwrap_or(3));
         cube.apply(&alg::expand(&c.setup));
         let side = f32::from_bits(size);
-        cube3d::shapes(Rect::from_center_size(egui::Pos2::ZERO, vec2(side, side)), &cube, &cube3d::CASE, Mask::for_stage(&c.stage), &View3::default())
+        cube3d::shapes(Rect::from_center_size(egui::Pos2::ZERO, vec2(side, side)), &cube, &cube3d::CASE, Mask::for_stage(&c.stage), &View3::hinted(hints))
     }
 }
 
@@ -182,7 +199,7 @@ impl Player {
         for m in &self.moves[..self.at.min(self.moves.len())] {
             cube.apply(m);
         }
-        let mut view = View3 { yaw: self.yaw.value, pitch: self.pitch.value, turning: None };
+        let mut view = View3 { yaw: self.yaw.value, pitch: self.pitch.value, ..View3::default() };
         if self.at < self.moves.len() && self.progress > 0.0 && let Some(m) = alg::parse(&self.moves[self.at], cube.n) {
             let p = self.progress.min(1.0);
             // Eased in and out.

@@ -975,7 +975,12 @@ impl Page {
             let items: Vec<(String, bool)> = orders.iter().map(|&(id, label)| (t(label), order == id || (id == "random" && !["least", "slowest", "due"].contains(&order)))).collect();
             if let Some(i) = kit::pills(ui, &items) { out.push(Msg::Order(orders[i].0.into())) }
         });
-        if kit::option(ui, t("Random AUF"), t("Adds a random U turn before the case"), ctx.store.settings.pref("training.auf") != Some("off")) { out.push(Msg::RandomAuf) }
+        kit::column(ui, 8.0, |ui| {
+            let setup = Self::setup_shown(ctx);
+            if kit::option(ui, t("Show the setup"), t("The moves that make the case; without them, the case is drawn"), setup) { out.push(Msg::Set("training.setup", if setup { "off" } else { "on" }.into())) }
+            if kit::option(ui, t("Random AUF"), t("Adds a random U turn before the case"), ctx.store.settings.pref("training.auf") != Some("off")) { out.push(Msg::RandomAuf) }
+        });
+        Self::view_settings(ui, ctx, out);
     }
 
     /// Review: the cases due today; started, each one as in Cases.
@@ -1016,7 +1021,7 @@ impl Page {
                 let items: Vec<(String, bool)> = choices.iter().map(|s| (format!("{s} s"), *s == seconds)).collect();
                 if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Seconds(choices[i])) }
             });
-            kit::sec(ui, t("Case view"), None, |ui| if let Some(m) = Self::view_choice(ui, Self::solid(ctx), true) { out.push(m) });
+            Self::view_settings(ui, ctx, out);
             if kit::pick(ui, t("Cases"), qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")) { out.push(Msg::Drawer(Some(Pane::Choose))) }
         });
     }
@@ -1067,15 +1072,20 @@ impl Page {
         };
         let a = self.chrome();
         let last = self.last.and_then(|id| ctx.store.get(id)).map(|s| fmt_solve(s.time_ms, s.penalty));
+        // Without its setup, the case itself, turned by the random AUF as its moves would have.
+        let drawn = !Self::setup_shown(ctx) && !self.scramble.is_empty();
+        let (shown, size) = (Self::shown(ctx), if ctx.phone { 210.0_f32 } else { 300.0 });
+        let picture: Option<Box<dyn FnOnce(&mut Ui) + '_>> = drawn.then(|| Box::new(move |ui: &mut Ui| { diagram::scrambled(ui, c, &self.scramble, size.min(ui.available_height() * 0.34), shown); }) as Box<dyn FnOnce(&mut Ui)>);
         self.stage(
             ui,
             ctx,
             last,
             out,
+            picture,
             |ui| {
                 if self.revealed || alone {
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    diagram::case(ui, c, 110.0);
+                    if !drawn { diagram::case_in(ui, c, 110.0, shown); }
                     tx(ui, c.title().to_string(), 15.0, 600, fade(ink(), a));
                     Self::centred_text(ui, Self::alg_of(ctx, c), 16.0, 600, fade(ink(), a));
                 }
@@ -1100,6 +1110,7 @@ impl Page {
             ctx,
             last,
             out,
+            None,
             |ui| {
                 if !self.scramble.is_empty() && !matches!(self.timer.phase, Phase::Running) { diagram::moves(ui, &self.scramble, 3, crate::cube3d::Mask::Full, false, true, 120.0); }
                 if self.revealed {
@@ -1449,22 +1460,35 @@ impl Page {
 
     /// A module's try laid out as on the timer: the scramble at the top, the rest of the window the pad with the time
     /// in its middle, what there is to press at its foot (gone while a solve runs).
-    fn stage(&self, ui: &mut Ui, ctx: &Ctx, last: Option<String>, out: &mut Vec<Msg>, under: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
+    fn stage(&self, ui: &mut Ui, ctx: &Ctx, last: Option<String>, out: &mut Vec<Msg>, picture: Option<Box<dyn FnOnce(&mut Ui) + '_>>, under: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
         let a = self.chrome();
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
         let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { last.unwrap_or_else(|| "0.00".into()) };
         let size = if ctx.phone { 112.0 } else { 200.0 } * if digits.len() > 5 { 0.8 } else { 1.0 };
         ui.add_space(8.0);
+        // The case drawn in place of the moves that make it, when its setup is not shown.
+        if let Some(picture) = picture {
+            ui.vertical_centered(picture);
+            return self.stage_rest(ui, ctx, digits, size, out, under, foot);
+        }
         let text = if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.replace(' ', "\u{2004}") };
         let scramble_size = if ctx.phone { 20.0 } else { 27.0 };
         let mut job = egui::text::LayoutJob::simple(text, egui::FontId::new(scramble_size, crate::theme::text(600)), fade(ink(), self.swap.value.clamp(0.0, 1.0) * a).into(), ui.available_width());
         job.halign = if ctx.phone { Align::Min } else { Align::Center };
         for section in &mut job.sections { section.format.line_height = Some(scramble_size * 1.5) }
         ui.with_layout(egui::Layout::top_down(if ctx.phone { Align::Min } else { Align::Center }), |ui| ui.add(egui::Label::new(job).selectable(false)));
+        self.stage_rest(ui, ctx, digits, size, out, under, foot)
+    }
+
+    /// The rest of a try under what it starts from: the pad with the time in its middle, what to press at its foot.
+    fn stage_rest(&self, ui: &mut Ui, ctx: &Ctx, digits: String, size: f32, out: &mut Vec<Msg>, under: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
+        let a = self.chrome();
         ui.add_space(16.0);
         let room = kit::rest(ui);
         let foot_h = 84.0;
         let middle = Rect::from_min_max(room.min, pos2(room.right(), room.bottom() - foot_h - 10.0));
+        // The time as large as the room under what is shown above it lets it be.
+        let size = size.min((middle.height() - 70.0) * 0.8).max(40.0);
         let (began, ended) = kit::hold(ui, middle, "module-pad");
         if began { out.push(Msg::Press) }
         if ended { out.push(Msg::Release) }
@@ -1485,7 +1509,7 @@ impl Page {
     fn average_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let d = routine::today(&ctx.store);
         let last = d.avg.last().filter(|_| self.revealed).copied();
-        self.stage(ui, ctx, last.map(|(ms, p)| fmt_solve(ms, p)), out, |_| {}, |ui, out| {
+        self.stage(ui, ctx, last.map(|(ms, p)| fmt_solve(ms, p)), out, None, |_| {}, |ui, out| {
             let Some((_, penalty)) = last else {
                 ui.add_space(40.0);
                 return;
@@ -1529,7 +1553,7 @@ impl Page {
         let Some(c) = self.current.as_deref().and_then(|id| catalog().case(id)) else { return };
         let seconds = Self::seconds(ctx);
         let gone = ((self.now - self.shown_at).as_secs_f32() / seconds as f32).clamp(0.0, 1.0);
-        let solid = Self::solid(ctx);
+        let (solid, shown) = (Self::solid(ctx), Self::shown(ctx));
         // The view chosen over the case, for the stages seen from above too.
         let view = std::cell::Cell::new(None);
         self.focus(
@@ -1537,13 +1561,15 @@ impl Page {
             ctx,
             out,
             |ui| {
-                if !crate::cube3d::top_view(&c.stage) { return }
                 ui.add_space(8.0);
-                kit::centre_row(ui, "recog-view", 0.0, |ui| view.set(Self::view_choice(ui, solid, false)));
+                kit::centre_row(ui, "recog-view", 8.0, |ui| {
+                    if crate::cube3d::top_view(&c.stage) && let Some(m) = Self::view_choice(ui, solid, false) { view.set(Some(m)) }
+                    if solid && press(Look::Chip { on: shown.hints }, vec![Bit::Text(t("Hidden stickers"), 13.0, 500, if shown.hints { ink() } else { ink2() })]).height(36.0).radius(10.0).padding(12.0, 0.0).show(ui).clicked() { view.set(Some(Self::hints_toggle(shown.hints))) }
+                });
             },
             |ui| {
                 ui.spacing_mut().item_spacing.y = 18.0;
-                diagram::case_in(ui, c, if ctx.phone { 240.0 } else { 300.0 }, solid);
+                diagram::case_in(ui, c, if ctx.phone { 240.0 } else { 300.0 }, shown);
                 if self.revealed {
                     tx(ui, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 22.0, 600, ink());
                     Self::centred_text(ui, Self::alg_of(ctx, c), 17.0, 600, ink());
@@ -1565,6 +1591,24 @@ impl Page {
 
     /// Whether the last layer's cases show in 3D rather than from above.
     fn solid(ctx: &Ctx) -> bool { ctx.store.settings.pref("training.view") != Some("top") }
+
+    /// How a training draws its cases: in 3D or from above, with the far sides' stickers that matter or not.
+    fn shown(ctx: &Ctx) -> diagram::Shown { diagram::Shown { solid: Self::solid(ctx), hints: ctx.store.settings.pref("training.hidden") == Some("on") } }
+
+    fn hints_toggle(on: bool) -> Msg { Msg::Set("training.hidden", if on { "off" } else { "on" }.into()) }
+
+    /// Whether a case's setup is given to make it on the cube, or the case drawn instead.
+    fn setup_shown(ctx: &Ctx) -> bool { ctx.store.settings.pref("training.setup") != Some("off") }
+
+    /// How cases are drawn: in 3D or from above, and, in 3D, the far sides' stickers that matter.
+    fn view_settings(ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        let shown = Self::shown(ctx);
+        kit::sec(ui, t("Case view"), None, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            if let Some(m) = Self::view_choice(ui, shown.solid, true) { out.push(m) }
+            if shown.solid && kit::option(ui, t("Hidden stickers"), t("The stickers of the far sides that matter, beside the cube"), shown.hints) { out.push(Self::hints_toggle(shown.hints)) }
+        });
+    }
 
     /// The choice between a case in 3D and from above; the message that changes it, when pressed.
     fn view_choice(ui: &mut Ui, solid: bool, fill: bool) -> Option<Msg> {

@@ -409,5 +409,9 @@
  "Review {0}": "Ripassa {0}",
  "Continue the training": "Continua l'allenamento",
  "Top view": "Vista dall'alto",
- "Case view": "Vista del caso"
+ "Case view": "Vista del caso",
+ "Hidden stickers": "Adesivi nascosti",
+ "The stickers of the far sides that matter, beside the cube": "Gli adesivi utili delle facce nascoste, accanto al cubo",
+ "Show the setup": "Mostra il setup",
+ "The moves that make the case; without them, the case is drawn": "Le mosse che creano il caso; senza, il caso è disegnato"
 }

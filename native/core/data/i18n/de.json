@@ -409,5 +409,9 @@
  "Review {0}": "{0} wiederholen",
  "Continue the training": "Training fortsetzen",
  "Top view": "Draufsicht",
- "Case view": "Fallansicht"
+ "Case view": "Fallansicht",
+ "Hidden stickers": "Verdeckte Sticker",
+ "The stickers of the far sides that matter, beside the cube": "Die wichtigen Sticker der verdeckten Seiten, neben dem Würfel",
+ "Show the setup": "Setup anzeigen",
+ "The moves that make the case; without them, the case is drawn": "Die Züge, die den Fall bilden; ohne sie wird der Fall gezeigt"
 }
