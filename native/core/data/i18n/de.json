@@ -392,5 +392,20 @@
  "Two new cases a day": "Zwei neue Fälle am Tag",
  "Name the case before the time runs out": "Nenne den Fall, bevor die Zeit abläuft",
  "Full solves, apart from the timer's": "Ganze Lösungen, getrennt von denen des Timers",
- "Plan the cross and a first pair": "Plane das Kreuz und ein erstes Paar"
+ "Plan the cross and a first pair": "Plane das Kreuz und ein erstes Paar",
+ "Ao{0} of the day": "Ao{0} des Tages",
+ "Two new cases": "Zwei neue Fälle",
+ "cases you learned": "Fälle, die du kannst",
+ "full solves": "ganze Lösungen",
+ "{0} states in {1} moves": "{0} Zustände in {1} Zügen",
+ "Set up the training": "Training einrichten",
+ "case to review today": "Fall heute zu wiederholen",
+ "cases to review today": "Fälle heute zu wiederholen",
+ "Every learned case is fresh. Come back tomorrow.": "Alle deine Fälle sind frisch. Komm morgen wieder.",
+ "Others": "Andere",
+ "None chosen": "Keine gewählt",
+ "{0} · learned": "{0} · gelernt",
+ "{0} · recommended": "{0} · empfohlen",
+ "Review {0}": "{0} wiederholen",
+ "Continue the training": "Training fortsetzen"
 }

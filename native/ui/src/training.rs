@@ -91,6 +91,8 @@ pub enum Pane {
     ByCase,
     /// The sets of a daily module: `learn` or `recog`.
     Sets(&'static str),
+    /// The daily training's settings.
+    Daily,
 }
 
 pub struct Page {
@@ -597,7 +599,10 @@ impl Page {
                 routine::settle(&mut ctx.store);
                 ctx.changed();
             }
-            Msg::SetupOpen => self.setup = Some(Setup::new(ctx)),
+            Msg::SetupOpen => {
+                self.setup = Some(Setup::new(ctx));
+                self.open = false;
+            }
             Msg::SetupOpenClose => self.setup = None,
             Msg::SetupMethod(m) => {
                 let s = self.setup.get_or_insert_with(|| Setup::new(ctx));
@@ -810,6 +815,13 @@ impl Page {
             let (label, menu_open) = (t(&qbix_core::puzzles::puzzle(&puzzle).label), self.menu_open);
             view.tools.push(piece(move |ui, out| if crate::picker::button(ui, label, menu_open, a) { out.push(Msg::Menu(!menu_open)) }));
         }
+        if !setting_up && kind == Kind::Daily {
+            let open = self.open && self.pane == Pane::Daily;
+            view.tools.push(piece(move |ui, out| {
+                let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::SETTINGS, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).radius(10.0).padding(0.0, 0.0).opacity(a).show(ui);
+                if kit::hint(r, t("Settings")).clicked() { out.push(Msg::Drawer(Some(Pane::Daily))) }
+            }));
+        }
         if !setting_up && matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review) {
             let (open, pane) = (self.open, self.pane);
             view.tools.push(piece(move |ui, out| {
@@ -905,59 +917,38 @@ impl Page {
                 }
             }
         };
-        // On a phone, the settings' column with the button under the thumb; on a desktop, the questions in the middle of
-        // the window, the button under the choices.
-        if ctx.phone {
-            return Self::config(ui, "setup", out, start, |ui, out| {
-                ui.spacing_mut().item_spacing.y = 20.0;
-                kit::column(ui, 0.0, |ui| head(ui, out));
-                kit::column(ui, 0.0, |ui| choices(ui, out));
-            });
-        }
-        let room = kit::rest(ui);
-        let w = room.width().min(560.0);
-        let column = Rect::from_min_size(pos2(room.center().x - w / 2.0, room.top()), vec2(w, room.height()));
-        kit::place(ui, column, Align::Min, |ui| {
-            kit::middle(ui, "setup", |ui| {
-                ui.spacing_mut().item_spacing.y = 20.0;
-                kit::column(ui, 0.0, |ui| head(ui, out));
-                // What does not fit scrolls, the button staying in sight.
-                kit::scroll_upto(ui, "setup", (room.height() - 220.0).max(160.0), |ui| egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 0.0, |ui| choices(ui, out))));
-                let (label, enabled, m) = start;
-                egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
-                    if kit::button(if enabled { Look::Primary } else { Look::Soft }, None, label, false).width(W::Fill).height(50.0).enabled(enabled).show(ui).clicked() { out.push(m) }
-                });
-            });
+        Self::config(ui, "setup", out, start, |ui, out| {
+            kit::column(ui, 0.0, |ui| head(ui, out));
+            kit::column(ui, 0.0, |ui| choices(ui, out));
         });
     }
 
     /// A training's settings, one column read from the top, and what starts it at their foot, under the thumb.
     fn config(ui: &mut Ui, id: &str, out: &mut Vec<Msg>, start: (String, bool, Msg), settings: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
+        // What cannot start yet says why, in ink: the accent is for what can be pressed. As wide as the settings, which
+        // leave the scroll bar its room.
+        let button = |ui: &mut Ui, out: &mut Vec<Msg>| {
+            let (label, enabled, m) = start;
+            egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
+                if kit::button(if enabled { Look::Primary } else { Look::Soft }, None, label, false).width(W::Fill).height(50.0).enabled(enabled).show(ui).clicked() { out.push(m) }
+            });
+        };
+        let settings = |ui: &mut Ui, out: &mut Vec<Msg>| egui::Frame::new().inner_margin(Margin { right: 10, bottom: 8, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 32.0, |ui| settings(ui, out)));
         let room = kit::rest(ui);
-        let column = Rect::from_min_size(room.min, vec2(room.width().min(640.0), room.height()));
+        // A phone: the settings from the top, the button under the thumb.
+        if kit::phone() {
+            kit::place(ui, room, Align::Min, |ui| kit::with_foot(ui, (id, "start"), 16.0, out, button, |ui, out| { kit::scroll(ui, id, |ui| settings(ui, out)); }));
+            return;
+        }
+        // A desktop: a column in the middle of the window, the button under what it starts; what does not fit scrolls.
+        let w = room.width().min(560.0);
+        let column = Rect::from_min_size(pos2(room.center().x - w / 2.0, room.top()), vec2(w, room.height()));
         kit::place(ui, column, Align::Min, |ui| {
-            kit::with_foot(
-                ui,
-                (id, "start"),
-                16.0,
-                out,
-                |ui, out| {
-                    let (label, enabled, m) = start;
-                    // What cannot start yet says why, in ink: the accent is for what can be pressed. As wide as the
-                    // settings, which leave the scroll bar its room.
-                    egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
-                        if kit::button(if enabled { Look::Primary } else { Look::Soft }, None, label, false).width(W::Fill).height(50.0).enabled(enabled).show(ui).clicked() { out.push(m) }
-                    });
-                },
-                |ui, out| {
-                    kit::scroll(ui, id, |ui| {
-                        egui::Frame::new().inner_margin(Margin { right: 10, bottom: 8, ..Margin::ZERO }).show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 32.0;
-                            settings(ui, out)
-                        });
-                    });
-                },
-            );
+            kit::middle(ui, (id, "middle"), |ui| {
+                ui.spacing_mut().item_spacing.y = 24.0;
+                kit::scroll_upto(ui, id, (room.height() - 120.0).max(160.0), |ui| settings(ui, out));
+                button(ui, out);
+            });
         });
     }
 
@@ -970,15 +961,8 @@ impl Page {
             let learned: Vec<String> = catalog().cases.iter().filter(|c| c.puzzle() == puzzle && ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
             let recommended: Vec<String> = training::recommend(&ctx.store, &self.stats, 8).into_iter().map(|r| r.0).collect();
             let (is_learned, is_recommended) = (!pool.is_empty() && pool == learned, !pool.is_empty() && pool == recommended);
-            kit::sec(ui, t("Cases to draw from"), None, |ui| {
-                let items = [(format!("{} · {}", t("Selected"), pool.len()), !pool.is_empty() && !is_learned && !is_recommended), (format!("{} · {}", t("Learned"), learned.len()), is_learned), (format!("{} · {}", t("Recommended"), recommended.len()), is_recommended)];
-                match kit::pills(ui, &items) {
-                    Some(0) => out.push(Msg::Drawer(Some(Pane::Choose))),
-                    Some(1) => out.push(Msg::Pool(learned.clone())),
-                    Some(_) => out.push(Msg::Pool(recommended.clone())),
-                    None => {}
-                }
-            });
+            let what = if pool.is_empty() { t("None chosen") } else if is_learned { tf("{0} · learned", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]) } else if is_recommended { tf("{0} · recommended", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]) } else { qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases") };
+            if kit::pick(ui, t("Cases"), what) { out.push(Msg::Drawer(Some(Pane::Choose))) }
             self.order_and_auf(ui, ctx, out);
         });
     }
@@ -999,17 +983,25 @@ impl Page {
         let due = self.round(ctx);
         let start = if due.is_empty() { (t("Nothing to review today"), false, Msg::Begin) } else { (tf("Review {0}", &[&qbix_core::i18n::plural(due.len(), "{0} case", "{0} cases")]), true, Msg::Begin) };
         Self::config(ui, "review", out, start, |ui, _| {
-            kit::small(ui, t("A case solved within its target time moves up one box. A missed case goes back to box 1."));
-            let cases: Vec<&Case> = due.iter().take(12).filter_map(|id| catalog().case(id)).collect();
-            if !cases.is_empty() {
-                kit::sec(ui, t("Due today"), None, |ui| {
-                    kit::rows(ui, |ui| {
-                        for c in cases {
-                            kit::line(c.title().to_string()).lead(move |ui| { diagram::case(ui, c, 36.0); }).sub(self.stats.get(&c.id).and_then(|s| s.mean).map_or_else(|| t("Not trained yet"), |m| tf("target {0}", &[&fmt_time(Some(m * 1.2))]))).show(ui);
-                        }
-                    });
-                });
+            kit::column(ui, 4.0, |ui| {
+                tx1(ui, due.len().to_string(), 56.0, 600, ink());
+                kit::small(ui, if due.is_empty() { t("Every learned case is fresh. Come back tomorrow.") } else { qbix_core::i18n::plural(due.len(), "case to review today", "cases to review today") });
+            });
+            // Where they come from: their sets, the largest first.
+            let mut by_set: Vec<(String, usize)> = vec![];
+            for c in due.iter().filter_map(|id| catalog().case(id)) {
+                match by_set.iter_mut().find(|x| x.0 == c.set_label) {
+                    Some(x) => x.1 += 1,
+                    None => by_set.push((c.set_label.clone(), 1)),
+                }
             }
+            by_set.sort_by(|a, b| b.1.cmp(&a.1));
+            if by_set.len() > 3 {
+                let rest: usize = by_set[2..].iter().map(|x| x.1).sum();
+                by_set.truncate(2);
+                by_set.push((t("Others"), rest));
+            }
+            if !by_set.is_empty() { kit::stats(ui, by_set.into_iter().map(|(set, n)| (t(&set), n.to_string())).collect()) }
         });
     }
 
@@ -1022,7 +1014,7 @@ impl Page {
             kit::sec(ui, t("Time per case"), None, |ui| {
                 let choices = [2u32, 4, 8];
                 let items: Vec<(String, bool)> = choices.iter().map(|s| (format!("{s} s"), *s == seconds)).collect();
-                if let Some(i) = kit::pills(ui, &items) { out.push(Msg::Seconds(choices[i])) }
+                if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Seconds(choices[i])) }
             });
             if kit::pick(ui, t("Cases"), qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")) { out.push(Msg::Drawer(Some(Pane::Choose))) }
         });
@@ -1052,7 +1044,7 @@ impl Page {
             if !spec.moves.is_empty() {
                 kit::sec(ui, t("Exact number of moves"), None, |ui| {
                     let items: Vec<(String, bool)> = spec.moves.iter().map(|m| (m.to_string(), *m == n)).collect();
-                    if let Some(i) = kit::pills(ui, &items) { out.push(Msg::Moves(spec.moves[i])) }
+                    if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Moves(spec.moves[i])) }
                 });
             }
         });
@@ -1061,14 +1053,7 @@ impl Page {
     /// Blind: the lettering; started, scrambles to memorise and their memo.
     fn blind_config(&self, ui: &mut Ui, _ctx: &Ctx, out: &mut Vec<Msg>) {
         Self::config(ui, "blind", out, (t("Start"), true, Msg::Begin), |ui, _| {
-            kit::small(ui, t("Memorise the cube, then reveal the memo to check yourself: letter pairs, pieces oriented in place and parity."));
-            kit::sec(ui, t("Scheme"), None, |ui| {
-                kit::rows(ui, |ui| {
-                    kit::line(t("Lettering")).value("Speffz").show(ui);
-                    kit::line(t("Edge buffer")).value("UF").show(ui);
-                    kit::line(t("Corner buffer")).value("UFR").show(ui);
-                });
-            });
+            kit::sec(ui, t("Scheme"), None, |ui| kit::stats(ui, vec![(t("Lettering"), "Speffz".into()), (t("Edge buffer"), "UF".into()), (t("Corner buffer"), "UFR".into())]));
         });
     }
 
@@ -1215,11 +1200,13 @@ impl Page {
             Pane::Choose => t("Choose cases"),
             Pane::ByCase => t("By case"),
             Pane::Sets(module) => t(if module == "learn" { "Set to learn" } else { "Sets to recognise" }),
+            Pane::Daily => t("Daily training"),
         };
-        let sub = (!matches!(pane, Pane::Sets(_))).then(|| qbix_core::i18n::plural(Self::pool(ctx).len(), "{0} case chosen", "{0} cases chosen"));
+        let sub = (!matches!(pane, Pane::Sets(_) | Pane::Daily)).then(|| qbix_core::i18n::plural(Self::pool(ctx).len(), "{0} case chosen", "{0} cases chosen"));
         let body = piece(move |ui: &mut Ui, out: &mut Vec<Msg>| match pane {
             Pane::Choose => self.choose_view(ui, ctx, out),
             Pane::ByCase => self.by_case_view(ui, ctx),
+            Pane::Daily => self.daily_settings(ui, ctx, out),
             Pane::Sets(module) => {
                 let learn = module == "learn";
                 let (one, many) = (ctx.store.settings.pref("daily.learn.set").unwrap_or(""), routine::recog_sets(&ctx.store));
@@ -1240,7 +1227,9 @@ impl Page {
                 });
             }
         });
-        Drawer { open: self.open, key: format!("{:?}", self.pane), title, sub, back: None, close: Msg::Drawer(None), body }
+        // A daily module's sets open from the daily settings, and go back to them.
+        let back = (matches!(pane, Pane::Sets(_)) && Self::kind(ctx) == Kind::Daily).then_some(Msg::Drawer(Some(Pane::Daily)));
+        Drawer { open: self.open, key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
     }
 
     fn choose_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
@@ -1296,15 +1285,64 @@ impl Page {
         });
     }
 
-    /// The daily training: each module, chosen or not, with what it asks for; beside them, today and the streak.
-    /// The daily training: a module per choice, chosen by its own look, its few options under it once chosen; the start
-    /// at the foot. Beside them on the desktop, the streak and the average.
+    /// The daily training: today's parts in their order, what each asks for and how far it is, the streak over them;
+    /// the start at the foot. What they are is set up in the setup, changed in the settings' pane.
     fn daily_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let store = &ctx.store;
         let chosen = routine::chosen(store);
         let next = routine::next(store);
         let label = if chosen.is_empty() { t("Choose your modules") } else if next.is_none() { t("Done for today") } else if chosen.iter().any(|m| routine::progress(store, m).0 > 0) { t("Continue the training") } else { t("Start the training") };
-        let start = (label, next.is_some(), Msg::Start(None));
+        Self::config(ui, "daily", out, (label, next.is_some(), Msg::Start(None)), |ui, out| {
+            let (current, longest) = routine::streak(store);
+            let days_of = |n: u32| qbix_core::i18n::plural(n as usize, "{0} day", "{0} days");
+            let done = chosen.iter().filter(|m| routine::done(store, m)).count();
+            kit::stats(ui, vec![(t("Streak"), days_of(current)), (t("Longest"), days_of(longest)), (t("Today"), format!("{done} / {}", chosen.len()))]);
+            kit::column(ui, 8.0, |ui| {
+                if chosen.is_empty() && kit::pick(ui, t("Plan"), t("Set up the training")) { out.push(Msg::SetupOpen) }
+                for (i, m) in chosen.iter().enumerate() {
+                    if self.part(ui, ctx, i, m, next == Some(*m)) { out.push(Msg::Start(Some(m))) }
+                }
+            });
+            if chosen.contains(&"avg") {
+                let d = routine::today(store);
+                let [yesterday, week, _] = routine::evolution(store);
+                let now = d.average().filter(|_| routine::done(store, "avg"));
+                kit::sec(ui, tf("Ao{0} of the day", &[&routine::avg_n(store)]), None, |ui| kit::stats(ui, vec![(t("Today"), fmt_time(now)), (t("Yesterday"), fmt_time(yesterday)), (t("Last 7 days"), fmt_time(week))]));
+            }
+        });
+    }
+
+    /// A part of today's training: its number (a tick once done), what it is and asks for today, how far it is. The
+    /// next to do stands out; pressing one starts it.
+    fn part(&self, ui: &mut Ui, ctx: &Ctx, i: usize, m: &'static str, next: bool) -> bool {
+        let store = &ctx.store;
+        let name = routine::MODULES.iter().find(|x| x.0 == m).map_or("", |x| x.1);
+        let (n, of) = routine::progress(store, m);
+        let finished = n >= of;
+        let (minutes, goal) = routine::recog_goal(store);
+        let detail = match m {
+            "learn" => {
+                let set = routine::today(store).learn_cases.first().and_then(|c| catalog().case(c)).map(|c| c.set.clone()).or_else(|| routine::learn_set(store, &Self::puzzle(ctx)));
+                format!("{}{}", t("Two new cases"), set.and_then(|s| catalog().set(&s)).map_or_else(String::new, |s| format!(" · {}", t(&s.label))))
+            }
+            "recog" => format!("{} · {}", if minutes { format!("{goal} min") } else { qbix_core::i18n::plural(goal as usize, "{0} case", "{0} cases") }, if routine::recog_sets(store).is_empty() { t("cases you learned") } else { routine::recog_sets(store).iter().filter_map(|s| catalog().set(s)).map(|s| t(&s.label)).collect::<Vec<_>>().join(", ") }),
+            "avg" => format!("Ao{} · {}", routine::avg_n(store), t("full solves")),
+            _ => tf("{0} states in {1} moves", &[&routine::cross_count(store), &routine::cross_moves(store)]),
+        };
+        let count = if finished { t("Done") } else if m == "recog" && minutes { format!("{} / {} min", n / 60, of / 60) } else { format!("{n} / {of}") };
+        let disc = Bit::Paint(vec2(30.0, 30.0), Box::new(move |p: &egui::Painter, r: Rect| {
+            let (fill, ink_of) = if finished { (fade(ok(), 0.18), ok()) } else if next { (acc(), on_acc()) } else { (track(), ink3()) };
+            p.circle_filled(r.center(), 15.0, fill);
+            if finished { kit::icon_at(p, r.center(), icon::CHECK, 16.0, ink_of) } else { p.text(r.center(), egui::Align2::CENTER_CENTER, (i + 1).to_string(), egui::FontId::new(14.0, text(600)), ink_of.into()); }
+        }));
+        let lines = vec![(t(name), 15.0, 600, if finished { ink3() } else { ink() }), (detail, 13.0, 400, ink3())];
+        press(Look::Chip { on: next }, vec![disc, Bit::Lines(lines, 2.0), Bit::Fill, Bit::Text(count, 13.0, 500, if finished { ok() } else { ink3() })]).width(W::Fill).height(None).padding(14.0, 12.0).radius(12.0).id(("part", m)).show(ui).clicked()
+    }
+
+    /// The daily training's settings, in their pane: the plan, then each module, chosen or not, its options under it.
+    fn daily_settings(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        let store = &ctx.store;
+        let chosen = routine::chosen(store);
         let set_name = |id: &str| catalog().set(id).map_or_else(|| t("The app chooses"), |s| t(&s.label));
         // A module's one choice among a few: a segmented control, unlike the modules, chosen by their own look.
         let pills = |ui: &mut Ui, key: &'static str, now: String, items: Vec<(String, String)>, out: &mut Vec<Msg>| {
@@ -1313,51 +1351,39 @@ impl Page {
         };
         let plan = routine::plan(store, &Self::puzzle(ctx)).unwrap_or_default();
         let plan_label = format!("{}{}", Self::method(ctx).map_or_else(String::new, |m| t(&m.name)), if plan.is_empty() { String::new() } else { format!(" · {}", plan.iter().map(|s| set_name(s)).collect::<Vec<_>>().join(", ")) });
-        let modules = |ui: &mut Ui, out: &mut Vec<Msg>| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            if kit::pick(ui, t("Plan"), plan_label.clone()) { out.push(Msg::SetupOpen) }
-            ui.add_space(16.0);
-            for (m, name) in routine::MODULES {
-                let on = chosen.contains(&m);
-                let (n, of) = routine::progress(store, m);
-                // What the module is today: how far, or done.
-                let sub = if !on { t(match m { "learn" => "Two new cases a day", "recog" => "Name the case before the time runs out", "avg" => "Full solves, apart from the timer's", _ => "Plan the cross and a first pair" }) } else if n >= of { t("Done today") } else if m == "recog" && routine::recog_goal(store).0 { format!("{} / {} min", n / 60, of / 60) } else { format!("{n} / {of}") };
-                if kit::option(ui, t(name), sub, on) { out.push(Msg::Module(m)) }
-                if !on { continue }
-                match m {
-                    "learn" => {
-                        if kit::pick(ui, t("Set"), set_name(store.settings.pref("daily.learn.set").unwrap_or(""))) { out.push(Msg::Drawer(Some(Pane::Sets("learn")))) }
+        kit::scroll(ui, "daily-settings", |ui| {
+            egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if kit::pick(ui, t("Plan"), plan_label) { out.push(Msg::SetupOpen) }
+                ui.add_space(16.0);
+                for (m, name) in routine::MODULES {
+                    let on = chosen.contains(&m);
+                    let sub = t(match m { "learn" => "Two new cases a day", "recog" => "Name the case before the time runs out", "avg" => "Full solves, apart from the timer's", _ => "Plan the cross and a first pair" });
+                    if kit::option(ui, t(name), sub, on) { out.push(Msg::Module(m)) }
+                    if !on { continue }
+                    match m {
+                        "learn" => {
+                            if kit::pick(ui, t("Set"), set_name(store.settings.pref("daily.learn.set").unwrap_or(""))) { out.push(Msg::Drawer(Some(Pane::Sets("learn")))) }
+                        }
+                        "recog" => {
+                            let (minutes, amount) = routine::recog_goal(store);
+                            // A number of cases or a time: one row each, one choice between them.
+                            let now = format!("{}{amount}", if minutes { 'm' } else { 'c' });
+                            pills(ui, "daily.recog.goal", now.clone(), [10, 20, 50].iter().map(|n| (qbix_core::i18n::plural(*n, "{0} case", "{0} cases"), format!("c{n}"))).collect(), out);
+                            pills(ui, "daily.recog.goal", now, [2, 5, 10].iter().map(|n| (format!("{n} min"), format!("m{n}"))).collect(), out);
+                            let sets = routine::recog_sets(store);
+                            if kit::pick(ui, t("Cases"), if sets.is_empty() { t("The app chooses") } else { sets.iter().map(|s| set_name(s)).collect::<Vec<_>>().join(", ") }) { out.push(Msg::Drawer(Some(Pane::Sets("recog")))) }
+                        }
+                        "avg" => pills(ui, "daily.avg.n", routine::avg_n(store).to_string(), [5, 12, 25, 50].iter().map(|n| (format!("Ao{n}"), n.to_string())).collect(), out),
+                        _ => {
+                            pills(ui, "daily.cross.count", routine::cross_count(store).to_string(), [5, 10, 20].iter().map(|n| (qbix_core::i18n::plural(*n, "{0} state", "{0} states"), n.to_string())).collect(), out);
+                            pills(ui, "daily.cross.moves", routine::cross_moves(store).to_string(), routine::CROSS_MOVES.iter().map(|n| (tf("{0} moves", &[n]), n.to_string())).collect(), out);
+                        }
                     }
-                    "recog" => {
-                        let (minutes, amount) = routine::recog_goal(store);
-                        // A number of cases or a time: one row each, one choice between them.
-                        let now = format!("{}{amount}", if minutes { 'm' } else { 'c' });
-                        pills(ui, "daily.recog.goal", now.clone(), [10, 20, 50].iter().map(|n| (qbix_core::i18n::plural(*n, "{0} case", "{0} cases"), format!("c{n}"))).collect(), out);
-                        pills(ui, "daily.recog.goal", now, [2, 5, 10].iter().map(|n| (format!("{n} min"), format!("m{n}"))).collect(), out);
-                        let sets = routine::recog_sets(store);
-                        if kit::pick(ui, t("Cases"), if sets.is_empty() { t("The app chooses") } else { sets.iter().map(|s| set_name(s)).collect::<Vec<_>>().join(", ") }) { out.push(Msg::Drawer(Some(Pane::Sets("recog")))) }
-                    }
-                    "avg" => pills(ui, "daily.avg.n", routine::avg_n(store).to_string(), [5, 12, 25, 50].iter().map(|n| (format!("Ao{n}"), n.to_string())).collect(), out),
-                    _ => {
-                        pills(ui, "daily.cross.count", routine::cross_count(store).to_string(), [5, 10, 20].iter().map(|n| (qbix_core::i18n::plural(*n, "{0} state", "{0} states"), n.to_string())).collect(), out);
-                        pills(ui, "daily.cross.moves", routine::cross_moves(store).to_string(), routine::CROSS_MOVES.iter().map(|n| (tf("{0} moves", &[n]), n.to_string())).collect(), out);
-                    }
+                    ui.add_space(12.0);
                 }
-                ui.add_space(12.0);
-            }
-        };
-        if ctx.phone {
-            return Self::config(ui, "daily", out, start, |ui, out| {
-                modules(ui, out);
-                ui.add_space(32.0);
-                self.figures(ui, ctx);
             });
-        }
-        let room = kit::rest(ui);
-        let pane = Rect::from_min_max(pos2(room.right() - 400.0, room.top()), room.max);
-        kit::place(ui, Rect::from_min_max(room.min, pos2(pane.left() - 24.0, room.bottom())), Align::Min, |ui| Self::config(ui, "daily", out, start, |ui, out| modules(ui, out)));
-        crate::surface::fill(ui.painter(), pane, 20.0, sunken());
-        kit::place(ui, pane, Align::Min, |ui| kit::scroll(ui, "daily-side", |ui| egui::Frame::new().inner_margin(kit::PANE).show(ui, |ui| self.figures(ui, ctx))));
+        });
     }
 
     fn recap_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
