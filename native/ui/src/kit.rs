@@ -446,17 +446,29 @@ fn area<R>(ui: &mut Ui, id: &str, scroll: egui::ScrollArea, add: impl FnOnce(&mu
         s.bar_width = 5.0;
         s.floating_width = 5.0;
         s.bar_inner_margin = 2.0;
-        scroll.id_salt(id).show(ui, |ui| {
+        // The glide moves the scroll where it was by its share of this frame, before it is laid out: asked of egui as
+        // a scroll, it would come a frame late, and be dropped when the touchpad's last event arrives.
+        let key = egui::Id::unique(id).with("scroll-id");
+        let glide = if cfg!(target_os = "macos") { 0.0 } else { coast(ui, id) };
+        let mut scroll = scroll.id_salt(id);
+        if glide != 0.0
+            && let Some(at) = ui.data(|d| d.get_temp::<egui::Id>(key)).and_then(|sid| egui::scroll_area::State::load(ui.ctx(), sid))
+        {
+            scroll = scroll.vertical_scroll_offset((at.clamped_offset().y - glide).max(0.0));
+        }
+        let o = scroll.show(ui, |ui| {
             ui.set_width(ui.available_width());
-            if !cfg!(target_os = "macos") { coast(ui, id) }
             add(ui)
-        }).inner
+        });
+        ui.data_mut(|d| d.insert_temp(key, o.id));
+        o.inner
     }).inner
 }
 
 /// A touchpad's momentum: the speed of its last strokes, kept once the fingers leave, fading by friction. The fingers
 /// leave when the touchpad says so (the stroke's end); where it never does, when its strokes have stopped a moment.
-fn coast(ui: &mut Ui, id: &str) {
+/// Answers how far the content glides this frame (down when positive).
+fn coast(ui: &mut Ui, id: &str) -> f32 {
     let key = egui::Id::unique(id).with("coast");
     // The speed, the last stroke's time, whether fingers are on the touchpad, whether it tells when they leave.
     let (mut speed, mut last, mut touching, mut told): (f32, f64, bool, bool) = ui.data(|d| d.get_temp(key)).unwrap_or((0.0, 0.0, false, false));
@@ -472,7 +484,7 @@ fn coast(ui: &mut Ui, id: &str) {
         }
         (i.time, i.stable_dt.clamp(1.0 / 240.0, 1.0 / 20.0), stroke, began, ended, i.pointer.any_pressed())
     });
-    let over = ui.rect_contains_pointer(ui.clip_rect());
+    let over = ui.rect_contains_pointer(ui.available_rect_before_wrap());
     told |= began || ended;
     if pressed || began {
         speed = 0.0;
@@ -487,14 +499,16 @@ fn coast(ui: &mut Ui, id: &str) {
         touching = false;
     }
     let gliding = if told { !touching } else { now - last > 0.06 };
+    let mut glide = 0.0;
     if gliding && speed.abs() > 20.0 {
-        ui.scroll_with_delta(vec2(0.0, speed * dt));
+        glide = speed * dt;
         speed *= (-dt * 3.2).exp();
         ui.ctx().request_repaint();
     } else if gliding {
         speed = 0.0;
     }
     ui.data_mut(|d| d.insert_temp(key, (speed, last, touching, told)));
+    glide
 }
 
 /// Filters that wrap onto the next line: outlined, the chosen one tinted with the accent. The index pressed.
