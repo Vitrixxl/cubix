@@ -195,7 +195,9 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
                 if !tabs.is_empty() {
                     ui.add_space(14.0);
                     let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
-                    if let Some(i) = kit::segments(ui, &names) { out.push(tabs[i].1.clone()) }
+                    // As tall as the header: laid from its top, where egui cannot centre a frame it has not measured.
+                    let picked = ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), egui::Layout::left_to_right(egui::Align::Min), |ui| kit::segments(ui, &names)).inner;
+                    if let Some(i) = picked { out.push(tabs[i].1.clone()) }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;

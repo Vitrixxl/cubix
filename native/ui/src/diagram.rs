@@ -34,7 +34,14 @@ fn picture(ui: &Ui, c: &Case) -> Option<egui::TextureHandle> {
 /// A case's picture at `size`.
 pub fn case(ui: &mut Ui, c: &Case, size: f32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    if !ui.is_rect_visible(rect) { return response }
+    draw_case(ui, rect, c);
+    response
+}
+
+/// A case's picture drawn in `rect`.
+pub fn draw_case(ui: &Ui, rect: Rect, c: &Case) {
+    if !ui.is_rect_visible(rect) { return }
+    let size = rect.width().min(rect.height());
     match c.size() {
         Some(n) => {
             let mut cube = Cube::solved(n);
@@ -51,7 +58,6 @@ pub fn case(ui: &mut Ui, c: &Case, size: f32) -> egui::Response {
             None => crate::kit::icon_at(ui.painter(), rect.center(), crate::icon::BOX, size * 0.4, crate::theme::ink3()),
         },
     }
-    response
 }
 
 /// A picture of a cube after moves, with a mask (a method step's algorithms): from above when `top`, in the WCA's

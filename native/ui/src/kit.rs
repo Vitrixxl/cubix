@@ -407,7 +407,8 @@ pub fn bar(ui: &mut Ui, ratio: f32, colour: Color, height: f32) -> Response {
     response
 }
 
-/// A vertical scroll in the app's style: a slim bar that shows only while it is used.
+/// A vertical scroll in the app's style: a slim bar that shows only while it is used. Flung, it carries on and slows
+/// down: egui does it for a finger, `coast` for a touchpad (whose system sends no momentum of its own, but on a Mac).
 pub fn scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope(|ui| {
         let s = &mut ui.spacing_mut().scroll;
@@ -417,9 +418,39 @@ pub fn scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
         s.bar_inner_margin = 2.0;
         egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if !cfg!(target_os = "macos") { coast(ui, id) }
             add(ui)
         }).inner
     }).inner
+}
+
+/// A touchpad's momentum: the speed of its last strokes, kept once the fingers leave, fading by friction.
+fn coast(ui: &mut Ui, id: &str) {
+    let key = egui::Id::unique(id).with("coast");
+    let (mut speed, mut last): (f32, f64) = ui.data(|d| d.get_temp(key)).unwrap_or((0.0, 0.0));
+    let (now, dt, stroke, pressed) = ui.input(|i| {
+        // The touchpad's strokes come in points; a wheel's notches in lines, and do not glide.
+        let stroke: f32 = i.events.iter().filter_map(|e| match e {
+            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } => Some(delta.y),
+            _ => None,
+        }).sum();
+        (i.time, i.stable_dt.clamp(1.0 / 240.0, 1.0 / 20.0), stroke, i.pointer.any_pressed())
+    });
+    let over = ui.rect_contains_pointer(ui.clip_rect());
+    if pressed {
+        speed = 0.0;
+    } else if stroke != 0.0 && over {
+        // The speed of the strokes, smoothed: what the fingers were doing as they left.
+        speed = speed * 0.5 + stroke / dt * 0.5;
+        last = now;
+    } else if speed.abs() > 20.0 && now - last > 0.06 {
+        ui.scroll_with_delta(vec2(0.0, speed * dt));
+        speed *= (-dt * 3.2).exp();
+        ui.ctx().request_repaint();
+    } else if now - last > 0.06 {
+        speed = 0.0;
+    }
+    ui.data_mut(|d| d.insert_temp(key, (speed, last)));
 }
 
 /// Filters that wrap onto the next line: outlined, the chosen one tinted with the accent. The index pressed.
@@ -528,4 +559,69 @@ pub fn rest(ui: &mut Ui) -> Rect {
     let room = ui.available_rect_before_wrap();
     ui.advance_cursor_after_rect(room);
     room
+}
+
+/// A row of cells sharing the width by `portions` (as many as there are cells), `height` tall; each is drawn by
+/// `cell(i, ui)`, its content centred down the row.
+pub fn cells(ui: &mut Ui, height: f32, portions: &[f32], mut cell: impl FnMut(usize, &mut Ui)) -> Rect {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let total: f32 = portions.iter().sum();
+    let mut x = rect.left();
+    for (i, p) in portions.iter().enumerate() {
+        let w = rect.width() * p / total;
+        let r = Rect::from_min_size(egui::pos2(x, rect.top()), vec2(w, height));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.set_clip_rect(r.intersect(ui.clip_rect()));
+            cell(i, ui)
+        });
+        x += w;
+    }
+    rect
+}
+
+/// A bar as long as `width`, at the right of a line.
+pub fn short_bar(ui: &mut Ui, width: f32, ratio: f32, colour: Color) { ui.allocate_ui(vec2(width, 4.0), |ui| bar(ui, ratio, colour, 4.0)); }
+
+/// A press held on `rect` (a timer's pad): whether it began this frame, and whether it ended (anywhere).
+pub fn hold(ui: &mut Ui, rect: Rect, id: &str) -> (bool, bool) {
+    let response = ui.interact(rect, egui::Id::unique(id), Sense::click_and_drag());
+    let key = egui::Id::unique(id).with("down");
+    let was = ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
+    let down = response.is_pointer_button_down_on();
+    ui.data_mut(|d| d.insert_temp(key, down));
+    (down && !was, was && !down)
+}
+
+/// A card that is a timer's pad: drawn with its content centred, the presses on it reported as (began, ended). The
+/// pad is laid under its content (where the card was the frame before), so a button in it takes its own presses.
+pub fn pad_card(ui: &mut Ui, id: &str, margin: Margin, add: impl FnOnce(&mut Ui)) -> (bool, bool) {
+    let key = egui::Id::unique(id).with("rect");
+    let last: Option<Rect> = ui.data(|d| d.get_temp(key));
+    let presses = last.map_or((false, false), |r| hold(ui, r, id));
+    let r = Frame::new().fill(sunken().into()).corner_radius(14).stroke(Stroke::new(1.0, crate::theme::line())).inner_margin(margin).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.vertical_centered(add);
+    });
+    if last != Some(r.response.rect) {
+        ui.data_mut(|d| d.insert_temp(key, r.response.rect));
+        ui.ctx().request_discard("a pad was placed");
+    }
+    presses
+}
+
+/// Things side by side, the row centred across the room (by its width the frame before).
+pub fn centre_row<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, spacing: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let key = egui::Id::unique(id).with("centre-row");
+    let w = remembered(ui, key, None).x;
+    let room = ui.available_width();
+    let inner = ui.horizontal(|ui| {
+        ui.add_space(((room - w) / 2.0).max(0.0));
+        ui.spacing_mut().item_spacing.x = spacing;
+        let start = ui.cursor().left();
+        let r = add(ui);
+        (r, ui.min_rect().right() - start)
+    });
+    let (r, used) = inner.inner;
+    remembered(ui, key, Some(vec2(used, 0.0)));
+    r
 }
