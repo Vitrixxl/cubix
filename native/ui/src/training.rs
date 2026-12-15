@@ -509,7 +509,8 @@ impl Page {
             }
             Msg::ToggleSet(set) => {
                 let mut pool = Self::pool(ctx);
-                let ids: Vec<String> = catalog().cases_of_set(&set).map(|c| c.id.clone()).collect();
+                let only_learned = Self::only_learned(ctx);
+                let ids: Vec<String> = catalog().cases_of_set(&set).filter(|c| !only_learned || ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
                 if ids.iter().all(|id| pool.contains(id)) { pool.retain(|id| !ids.contains(id)) } else {
                     let new: Vec<String> = ids.into_iter().filter(|id| !pool.contains(id)).collect();
                     pool.extend(new)
@@ -823,10 +824,10 @@ impl Page {
             }));
         }
         if !setting_up && matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review) {
-            let (open, pane) = (self.open, self.pane);
+            let open = self.open && self.pane == Pane::ByCase;
             view.tools.push(piece(move |ui, out| {
                 let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::CHART, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).radius(10.0).padding(0.0, 0.0).opacity(a).show(ui);
-                if kit::hint(r, t("By case")).clicked() { out.push(Msg::Drawer(Some(if open { pane } else { Pane::ByCase }))) }
+                if kit::hint(r, t("By case")).clicked() { out.push(Msg::Drawer(Some(Pane::ByCase))) }
             }));
         }
         if !setting_up && !matches!(acts, Kind::Steps | Kind::Blind | Kind::Average) { view.drawer = Some(self.drawer(ctx)) }
@@ -1244,11 +1245,15 @@ impl Page {
         Drawer { open: self.open, key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
     }
 
+    /// The cases to train, chosen by set: of each set its learned cases only, or all of them; or at once every learned
+    /// case, or the slowest.
     fn choose_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let puzzle = Self::puzzle(ctx);
         let pool = Self::pool(ctx);
+        let only_learned = Self::only_learned(ctx);
         let learned: Vec<String> = catalog().cases.iter().filter(|c| c.puzzle() == puzzle && ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
         let recommended: Vec<String> = training::recommend(&ctx.store, &self.stats, 8).into_iter().map(|r| r.0).collect();
+        let same = |a: &[String], b: &[String]| !a.is_empty() && a.len() == b.len() && a.iter().all(|x| b.contains(x));
         kit::with_foot(
             ui,
             "choose-clear",
@@ -1257,23 +1262,29 @@ impl Page {
             |ui, out| if kit::button(Look::Soft, None, t("Clear the choice"), false).width(W::Fill).enabled(!pool.is_empty()).show(ui).clicked() { out.push(Msg::Pool(vec![])) },
             |ui, out| {
                 ui.spacing_mut().item_spacing.y = 16.0;
-                kit::column(ui, 0.0, |ui| {
-                    if kit::item(ui, None, t("All learned cases"), Some(qbix_core::i18n::plural(learned.len(), "{0} case", "{0} cases"))) && !learned.is_empty() { out.push(Msg::Pool(learned.clone())) }
-                    if kit::item(ui, None, t("Recommended"), Some(if recommended.is_empty() { t("No recommendation yet") } else { t("Your slowest learned cases") })) && !recommended.is_empty() { out.push(Msg::Pool(recommended.clone())) }
+                kit::column(ui, 8.0, |ui| {
+                    let items = [(t("Learned"), only_learned), (t("All cases"), !only_learned)];
+                    if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Set("training.pick", if i == 0 { "learned" } else { "all" }.into())) }
+                    ui.add_space(4.0);
+                    if kit::option(ui, t("All learned cases"), qbix_core::i18n::plural(learned.len(), "{0} case", "{0} cases"), same(&pool, &learned)) && !learned.is_empty() { out.push(Msg::Pool(learned.clone())) }
+                    if kit::option(ui, t("Recommended"), if recommended.is_empty() { t("No recommendation yet") } else { t("Your slowest learned cases") }, same(&pool, &recommended)) && !recommended.is_empty() { out.push(Msg::Pool(recommended.clone())) }
                 });
                 kit::scroll(ui, "choose", |ui| {
                     egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for (heading, sets) in Self::groups(ctx) {
+                            // A set counts its learned cases only, when those are chosen from; one without any is left out.
+                            let sets: Vec<(&qbix_core::catalog::Set, Vec<&Case>)> = sets.into_iter().map(|s| (s, catalog().cases_of_set(&s.id).filter(|c| !only_learned || ctx.store.is_learned(&c.id)).collect::<Vec<_>>())).filter(|(_, cases)| !cases.is_empty()).collect();
+                            if sets.is_empty() { continue }
                             ui.add_space(18.0);
                             kit::label(ui, heading);
                             ui.add_space(8.0);
                             ui.spacing_mut().item_spacing.y = 8.0;
-                            for s in sets {
-                                let ids: Vec<&Case> = catalog().cases_of_set(&s.id).collect();
-                                let chosen = ids.iter().filter(|c| pool.contains(&c.id)).count();
-                                let on = chosen == ids.len() && chosen > 0;
-                                let sub = if chosen > 0 && !on { tf("{0} of {1}", &[&chosen, &ids.len()]) } else { qbix_core::i18n::plural(ids.len(), "{0} case", "{0} cases") };
+                            for (s, cases) in sets {
+                                let chosen = cases.iter().filter(|c| pool.contains(&c.id)).count();
+                                let on = chosen == cases.len();
+                                let all = if only_learned { qbix_core::i18n::plural(cases.len(), "{0} learned", "{0} learned") } else { qbix_core::i18n::plural(cases.len(), "{0} case", "{0} cases") };
+                                let sub = if chosen > 0 && !on { tf("{0} of {1} chosen", &[&chosen, &cases.len()]) } else { all };
                                 if kit::option(ui, t(&s.label), sub, on) { out.push(Msg::ToggleSet(s.id.clone())) }
                             }
                         }
@@ -1282,6 +1293,9 @@ impl Page {
             },
         );
     }
+
+    /// Whether a set adds its learned cases only to those trained.
+    fn only_learned(ctx: &Ctx) -> bool { ctx.store.settings.pref("training.pick") != Some("all") }
 
     fn by_case_view(&self, ui: &mut Ui, ctx: &Ctx) {
         let mut rows: Vec<(&Case, Option<&CaseStats>)> = self.round(ctx).iter().filter_map(|id| catalog().case(id)).map(|c| (c, self.stats.get(&c.id))).collect();

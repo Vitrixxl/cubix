@@ -413,5 +413,7 @@
  "Hidden stickers": "Verdeckte Sticker",
  "The stickers of the far sides that matter, beside the cube": "Die wichtigen Sticker der verdeckten Seiten, neben dem Würfel",
  "Show the setup": "Setup anzeigen",
- "The moves that make the case; without them, the case is drawn": "Die Züge, die den Fall bilden; ohne sie wird der Fall gezeigt"
+ "The moves that make the case; without them, the case is drawn": "Die Züge, die den Fall bilden; ohne sie wird der Fall gezeigt",
+ "All cases": "Alle Fälle",
+ "{0} of {1} chosen": "{0} von {1} gewählt"
 }

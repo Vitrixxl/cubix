@@ -350,23 +350,58 @@ pub fn avatar(ui: &mut Ui, name: &str, size: f32) -> Response {
 /// The page's pages, as a segmented control: the chosen one raised on its thumb. The index pressed, if one was.
 pub fn segments(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> { segments_of(ui, items, false) }
 
-/// Segments sharing the width they are given (`fill`), or as wide as their names.
+/// Segments sharing the width they are given (`fill`), or as wide as their names. The chosen one stands on a thumb
+/// that slides to the next one chosen; the pointer over another only lightens its name.
 pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<usize> {
     // The track's room around its segments is part of its height: 44 on a phone, 40 on the desktop.
     let h = if phone() { 36.0 } else { 32.0 };
-    let mut pressed = None;
-    let frame = Frame::new().fill(track().into()).corner_radius(15).inner_margin(4);
-    frame.show(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        ui.horizontal(|ui| {
-            let each = if fill { (ui.available_width() - 2.0 * (items.len().saturating_sub(1)) as f32) / items.len().max(1) as f32 } else { 0.0 };
-            for (i, (name, on)) in items.iter().enumerate() {
-                let p = press(Look::Tab { on: *on }, vec![Bit::Text(name.clone(), 14.0, 500, if *on { ink() } else { ink3() })]).height(h).radius(8.0).padding(if fill { 6.0 } else { 18.0 }, 0.0);
-                let p = if fill { p.width(W::Fixed(each)) } else { p };
-                if p.show(ui).clicked() { pressed = Some(i) }
+    let (gap, pad) = (2.0, if fill { 6.0 } else { 18.0 });
+    let names: Vec<_> = items.iter().map(|(name, on)| crate::press::galley(ui, name.clone(), 14.0, if *on { 600 } else { 500 }, ink(), f32::INFINITY)).collect();
+    let gaps = gap * items.len().saturating_sub(1) as f32;
+    let width = if fill { ui.available_width() } else { names.iter().map(|g| g.size().x + 2.0 * pad).sum::<f32>() + gaps + 8.0 };
+    let (track_rect, _) = ui.allocate_exact_size(vec2(width, h + 8.0), Sense::hover());
+    let inner = track_rect.shrink(4.0);
+    let mut x = inner.left();
+    let rects: Vec<Rect> = names.iter().map(|g| {
+        let w = if fill { (inner.width() - gaps) / items.len().max(1) as f32 } else { g.size().x + 2.0 * pad };
+        let r = Rect::from_min_size(egui::pos2(x, inner.top()), vec2(w, h));
+        x += w + gap;
+        r
+    }).collect();
+    let painter = ui.painter();
+    painter.rect_filled(track_rect, 15.0, track());
+    let id = ui.make_persistent_id(("segments", items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>()));
+    if let Some(chosen) = items.iter().position(|i| i.1) {
+        // Where the thumb is, from the track's left: a spring each for its place and width, set at once when the
+        // track itself changes width (a window resized), so that only a new choice moves it.
+        let (left, w) = (rects[chosen].left() - inner.left(), rects[chosen].width());
+        let dt = ui.input(|i| i.stable_dt).min(1.0 / 20.0);
+        let (at, wide, moving) = ui.data_mut(|d| {
+            let s = d.get_temp_mut_or_insert_with(id, || (crate::spring::Spring::smooth(left), crate::spring::Spring::smooth(w), inner.width()));
+            if s.2 != inner.width() {
+                s.0.set(left);
+                s.1.set(w);
+                s.2 = inner.width();
             }
+            s.0.to(left);
+            s.1.to(w);
+            let moving = s.0.step(dt) | s.1.step(dt);
+            (s.0.value, s.1.value, moving)
         });
-    });
+        if moving { ui.ctx().request_repaint() }
+        let thumb = Rect::from_min_size(egui::pos2(inner.left() + at, inner.top()), vec2(wide, h));
+        let corner = (8.0_f32 * 1.4).min(h / 2.0);
+        painter.add(egui::epaint::Shadow { offset: [0, 1], blur: 2, spread: 0, color: fade(shade(), 0.2).into() }.as_shape(thumb, crate::surface::radius(corner)));
+        crate::surface::fill(painter, thumb, corner, raised());
+    }
+    let mut pressed = None;
+    for (i, (g, r)) in names.into_iter().zip(&rects).enumerate() {
+        let response = ui.interact(*r, id.with(i), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let (over, _) = crate::press::springs(ui, response.id, response.hovered() && !cfg!(target_os = "android"), false);
+        let colour = if items[i].1 { ink() } else { mix(ink3(), ink(), over * 0.7) };
+        ui.painter().galley_with_override_text_color(r.center() - g.size() / 2.0, g, colour.into());
+        if response.clicked() { pressed = Some(i) }
+    }
     pressed
 }
 
@@ -419,33 +454,47 @@ fn area<R>(ui: &mut Ui, id: &str, scroll: egui::ScrollArea, add: impl FnOnce(&mu
     }).inner
 }
 
-/// A touchpad's momentum: the speed of its last strokes, kept once the fingers leave, fading by friction.
+/// A touchpad's momentum: the speed of its last strokes, kept once the fingers leave, fading by friction. The fingers
+/// leave when the touchpad says so (the stroke's end); where it never does, when its strokes have stopped a moment.
 fn coast(ui: &mut Ui, id: &str) {
     let key = egui::Id::unique(id).with("coast");
-    let (mut speed, mut last): (f32, f64) = ui.data(|d| d.get_temp(key)).unwrap_or((0.0, 0.0));
-    let (now, dt, stroke, pressed) = ui.input(|i| {
+    // The speed, the last stroke's time, whether fingers are on the touchpad, whether it tells when they leave.
+    let (mut speed, mut last, mut touching, mut told): (f32, f64, bool, bool) = ui.data(|d| d.get_temp(key)).unwrap_or((0.0, 0.0, false, false));
+    let (now, dt, stroke, began, ended, pressed) = ui.input(|i| {
+        let (mut stroke, mut began, mut ended) = (0.0, false, false);
         // The touchpad's strokes come in points; a wheel's notches in lines, and do not glide.
-        let stroke: f32 = i.events.iter().filter_map(|e| match e {
-            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } => Some(delta.y),
-            _ => None,
-        }).sum();
-        (i.time, i.stable_dt.clamp(1.0 / 240.0, 1.0 / 20.0), stroke, i.pointer.any_pressed())
+        for e in &i.events {
+            if let egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase, .. } = e {
+                stroke += delta.y;
+                began |= *phase == egui::TouchPhase::Start;
+                ended |= matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel);
+            }
+        }
+        (i.time, i.stable_dt.clamp(1.0 / 240.0, 1.0 / 20.0), stroke, began, ended, i.pointer.any_pressed())
     });
     let over = ui.rect_contains_pointer(ui.clip_rect());
-    if pressed {
+    told |= began || ended;
+    if pressed || began {
         speed = 0.0;
-    } else if stroke != 0.0 && over {
+        touching = began;
+    }
+    if stroke != 0.0 && over {
         // The speed of the strokes, smoothed: what the fingers were doing as they left.
         speed = speed * 0.5 + stroke / dt * 0.5;
         last = now;
-    } else if speed.abs() > 20.0 && now - last > 0.06 {
+        touching = !ended;
+    } else if ended {
+        touching = false;
+    }
+    let gliding = if told { !touching } else { now - last > 0.06 };
+    if gliding && speed.abs() > 20.0 {
         ui.scroll_with_delta(vec2(0.0, speed * dt));
         speed *= (-dt * 3.2).exp();
         ui.ctx().request_repaint();
-    } else if now - last > 0.06 {
+    } else if gliding {
         speed = 0.0;
     }
-    ui.data_mut(|d| d.insert_temp(key, (speed, last)));
+    ui.data_mut(|d| d.insert_temp(key, (speed, last, touching, told)));
 }
 
 /// Filters that wrap onto the next line: outlined, the chosen one tinted with the accent. The index pressed.

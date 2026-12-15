@@ -413,5 +413,7 @@
  "Hidden stickers": "Pegatinas ocultas",
  "The stickers of the far sides that matter, beside the cube": "Las pegatinas útiles de las caras ocultas, junto al cubo",
  "Show the setup": "Mostrar el setup",
- "The moves that make the case; without them, the case is drawn": "Los movimientos que forman el caso; sin ellos, se dibuja el caso"
+ "The moves that make the case; without them, the case is drawn": "Los movimientos que forman el caso; sin ellos, se dibuja el caso",
+ "All cases": "Todos los casos",
+ "{0} of {1} chosen": "{0} de {1} elegidos"
 }

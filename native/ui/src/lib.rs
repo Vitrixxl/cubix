@@ -385,8 +385,8 @@ impl App {
                 Some(m) if self.entered => self.training.update(training::Msg::Start(Some(m.0)), &mut self.ctx).map(Message::Training),
                 // QBIX_ZEN starts the tab's training, for the captures.
                 None if self.entered && std::env::var_os("QBIX_ZEN").is_some() => self.training.update(training::Msg::Begin, &mut self.ctx).map(Message::Training),
-                // QBIX_PANE=daily opens the daily training's settings, for the captures.
-                None if self.entered && std::env::var("QBIX_PANE").as_deref() == Ok("daily") => self.training.update(training::Msg::Drawer(Some(training::Pane::Daily)), &mut self.ctx).map(Message::Training),
+                // QBIX_PANE=daily|choose opens the daily training's settings or the cases' choice, for the captures.
+                None if self.entered && let Ok(pane) = std::env::var("QBIX_PANE") => self.training.update(training::Msg::Drawer(Some(if pane == "choose" { training::Pane::Choose } else { training::Pane::Daily })), &mut self.ctx).map(Message::Training),
                 // QBIX_SETUP opens the training's setup at a step, for the captures.
                 None if self.entered && let Some(step) = std::env::var("QBIX_SETUP").ok().and_then(|s| s.parse().ok()) => self.training.update(training::Msg::SetupStep(step), &mut self.ctx).map(Message::Training),
                 _ => self.training.enter(&mut self.ctx).map(Message::Training),
