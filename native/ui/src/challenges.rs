@@ -654,9 +654,10 @@ impl Page {
                     kit::with_foot(ui, "duel-card", if empty { 16.0 } else { 12.0 }, out, |ui, out| card(ui, out), |ui, _| {
                         if empty {
                             ui.spacing_mut().item_spacing.y = 16.0;
+                            // The last solves scroll in what is left, so they come last.
                             crate::profile::records(ui, ctx, &c);
-                            crate::profile::last_solves(ui, ctx, &c);
                             past(ui);
+                            crate::profile::last_solves(ui, ctx, &c);
                         } else {
                             kit::scroll(ui, "duels", |ui| egui::Frame::new().inner_margin(Margin { right: 8, ..Margin::ZERO }).show(ui, |ui| past(ui)));
                         }
