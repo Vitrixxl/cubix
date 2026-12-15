@@ -59,6 +59,8 @@ pub struct Frame<'a, M> {
     pub view: View<'a, M>,
     /// The body of the section just left, while it slides out, and which of the two is drawn over the other.
     pub leaving: Option<Piece<'a, M>>,
+    /// The section just left's title and tools: on a phone they slide out with its body.
+    pub leaving_chrome: Option<View<'a, M>>,
     pub flip: bool,
     pub motion: Motion,
     pub phone: bool,
@@ -95,7 +97,7 @@ fn bars(ui: &Ui, phone: bool) -> (f32, f32) {
 }
 
 pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
-    let Frame { section, view, leaving, flip, motion, phone, height, toast, go, sync, menu, on_menu, pick, user, signed_in } = f;
+    let Frame { section, view, leaving, leaving_chrome, flip, motion, phone, height, toast, go, sync, menu, on_menu, pick, user, signed_in } = f;
     let a = view.chrome;
     // The whole window, under the notch and the home line too; what is placed in it keeps clear of them.
     let window = ui.ctx().viewport_rect();
@@ -108,57 +110,26 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         bodies(ui, rect, body, leaving, flip, &motion, out);
     } else if phone {
         let (top, bottom) = bars(ui, true);
-        // Everything to press sits under the thumb, in a row over the capsule: what the page is about (its first
-        // tool), its pages, its other tools.
-        let mut tools = tools.into_iter();
-        let first = tools.next();
-        let rest: Vec<Piece<'_, M>> = tools.collect();
-        let lift = if first.is_some() || !tabs.is_empty() { 54.0 } else { 0.0 };
-        let bare = lead.is_none() && title.is_empty();
-        let page = Rect::from_min_max(window.min + vec2(20.0, top), window.max - vec2(20.0, bottom + 56.0 + 12.0 + lift));
-        let body_rect = if bare {
-            page
-        } else {
-            let head = Rect::from_min_size(page.min, vec2(page.width(), 40.0));
-            area(ui, head, head, |ui| match lead {
-                Some(l) => ui.horizontal_centered(|ui| l(ui, out)).inner,
-                None => {
-                    ui.horizontal_centered(|ui| kit::tx1(ui, title, 24.0, 600, fade(ink(), a)));
-                }
-            });
-            Rect::from_min_max(page.min + vec2(0.0, 54.0), page.max)
-        };
-        bodies(ui, body_rect, body, leaving, flip, &motion, out);
-        // The dock: the row under the thumb, then the capsule and the round button. No labels.
+        let page = Rect::from_min_max(window.min + vec2(20.0, top), window.max - vec2(20.0, bottom + 56.0 + 12.0));
         let dock_bottom = window.bottom() - bottom;
         let capsule = Rect::from_min_max(pos2(window.left() + 16.0, dock_bottom - 56.0), pos2(window.right() - 16.0 - 56.0 - 10.0, dock_bottom));
         let round = Rect::from_min_size(pos2(capsule.right() + 10.0, capsule.top()), vec2(56.0, 56.0));
-        // The row leaves with the capsule while a solve runs: nothing there takes a touch meant for the pad.
-        let mut pages_list = None;
-        if lift > 0.0 && a > 0.5 {
-            let row = Rect::from_min_max(pos2(window.left() + 20.0, capsule.top() - 10.0 - 44.0), pos2(window.right() - 20.0, capsule.top() - 10.0));
-            area(ui, row, window, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if let Some(first) = first { first(ui, out) }
-                    // The room the pages take: what the other tools leave.
-                    let others = rest.len() as f32 * (44.0 + 8.0);
-                    let width = ui.available_width() - others;
-                    if tabs.len() > 2 {
-                        let current = tabs.iter().find(|t| t.2).map(|t| t.0.clone()).unwrap_or_default();
-                        let bits = vec![Bit::Text(current, 14.0, 600, fade(ink(), a)), Bit::Fill, Bit::Icon(icon::CHEVRON_UP, 15.0, fade(ink3(), a))];
-                        if press(Look::Soft, bits).width(W::Fixed(width)).height(44.0).radius(10.0).padding(16.0, 0.0).show(ui).clicked() { out.push(on_menu(if menu == Menu::Pages { Menu::Closed } else { Menu::Pages })) }
-                        if menu == Menu::Pages { pages_list = Some(tabs.clone()) }
-                    } else if !tabs.is_empty() {
-                        let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
-                        ui.allocate_ui(vec2(width, 44.0), |ui| if let Some(i) = kit::segments_of(ui, &names, true) { out.push(tabs[i].1.clone()) });
-                    } else {
-                        ui.add_space(width);
-                    }
-                    for tool in rest { tool(ui, out) }
-                });
+        let (lift, bare) = (if !tools.is_empty() || !tabs.is_empty() { 54.0 } else { 0.0 }, lead.is_none() && title.is_empty());
+        let page = Rect::from_min_max(page.min, page.max - vec2(0.0, lift));
+        let body_rect = if bare { page } else { Rect::from_min_max(page.min + vec2(0.0, 54.0), page.max) };
+        // Another section's page brings its title and its row with it, and the one left takes its own away.
+        let e = motion.enter.clamp(0.0, 1.0);
+        let shift = |by: f32| vec2((motion.slide.x * by * (window.width() + 40.0)).round(), 0.0);
+        let (enter_at, leave_at) = if leaving_chrome.is_some() { (shift(1.0 - e), shift(-e)) } else { (Vec2::ZERO, Vec2::ZERO) };
+        let pages_list = phone_chrome(ui, window, page, capsule, Chrome { title, lead, tabs, tools, a }, menu, on_menu, enter_at, "chrome-in", out);
+        if let Some(l) = leaving_chrome.filter(|_| e < 1.0) {
+            let mut lost = Vec::new();
+            ui.scope(|ui| {
+                ui.disable();
+                phone_chrome(ui, window, page, capsule, Chrome { title: l.title, lead: l.lead, tabs: l.tabs, tools: l.tools, a: l.chrome }, Menu::Closed, on_menu, leave_at, "chrome-out", &mut lost);
             });
         }
+        bodies(ui, body_rect, body, leaving, flip, &motion, out);
         draw_surface(ui.painter(), &nav_surface(), capsule, a);
         // Each lit tab keeps the same room to the capsule's edges across as down (as the round button's does): the
         // first and the last stand as far from its ends as from its top, the others evenly between them.
@@ -240,6 +211,68 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     }
     if let Some((text, action)) = toast && motion.toast > 0.002 { toast_layer(ui, window, text, action, motion.toast, phone, out) }
     if let Some(o) = overlay { area(ui, window, window, |ui| o(ui, out)) }
+}
+
+/// What a phone shows of a page around its body: its title, and its row over the capsule.
+struct Chrome<'a, M> {
+    title: String,
+    lead: Option<Piece<'a, M>>,
+    tabs: Vec<(String, M, bool)>,
+    tools: Vec<Piece<'a, M>>,
+    a: f32,
+}
+
+/// A phone page's title and its row under the thumb (what the page is about, its pages, its other tools), moved by
+/// `by`; the pages to list when their menu is open.
+#[allow(clippy::too_many_arguments)]
+fn phone_chrome<M: Clone>(ui: &mut Ui, window: Rect, page: Rect, capsule: Rect, c: Chrome<'_, M>, menu: Menu, on_menu: fn(Menu) -> M, by: Vec2, salt: &str, out: &mut Vec<M>) -> Option<Vec<(String, M, bool)>> {
+    let Chrome { title, lead, tabs, tools, a } = c;
+    let at = |ui: &mut Ui, rect: Rect, key: &str, f: &mut dyn FnMut(&mut Ui)| {
+        let clip = Rect::from_x_y_ranges(window.x_range(), rect.y_range());
+        ui.scope_builder(UiBuilder::new().max_rect(rect.translate(by)).id_salt((salt, key)), |ui| {
+            ui.set_clip_rect(clip.intersect(ui.clip_rect()));
+            f(ui)
+        });
+    };
+    if lead.is_some() || !title.is_empty() {
+        let mut lead = lead;
+        let mut title = Some(title);
+        at(ui, Rect::from_min_size(page.min, vec2(page.width(), 40.0)), "head", &mut |ui| match lead.take() {
+            Some(l) => ui.horizontal_centered(|ui| l(ui, out)).inner,
+            None => {
+                ui.horizontal_centered(|ui| kit::tx1(ui, title.take().unwrap_or_default(), 24.0, 600, fade(ink(), a)));
+            }
+        });
+    }
+    // The row leaves with the capsule while a solve runs: nothing there takes a touch meant for the pad.
+    if (tools.is_empty() && tabs.is_empty()) || a <= 0.5 { return None }
+    let mut tools = tools.into_iter();
+    let mut first = tools.next();
+    let mut rest: Vec<Piece<'_, M>> = tools.collect();
+    let mut pages_list = None;
+    let row = Rect::from_min_max(pos2(window.left() + 20.0, capsule.top() - 10.0 - 44.0), pos2(window.right() - 20.0, capsule.top() - 10.0));
+    at(ui, row, "row", &mut |ui| {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if let Some(first) = first.take() { first(ui, out) }
+            // The room the pages take: what the other tools leave.
+            let others = rest.len() as f32 * (44.0 + 8.0);
+            let width = ui.available_width() - others;
+            if tabs.len() > 2 {
+                let current = tabs.iter().find(|t| t.2).map(|t| t.0.clone()).unwrap_or_default();
+                let bits = vec![Bit::Text(current, 14.0, 600, fade(ink(), a)), Bit::Fill, Bit::Icon(icon::CHEVRON_UP, 15.0, fade(ink3(), a))];
+                if press(Look::Soft, bits).width(W::Fixed(width)).height(44.0).radius(10.0).padding(16.0, 0.0).show(ui).clicked() { out.push(on_menu(if menu == Menu::Pages { Menu::Closed } else { Menu::Pages })) }
+                if menu == Menu::Pages { pages_list = Some(tabs.clone()) }
+            } else if !tabs.is_empty() {
+                let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
+                ui.allocate_ui(vec2(width, 44.0), |ui| if let Some(i) = kit::segments_of(ui, &names, true) { out.push(tabs[i].1.clone()) });
+            } else {
+                ui.add_space(width);
+            }
+            for tool in rest.drain(..) { tool(ui, out) }
+        });
+    });
+    pages_list
 }
 
 /// The page's body and, while it slides out, the one left. A page change is whole: the page left goes out one way

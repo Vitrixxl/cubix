@@ -828,17 +828,23 @@ impl App {
             }));
         }
         // The page left: another section, or the same one as its prefs had it (another of its pages).
-        let leaving = self.from.filter(|_| self.enter.value < 1.0).map(|s| {
-            qbix_core::store::read_past(true);
-            let body = self.page(s).body;
-            qbix_core::store::read_past(false);
-            body
-        });
+        let (leaving, leaving_chrome) = match self.from.filter(|_| self.enter.value < 1.0) {
+            Some(s) => {
+                qbix_core::store::read_past(true);
+                let mut left = self.page(s);
+                qbix_core::store::read_past(false);
+                let body = std::mem::replace(&mut left.body, Box::new(|_, _| {}));
+                // Another section's title and tools go with its body; another page of the same section keeps them.
+                (Some(body), (s != self.section).then_some(left))
+            }
+            None => (None, None),
+        };
         let pending = self.ctx.store.outbox.len();
         let frame = shell::Frame {
             section: self.section,
             view,
             leaving,
+            leaving_chrome,
             flip: self.flip,
             motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, slide: self.slide },
             phone: self.ctx.phone,
