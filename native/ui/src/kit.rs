@@ -220,7 +220,7 @@ pub fn stats(ui: &mut Ui, list: Vec<(String, String)>) {
 }
 
 /// The room inside a pane, around what scrolls in it: top, right, bottom, left.
-pub const PANE: Margin = Margin { top: 22, right: 14, bottom: 22, left: 24 };
+pub const PANE: Margin = Margin { top: 22, right: 24, bottom: 22, left: 24 };
 
 /// A page in two columns on the desktop, the second in a pane of its own 400 wide; one after the other on a phone.
 /// Both are handed `state` (where they push what was pressed).
@@ -637,4 +637,49 @@ pub fn option(ui: &mut Ui, title: impl Into<String>, sub: impl Into<String>, on:
     let mut lines = vec![(title.clone(), 15.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() })];
     if !sub.is_empty() { lines.push((sub, 13.0, 400, ink3())) }
     press(Look::Chip { on }, vec![Bit::Lines(lines, 2.0), Bit::Fill]).width(W::Fill).height(None).padding(14.0, 12.0).radius(10.0).id(("option", title)).show(ui).clicked()
+}
+
+/// Cards side by side, as many a row as fit at `min` wide each, `gap` apart; each drawn by `cell(i, ui)`.
+pub fn grid(ui: &mut Ui, n: usize, min: f32, gap: f32, mut cell: impl FnMut(usize, &mut Ui)) {
+    let w = ui.available_width();
+    let per = (((w + gap) / (min + gap)).floor() as usize).clamp(1, n.max(1));
+    let each = (w - gap * (per - 1) as f32) / per as f32;
+    column(ui, gap, |ui| {
+        for start in (0..n).step_by(per) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for i in start..(start + per).min(n) {
+                    ui.allocate_ui_with_layout(vec2(each, 0.0), Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(each);
+                        cell(i, ui)
+                    });
+                }
+            });
+        }
+    });
+}
+
+/// A card: what it holds on the sunken ground, edged with a hairline.
+pub fn panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new().fill(sunken().into()).stroke(Stroke::new(1.0, crate::theme::line())).corner_radius(12).inner_margin(14).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui)
+    }).inner
+}
+
+/// A card to press, laid out as any (lines over one another): outlined, tinted with the accent when `on`, the track's
+/// grey under the pointer. True when pressed.
+pub fn card_button(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, on: bool, add: impl FnOnce(&mut Ui)) -> bool {
+    let id = ui.make_persistent_id(id);
+    let ground = ui.painter().add(egui::Shape::Noop);
+    let rect = Frame::new().inner_margin(14).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui)
+    }).response.rect;
+    let response = ui.interact(rect, id, Sense::click());
+    let (h, p) = crate::press::springs(ui, id, response.hovered() && !cfg!(target_os = "android"), response.is_pointer_button_down_on());
+    let fill = if on { acc_tint() } else { fade(mix(track(), crate::theme::line2(), p), h.max(p)) };
+    let edge = if on { acc_edge() } else { crate::theme::line() };
+    ui.painter().set(ground, egui::epaint::RectShape::new(rect, 12, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }

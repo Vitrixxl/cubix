@@ -407,5 +407,7 @@
  "{0} · learned": "{0} · imparati",
  "{0} · recommended": "{0} · consigliati",
  "Review {0}": "Ripassa {0}",
- "Continue the training": "Continua l'allenamento"
+ "Continue the training": "Continua l'allenamento",
+ "Top view": "Vista dall'alto",
+ "Case view": "Vista del caso"
 }

@@ -53,6 +53,9 @@ pub enum Msg {
     Sort(&'static str),
     /// A solve of the statistics, opened.
     Solve(i64),
+    /// A solve's quick actions, from its row: a penalty given or taken back, deleting it (the timer does them).
+    Penalty(i64, qbix_core::time::Penalty),
+    Delete(i64),
 }
 
 pub struct Page {
@@ -80,7 +83,7 @@ pub struct Page {
     trained: Memo<(String, i64), TrainedFigures>,
 }
 
-type TrainedFigures = (Vec<(String, String, f32, bool)>, usize, usize, usize, Vec<(&'static qbix_core::catalog::Case, f64)>);
+type TrainedFigures = (Vec<(String, String, String, f32, bool)>, usize, usize, usize, Vec<(&'static qbix_core::catalog::Case, f64)>);
 
 /// The statistics of an event, worked out once per change: every solve's time and its Ao5 and Ao12, the bests and
 /// current averages, the median, the sessions (the 30 newest: their first solve, their count, best and mean), the
@@ -278,6 +281,7 @@ impl Page {
                 self.solve = Some(id);
             }
             Msg::Drawer(open) => self.open = open,
+            Msg::Penalty(..) | Msg::Delete(_) => {}
         }
         Task::none()
     }
@@ -422,18 +426,30 @@ impl Page {
                 let mut aside = |ui: &mut Ui| kit::aside(ui, qbix_core::i18n::plural(active, "{0} day practised", "{0} days practised"));
                 kit::sec(ui, t("Activity"), Some(&mut aside), |ui| crate::charts::heat(ui, days, date::today(), 118.0));
                 let mut aside = |ui: &mut Ui| kit::aside(ui, tf("{0} of {1}", &[&summary.map_or(0, |s| s.unlocked), &summary.map_or(0, |s| s.awards.len())]));
-                kit::sec(ui, t("Badges"), Some(&mut aside), |ui| kit::rows(ui, |ui| for a in recent { self.award_row(ui, a, out) }));
+                kit::sec(ui, t("Badges"), Some(&mut aside), |ui| self.award_cards(ui, &recent, out));
             },
         );
     }
 
-    /// An award in a list: its medal once won, what it asks, how far it is.
-    fn award_row(&self, ui: &mut Ui, a: &Award, out: &mut Vec<Msg>) {
-        let unlocked = a.unlocked;
-        let line = kit::line(a.title.clone()).lead(move |ui| { kit::medal(ui, unlocked.then_some("gold")); }).sub(a.detail.clone()).on(true);
-        let ratio = a.ratio as f32;
-        let line = if a.unlocked { line.value(format!("{} XP", a.xp)) } else { line.right(move |ui| kit::short_bar(ui, 70.0, ratio, acc())) };
-        if line.show(ui) { out.push(Msg::Award(a.id.clone())) }
+    /// Awards as cards, as many a row as fit: each its medal once won, what it asks, how far it is.
+    fn award_cards(&self, ui: &mut Ui, list: &[&Award], out: &mut Vec<Msg>) {
+        kit::grid(ui, list.len(), 220.0, 10.0, |i, ui| {
+            let a = list[i];
+            let pressed = kit::card_button(ui, ("award", &a.id), self.open && self.award.as_ref() == Some(&a.id), |ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    kit::medal(ui, a.unlocked.then_some("gold"));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(egui::Label::new(kit::rich(a.title.clone(), 15.0, 600, ink())).truncate().selectable(false));
+                        ui.add(egui::Label::new(kit::rich(a.detail.clone(), 13.0, 400, ink3())).truncate().selectable(false));
+                    });
+                });
+                if a.unlocked { tx1(ui, format!("{} XP", a.xp), 13.0, 600, ok()); } else { kit::bar(ui, a.ratio as f32, acc(), 4.0); }
+            });
+            if pressed { out.push(Msg::Award(a.id.clone())) }
+        });
     }
 
     fn statistics(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
@@ -454,7 +470,7 @@ impl Page {
         let wide = !ctx.phone;
         let portions: &[f32] = if wide { &[3.0, 2.0, 2.0, 2.0] } else { &[3.0, 2.0, 2.0] };
         let heads = |ui: &mut Ui, out: &mut Vec<Msg>| {
-            kit::cells(ui, 30.0, portions, |i, ui| {
+            egui::Frame::new().inner_margin(Margin::symmetric(8, 0)).show(ui, |ui| kit::cells(ui, 34.0, portions, |i, ui| {
                 let head = |ui: &mut Ui, label: String, first: &'static str, second: &'static str, out: &mut Vec<Msg>| {
                     let on = sort == first || sort == second;
                     let glyph = if sort == second { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN };
@@ -463,11 +479,12 @@ impl Page {
                 match i {
                     0 => head(ui, t("Date"), "new", "old", out),
                     1 => head(ui, t("Time"), "fast", "slow", out),
-                    2 => { tx1(ui, "Ao5", 12.0, 600, ink3()); }
-                    _ => { tx1(ui, "Ao12", 12.0, 600, ink3()); }
+                    2 => { ui.add_space(8.0); tx1(ui, "Ao5", 12.0, 600, ink3()); }
+                    _ => { ui.add_space(8.0); tx1(ui, "Ao12", 12.0, 600, ink3()); }
                 }
-            });
+            }));
         };
+        // A row a solve, across the card: the pointer over it tints it and shows what is done to a solve at once.
         let lines = |ui: &mut Ui, out: &mut Vec<Msg>| {
             for &i in order.iter().take(SHOWN) {
                 let s = solves[i];
@@ -478,13 +495,15 @@ impl Page {
                     kit::rule(ui);
                     continue;
                 }
-                let (h, p) = crate::press::springs(ui, response.id, response.hovered() && !cfg!(target_os = "android"), response.is_pointer_button_down_on());
-                let fill = if on { raised() } else { fade(mix(track(), line2(), p), h.max(p)) };
-                crate::surface::fill(ui.painter(), rect, 11.0, fill);
+                let over = ui.rect_contains_pointer(rect) && !cfg!(target_os = "android");
+                let (h, p) = crate::press::springs(ui, response.id, over, response.is_pointer_button_down_on());
+                let fill = if on { raised() } else { fade(mix(track(), line2(), p), h.max(p) * 0.7) };
+                ui.painter().rect_filled(rect, 0.0, fill);
+                let inner = rect.shrink2(vec2(8.0, 0.0));
                 let total: f32 = portions.iter().sum();
-                let mut x = rect.left();
+                let mut x = inner.left();
                 for (k, part) in portions.iter().enumerate() {
-                    let w = rect.width() * part / total;
+                    let w = inner.width() * part / total;
                     let y = rect.center().y;
                     let p = ui.painter();
                     match k {
@@ -493,18 +512,47 @@ impl Page {
                             crate::press::label_at(p, pos2(x + 52.0, y), egui::Align2::LEFT_CENTER, if wide { date::with_time(s.at()) } else { date::short(s.at()) }, 14.0, 400, ink2());
                         }
                         1 => { crate::press::label_at(p, pos2(x + 8.0, y), egui::Align2::LEFT_CENTER, qbix_core::time::fmt_solve(s.time_ms, s.penalty), 15.0, 600, if values[i].is_some() && values[i] == record { ok() } else { ink() }); }
-                        2 => { crate::press::label_at(p, pos2(x, y), egui::Align2::LEFT_CENTER, fmt_time(ao5[i]), 14.0, 400, ink3()); }
-                        _ => { crate::press::label_at(p, pos2(x, y), egui::Align2::LEFT_CENTER, fmt_time(ao12[i]), 14.0, 400, ink3()); }
+                        2 => { crate::press::label_at(p, pos2(x + 8.0, y), egui::Align2::LEFT_CENTER, fmt_time(ao5[i]), 14.0, 400, ink3()); }
+                        _ => if !(wide && over) { crate::press::label_at(p, pos2(x + 8.0, y), egui::Align2::LEFT_CENTER, fmt_time(ao12[i]), 14.0, 400, ink3()); },
                     }
                     x += w;
                 }
-                if response.clicked() { out.push(Msg::Solve(s.id)) }
+                // Its quick actions, over the last column.
+                let mut acted = false;
+                if wide && over {
+                    let actions = Rect::from_min_max(pos2(inner.right() - 180.0, rect.top() + 6.0), pos2(inner.right() - 4.0, rect.bottom() - 6.0));
+                    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(actions).layout(egui::Layout::right_to_left(Align::Center)));
+                    row.spacing_mut().item_spacing.x = 4.0;
+                    if press(Look::Ghost, vec![Bit::Icon(icon::TRASH, 15.0, bad())]).width(W::Fixed(28.0)).height(28.0).radius(8.0).padding(0.0, 0.0).id(("delete", s.id)).show(&mut row).clicked() {
+                        out.push(Msg::Delete(s.id));
+                        acted = true;
+                    }
+                    for (label, pen) in [("DNF", qbix_core::time::Penalty::Dnf), ("+2", qbix_core::time::Penalty::Plus2)] {
+                        let set = s.penalty == pen;
+                        if press(if set { Look::Tonal } else { Look::Soft }, vec![Bit::Text(label.into(), 12.0, 600, if set { acc_ink() } else { ink2() })]).height(28.0).radius(8.0).padding(10.0, 0.0).id((label, s.id)).show(&mut row).clicked() {
+                            out.push(Msg::Penalty(s.id, pen));
+                            acted = true;
+                        }
+                    }
+                }
+                if response.clicked() && !acted { out.push(Msg::Solve(s.id)) }
                 kit::rule(ui);
             }
         };
         let count = if n > SHOWN { tf("{0} of {1}", &[&SHOWN, &n]) } else { n.to_string() };
         let solves_head = |ui: &mut Ui| {
-            egui::Sides::new().show(ui, |ui| tx1(ui, t("Solves"), 13.0, 600, ink3()), |ui| tx1(ui, count.clone(), 13.0, 500, ink3()));
+            egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 4 }).show(ui, |ui| egui::Sides::new().show(ui, |ui| tx1(ui, t("Solves"), 13.0, 600, ink3()), |ui| tx1(ui, count.clone(), 13.0, 500, ink3())));
+        };
+        // The solves' table: a card of its own, its rows reaching its edges.
+        let table = |ui: &mut Ui, out: &mut Vec<Msg>, scroll: bool| {
+            egui::Frame::new().fill(sunken().into()).stroke(egui::Stroke::new(1.0, line())).corner_radius(14).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                solves_head(ui);
+                heads(ui, out);
+                kit::rule(ui);
+                if scroll { kit::scroll(ui, "all-statistics", |ui| lines(ui, out)) } else { lines(ui, out) }
+            });
         };
         let range = format!("{} – {}", fmt_time(best(&values)), fmt_time(values.iter().flatten().copied().reduce(f64::max)));
         let history = |ui: &mut Ui| {
@@ -552,13 +600,7 @@ impl Page {
                     history(ui);
                     side(ui);
                     distribution(ui);
-                    kit::column(ui, 6.0, |ui| {
-                        solves_head(ui);
-                        heads(ui, out);
-                        kit::rule(ui);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        lines(ui, out);
-                    });
+                    table(ui, out, false);
                 });
             });
             return;
@@ -575,16 +617,8 @@ impl Page {
                 ui.allocate_ui(vec2((w - 32.0) * 0.6, 220.0), |ui| history(ui));
                 ui.allocate_ui(vec2((w - 32.0) * 0.4, 220.0), |ui| distribution(ui));
             });
-            ui.spacing_mut().item_spacing.y = 6.0;
-            solves_head(ui);
-            heads(ui, out);
-            kit::rule(ui);
-            kit::scroll(ui, "all-statistics", |ui| {
-                egui::Frame::new().inner_margin(Margin { right: 12, ..Margin::ZERO }).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    lines(ui, out)
-                });
-            });
+            ui.add_space(12.0);
+            table(ui, out, true);
         });
         crate::surface::fill(ui.painter(), pane, 20.0, sunken());
         kit::place(ui, pane, Align::Min, |ui| kit::scroll(ui, "statistics-side", |ui| egui::Frame::new().inner_margin(kit::PANE).show(ui, |ui| side(ui))));
@@ -594,7 +628,7 @@ impl Page {
         let puzzle = ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string();
         let figures = self.trained.get(ctx, (puzzle.clone(), date::today()), || {
             let stats = qbix_core::training::stats(&ctx.store);
-            let mut sets: Vec<(String, String, f32, bool)> = vec![];
+            let mut sets: Vec<(String, String, String, f32, bool)> = vec![];
             for s in catalog().sets_of(&puzzle) {
                 let ids: Vec<&str> = catalog().cases_of_set(&s.id).map(|c| c.id.as_str()).collect();
                 let learned = ids.iter().filter(|i| ctx.store.is_learned(i)).count();
@@ -602,8 +636,8 @@ impl Page {
                 let attempts: usize = trained.iter().map(|x| x.count).sum();
                 if learned == 0 && attempts == 0 && sets.len() >= 8 { continue }
                 let means: Vec<Option<f64>> = trained.iter().map(|x| x.mean).collect();
-                let sub = format!("{}{}", tf("{0} of {1} learned", &[&learned, &ids.len()]), if attempts > 0 { format!(" · {}", tf("{0} attempts · mean {1}", &[&attempts, &fmt_time(mean(&means))])) } else { String::new() });
-                sets.push((t(&s.label), sub, learned as f32 / ids.len().max(1) as f32, learned == ids.len()));
+                let tried = if attempts > 0 { tf("{0} attempts · mean {1}", &[&attempts, &fmt_time(mean(&means))]) } else { t("Not trained yet") };
+                sets.push((t(&s.label), tf("{0} of {1} learned", &[&learned, &ids.len()]), tried, learned as f32 / ids.len().max(1) as f32, learned == ids.len()));
             }
             let tries: usize = stats.values().map(|s| s.count).sum();
             let due = qbix_core::training::due_cases(&ctx.store, &stats, qbix_core::store::now_ms() as i64).len();
@@ -620,11 +654,20 @@ impl Page {
             &mut (),
             |ui, _| {
                 ui.spacing_mut().item_spacing.y = 32.0;
+                // A card a set: how much of it is learned, how it was trained.
                 kit::sec(ui, t("Cases learned"), None, |ui| {
-                    kit::rows(ui, |ui| {
-                        for (label, sub, ratio, done) in sets.iter().cloned() {
-                            kit::line(label).sub(sub).right(move |ui| kit::short_bar(ui, if phone { 70.0 } else { 110.0 }, ratio, if done { ok() } else { acc() })).show(ui);
-                        }
+                    kit::grid(ui, sets.len(), 220.0, 10.0, |i, ui| {
+                        let (label, learned, tried, ratio, done) = &sets[i];
+                        kit::panel(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 8.0;
+                            egui::Sides::new().show(ui, |ui| tx1(ui, label.clone(), 15.0, 600, ink()), |ui| tx1(ui, format!("{}%", (ratio * 100.0).round()), 13.0, 600, if *done { ok() } else { ink3() }));
+                            kit::bar(ui, *ratio, if *done { ok() } else { acc() }, 4.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                kit::small(ui, learned.clone());
+                                kit::small(ui, tried.clone());
+                            });
+                        });
                     });
                 });
                 kit::sec(ui, t("Training numbers"), None, |ui| kit::stats(ui, vec![(t("Tries"), tries.to_string()), (t("Cases trained"), trained.to_string()), (t("Due for review"), due.to_string())]));
@@ -679,18 +722,30 @@ impl Page {
                 });
                 let mut aside = |ui: &mut Ui| kit::aside(ui, t("Bronze · silver · gold"));
                 kit::sec(ui, t("Medals"), Some(&mut aside), |ui| {
-                    kit::rows(ui, |ui| {
-                        for &(id, name) in &cats {
-                            let list: Vec<&Award> = summary.awards.iter().filter(|a| a.category == id).collect();
-                            let won = list.iter().filter(|a| a.unlocked).count();
-                            let share = won as f32 / list.len().max(1) as f32;
-                            let tier = if won == 0 { None } else if share >= 1.0 { Some("gold") } else if share >= 0.5 { Some("silver") } else { Some("bronze") };
-                            let next = list.iter().filter(|a| !a.unlocked).max_by(|a, b| a.ratio.total_cmp(&b.ratio));
-                            let sub = format!("{}{}", tf("{0} of {1}", &[&won, &list.len()]), next.map_or_else(String::new, |a| format!(" · {} {}", t("next:"), a.title)));
-                            let ratio = next.map_or(1.0, |a| a.ratio as f32);
-                            let line = kit::line(t(name)).lead(move |ui| { kit::medal(ui, tier); }).sub(sub).right(move |ui| kit::short_bar(ui, if phone { 60.0 } else { 90.0 }, ratio, acc())).on(id != self.category);
-                            if line.show(ui) { out.push(Msg::Category(id)) }
-                        }
+                    // A card a category, its medal by the share of its awards won; the one shown is marked.
+                    kit::grid(ui, cats.len(), 200.0, 10.0, |i, ui| {
+                        let (id, name) = cats[i];
+                        let list: Vec<&Award> = summary.awards.iter().filter(|a| a.category == id).collect();
+                        let won = list.iter().filter(|a| a.unlocked).count();
+                        let share = won as f32 / list.len().max(1) as f32;
+                        let tier = if won == 0 { None } else if share >= 1.0 { Some("gold") } else if share >= 0.5 { Some("silver") } else { Some("bronze") };
+                        let next = list.iter().filter(|a| !a.unlocked).max_by(|a, b| a.ratio.total_cmp(&b.ratio));
+                        let pressed = kit::card_button(ui, ("medal", id), id == self.category, |ui| {
+                            ui.spacing_mut().item_spacing.y = 10.0;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                kit::medal(ui, tier);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    tx1(ui, t(name), 15.0, 600, ink());
+                                    kit::small(ui, tf("{0} of {1}", &[&won, &list.len()]));
+                                });
+                            });
+                            kit::bar(ui, next.map_or(1.0, |a| a.ratio as f32), if next.is_none() { ok() } else { acc() }, 4.0);
+                            let what = next.map_or_else(|| t("All won"), |a| format!("{} {}", t("next:"), a.title));
+                            ui.add(egui::Label::new(kit::rich(what, 13.0, 400, ink3())).truncate().selectable(false));
+                        });
+                        if pressed { out.push(Msg::Category(id)) }
                     });
                 });
             },
@@ -700,7 +755,7 @@ impl Page {
                     let done = list.iter().filter(|a| a.unlocked).count();
                     let total = list.len();
                     let mut aside = |ui: &mut Ui| kit::aside(ui, format!("{done}/{total}"));
-                    kit::sec(ui, format!("{} · {group}", t(cats.iter().find(|c| c.0 == self.category).map_or("", |c| c.1))), Some(&mut aside), |ui| kit::rows(ui, |ui| for a in list { self.award_row(ui, a, out) }));
+                    kit::sec(ui, format!("{} · {group}", t(cats.iter().find(|c| c.0 == self.category).map_or("", |c| c.1))), Some(&mut aside), |ui| self.award_cards(ui, &list, out));
                 }
             },
         );

@@ -32,19 +32,26 @@ fn picture(ui: &Ui, c: &Case) -> Option<egui::TextureHandle> {
 }
 
 /// A case's picture at `size`.
-pub fn case(ui: &mut Ui, c: &Case, size: f32) -> egui::Response {
+pub fn case(ui: &mut Ui, c: &Case, size: f32) -> egui::Response { case_in(ui, c, size, false) }
+
+/// A case's picture, in 3D even when its stage is looked at from above (`solid`).
+pub fn case_in(ui: &mut Ui, c: &Case, size: f32, solid: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    draw_case(ui, rect, c);
+    draw_case_in(ui, rect, c, solid);
     response
 }
 
 /// A case's picture drawn in `rect`.
-pub fn draw_case(ui: &Ui, rect: Rect, c: &Case) {
+pub fn draw_case(ui: &Ui, rect: Rect, c: &Case) { draw_case_in(ui, rect, c, false) }
+
+/// A case's picture drawn in `rect`: in 3D, or from above for the stages seen so (the last layer's) unless `solid`.
+pub fn draw_case_in(ui: &Ui, rect: Rect, c: &Case, solid: bool) {
+    let top = cube3d::top_view(&c.stage) && !solid;
     if !ui.is_rect_visible(rect) { return }
     let size = rect.width().min(rect.height());
     match c.size() {
         // A catalogue's case in 3D: its picture made once, kept while it stays in sight.
-        Some(_) if !cube3d::top_view(&c.stage) && let Some(id) = catalog().case(&c.id).filter(|k| std::ptr::eq(*k, c)).map(|k| k.id.as_str()) => {
+        Some(_) if !top && let Some(id) = catalog().case(&c.id).filter(|k| std::ptr::eq(*k, c)).map(|k| k.id.as_str()) => {
             let mut shapes = ui.ctx().memory_mut(|m| m.caches.cache::<egui::cache::FrameCache<Vec<egui::Shape>, Pictures>>().get((id, size.to_bits())).clone());
             for s in &mut shapes {
                 s.translate(rect.center().to_vec2());
@@ -55,7 +62,7 @@ pub fn draw_case(ui: &Ui, rect: Rect, c: &Case) {
             let mut cube = Cube::solved(n);
             cube.apply(&alg::expand(&c.setup));
             let mask = Mask::for_stage(&c.stage);
-            if cube3d::top_view(&c.stage) { cube3d::draw_top(ui.painter(), rect, &cube, &cube3d::CASE, mask) } else { cube3d::draw(ui.painter(), rect, &cube, &cube3d::CASE, mask, &View3::default()) }
+            if top { cube3d::draw_top(ui.painter(), rect, &cube, &cube3d::CASE, mask) } else { cube3d::draw(ui.painter(), rect, &cube, &cube3d::CASE, mask, &View3::default()) }
         }
         None => match picture(ui, c) {
             Some(t) => {

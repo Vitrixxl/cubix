@@ -1016,6 +1016,7 @@ impl Page {
                 let items: Vec<(String, bool)> = choices.iter().map(|s| (format!("{s} s"), *s == seconds)).collect();
                 if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Seconds(choices[i])) }
             });
+            kit::sec(ui, t("Case view"), None, |ui| if let Some(m) = Self::view_choice(ui, Self::solid(ctx), true) { out.push(m) });
             if kit::pick(ui, t("Cases"), qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")) { out.push(Msg::Drawer(Some(Pane::Choose))) }
         });
     }
@@ -1528,14 +1529,21 @@ impl Page {
         let Some(c) = self.current.as_deref().and_then(|id| catalog().case(id)) else { return };
         let seconds = Self::seconds(ctx);
         let gone = ((self.now - self.shown_at).as_secs_f32() / seconds as f32).clamp(0.0, 1.0);
+        let solid = Self::solid(ctx);
+        // The view chosen over the case, for the stages seen from above too.
+        let view = std::cell::Cell::new(None);
         self.focus(
             ui,
             ctx,
             out,
-            |_| {},
+            |ui| {
+                if !crate::cube3d::top_view(&c.stage) { return }
+                ui.add_space(8.0);
+                kit::centre_row(ui, "recog-view", 0.0, |ui| view.set(Self::view_choice(ui, solid, false)));
+            },
             |ui| {
                 ui.spacing_mut().item_spacing.y = 18.0;
-                diagram::case(ui, c, if ctx.phone { 240.0 } else { 300.0 });
+                diagram::case_in(ui, c, if ctx.phone { 240.0 } else { 300.0 }, solid);
                 if self.revealed {
                     tx(ui, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 22.0, 600, ink());
                     Self::centred_text(ui, Self::alg_of(ctx, c), 17.0, 600, ink());
@@ -1552,6 +1560,16 @@ impl Page {
                 }
             },
         );
+        if let Some(v) = view.take() { out.push(v) }
+    }
+
+    /// Whether the last layer's cases show in 3D rather than from above.
+    fn solid(ctx: &Ctx) -> bool { ctx.store.settings.pref("training.view") != Some("top") }
+
+    /// The choice between a case in 3D and from above; the message that changes it, when pressed.
+    fn view_choice(ui: &mut Ui, solid: bool, fill: bool) -> Option<Msg> {
+        let items = [("3D".to_string(), solid), (t("Top view"), !solid)];
+        kit::segments_of(ui, &items, fill).map(|i| Msg::Set("training.view", if i == 0 { "3d" } else { "top" }.into()))
     }
 
     /// The daily cross + 1: the scramble at the top, the state to plan in the middle, found or not under the thumb; its

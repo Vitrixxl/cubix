@@ -533,6 +533,9 @@ impl App {
                 Task::none()
             }
             Message::Timer(m) => self.timer.update(m, &mut self.ctx).map(Message::Timer),
+            // A solve's quick actions in the statistics are the timer's, with its undo.
+            Message::Profile(profile::Msg::Penalty(id, p)) => self.update(Message::Timer(timer::Msg::Penalty(id, p))),
+            Message::Profile(profile::Msg::Delete(id)) => self.update(Message::Timer(timer::Msg::Delete(id))),
             Message::Profile(m) => self.profile.update(m, &mut self.ctx).map(Message::Profile),
             Message::Challenges(m) => self.challenges.update(m, &mut self.ctx).map(Message::Challenges),
             Message::Algs(algs::Msg::Train(ids)) => {
