@@ -1,0 +1,18 @@
+[package]
+name = "qbix-ui"
+edition.workspace = true
+version.workspace = true
+
+# The app itself, built to WebAssembly and run by the host (native/host); what is sent over the air.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+egui = { version = "0.38", default-features = false, features = ["default_fonts", "serde", "bytemuck"] }
+bytemuck = "1"
+serde.workspace = true
+serde_json.workspace = true
+
+# Scrambles are the host's in WebAssembly (host.rs); compiled into the host, the app makes them itself.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+scrambler = { path = "../../scrambler" }

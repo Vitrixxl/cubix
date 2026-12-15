@@ -1,0 +1,28 @@
+[package]
+name = "qbix-host"
+edition.workspace = true
+version.workspace = true
+
+# What the stores ship: a window, the GPU, input and the device's services, around the app in WebAssembly (native/ui).
+[lib]
+name = "qbixhost"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+qbix-ui = { path = "../ui" }
+scrambler = { path = "../../scrambler" }
+egui = { version = "0.38", default-features = false, features = ["serde"] }
+egui-wgpu = { version = "0.38", features = ["winit"] }
+winit = { version = "0.30", default-features = false }
+wasmi = "2"
+serde_json.workspace = true
+ureq = "3"
+pollster = "0.4"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita", "rwh_06"] }
+egui-winit = { version = "0.38", default-features = false, features = ["serde", "clipboard", "links", "wayland", "x11"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
+egui-winit = { version = "0.38", default-features = false, features = ["serde", "android-native-activity"] }
