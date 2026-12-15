@@ -3,16 +3,27 @@ name = "qbix-ui"
 edition.workspace = true
 version.workspace = true
 
-# The app itself, built to WebAssembly and run by the host (native/host); what is sent over the air.
-[lib]
-crate-type = ["cdylib", "rlib"]
-
+# The app in egui: every page, the shell, the widgets. The host (native/host) gives it a window.
 [dependencies]
-egui = { version = "0.38", default-features = false, features = ["default_fonts", "serde", "bytemuck"] }
-bytemuck = "1"
+qbix-core = { path = "../core" }
+egui = { version = "0.38", default-features = false }
+egui-wgpu = { version = "0.38", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+futures-util = "0.3"
+bytemuck = { version = "1", features = ["derive"] }
+# The catalogue's pictures of the other puzzles' cases (PNG).
+image = { version = "0.25", default-features = false, features = ["png"] }
 
-# Scrambles are the host's in WebAssembly (host.rs); compiled into the host, the app makes them itself.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-scrambler = { path = "../../scrambler" }
+[target.'cfg(not(target_os = "android"))'.dependencies]
+btleplug = "0.11"
+
+# The system's dark mode on Linux (the desktop portal), which winit does not say.
+[target.'cfg(target_os = "linux")'.dependencies]
+mundy = { version = "0.2", default-features = false, features = ["async-io", "color-scheme"] }
+pollster = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"

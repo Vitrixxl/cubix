@@ -1,0 +1,531 @@
+//! The pieces every page is built of: text in the app's sizes, numbers with their label, chips, list rows, fields,
+//! empty states and tooltips. A page says what it shows; these say how. Each draws itself where the `Ui` puts the
+//! next widget and answers with its `Response`.
+use crate::icon;
+use crate::press::{self, Bit, Look, W, press};
+use crate::surface::{boxed as boxed_rect, fill as fill_rect, radius};
+use crate::theme::*;
+use egui::{Align, Frame, Layout, Margin, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, vec2};
+
+/// Text at `size` and `weight`, in `colour`.
+pub fn rich(s: impl Into<String>, size: f32, weight: u16, colour: Color) -> RichText { RichText::new(s.into()).size(size).family(text(weight)).color(colour) }
+
+/// A text that wraps in the width it is given.
+pub fn tx(ui: &mut Ui, s: impl Into<String>, size: f32, weight: u16, colour: Color) -> Response { ui.add(egui::Label::new(rich(s, size, weight, colour)).wrap().selectable(false)) }
+
+/// A text on one line, cut with an ellipsis where it does not fit.
+pub fn tx1(ui: &mut Ui, s: impl Into<String>, size: f32, weight: u16, colour: Color) -> Response { ui.add(egui::Label::new(rich(s, size, weight, colour)).truncate().selectable(false)) }
+
+/// A drawer's or a dialog's title.
+pub fn h2(ui: &mut Ui, s: impl Into<String>) -> Response { tx(ui, s, 20.0, 600, ink()) }
+/// Running text.
+pub fn body(ui: &mut Ui, s: impl Into<String>) -> Response { tx(ui, s, 15.0, 400, ink()) }
+/// Text that says less: under a title, beside a number.
+pub fn small(ui: &mut Ui, s: impl Into<String>) -> Response { tx(ui, s, 13.0, 400, ink3()) }
+/// The label over a block.
+pub fn label(ui: &mut Ui, s: impl Into<String>) -> Response { tx(ui, s, 13.0, 600, ink3()) }
+
+/// Room between what comes before and after.
+pub fn gap(ui: &mut Ui, h: f32) { ui.add_space(h) }
+
+/// Things one under the other, `spacing` apart, as wide as what holds them.
+pub fn column<R>(ui: &mut Ui, spacing: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = spacing;
+        add(ui)
+    }).inner
+}
+
+/// Things side by side, `spacing` apart, centred across.
+pub fn row<R>(ui: &mut Ui, spacing: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = spacing;
+        add(ui)
+    }).inner
+}
+
+/// Things one under the other, each centred.
+pub fn centred<R>(ui: &mut Ui, spacing: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = spacing;
+        add(ui)
+    }).inner
+}
+
+/// A number over what it is.
+pub fn stat(ui: &mut Ui, value: impl Into<String>, what: impl Into<String>, size: f32, colour: Color) {
+    ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        tx(ui, value, size, 600, colour);
+        tx(ui, what, 13.5 + (size - 22.0).max(0.0) * 0.2, 500, ink3());
+    });
+}
+
+/// A pill of colour around a short text.
+pub fn chip(ui: &mut Ui, s: impl Into<String>, fg: Color, bg: Color) -> Response {
+    Frame::new().fill(bg.into()).corner_radius(6).inner_margin(Margin::symmetric(7, 2)).show(ui, |ui| tx1(ui, s, 12.5, 700, fg)).response
+}
+
+/// A card: the one kind of box, for what a page is about (the case being trained, today's scramble).
+pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new().fill(sunken().into()).corner_radius(14).stroke(Stroke::new(1.0, crate::theme::line())).inner_margin(18).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui)
+    }).inner
+}
+
+/// A section of a page: its title in small muted type, what stands at its right, then its content.
+pub fn sec<R>(ui: &mut Ui, title: impl Into<String>, right: Option<&mut dyn FnMut(&mut Ui)>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let title = title.into();
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        egui::Sides::new().show(ui, |ui| tx1(ui, title, 13.0, 600, ink3()), |ui| if let Some(r) = right { r(ui) });
+        add(ui)
+    }).inner
+}
+
+/// A small muted text, at the right of a section's title.
+pub fn aside(ui: &mut Ui, s: impl Into<String>) { tx1(ui, s, 13.0, 500, ink3()); }
+
+/// What leads a line: drawn at a size.
+pub type Lead<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
+
+/// A line of a list: what leads it, its title and what it says, a value, what stands at its right; a hairline under it.
+pub struct Line<'a> {
+    lead: Option<Lead<'a>>,
+    title: String,
+    weight: u16,
+    sub: Option<String>,
+    value: Option<String>,
+    right: Option<Lead<'a>>,
+    on: bool,
+}
+
+pub fn line<'a>(title: impl Into<String>) -> Line<'a> { Line { lead: None, title: title.into(), weight: 500, sub: None, value: None, right: None, on: false } }
+
+/// A line whose title is an algorithm.
+pub fn alg_line<'a>(alg: impl Into<String>) -> Line<'a> { Line { weight: 600, ..line(alg) } }
+
+impl<'a> Line<'a> {
+    pub fn lead(mut self, f: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.lead = Some(Box::new(f));
+        self
+    }
+    pub fn sub(mut self, s: impl Into<String>) -> Self {
+        self.sub = Some(s.into());
+        self
+    }
+    pub fn value(mut self, s: impl Into<String>) -> Self {
+        self.value = Some(s.into());
+        self
+    }
+    pub fn right(mut self, f: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.right = Some(Box::new(f));
+        self
+    }
+    /// Whether it can be pressed: an arrow at its right, and `show` says when it was.
+    pub fn on(mut self, on: bool) -> Self {
+        self.on = on;
+        self
+    }
+
+    /// Draws the line; true if it was pressed.
+    pub fn show(self, ui: &mut Ui) -> bool {
+        // A line is at least 50 tall: one line of text gets more room around it than two.
+        let pad = if self.sub.is_some() || self.lead.is_some() { 8.0 } else { 15.0 };
+        let width = ui.available_width();
+        let top = ui.cursor().top();
+        let id = ui.next_auto_id();
+        // Its three parts are measured the frame before, by what they hold: the words take what the lead and the
+        // right leave, and each is centred down the row.
+        let keys = [id.with("lead"), id.with("words"), id.with("right")];
+        let [lead_s, words_s, right_s] = keys.map(|k| remembered(ui, k, None));
+        let has_right = self.on || self.right.is_some() || self.value.is_some();
+        let row_h = lead_s.y.max(words_s.y).max(right_s.y);
+        ui.add_space(pad);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
+        let cy = rect.center().y;
+        let mut x = rect.left();
+        if let Some(lead) = self.lead {
+            let (_, used) = place(ui, Rect::from_min_size(egui::pos2(x, cy - lead_s.y / 2.0), vec2(width, lead_s.y.max(1.0))), Align::Min, |ui| ui.horizontal(lead));
+            remembered(ui, keys[0], Some(used));
+            x += lead_s.x + 12.0;
+        }
+        let right_x = if has_right { rect.right() - right_s.x } else { rect.right() + 12.0 };
+        if has_right {
+            let (_, used) = place(ui, Rect::from_min_size(egui::pos2(right_x, cy - right_s.y / 2.0), vec2(width, right_s.y.max(1.0))), Align::Min, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    if let Some(v) = self.value { ui.add(egui::Label::new(rich(v, 14.0, 400, ink3())).extend().selectable(false)); }
+                    if let Some(r) = self.right {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            r(ui)
+                        });
+                    }
+                    if self.on { icon_label(ui, icon::CHEVRON_RIGHT, 14.0, ink3()); }
+                })
+            });
+            remembered(ui, keys[2], Some(used));
+        }
+        let words = (right_x - 12.0 - x).max(40.0);
+        let (_, used) = place(ui, Rect::from_min_size(egui::pos2(x, cy - words_s.y / 2.0), vec2(words, words_s.y.max(1.0))), Align::Min, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            tx(ui, self.title, 15.0, self.weight, ink());
+            if let Some(s) = self.sub { tx(ui, s, 13.0, 400, ink3()); }
+        });
+        remembered(ui, keys[1], Some(vec2(words, used.y)));
+        ui.add_space(pad);
+        let rect = Rect::from_min_max(egui::pos2(rect.left(), top), egui::pos2(rect.right(), ui.cursor().top()));
+        let pressed = self.on && {
+            let response = ui.interact(rect, id.with("line"), Sense::click());
+            let (h, p) = press::springs(ui, response.id, response.hovered() && !cfg!(target_os = "android"), response.is_pointer_button_down_on());
+            // Under the content: drawn after it, faint enough to show it through.
+            fill_rect(ui.painter(), rect, 0.0, fade(mix(track(), line2(), p), 0.5 * h.max(p)));
+            response.clicked()
+        };
+        rule(ui);
+        pressed
+    }
+}
+
+/// Lines under a first hairline.
+pub fn rows(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        rule(ui);
+        add(ui);
+    });
+}
+
+/// An icon of Lucide's font, as a label.
+pub fn icon_label(ui: &mut Ui, g: char, size: f32, colour: Color) -> Response { ui.add(egui::Label::new(RichText::new(g.to_string()).size(size).family(icons()).color(colour)).selectable(false)) }
+
+/// Numbers three across, each under its label, hairlines between them.
+pub fn stats(ui: &mut Ui, list: Vec<(String, String)>) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 10.0;
+        for three in list.chunks(3) {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+            boxed_rect(ui.painter(), rect, 12.0, sunken(), crate::theme::line());
+            let w = rect.width() / 3.0;
+            for i in 0..3 {
+                let cell = Rect::from_min_size(rect.min + vec2(w * i as f32, 0.0), vec2(w, rect.height()));
+                if i > 0 { ui.painter().vline(cell.left(), cell.y_range(), Stroke::new(1.0, crate::theme::line())); }
+                if let Some((label, value)) = three.get(i) {
+                    let p = ui.painter();
+                    let a = press::galley(ui, label.clone(), 12.0, 400, ink3(), f32::INFINITY);
+                    let b = press::galley(ui, value.clone(), 21.0, 600, ink(), f32::INFINITY);
+                    let top = cell.center().y - (a.size().y + b.size().y) / 2.0;
+                    p.galley(egui::pos2(cell.left() + 14.0, top), a.clone(), egui::Color32::WHITE);
+                    p.galley(egui::pos2(cell.left() + 14.0, top + a.size().y), b, egui::Color32::WHITE);
+                }
+            }
+        }
+    });
+}
+
+/// A closed box: a hairline on its four sides, on a ground a shade off the page's.
+pub fn boxed<R>(ui: &mut Ui, a: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new().fill(fade(sunken(), a).into()).corner_radius(12).stroke(Stroke::new(1.0, fade(crate::theme::line(), a))).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui)
+    }).inner
+}
+
+/// The room inside a pane, around what scrolls in it: top, right, bottom, left.
+pub const PANE: Margin = Margin { top: 22, right: 14, bottom: 22, left: 24 };
+
+/// A page in two columns on the desktop, the second in a pane of its own 400 wide; one after the other on a phone.
+/// Both are handed `state` (where they push what was pressed).
+pub fn cols<S: ?Sized>(ui: &mut Ui, phone: bool, id: &str, state: &mut S, main: impl FnOnce(&mut Ui, &mut S), side: impl FnOnce(&mut Ui, &mut S)) { split(ui, phone, id, 400.0, state, main, side) }
+
+/// Two columns on the desktop, the second in a pane `side` wide (half the room when 0).
+pub fn split<S: ?Sized>(ui: &mut Ui, phone: bool, id: &str, side_width: f32, state: &mut S, main: impl FnOnce(&mut Ui, &mut S), side: impl FnOnce(&mut Ui, &mut S)) {
+    if phone {
+        scroll(ui, id, |ui| {
+            ui.spacing_mut().item_spacing.y = 32.0;
+            Frame::new().inner_margin(Margin { right: 10, bottom: 16, ..Margin::ZERO }).show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 32.0;
+                    main(ui, state);
+                    side(ui, state);
+                });
+            });
+        });
+        return;
+    }
+    let full = ui.available_rect_before_wrap();
+    let side_width = if side_width > 0.0 { side_width } else { (full.width() - 24.0) / 2.0 };
+    let pane = Rect::from_min_max(egui::pos2(full.right() - side_width, full.top()), full.max);
+    let left = Rect::from_min_max(full.min, egui::pos2(pane.left() - 24.0, full.bottom()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+        scroll(ui, &format!("{id}-main"), |ui| {
+            Frame::new().inner_margin(Margin { top: 10, right: 16, bottom: 24, left: 0 }).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                main(ui, state)
+            });
+        });
+    });
+    fill_rect(ui.painter(), pane, 20.0, sunken());
+    ui.scope_builder(egui::UiBuilder::new().max_rect(pane.shrink2(vec2(0.0, 0.0))), |ui| {
+        scroll(ui, &format!("{id}-side"), |ui| {
+            Frame::new().inner_margin(PANE).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                side(ui, state)
+            });
+        });
+    });
+    ui.allocate_rect(full, Sense::hover());
+}
+
+/// A plain button of the app: 40 tall, or 32 when `small`.
+pub fn button(look: Look, glyph: Option<char>, label: impl Into<String>, small: bool) -> press::Press {
+    let colour = match look {
+        Look::Primary => on_acc(),
+        Look::Danger => bad(),
+        Look::Tonal => acc_ink(),
+        _ => ink(),
+    };
+    let mut bits = vec![];
+    if let Some(g) = glyph { bits.push(Bit::Icon(g, 15.0, colour)) }
+    bits.push(Bit::Text(label.into(), if small { 13.0 } else { 14.0 }, 600, colour));
+    press(look, bits).height(if small { 32.0 } else { 40.0 }).padding(if small { 12.0 } else { 16.0 }, 0.0)
+}
+
+/// A medal: gold, silver, bronze, or not yet won.
+pub fn medal(ui: &mut Ui, tier: Option<&str>) -> Response {
+    let (bg, fg) = match tier {
+        Some("gold") => (Color::from_rgb8(0xe2, 0xb5, 0x4a), Color::from_rgb8(0x2a, 0x1c, 0x00)),
+        Some("silver") => (Color::from_rgb8(0xbf, 0xc4, 0xce), Color::from_rgb8(0x1d, 0x22, 0x30)),
+        Some("bronze") => (Color::from_rgb8(0xc0, 0x8a, 0x62), Color::from_rgb8(0x2a, 0x14, 0x05)),
+        _ => (track(), ink3()),
+    };
+    disc(ui, 36.0, bg, |p, r| icon_at(p, r.center(), icon::STAR, 16.0, fg))
+}
+
+/// A round (or rounded, `square`) tile of `size`, its fill, what is drawn in it.
+pub fn disc(ui: &mut Ui, size: f32, bg: Color, draw: impl FnOnce(&egui::Painter, Rect)) -> Response { tile(ui, size, size / 2.0, bg, draw) }
+
+pub fn tile(ui: &mut Ui, size: f32, r: f32, bg: Color, draw: impl FnOnce(&egui::Painter, Rect)) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    fill_rect(ui.painter(), rect, r, bg);
+    draw(ui.painter(), rect);
+    response
+}
+
+/// An icon centred at a point.
+pub fn icon_at(painter: &egui::Painter, at: egui::Pos2, g: char, size: f32, colour: Color) { painter.text(at, egui::Align2::CENTER_CENTER, g.to_string(), egui::FontId::new(size, icons()), colour.into()); }
+
+/// A row to press: an icon, a title and what it says, an arrow. True if pressed.
+pub fn item(ui: &mut Ui, glyph: Option<char>, title: impl Into<String>, sub: Option<String>) -> bool {
+    let mut l = line(title).on(true);
+    if let Some(g) = glyph { l = l.lead(move |ui| { tile(ui, 36.0, 9.0, acc_tint(), |p, r| icon_at(p, r.center(), g, 18.0, acc_ink())); }) }
+    if let Some(s) = sub { l = l.sub(s) }
+    l.show(ui)
+}
+
+/// A line of text to type in, in the app's style.
+pub fn field(ui: &mut Ui, placeholder: &str, value: &mut String) -> Response { field_of(ui, placeholder, value, 15.0, Margin::symmetric(12, 10)) }
+
+/// A field in large type, for a time typed.
+pub fn big_field(ui: &mut Ui, placeholder: &str, value: &mut String, size: f32) -> Response { field_of(ui, placeholder, value, size, Margin::symmetric(16, 14)) }
+
+pub fn field_of(ui: &mut Ui, placeholder: &str, value: &mut String, size: f32, margin: Margin) -> Response {
+    let id = ui.next_auto_id().with("field");
+    let focused = ui.memory(|m| m.has_focus(id));
+    Frame::new().fill(sunken().into()).corner_radius(14).stroke(Stroke::new(if focused { 1.5 } else { 1.0 }, if focused { acc() } else { crate::theme::line() })).inner_margin(margin).show(ui, |ui| {
+        ui.add(egui::TextEdit::singleline(value).id(id).hint_text(rich(placeholder, size, 400, ink3())).font(egui::FontId::new(size, text(400))).text_color(ink().into()).frame(egui::Frame::NONE).desired_width(f32::INFINITY))
+    }).inner
+}
+
+/// What a page says when it has nothing to show yet: a title and a line, no picture.
+pub fn empty(ui: &mut Ui, title: impl Into<String>, sub: impl Into<String>) {
+    ui.vertical_centered(|ui| {
+        ui.set_max_width(380.0);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        tx(ui, title, 17.0, 600, ink());
+        ui.add(egui::Label::new(rich(sub, 14.0, 400, ink3())).wrap().halign(Align::Center).selectable(false));
+    });
+}
+
+/// A round avatar: a name's initials, in one of seven hues chosen by the name.
+pub fn avatar(ui: &mut Ui, name: &str, size: f32) -> Response {
+    let initials: String = name.split(|c: char| c == ' ' || c == '_').filter_map(|w| w.chars().next()).take(2).flat_map(char::to_uppercase).collect();
+    let h = hue(name.bytes().map(usize::from).sum());
+    disc(ui, size, mix(sunken(), h, 0.22), |p, r| {
+        press::label_at(p, r.center(), egui::Align2::CENTER_CENTER, if initials.is_empty() { "?".into() } else { initials }, size * 0.36, 600, mix(h, ink(), 0.2));
+    })
+}
+
+/// The page's pages, as a segmented control: the chosen one raised on its thumb. The index pressed, if one was.
+pub fn segments(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> { segments_of(ui, items, false) }
+
+/// Segments sharing the width they are given (`fill`), or as wide as their names.
+pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<usize> {
+    // The track's room around its segments is part of its height: 44 on a phone, 40 on the desktop.
+    let h = if phone() { 36.0 } else { 32.0 };
+    let mut pressed = None;
+    let frame = Frame::new().fill(track().into()).corner_radius(15).inner_margin(4);
+    frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.horizontal(|ui| {
+            let each = if fill { (ui.available_width() - 2.0 * (items.len().saturating_sub(1)) as f32) / items.len().max(1) as f32 } else { 0.0 };
+            for (i, (name, on)) in items.iter().enumerate() {
+                let p = press(Look::Tab { on: *on }, vec![Bit::Text(name.clone(), 14.0, 500, if *on { ink() } else { ink3() })]).height(h).radius(8.0).padding(if fill { 6.0 } else { 18.0 }, 0.0);
+                let p = if fill { p.width(W::Fixed(each)) } else { p };
+                if p.show(ui).clicked() { pressed = Some(i) }
+            }
+        });
+    });
+    pressed
+}
+
+static PHONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether the window is a phone's: the pieces that differ there read it rather than take it from every caller.
+pub fn phone() -> bool { PHONE.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn set_phone(on: bool) { PHONE.store(on, std::sync::atomic::Ordering::Relaxed) }
+/// A tool of the page's bar: a quiet icon on the desktop, a filled square under the thumb on a phone.
+pub fn tool_look() -> Look { if phone() { Look::Soft } else { Look::Ghost } }
+pub fn tool_size() -> f32 { if phone() { 44.0 } else { 36.0 } }
+
+/// A tool: an icon in a square of the tool's size.
+pub fn tool(glyph: char) -> press::Press { press(tool_look(), vec![Bit::Icon(glyph, 18.0, ink2())]).width(W::Fixed(tool_size())).height(tool_size()).padding(0.0, 0.0) }
+
+/// A hairline across.
+pub fn rule(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, crate::theme::line());
+}
+
+/// A horizontal bar filled to `ratio`.
+pub fn bar(ui: &mut Ui, ratio: f32, colour: Color, height: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    fill_rect(ui.painter(), rect, height, track());
+    let r = ratio.clamp(0.0, 1.0);
+    if r > 0.0 { fill_rect(ui.painter(), Rect::from_min_size(rect.min, vec2(rect.width() * r, height)), height, colour) }
+    response
+}
+
+/// A vertical scroll in the app's style: a slim bar that shows only while it is used.
+pub fn scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let s = &mut ui.spacing_mut().scroll;
+        *s = egui::style::ScrollStyle::floating();
+        s.bar_width = 5.0;
+        s.floating_width = 5.0;
+        s.bar_inner_margin = 2.0;
+        egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        }).inner
+    }).inner
+}
+
+/// Filters that wrap onto the next line: outlined, the chosen one tinted with the accent. The index pressed.
+pub fn pills(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> {
+    let mut pressed = None;
+    let pill = |name: &str, on: bool| press(Look::Chip { on }, vec![Bit::Text(name.into(), 14.0, 500, if on { ink() } else { ink3() })]).height(if phone() { 38.0 } else { 32.0 }).radius(8.0).padding(11.0, 0.0);
+    if !phone() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for (i, (name, on)) in items.iter().enumerate() {
+                if pill(name, *on).show(ui).clicked() { pressed = Some(i) }
+            }
+        });
+        return pressed;
+    }
+    // On a phone the choices share full rows, as many rows as their names need: none is left alone on a line by a wrap.
+    let rows = items.iter().map(|i| i.0.chars().count() + 4).sum::<usize>().div_ceil(36).max(1);
+    let per = items.len().div_ceil(rows).max(1);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for (r, chunk) in items.chunks(per).enumerate() {
+            ui.horizontal(|ui| {
+                let each = (ui.available_width() - 6.0 * (chunk.len() - 1) as f32) / chunk.len() as f32;
+                for (j, (name, on)) in chunk.iter().enumerate() {
+                    if pill(name, *on).width(W::Fixed(each)).show(ui).clicked() { pressed = Some(r * per + j) }
+                }
+            });
+        }
+    });
+    pressed
+}
+
+/// A key on the keyboard.
+pub fn kbd(ui: &mut Ui, k: impl Into<String>) -> Response {
+    Frame::new().fill(raised().into()).corner_radius(7).stroke(Stroke::new(1.0, line2())).inner_margin(Margin::symmetric(9, 4)).shadow(egui::epaint::Shadow { offset: [0, 1], blur: 2, spread: 0, color: fade(shade(), if is_dark() { 0.45 } else { 0.10 }).into() }).show(ui, |ui| tx1(ui, k, 12.5, 600, ink())).response
+}
+
+/// A tooltip in the app's style, on what `response` covers.
+pub fn hint(response: Response, tip: impl Into<String>) -> Response {
+    let tip = tip.into();
+    response.on_hover_ui(|ui| {
+        tx1(ui, tip, 13.0, 500, sheet());
+    })
+}
+
+/// The look of tooltips: the ink as their fill.
+pub fn style_tooltips(style: &mut egui::Style) {
+    style.visuals.window_fill = ink().into();
+    style.visuals.window_stroke = Stroke::NONE;
+    style.visuals.window_corner_radius = radius(8.0);
+    style.visuals.popup_shadow = egui::epaint::Shadow::NONE;
+    style.spacing.menu_margin = Margin::symmetric(10, 6);
+}
+
+/// The size `f` took the last time it was drawn under `key` (zero the first time); a change runs the frame again
+/// before it is shown, so what is placed by it never jumps.
+fn remembered(ui: &Ui, key: egui::Id, now: Option<Vec2>) -> Vec2 {
+    let before: Vec2 = ui.data(|d| d.get_temp(key)).unwrap_or(Vec2::ZERO);
+    if let Some(now) = now
+        && (now - before).length() > 0.5
+    {
+        ui.data_mut(|d| d.insert_temp(key, now));
+        ui.ctx().request_discard("a block was measured");
+    }
+    before
+}
+
+/// Draws `f` in `rect` (top-down, its things aligned by `align`) and answers the size it took.
+pub fn place<R>(ui: &mut Ui, rect: Rect, align: Align, f: impl FnOnce(&mut Ui) -> R) -> (R, Vec2) {
+    let inner = ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(align)), |ui| {
+        let r = f(ui);
+        (r, ui.min_rect().size())
+    });
+    inner.inner
+}
+
+/// Draws `f` in the middle of the room left (across and down), and takes all of that room.
+pub fn middle<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let room = ui.available_rect_before_wrap();
+    let key = egui::Id::unique(id).with("middle");
+    let size = remembered(ui, key, None);
+    let top = room.top() + ((room.height() - size.y) / 2.0).max(0.0);
+    let (r, used) = place(ui, Rect::from_min_max(egui::pos2(room.left(), top), room.max), Align::Center, f);
+    remembered(ui, key, Some(used));
+    ui.advance_cursor_after_rect(room);
+    r
+}
+
+/// Draws `foot` against the bottom of the room left and `rest` in the room over it, `gap` between them; takes all
+/// of the room. Both are handed `state` (where they push what was pressed).
+pub fn with_foot<S: ?Sized, R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, gap: f32, state: &mut S, foot: impl FnOnce(&mut Ui, &mut S), rest: impl FnOnce(&mut Ui, &mut S) -> R) -> R {
+    let room = ui.available_rect_before_wrap();
+    let key = egui::Id::unique(id).with("foot");
+    let h = remembered(ui, key, None).y;
+    let foot_rect = Rect::from_min_max(egui::pos2(room.left(), room.bottom() - h), room.max);
+    let ((), used) = place(ui, foot_rect, Align::Min, |ui| foot(ui, state));
+    remembered(ui, key, Some(vec2(room.width(), used.y)));
+    let above = Rect::from_min_max(room.min, egui::pos2(room.right(), (foot_rect.top() - gap).max(room.top())));
+    let (r, _) = place(ui, above, Align::Min, |ui| rest(ui, state));
+    ui.advance_cursor_after_rect(room);
+    r
+}
+
+/// The room left, taken whole: what is drawn in it is placed by hand.
+pub fn rest(ui: &mut Ui) -> Rect {
+    let room = ui.available_rect_before_wrap();
+    ui.advance_cursor_after_rect(room);
+    room
+}

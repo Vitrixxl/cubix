@@ -1,0 +1,69 @@
+//! What a page gives the shell: its title, its pages (tabs), the tools at the top right, its body, its drawer and
+//! what floats over the window. The shell lays them out the same way everywhere: on the desktop the rail, the sheet
+//! and the drawer; on a phone the sheet, the row under the thumb and a sheet rising from the bottom.
+//!
+//! Each part is a `Piece`: what draws it into the room the shell gives, pushing the messages of what was pressed.
+use egui::Ui;
+
+pub type Piece<'a, M> = Box<dyn FnOnce(&mut Ui, &mut Vec<M>) + 'a>;
+
+/// A piece from a closure.
+pub fn piece<'a, M>(f: impl FnOnce(&mut Ui, &mut Vec<M>) + 'a) -> Piece<'a, M> { Box::new(f) }
+
+/// A piece whose messages are turned into others.
+pub fn map_piece<'a, M: 'a, N: 'a>(p: Piece<'a, M>, f: impl Fn(M) -> N + 'a) -> Piece<'a, N> {
+    Box::new(move |ui, out| {
+        let mut inner = Vec::new();
+        p(ui, &mut inner);
+        out.extend(inner.into_iter().map(f));
+    })
+}
+
+pub struct Drawer<'a, M> {
+    /// Whether it is open: the shell keeps drawing a closing drawer until it is gone.
+    pub open: bool,
+    /// What it shows: a change cross-fades the content.
+    pub key: String,
+    pub title: String,
+    pub sub: Option<String>,
+    pub back: Option<M>,
+    pub close: M,
+    pub body: Piece<'a, M>,
+}
+
+pub struct View<'a, M> {
+    pub title: String,
+    /// What stands in the title's place, when the page has something better to say there.
+    pub lead: Option<Piece<'a, M>>,
+    pub tabs: Vec<(String, M, bool)>,
+    pub tools: Vec<Piece<'a, M>>,
+    pub body: Piece<'a, M>,
+    pub drawer: Option<Drawer<'a, M>>,
+    /// Menus and dialogs, over everything (they are given the whole window).
+    pub overlay: Option<Piece<'a, M>>,
+    /// How much of the interface around the body shows (less while a solve runs).
+    pub chrome: f32,
+    /// What a phone adds to the round button's menu: its name, what is chosen now, and what opens the choice.
+    pub more: Option<(String, String, M)>,
+    /// The body takes the whole window: no header, no navigation (a training module running).
+    pub solo: bool,
+}
+
+impl<'a, M: 'a> View<'a, M> {
+    pub fn new(title: String, body: impl FnOnce(&mut Ui, &mut Vec<M>) + 'a) -> Self { Self { title, lead: None, tabs: vec![], tools: vec![], body: Box::new(body), drawer: None, overlay: None, chrome: 1.0, more: None, solo: false } }
+
+    pub fn map<N: 'a>(self, f: impl Fn(M) -> N + Clone + 'a) -> View<'a, N> {
+        View {
+            title: self.title,
+            lead: self.lead.map(|p| map_piece(p, f.clone())),
+            tabs: self.tabs.into_iter().map(|(n, m, on)| (n, f(m), on)).collect(),
+            tools: self.tools.into_iter().map(|p| map_piece(p, f.clone())).collect(),
+            body: map_piece(self.body, f.clone()),
+            drawer: self.drawer.map(|d| Drawer { open: d.open, key: d.key, title: d.title, sub: d.sub, back: d.back.map(&f), close: f(d.close), body: map_piece(d.body, f.clone()) }),
+            overlay: self.overlay.map(|p| map_piece(p, f.clone())),
+            chrome: self.chrome,
+            more: self.more.map(|(n, v, m)| (n, v, f(m))),
+            solo: self.solo,
+        }
+    }
+}

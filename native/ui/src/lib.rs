@@ -1,82 +1,684 @@
-//! The app, built to WebAssembly and run by the host (native/host), which can replace it over the air.
+//! Qbix, native: egui on wgpu, one code for the desktop, Android and the iPhone. The host (native/host) gives it a
+//! window and calls `App::ui` each frame.
 //!
-//! What crosses between them: the host writes the frame's input (JSON: egui's input, how long the last frame
-//! took here) into `qbix_input(len)`'s buffer, calls `qbix_frame()`, and reads what to draw at `qbix_output()`
-//! (`ui::write`'s format). Every frame of the interface runs here; the host only draws.
-pub mod host;
+//! Each page keeps its state and answers messages (`update`), as with iced: a frame draws the pages from their
+//! state, collects the messages of what was pressed, then hands them to `update`; work away from the interface
+//! (`Task`) comes back as messages too.
+mod ble;
+mod charts;
+mod ctx;
+mod cube3d;
+mod devices;
+mod diagram;
+mod help;
+mod icon;
+mod kit;
+mod page;
+mod picker;
+mod press;
+mod shell;
+mod spring;
+mod settings;
+mod surface;
+mod task;
+mod theme;
 mod timer;
-pub mod wire;
 
-use egui::{Color32, Context, FontData, FontDefinitions, FontFamily, RawInput};
-use serde::Deserialize;
-use std::cell::RefCell;
+use ctx::{Ctx, SyncState, ToastAction};
+use egui::{Ui, Vec2};
+use qbix_core::api::ApiError;
+use qbix_core::store::Store;
+use qbix_core::sync;
+use shell::Section;
+use spring::Spring;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+use task::{Job, Task, keyboard};
 
-#[derive(Deserialize)]
-struct Input {
-    raw: RawInput,
-    /// How long the last frame took in this module, in microseconds, when the host measures it (0 otherwise).
-    #[serde(default)]
-    took: u64,
+#[derive(Debug, Clone)]
+enum LiveIn {
+    Connected(qbix_core::live::Sender),
+    Event(qbix_core::live::Event),
 }
 
-struct App {
-    ctx: Context,
-    timer: timer::Timer,
+#[derive(Debug, Clone)]
+enum BleIn {
+    Started(ble::Handle),
+    Report(ble::Report),
 }
 
-thread_local! {
-    static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+#[derive(Debug, Clone)]
+enum Message {
+    /// The system's dark mode, at start and whenever it changes.
+    SystemTheme(bool),
+    Live(LiveIn),
+    Ble(BleIn),
+    Go(Section),
+    /// A phone's menu of the section's pages, opened or closed.
+    SubMenu(shell::Menu),
+    /// A choice made in that menu.
+    Pick(Box<Message>),
+    Frame(Instant),
+    Key(keyboard::Event),
+    Resized(Vec2),
+    Dropped(std::path::PathBuf),
+    Toast(ToastAction),
+    /// The build the server offers.
+    Latest(Option<u64>),
+    Installed(bool),
+    SyncTick,
+    Pushed(Vec<String>, Result<sync::PushResult, ApiError>),
+    Pulled(Result<sync::Page, ApiError>),
+    Timer(timer::Msg),
+    Settings(settings::Msg),
+    Help(help::Msg),
+    Devices(devices::Msg),
 }
 
-/// Where the host writes the next frame's input, `len` bytes long.
-#[unsafe(no_mangle)]
-pub extern "C" fn qbix_input(len: u32) -> *mut u8 { INPUT.with_borrow_mut(|b| { b.resize(len as usize, 0); b.as_mut_ptr() }) }
-
-/// Runs a frame on the input written; returns the length of the output, or 0 if the input could not be read.
-#[unsafe(no_mangle)]
-pub extern "C" fn qbix_frame() -> u32 {
-    let Some(input) = INPUT.with_borrow(|b| serde_json::from_slice::<Input>(b).ok()) else { return 0 };
-    let out = APP.with_borrow_mut(|app| {
-        let app = app.get_or_insert_with(App::new);
-        let took = input.took;
-        let full = app.ctx.run_ui(input.raw, |ui| app.timer.ui(ui, took));
-        let primitives = app.ctx.tessellate(full.shapes.clone(), full.pixels_per_point);
-        wire::write(&full, &primitives)
-    });
-    let len = out.len() as u32;
-    OUTPUT.set(out);
-    len
+pub struct App {
+    ctx: Ctx,
+    section: Section,
+    sub_menu: shell::Menu,
+    timer: timer::Page,
+    settings: settings::Page,
+    help: help::Page,
+    devices: devices::Page,
+    /// The radio runs once the smart cubes were asked for.
+    radio: bool,
+    // The shell's motion.
+    drawer: Spring,
+    menu: Spring,
+    content: Spring,
+    drawer_key: String,
+    /// A section was just entered: its page is not a change of page.
+    entered: bool,
+    /// The page shown (its place among the section's pages) and where the entering one slides from.
+    tab: usize,
+    slide: Vec2,
+    /// The section just left, sliding out, and which of the two is drawn over the other.
+    from: Option<Section>,
+    flip: bool,
+    /// The prefs before the message being handled: what the page left by a change of tab is drawn from.
+    before: std::collections::BTreeMap<String, String>,
+    enter: Spring,
+    toast: Spring,
+    toast_text: Option<(String, Option<ToastAction>)>,
+    toast_until: Option<Instant>,
+    last_frame: Option<Instant>,
+    moving: bool,
+    // The synchronisation.
+    syncing: bool,
+    single: bool,
+    pull_due: bool,
+    // The runtime: messages coming back from threads, and what wakes the window for them.
+    tx: Sender<Message>,
+    rx: Receiver<Message>,
+    queue: std::collections::VecDeque<Message>,
+    egui: Option<egui::Context>,
+    /// The socket's server and account, and the generation that tells an old socket's events from the current's.
+    live: Option<(String, Option<String>)>,
+    live_generation: Arc<AtomicU64>,
+    radio_started: bool,
+    dark: Option<bool>,
+    size: Vec2,
 }
 
-/// Where the last frame's output is.
-#[unsafe(no_mangle)]
-pub extern "C" fn qbix_output() -> *const u8 { OUTPUT.with_borrow(|b| b.as_ptr()) }
-
-pub const GROUND: Color32 = Color32::from_rgb(0x10, 0x11, 0x15);
-pub const INK: Color32 = Color32::from_rgb(0xed, 0xed, 0xf0);
-pub const MUTE: Color32 = Color32::from_rgb(0x8c, 0x8f, 0x9a);
-pub const LINE: Color32 = Color32::from_rgb(0x27, 0x29, 0x30);
-pub const ACCENT: Color32 = Color32::from_rgb(0x5b, 0x8c, 0xff);
-pub const OK: Color32 = Color32::from_rgb(0x4c, 0xc3, 0x8a);
-
-/// Hanken Grotesk: its regular for text, its semibold as `FontFamily::Name("strong")`.
-fn fonts() -> FontDefinitions {
-    let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert("hanken".into(), Arc::new(FontData::from_static(include_bytes!("../../app/assets/fonts/Hanken-400.ttf"))));
-    fonts.font_data.insert("hanken600".into(), Arc::new(FontData::from_static(include_bytes!("../../app/assets/fonts/Hanken-600.ttf"))));
-    fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "hanken".into());
-    fonts.families.insert(FontFamily::Name("strong".into()), vec!["hanken600".into(), "hanken".into()]);
-    fonts
+impl Default for App {
+    fn default() -> Self { Self::new() }
 }
 
 impl App {
-    fn new() -> App {
-        let ctx = Context::default();
-        ctx.set_fonts(fonts());
-        ctx.set_visuals(egui::Visuals { panel_fill: GROUND, window_fill: GROUND, override_text_color: Some(INK), ..egui::Visuals::dark() });
-        App { ctx, timer: timer::Timer::new() }
+    pub fn new() -> Self {
+        let store = Store::open(&qbix_core::store::default_dir());
+        theme::apply_settings(&store.settings);
+        let language = if store.settings.language.is_empty() { qbix_core::i18n::system_language().to_string() } else { store.settings.language.clone() };
+        qbix_core::i18n::set_language(&language);
+        let ctx = Ctx::new(store);
+        let (timer, task) = timer::Page::new(&ctx);
+        let section = match std::env::var("QBIX_SECTION").as_deref() {
+            Ok("training") => Section::Training,
+            Ok("algs") => Section::Algs,
+            Ok("challenges") => Section::Challenges,
+            Ok("social") => Section::Social,
+            Ok("profile") => Section::Profile,
+            Ok("settings") => Section::Settings,
+            Ok("help") => Section::Help,
+            Ok("devices") => Section::Devices,
+            _ => Section::Timer,
+        };
+        let (tx, rx) = channel();
+        let mut app = Self {
+            ctx,
+            section,
+            // QBIX_MENU opens a phone's menu from the start, for the captures.
+            sub_menu: match std::env::var("QBIX_MENU").as_deref() {
+                Ok("pages") => shell::Menu::Pages,
+                Ok("sections") => shell::Menu::Sections,
+                _ => shell::Menu::Closed,
+            },
+            timer,
+            settings: settings::Page::new(),
+            help: help::Page::new(),
+            devices: devices::Page::new(),
+            radio: section == Section::Devices,
+            drawer: Spring::smooth(0.0),
+            menu: Spring::smooth(if std::env::var_os("QBIX_MENU").is_some() { 1.0 } else { 0.0 }),
+            content: Spring::smooth(1.0),
+            drawer_key: String::new(),
+            tab: 0,
+            entered: true,
+            slide: Vec2::new(0.0, 1.0),
+            from: None,
+            flip: false,
+            before: Default::default(),
+            enter: Spring::smooth(1.0),
+            toast: Spring::smooth(0.0),
+            toast_text: None,
+            toast_until: None,
+            last_frame: None,
+            moving: true,
+            syncing: false,
+            single: false,
+            pull_due: true,
+            tx,
+            rx,
+            queue: Default::default(),
+            egui: None,
+            live: None,
+            live_generation: Arc::new(AtomicU64::new(0)),
+            radio_started: false,
+            dark: None,
+            size: Vec2::ZERO,
+        };
+        // A build made to be served asks the server whether it offers a newer one.
+        let server = app.ctx.store.settings.server.clone();
+        let latest = if ctx::build() > 0 { Task::perform(ctx::spawn(move || qbix_core::api::latest_build(&server)), Message::Latest) } else { Task::none() };
+        app.run(Task::batch([task.map(Message::Timer), latest, Task::done(Message::SyncTick)]));
+        // Linux says its dark mode through the desktop portal: once now, then at each change.
+        #[cfg(target_os = "linux")]
+        {
+            let tx = app.tx.clone();
+            std::thread::spawn(move || {
+                use futures_util::StreamExt;
+                let dark = |p: mundy::Preferences| p.color_scheme == mundy::ColorScheme::Dark;
+                if let Some(p) = mundy::Preferences::once_blocking(mundy::Interest::ColorScheme, Duration::from_millis(300)) { let _ = tx.send(Message::SystemTheme(dark(p))); }
+                let stream = mundy::Preferences::stream(mundy::Interest::ColorScheme);
+                futures_util::pin_mut!(stream);
+                while let Some(p) = pollster::block_on(stream.next()) {
+                    if tx.send(Message::SystemTheme(dark(p))).is_err() { break }
+                }
+            });
+        }
+        // A beat every 45 seconds: the account's changes are pulled then.
+        let beat = app.tx.clone();
+        std::thread::spawn(move || {
+            while beat.send(Message::SyncTick).is_ok() {
+                std::thread::sleep(Duration::from_secs(45));
+            }
+        });
+        app
+    }
+
+    /// Sets egui up for the app: its faces and its look. Called before the first frame, and when the theme changes.
+    pub fn setup(&mut self, ctx: &egui::Context) {
+        ctx.set_fonts(theme::fonts());
+        ctx.all_styles_mut(|style| {
+            style.visuals = if theme::is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
+            style.visuals.panel_fill = theme::ground()[0].into();
+            style.visuals.selection.bg_fill = theme::fade(theme::acc(), 0.3).into();
+            style.visuals.text_cursor.stroke = egui::Stroke::new(2.0, theme::acc());
+            style.interaction.selectable_labels = false;
+            style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+            kit::style_tooltips(style);
+        });
+        self.egui = Some(ctx.clone());
+    }
+
+    /// Runs what a message asked for: messages now go to the queue, work goes to a thread and comes back as one.
+    fn run(&mut self, task: Task<Message>) {
+        for job in task.0 {
+            match job {
+                Job::Done(m) => self.queue.push_back(m),
+                Job::Copy(text) => {
+                    if let Some(e) = &self.egui { e.copy_text(text) }
+                }
+                Job::Work(work) => {
+                    let (tx, wake) = (self.tx.clone(), self.egui.clone());
+                    std::thread::spawn(move || {
+                        let _ = tx.send(work());
+                        if let Some(w) = wake { w.request_repaint() }
+                    });
+                }
+            }
+        }
+    }
+
+    /// One frame: what came back from threads, the window's input, the page drawn, what was pressed.
+    pub fn ui(&mut self, ui: &mut Ui) {
+        if self.egui.is_none() { self.setup(ui.ctx()) }
+        self.subscriptions();
+        let now = Instant::now();
+        let size = ui.max_rect().size();
+        if size != self.size {
+            self.size = size;
+            self.queue.push_back(Message::Resized(size));
+        }
+        // Elsewhere the window says it (Linux's comes from the portal, in `new`).
+        if !cfg!(target_os = "linux")
+            && let Some(dark) = ui.input(|i| i.raw.system_theme).map(|t| t == egui::Theme::Dark)
+            && self.dark != Some(dark)
+        {
+            self.dark = Some(dark);
+            self.queue.push_back(Message::SystemTheme(dark));
+        }
+        // Keys typed in a field are the field's.
+        if !ui.ctx().egui_wants_keyboard_input() {
+            for event in ui.input(|i| i.events.clone()) {
+                if let egui::Event::Key { key, pressed, repeat, modifiers, .. } = event {
+                    let key = keyboard::of(key);
+                    self.queue.push_back(Message::Key(if pressed { keyboard::Event::KeyPressed { key, modifiers: keyboard::Modifiers { command: modifiers.command, alt: modifiers.alt }, repeat } } else { keyboard::Event::KeyReleased { key } }));
+                }
+            }
+        }
+        for file in ui.input(|i| i.raw.dropped_files.clone()) {
+            self.queue.push_back(Message::Dropped(file.path().to_path_buf()))
+        }
+        if self.moving { self.queue.push_back(Message::Frame(now)) }
+        self.drain();
+
+        let mut out = Vec::new();
+        self.draw(ui, &mut out);
+        self.queue.extend(out);
+        self.drain();
+        if self.moving {
+            ui.ctx().request_repaint()
+        } else if let Some(u) = self.toast_until {
+            ui.ctx().request_repaint_after(u.saturating_duration_since(Instant::now()))
+        }
+    }
+
+    fn drain(&mut self) {
+        while let Ok(m) = self.rx.try_recv() {
+            self.queue.push_back(m)
+        }
+        let before = theme::revision();
+        while let Some(m) = self.queue.pop_front() {
+            let task = self.update(m);
+            self.run(task);
+        }
+        // A new theme: egui's own look follows.
+        if theme::revision() != before && let Some(e) = self.egui.clone() { self.setup(&e) }
+    }
+
+    /// The app's socket, open again when the server or the account changes; the radio, once asked for.
+    fn subscriptions(&mut self) {
+        let key = (self.ctx.store.settings.server.clone(), self.ctx.store.token.clone());
+        if self.live.as_ref() != Some(&key) {
+            let generation = self.live_generation.fetch_add(1, Ordering::Relaxed) + 1;
+            let (current, tx, wake) = (self.live_generation.clone(), self.tx.clone(), self.egui.clone());
+            let sender = qbix_core::live::connect(&key.0, key.1.clone(), 0, move |e| {
+                let live = current.load(Ordering::Relaxed) == generation && tx.send(Message::Live(LiveIn::Event(e))).is_ok();
+                if let Some(w) = &wake { w.request_repaint() }
+                live
+            });
+            self.queue.push_back(Message::Live(LiveIn::Connected(sender)));
+            self.live = Some(key);
+        }
+        if !self.radio_started && (self.radio || self.ctx.store.settings.smart_cube.is_some()) {
+            self.radio_started = true;
+            let (tx, wake) = (self.tx.clone(), self.egui.clone());
+            let handle = ble::start(move |r| {
+                let ok = tx.send(Message::Ble(BleIn::Report(r))).is_ok();
+                if let Some(w) = &wake { w.request_repaint() }
+                ok
+            });
+            self.queue.push_back(Message::Ble(BleIn::Started(handle)));
+        }
+    }
+
+    fn springs(&mut self) -> [&mut Spring; 5] { [&mut self.drawer, &mut self.content, &mut self.enter, &mut self.toast, &mut self.menu] }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        if let Message::Pick(m) = message {
+            self.menu.to(0.0);
+            self.moving = true;
+            return self.update(*m);
+        }
+        // Any message may start a motion of a page's own: one frame finds out.
+        if !matches!(message, Message::Frame(_)) {
+            self.moving = true;
+            self.before = self.ctx.store.settings.prefs.clone();
+        }
+        let task = match message {
+            Message::Pick(_) => Task::none(),
+            Message::SubMenu(open) => {
+                // A menu closing keeps what it shows until it is gone.
+                if open != shell::Menu::Closed { self.sub_menu = open }
+                self.menu.to(if open == shell::Menu::Closed { 0.0 } else { 1.0 });
+                Task::none()
+            }
+            Message::SystemTheme(dark) => {
+                theme::set_system_dark(dark);
+                theme::apply_settings(&self.ctx.store.settings);
+                Task::none()
+            }
+            Message::Go(s) => {
+                if s == Section::Devices { self.radio = true }
+                if s != self.section {
+                    // The sections in the navigation's order: along the bottom of a phone, down the desktop's rail.
+                    let place = |x: Section| shell::MAIN.iter().map(|m| m.0).chain(shell::REST.iter().map(|r| r.0)).position(|y| y == x).unwrap_or(0) as f32;
+                    let way = (place(s) - place(self.section)).signum();
+                    self.slide = if self.ctx.phone { Vec2::new(way, 0.0) } else { Vec2::new(0.0, way) };
+                    self.from = Some(self.section);
+                    self.ctx.store.settings.past = None;
+                    self.flip = !self.flip;
+                    self.section = s;
+                    self.entered = true;
+                    self.enter.set(0.0);
+                    self.enter.to(1.0);
+                    // The new page's drawer, when it was left open, slides in again.
+                    self.drawer.set(0.0);
+                }
+                Task::none()
+            }
+            Message::Frame(at) => {
+                let dt = self.last_frame.map_or(1.0 / 120.0, |l| (at - l).as_secs_f32());
+                self.last_frame = Some(at);
+                let mut moving = false;
+                for s in self.springs() {
+                    moving |= s.step(dt);
+                }
+                let (page_moving, task) = self.timer.step(dt, at, &mut self.ctx);
+                moving |= page_moving;
+                moving |= self.settings.step_motion(dt);
+                if self.toast_until.is_some_and(|u| at >= u) {
+                    self.toast_until = None;
+                    self.toast.to(0.0);
+                }
+                moving |= self.toast_until.is_some();
+                self.moving = moving;
+                task.map(Message::Timer)
+            }
+            // Android's back button closes the round button's menu, else the drawer open, else what Escape closes.
+            Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::BrowserBack), modifiers, repeat }) => {
+                let close = self.page(self.section).drawer.filter(|d| d.open).map(|d| d.close);
+                if self.menu.target > 0.5 {
+                    self.update(Message::SubMenu(shell::Menu::Closed))
+                } else if let Some(close) = close {
+                    self.update(close)
+                } else {
+                    self.update(Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), modifiers, repeat }))
+                }
+            }
+            Message::Key(event) => match self.section {
+                Section::Timer => self.timer.key(event, &mut self.ctx).map(Message::Timer),
+                _ => Task::none(),
+            },
+            Message::Dropped(path) => {
+                self.settings.import_file(&path.to_string_lossy(), &mut self.ctx);
+                Task::none()
+            }
+            Message::Resized(size) => {
+                self.ctx.width = size.x;
+                self.ctx.height = size.y;
+                self.ctx.phone = size.x < 720.0;
+                kit::set_phone(self.ctx.phone);
+                Task::none()
+            }
+            Message::Toast(ToastAction::UndoDelete) => {
+                self.timer.undo(&mut self.ctx);
+                self.toast_until = Some(Instant::now());
+                Task::none()
+            }
+            Message::Latest(build) => {
+                if build.is_some_and(|b| b > ctx::build()) {
+                    self.ctx.update = true;
+                    self.ctx.toast_with(qbix_core::t("A new version is available"), ToastAction::Update);
+                }
+                Task::none()
+            }
+            Message::Toast(ToastAction::Update) | Message::Settings(settings::Msg::Update) => {
+                self.ctx.toast(qbix_core::t("Downloading the update…"));
+                let url = format!("{}/download/qbix.apk", self.ctx.store.settings.server.trim_end_matches('/'));
+                Task::perform(ctx::spawn(move || ctx::install(&url)), Message::Installed)
+            }
+            Message::Installed(ok) => {
+                if !ok { self.ctx.toast(qbix_core::t("The update could not be installed")) }
+                Task::none()
+            }
+            Message::Timer(m) => self.timer.update(m, &mut self.ctx).map(Message::Timer),
+            Message::Help(m) => self.help.update(m, &mut self.ctx).map(Message::Help),
+            Message::Devices(m) => self.devices.update(m, &mut self.ctx).map(Message::Devices),
+            Message::Settings(m) => {
+                let task = self.settings.update(m, &mut self.ctx).map(Message::Settings);
+                let s = &self.ctx.store.settings;
+                self.timer.set_inspection(s.inspection, s.hold_ms);
+                task
+            }
+            Message::Ble(BleIn::Started(h)) => {
+                self.ctx.ble = Some(h);
+                Task::none()
+            }
+            Message::Ble(BleIn::Report(r)) => {
+                self.smart(r);
+                Task::none()
+            }
+            Message::Live(LiveIn::Connected(sender)) => {
+                self.ctx.live = Some(sender);
+                Task::none()
+            }
+            Message::Live(LiveIn::Event(qbix_core::live::Event::Message(v))) => {
+                if v["channel"].as_str() == Some("sync") { self.pull_due = true }
+                Task::none()
+            }
+            Message::Live(LiveIn::Event(_)) => Task::none(),
+            Message::SyncTick => {
+                self.pull_due = true;
+                Task::none()
+            }
+            Message::Pushed(ids, result) => {
+                self.syncing = false;
+                match result {
+                    Ok(r) => {
+                        sync::pushed(&mut self.ctx.store, r);
+                        self.single = false;
+                        self.ctx.changed();
+                    }
+                    Err(e) => self.sync_failed(&ids, e),
+                }
+                Task::none()
+            }
+            Message::Pulled(result) => {
+                self.syncing = false;
+                match result {
+                    Ok(page) => {
+                        let more = page.more;
+                        sync::merge(&mut self.ctx.store, page);
+                        self.pull_due = more;
+                        self.ctx.sync = SyncState::Synced;
+                        self.ctx.changed();
+                    }
+                    Err(e) => self.sync_failed(&[], e),
+                }
+                Task::none()
+            }
+        };
+        self.after();
+        Task::batch([task, self.sync()])
+    }
+
+    /// What the radio said: the smart cube's state follows it.
+    fn smart(&mut self, r: ble::Report) {
+        use qbix_core::smart::Event;
+        let sm = &mut self.ctx.smart;
+        sm.revision += 1;
+        match r {
+            ble::Report::Unavailable(e) => sm.error = Some(e),
+            ble::Report::Found { id, name } => {
+                if !sm.found.iter().any(|f| f.0 == id) { sm.found.push((id, name)) }
+            }
+            ble::Report::Connecting(name) => {
+                sm.connecting = Some(name);
+                sm.error = None;
+            }
+            ble::Report::NeedMac { name, guess } => {
+                sm.connecting = None;
+                sm.need_mac = Some((name, guess));
+            }
+            ble::Report::Connected { name, .. } => {
+                sm.connecting = None;
+                sm.need_mac = None;
+                sm.scanning = false;
+                sm.turns.clear();
+                self.ctx.toast(qbix_core::tf("{0} connected", &[&name]));
+                self.ctx.store.settings.smart_cube = Some(name.clone());
+                self.ctx.smart.name = Some(name);
+            }
+            ble::Report::Cube(Event::Facelets(f)) => sm.cube = Some(qbix_core::smart::cube_of(&f)),
+            ble::Report::Cube(Event::Move { turn, at }) => {
+                if let Some(c) = &mut sm.cube { c.apply(&turn); }
+                sm.turns.push((turn.clone(), at));
+                self.timer.smart_turn(&turn, at, &mut self.ctx);
+            }
+            ble::Report::Cube(Event::Battery(b)) => sm.battery = Some(b),
+            ble::Report::Cube(Event::Orientation(_)) => sm.revision -= 1,
+            ble::Report::Disconnected(e) => {
+                let was = sm.name.take();
+                sm.cube = None;
+                sm.connecting = None;
+                sm.error = e.clone();
+                if let Some(name) = was { self.ctx.toast(e.unwrap_or_else(|| qbix_core::tf("{0} disconnected", &[&name]))) }
+            }
+        }
+    }
+
+    fn sync_failed(&mut self, ids: &[String], e: ApiError) {
+        if e.expired() {
+            self.ctx.sync = SyncState::SignIn;
+        } else if e.refused() {
+            if ids.len() > 1 { self.single = true } else { sync::refused(&mut self.ctx.store, ids, e.message()) }
+            self.ctx.sync = SyncState::Error(e.message());
+            self.ctx.changed();
+        } else {
+            self.ctx.sync = SyncState::Offline;
+        }
+    }
+
+    /// Starts the next synchronisation step, if one is due and none runs.
+    fn sync(&mut self) -> Task<Message> {
+        if std::mem::take(&mut self.ctx.pull) {
+            self.pull_due = true;
+            self.ctx.sync = SyncState::Synced;
+        }
+        if self.syncing || !self.ctx.store.signed_in() || self.ctx.sync == SyncState::SignIn { return Task::none() }
+        if matches!(self.ctx.sync, SyncState::Offline | SyncState::Error(_)) && !self.pull_due { return Task::none() }
+        let api = self.ctx.api();
+        if let Some(push) = sync::next_push(&mut self.ctx.store, self.single) {
+            self.syncing = true;
+            self.ctx.sync = SyncState::Syncing;
+            let ids = push.ids.clone();
+            return Task::perform(ctx::spawn(move || api.post::<sync::PushResult>("sync", &push.body)), move |r| Message::Pushed(ids, r));
+        }
+        if self.pull_due {
+            self.pull_due = false;
+            self.syncing = true;
+            self.ctx.sync = SyncState::Syncing;
+            let path = sync::pull_path(&self.ctx.store);
+            return Task::perform(ctx::spawn(move || api.get::<sync::Page>(&path)), Message::Pulled);
+        }
+        Task::none()
+    }
+
+    /// The page's drawer (whether it is open, and what it shows) and which of the section's pages is shown.
+    fn page_drawer(&self) -> (bool, String, usize) {
+        let v = self.page(self.section);
+        let tab = v.tabs.iter().position(|t| t.2).unwrap_or(0);
+        let (open, key) = v.drawer.map_or((false, String::new()), |d| (d.open, d.key));
+        (open, key, tab)
+    }
+
+    /// After every message: the shell's springs follow the page, the toast shows what the page said.
+    fn after(&mut self) {
+        let (open, key, tab) = self.page_drawer();
+        // Another page of the same section slides in from its side.
+        if tab != self.tab {
+            if !self.entered {
+                self.from = Some(self.section);
+                self.flip = !self.flip;
+                self.ctx.store.settings.past = Some(std::mem::take(&mut self.before));
+                self.slide = Vec2::new(if tab > self.tab { 1.0 } else { -1.0 }, 0.0);
+                self.enter.set(0.0);
+                self.enter.to(1.0);
+            }
+            self.tab = tab;
+        }
+        self.entered = false;
+        self.drawer.to(if open { 1.0 } else { 0.0 });
+        if key != self.drawer_key {
+            if self.drawer.value > 0.05 && !self.drawer_key.is_empty() {
+                self.content.set(0.0);
+                self.content.to(1.0);
+            }
+            self.drawer_key = key;
+        }
+        self.ctx.drawer = self.drawer.value.max(0.0);
+        if let Some(t) = self.ctx.toast.take() {
+            self.toast_text = Some(t);
+            self.toast.to(1.0);
+            self.toast_until = Some(Instant::now() + Duration::from_secs(5));
+        }
+        let shell_moving = [&self.drawer, &self.content, &self.enter, &self.toast, &self.menu].iter().any(|s| !s.settled());
+        self.moving |= shell_moving || self.toast_until.is_some() || self.timer.busy();
+        if !self.moving { self.last_frame = None }
+    }
+
+    fn page(&self, section: Section) -> page::View<'_, Message> {
+        match section {
+            Section::Timer => self.timer.view(&self.ctx).map(Message::Timer),
+            Section::Settings => self.settings.view(&self.ctx).map(Message::Settings),
+            Section::Help => self.help.view(&self.ctx).map(Message::Help),
+            Section::Devices => self.devices.view(&self.ctx).map(Message::Devices),
+            other => page::View::new(qbix_core::t(&format!("{other:?}")), |ui: &mut Ui, _: &mut Vec<Message>| {
+                kit::middle(ui, "todo", |ui| kit::empty(ui, qbix_core::t("Coming soon"), String::new()));
+            }),
+        }
+    }
+
+    fn draw(&self, ui: &mut Ui, out: &mut Vec<Message>) {
+        let view = self.page(self.section);
+        // The page left: another section, or the same one as its prefs had it (another of its pages).
+        let leaving = self.from.filter(|_| self.enter.value < 1.0).map(|s| {
+            qbix_core::store::read_past(true);
+            let body = self.page(s).body;
+            qbix_core::store::read_past(false);
+            body
+        });
+        let pending = self.ctx.store.outbox.len();
+        let frame = shell::Frame {
+            section: self.section,
+            view,
+            leaving,
+            flip: self.flip,
+            motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, slide: self.slide },
+            phone: self.ctx.phone,
+            height: self.ctx.height,
+            toast: self.toast_text.clone().map(|(text, action)| (text, action.map(|a| (qbix_core::t(if a == ToastAction::Update { "Update" } else { "Undo" }), Message::Toast(a))))),
+            go: Message::Go,
+            sync: shell::sync_badge(&self.ctx.sync, pending),
+            menu: if self.menu.value > 0.002 { self.sub_menu } else { shell::Menu::Closed },
+            user: self.ctx.username(),
+            signed_in: self.ctx.store.signed_in(),
+            on_menu: Message::SubMenu,
+            pick: |m| Message::Pick(Box::new(m)),
+        };
+        shell::frame(ui, frame, out);
+        // While a solve runs the whole window is the pad: a press stops it wherever it lands, on a faded button too.
+        if self.section == Section::Timer && self.timer.running() {
+            let (pressed, released) = ui.input(|i| (i.pointer.any_pressed(), i.pointer.any_released()));
+            if pressed { out.push(Message::Timer(timer::Msg::Press)) }
+            if released { out.push(Message::Timer(timer::Msg::Release)) }
+        }
     }
 }

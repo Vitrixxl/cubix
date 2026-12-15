@@ -1,0 +1,473 @@
+//! The frame every page sits in. On the desktop: the rail on the left, the sheet in the middle, the drawer on the
+//! right. On a phone: the page to read at the top, and under the thumb its puzzle, its pages and its tools in a row
+//! over the capsule; menus and the drawer rise from the bottom.
+use crate::icon;
+use crate::kit::{self, icon_at};
+use crate::page::{Drawer, Piece, View};
+use crate::press::{Bit, Look, W, press};
+use crate::surface::{draw_surface, fill};
+use crate::theme::*;
+use egui::{Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
+use qbix_core::t;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Timer,
+    Training,
+    Algs,
+    Challenges,
+    Social,
+    Profile,
+    Settings,
+    Help,
+    Devices,
+}
+
+/// What rises from the bottom of a phone: the section's pages, or the sections that are not in its capsule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    Closed,
+    Pages,
+    Sections,
+}
+
+/// The four sections of a phone's capsule (the first of the desktop's seven).
+pub const MAIN: [(Section, char, &str); 4] = [(Section::Timer, icon::TIMER, "Timer"), (Section::Training, icon::TARGET, "Training"), (Section::Algs, icon::GRID, "Algs"), (Section::Challenges, icon::TROPHY, "Challenges")];
+/// The rest: behind the round button on a phone, in the capsule and its round buttons on the desktop.
+pub const REST: [(Section, char, &str, &str); 5] = [
+    (Section::Social, icon::CHAT, "Social", "Messages, friends, groups, coaching"),
+    (Section::Profile, icon::USER, "Profile", "Records, statistics, awards, analysis"),
+    (Section::Devices, icon::BLUETOOTH, "Devices", "Smart cubes"),
+    (Section::Settings, icon::SETTINGS, "Settings", "Account, appearance, timer, data"),
+    (Section::Help, icon::HELP, "Help", "Guides"),
+];
+
+/// The shell's motion, owned by the app.
+pub struct Motion {
+    pub drawer: f32,
+    pub content: f32,
+    pub enter: f32,
+    pub toast: f32,
+    /// A phone's menu of pages or sections, rising.
+    pub menu: f32,
+    /// Where the entering page comes from: a direction, each part -1, 0 or 1.
+    pub slide: Vec2,
+}
+
+pub struct Frame<'a, M> {
+    pub section: Section,
+    pub view: View<'a, M>,
+    /// The body of the section just left, while it slides out, and which of the two is drawn over the other.
+    pub leaving: Option<Piece<'a, M>>,
+    pub flip: bool,
+    pub motion: Motion,
+    pub phone: bool,
+    /// The window's height: a low one has the rail reach the header's line.
+    pub height: f32,
+    /// The toast's text and, if it has a button, its name and what it does.
+    pub toast: Option<(String, Option<(String, M)>)>,
+    pub go: fn(Section) -> M,
+    pub sync: Option<(char, String)>,
+    /// A phone's menu: which one is open, and what opens or closes it.
+    pub menu: Menu,
+    pub on_menu: fn(Menu) -> M,
+    /// A choice made in a menu: it closes the menu, then does what was chosen.
+    pub pick: fn(M) -> M,
+    pub user: String,
+    pub signed_in: bool,
+}
+
+/// Draws `f` in `rect`, clipped to `clip`.
+pub fn area<R>(ui: &mut Ui, rect: Rect, clip: Rect, f: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(clip.intersect(ui.clip_rect()));
+        f(ui)
+    }).inner
+}
+
+/// The insets of the system's bars on Android (the status bar, the gesture line), where nothing is pressed.
+fn bars(phone: bool) -> (f32, f32) { if !phone { (0.0, 0.0) } else if cfg!(target_os = "android") { (40.0, 30.0) } else { (12.0, 16.0) } }
+
+pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
+    let Frame { section, view, leaving, flip, motion, phone, height, toast, go, sync, menu, on_menu, pick, user, signed_in } = f;
+    let a = view.chrome;
+    let window = ui.max_rect();
+    fill(ui.painter(), window, 0.0, ground()[0]);
+    let View { title, lead, tabs, tools, body, drawer, overlay, more: about, solo, .. } = view;
+
+    if solo {
+        let (top, bottom, sides) = if !phone { (30.0, 24.0, 40.0) } else if cfg!(target_os = "android") { (40.0, 30.0, 20.0) } else { (12.0, 16.0, 20.0) };
+        let rect = Rect::from_min_max(window.min + vec2(sides, top), window.max - vec2(sides, bottom));
+        bodies(ui, rect, body, leaving, flip, &motion, out);
+    } else if phone {
+        let (top, bottom) = bars(true);
+        // Everything to press sits under the thumb, in a row over the capsule: what the page is about (its first
+        // tool), its pages, its other tools.
+        let mut tools = tools.into_iter();
+        let first = tools.next();
+        let rest: Vec<Piece<'_, M>> = tools.collect();
+        let lift = if first.is_some() || !tabs.is_empty() { 54.0 } else { 0.0 };
+        let bare = lead.is_none() && title.is_empty();
+        let page = Rect::from_min_max(window.min + vec2(20.0, top), window.max - vec2(20.0, bottom + 56.0 + 12.0 + lift));
+        let body_rect = if bare {
+            page
+        } else {
+            let head = Rect::from_min_size(page.min, vec2(page.width(), 40.0));
+            area(ui, head, head, |ui| match lead {
+                Some(l) => ui.horizontal_centered(|ui| l(ui, out)).inner,
+                None => {
+                    ui.horizontal_centered(|ui| kit::tx1(ui, title, 24.0, 600, fade(ink(), a)));
+                }
+            });
+            Rect::from_min_max(page.min + vec2(0.0, 54.0), page.max)
+        };
+        bodies(ui, body_rect, body, leaving, flip, &motion, out);
+        // The dock: the row under the thumb, then the capsule and the round button. No labels.
+        let dock_bottom = window.bottom() - bottom;
+        let capsule = Rect::from_min_max(pos2(window.left() + 16.0, dock_bottom - 56.0), pos2(window.right() - 16.0 - 56.0 - 10.0, dock_bottom));
+        let round = Rect::from_min_size(pos2(capsule.right() + 10.0, capsule.top()), vec2(56.0, 56.0));
+        // The row leaves with the capsule while a solve runs: nothing there takes a touch meant for the pad.
+        let mut pages_list = None;
+        if lift > 0.0 && a > 0.5 {
+            let row = Rect::from_min_max(pos2(window.left() + 20.0, capsule.top() - 10.0 - 44.0), pos2(window.right() - 20.0, capsule.top() - 10.0));
+            area(ui, row, window, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if let Some(first) = first { first(ui, out) }
+                    // The room the pages take: what the other tools leave.
+                    let others = rest.len() as f32 * (44.0 + 8.0);
+                    let width = ui.available_width() - others;
+                    if tabs.len() > 2 {
+                        let current = tabs.iter().find(|t| t.2).map(|t| t.0.clone()).unwrap_or_default();
+                        let bits = vec![Bit::Text(current, 14.0, 600, fade(ink(), a)), Bit::Fill, Bit::Icon(icon::CHEVRON_UP, 15.0, fade(ink3(), a))];
+                        if press(Look::Soft, bits).width(W::Fixed(width)).height(44.0).radius(10.0).padding(16.0, 0.0).show(ui).clicked() { out.push(on_menu(if menu == Menu::Pages { Menu::Closed } else { Menu::Pages })) }
+                        if menu == Menu::Pages { pages_list = Some(tabs.clone()) }
+                    } else if !tabs.is_empty() {
+                        let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
+                        ui.allocate_ui(vec2(width, 44.0), |ui| if let Some(i) = kit::segments_of(ui, &names, true) { out.push(tabs[i].1.clone()) });
+                    } else {
+                        ui.add_space(width);
+                    }
+                    for tool in rest { tool(ui, out) }
+                });
+            });
+        }
+        draw_surface(ui.painter(), &nav_surface(), capsule, a);
+        let cell_w = capsule.width() / MAIN.len() as f32;
+        for (i, &(s, g, _)) in MAIN.iter().enumerate() {
+            let cell = Rect::from_center_size(pos2(capsule.left() + cell_w * (i as f32 + 0.5), capsule.center().y), vec2(56.0, 42.0));
+            let on = section == s;
+            if press(Look::Nav { on }, vec![Bit::Icon(g, 22.0, fade(if on { ink() } else { ink3() }, a))]).radius(22.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id(("nav", i)).show_at(ui, cell).clicked() { out.push(go(s)) }
+        }
+        // The round button opens the choice of the other sections, and stays lit while one of them shows.
+        draw_surface(ui.painter(), &nav_surface(), round, a);
+        let lit = menu == Menu::Sections || REST.iter().any(|r| r.0 == section);
+        if press(Look::Nav { on: lit }, vec![Bit::Icon(icon::ELLIPSIS, 22.0, fade(if lit { ink() } else { ink3() }, a))]).radius(22.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id("nav-more").show_at(ui, Rect::from_center_size(round.center(), vec2(44.0, 44.0))).clicked() {
+            out.push(on_menu(if menu == Menu::Sections { Menu::Closed } else { Menu::Sections }))
+        }
+        if let Some(d) = drawer { bottom_sheet(ui, window, d, motion.drawer, motion.content, out) }
+        if menu == Menu::Sections {
+            let about = about.map(|(n, v, m)| (n, v, pick(m)));
+            popover(ui, true, motion.menu, on_menu(Menu::Closed), 0.0, 0.0, out, |ui, out| sections(ui, section, user, signed_in, sync, about, |s| pick(go(s)), out));
+        } else if let Some(tabs) = pages_list {
+            popover(ui, true, motion.menu, on_menu(Menu::Closed), 0.0, 0.0, out, |ui, out| {
+                for (name, m, on) in tabs {
+                    let bits = vec![Bit::Text(name, 16.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill, Bit::Icon(icon::CHECK, 16.0, if on { ink() } else { Color::TRANSPARENT })];
+                    if press(Look::Tab { on }, bits).width(W::Fill).height(52.0).radius(10.0).padding(16.0, 0.0).show(ui).clicked() { out.push(pick(m)) }
+                }
+            });
+        }
+    } else {
+        // The side drawer takes its room at the right; the rest is the page.
+        let side_w = if drawer.as_ref().is_some() { DRAWER * motion.drawer.max(0.0) } else { 0.0 };
+        let main = Rect::from_min_max(window.min, pos2(window.right() - side_w, window.bottom()));
+        let head = Rect::from_min_max(pos2(main.left() + if height >= 700.0 { 28.0 } else { 148.0 }, main.top() + 30.0), pos2(main.right() - 40.0, main.top() + 70.0));
+        area(ui, head, head, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                match lead {
+                    Some(l) => l(ui, out),
+                    None => {
+                        kit::tx1(ui, title, 26.0, 600, fade(ink(), a));
+                    }
+                }
+                // The section's pages: a segmented control on the title's line.
+                if !tabs.is_empty() {
+                    ui.add_space(14.0);
+                    let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
+                    if let Some(i) = kit::segments(ui, &names) { out.push(tabs[i].1.clone()) }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for tool in tools.into_iter().rev() { tool(ui, out) }
+                });
+            });
+        });
+        let body_rect = Rect::from_min_max(pos2(main.left() + 148.0, main.top() + 84.0), pos2(main.right() - 40.0, main.bottom() - 24.0));
+        bodies(ui, body_rect, body, leaving, flip, &motion, out);
+        if let Some(d) = drawer { side_drawer(ui, Rect::from_min_max(pos2(main.right(), window.top()), window.max), d, motion.drawer, motion.content, out) }
+        // The navigation: a vertical capsule of seven icons, then two round buttons. Their names come as tooltips.
+        let profile_tip = sync.as_ref().map_or_else(|| t("Profile"), |s| format!("{} · {}", t("Profile"), s.1));
+        let seven: Vec<(Section, char, String)> = MAIN.iter().map(|&(s, g, name)| (s, g, t(name))).chain(REST[..3].iter().map(|&(s, g, name, _)| (s, g, if s == Section::Profile { profile_tip.clone() } else { t(name) }))).collect();
+        let capsule_h = 7.0 * 54.0 + 6.0;
+        let total = capsule_h + 2.0 * (10.0 + 60.0);
+        let top = window.center().y - total / 2.0;
+        let capsule = Rect::from_min_size(pos2(window.left() + 24.0, top), vec2(60.0, capsule_h));
+        draw_surface(ui.painter(), &nav_surface(), capsule, a);
+        let mut cell = |ui: &mut Ui, s: Section, g: char, name: String, centre: egui::Pos2| {
+            let on = section == s;
+            let r = press(Look::Nav { on }, vec![Bit::Icon(g, 20.0, fade(if on { ink() } else { ink3() }, a))]).radius(22.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id(("rail", s as u8)).show_at(ui, Rect::from_center_size(centre, vec2(44.0, 44.0)));
+            if kit::hint(r, name).clicked() { out.push(go(s)) }
+        };
+        for (i, (s, g, name)) in seven.into_iter().enumerate() { cell(ui, s, g, name, pos2(capsule.center().x, capsule.top() + 3.0 + 54.0 * (i as f32 + 0.5))) }
+        for (j, &(s, g, name, _)) in REST[3..].iter().enumerate() {
+            let round = Rect::from_min_size(pos2(capsule.left(), capsule.bottom() + 10.0 + j as f32 * 70.0), vec2(60.0, 60.0));
+            draw_surface(ui.painter(), &nav_surface(), round, a);
+            cell(ui, s, g, t(name), round.center());
+        }
+    }
+    if let Some((text, action)) = toast && motion.toast > 0.002 { toast_layer(ui, window, text, action, motion.toast, phone, out) }
+    if let Some(o) = overlay { area(ui, window, window, |ui| o(ui, out)) }
+}
+
+/// The page's body and, while it slides out, the one left. A page change is whole: the page left goes out one way
+/// as the new one comes in from the other. Only the entering one takes what is pressed.
+fn bodies<M>(ui: &mut Ui, rect: Rect, body: Piece<'_, M>, leaving: Option<Piece<'_, M>>, flip: bool, motion: &Motion, out: &mut Vec<M>) {
+    let e = motion.enter.clamp(0.0, 1.0);
+    let clip = rect.expand2(vec2(40.0, 0.0)).intersect(ui.max_rect());
+    let shift = |by: f32| vec2((motion.slide.x * by * (rect.width() + 80.0)).round(), (motion.slide.y * by * rect.height()).round());
+    let enter = |ui: &mut Ui| area(ui, rect.translate(shift(1.0 - e)), clip, |ui| body(ui, out));
+    let leave = |ui: &mut Ui| {
+        if let Some(l) = leaving.filter(|_| e < 1.0) {
+            let mut lost = Vec::new();
+            area(ui, rect.translate(shift(-e)), clip, |ui| {
+                ui.disable();
+                l(ui, &mut lost)
+            });
+        }
+    };
+    if flip {
+        leave(ui);
+        enter(ui);
+    } else {
+        enter(ui);
+        leave(ui);
+    }
+}
+
+/// What a phone's round button opens: who is here, then the sections that are not in the capsule, the one shown
+/// marked.
+#[allow(clippy::too_many_arguments)]
+fn sections<M>(ui: &mut Ui, section: Section, user: String, signed_in: bool, sync: Option<(char, String)>, more: Option<(String, String, M)>, go: impl Fn(Section) -> M, out: &mut Vec<M>) {
+    let status = sync.map_or_else(|| if signed_in { t("Synchronized") } else { t("Sign in to keep your times everywhere") }, |s| s.1);
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 4)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            if signed_in {
+                kit::avatar(ui, &user, 44.0);
+            } else {
+                kit::disc(ui, 44.0, track(), |p, r| icon_at(p, r.center(), icon::USER, 20.0, ink3()));
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                kit::tx1(ui, if signed_in { user } else { t("Not signed in") }, 17.0, 600, ink());
+                kit::small(ui, status);
+            });
+        });
+    });
+    ui.add_space(2.0);
+    let entry = |name: String, sub: String, g: char, on: bool, check: bool| {
+        let lines = Bit::Lines(vec![(name, 16.0, if on { 600 } else { 500 }, ink()), (sub, 13.0, 400, ink3())], 1.0);
+        let end = if check { Bit::Icon(icon::CHECK, 16.0, if on { ink() } else { Color::TRANSPARENT }) } else { Bit::Icon(icon::CHEVRON_RIGHT, 16.0, ink3()) };
+        press(Look::Tab { on }, vec![Bit::Icon(g, 20.0, if on { ink() } else { ink3() }), lines, Bit::Fill, end]).width(W::Fill).height(60.0).radius(10.0).padding(16.0, 0.0).spacing(14.0)
+    };
+    // What the page shown is about (the timer's puzzle), chosen from here.
+    if let Some((name, value, m)) = more
+        && entry(name, value, icon::LAYERS, false, false).show(ui).clicked()
+    {
+        out.push(m)
+    }
+    for &(s, g, name, sub) in &REST {
+        if entry(t(name), t(sub), g, s == section, true).show(ui).clicked() { out.push(go(s)) }
+    }
+}
+
+fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: Option<M>, close: M, f: f32, out: &mut Vec<M>) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let round = |g| press(Look::Soft, vec![Bit::Icon(g, 17.0, fade(ink2(), f))]).width(40.0).padding(0.0, 0.0);
+        if let Some(b) = back
+            && round(icon::BACK).show(ui).clicked()
+        {
+            out.push(b)
+        }
+        egui::Sides::new().shrink_left().show(
+            ui,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    kit::tx(ui, title, 20.0, 600, fade(ink(), f));
+                    if let Some(s) = sub { kit::tx(ui, s, 13.0, 500, fade(ink3(), f)); }
+                });
+            },
+            |ui| {
+                if round(icon::CLOSE).show(ui).clicked() { out.push(close) }
+            },
+        );
+    });
+}
+
+const DRAWER: f32 = 360.0;
+/// How far a phone's sheet hangs under the screen: its bottom corners are never seen.
+const FOOT: f32 = 24.0;
+
+fn side_drawer<M: Clone>(ui: &mut Ui, room: Rect, d: Drawer<'_, M>, open: f32, content: f32, out: &mut Vec<M>) {
+    let w = open.max(0.0);
+    if w <= 0.002 { return }
+    let c = (content * w).clamp(0.0, 1.0);
+    let f = c * c;
+    // A pane floating at the window's right, as the navigation does at its left: no hairline cuts the window.
+    let pane = Rect::from_min_size(pos2(room.left(), room.top() + 16.0), vec2(DRAWER - 16.0, room.height() - 32.0));
+    fill(ui.painter(), pane, 20.0, sunken());
+    let inner = pane.shrink2(vec2(24.0, 22.0)).translate(vec2(48.0 * (1.0 - c), 0.0));
+    area(ui, inner, pane.intersect(room), |ui| {
+        ui.spacing_mut().item_spacing.y = 18.0;
+        drawer_head(ui, d.title, d.sub, d.back, d.close, f, out);
+        let below = ui.available_rect_before_wrap();
+        (d.body)(ui, out);
+        // The content fades in under a veil of the pane's colour.
+        if f < 1.0 { fill(ui.painter(), below, 0.0, fade(sunken(), (1.0 - f) * 0.9)) }
+    });
+}
+
+fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, content: f32, out: &mut Vec<M>) {
+    let o = open.clamp(0.0, 1.2);
+    if o <= 0.002 { return }
+    let c = (content * o).clamp(0.0, 1.0);
+    if scrim(ui, window, 0.45 * o.min(1.0), "sheet-scrim") { out.push(d.close.clone()) }
+    // Across the whole screen and against its bottom: only its top corners show, its foot hangs under the screen.
+    let top = window.top() + window.height() / 8.0 + FOOT + window.height() * 0.9 * (1.0 - o);
+    let pane = Rect::from_min_max(pos2(window.left(), top), pos2(window.right(), window.bottom() + FOOT));
+    draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
+    ui.interact(pane, egui::Id::unique("sheet-pane"), Sense::click());
+    let inner = Rect::from_min_max(pane.min + vec2(20.0, 12.0), pane.max - vec2(20.0, 28.0 + 2.0 * FOOT));
+    area(ui, inner, inner.expand(2.0), |ui| {
+        ui.spacing_mut().item_spacing.y = 16.0;
+        grab(ui);
+        drawer_head(ui, d.title, d.sub, d.back, d.close, c, out);
+        (d.body)(ui, out);
+    });
+}
+
+/// The small bar a sheet is grabbed by.
+fn grab(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+    fill(ui.painter(), Rect::from_center_size(rect.center(), vec2(40.0, 4.0)), 9.0, line2());
+}
+
+/// A veil over the window, darker as `alpha` grows; true when it was pressed (what closes what is over it).
+pub fn scrim(ui: &mut Ui, window: Rect, alpha: f32, id: &str) -> bool {
+    fill(ui.painter(), window, 0.0, fade(Color::BLACK, alpha));
+    ui.interact(window, egui::Id::unique(id), Sense::click()).clicked()
+}
+
+fn toast_layer<M: Clone>(ui: &mut Ui, window: Rect, text: String, action: Option<(String, M)>, t: f32, phone: bool, out: &mut Vec<M>) {
+    let t = t.clamp(0.0, 1.0);
+    // The toast is the ground inverted: the ink as its fill, the ground as its text.
+    let words = crate::press::galley(ui, text, 14.0, 500, fade(sheet(), t), f32::INFINITY);
+    let button = action.as_ref().map(|(name, _)| crate::press::galley(ui, name.clone(), 14.0, 700, fade(sheet(), t), f32::INFINITY));
+    let w = words.size().x + button.as_ref().map_or(0.0, |b| 18.0 + b.size().x + 16.0) + 28.0;
+    let h = (words.size().y.max(30.0)) + 16.0;
+    let x = if phone { window.center().x - w / 2.0 } else { window.right() - 32.0 - w };
+    let y = window.bottom() - if phone { 110.0 } else { 32.0 } - h + 12.0 * (1.0 - t);
+    let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
+    draw_surface(ui.painter(), &crate::surface::Material { fill: ink(), radius: 10.0, shadow: 0.3, blur: 24.0 }, rect, t);
+    ui.painter().galley(pos2(rect.left() + 14.0, rect.center().y - words.size().y / 2.0), words.clone(), egui::Color32::WHITE);
+    if let (Some((name, m)), Some(_)) = (action, button) {
+        let at = Rect::from_min_size(pos2(rect.left() + 14.0 + words.size().x + 18.0, rect.center().y - 15.0), vec2(w - words.size().x - 46.0, 30.0));
+        if press(Look::Ghost, vec![Bit::Text(name, 14.0, 700, fade(sheet(), t))]).padding(8.0, 0.0).id("toast-action").show_at(ui, at).clicked() { out.push(m) }
+    }
+}
+
+/// A menu closed by a press outside it: floating at a place of the window (`top`, `right`), or rising from the
+/// bottom of a phone, where the thumb is.
+#[allow(clippy::too_many_arguments)]
+pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f32, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>)) {
+    let m = m.clamp(0.0, 1.0);
+    let window = ui.max_rect();
+    if phone {
+        if scrim(ui, window, 0.45 * m, "menu-scrim") { out.push(close) }
+        let foot = if cfg!(target_os = "android") { 30.0 } else { 16.0 } + FOOT;
+        // Measured first: it rises from under the screen, whole, and leaves the same way.
+        let id = egui::Id::unique("menu-height");
+        let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(window.height() * 0.5);
+        let y = window.bottom() + FOOT - h + window.height() * 0.6 * (1.0 - m);
+        let pane = Rect::from_min_max(pos2(window.left(), y), pos2(window.right(), y + h));
+        draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
+        ui.interact(pane, egui::Id::unique("menu-pane"), Sense::click());
+        let inner = Rect::from_min_max(pane.min + vec2(12.0, 12.0), pos2(pane.right() - 12.0, window.bottom() + 2000.0));
+        let used = area(ui, inner, window, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            grab(ui);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            content(ui, out);
+            ui.min_rect().height()
+        });
+        let next = used + 12.0 + foot;
+        if (next - h).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(id, next));
+            ui.ctx().request_repaint();
+        }
+        return;
+    }
+    if ui.interact(window, egui::Id::unique("menu-outside"), Sense::click()).clicked() { out.push(close) }
+    let id = egui::Id::unique("menu-size");
+    let size = ui.data(|d| d.get_temp::<Vec2>(id)).unwrap_or(vec2(240.0, 200.0));
+    let rect = Rect::from_min_size(pos2(window.right() - right - size.x, window.top() + top - 10.0 * (1.0 - m)), size);
+    let rect = Rect::from_center_size(rect.center(), rect.size() * (0.94 + 0.06 * m));
+    draw_surface(ui.painter(), &float_surface(), rect, m);
+    ui.interact(rect, egui::Id::unique("menu-panel"), Sense::click());
+    let used = area(ui, rect.shrink(6.0), rect, |ui| {
+        ui.set_min_width(200.0);
+        content(ui, out);
+        ui.min_rect().size()
+    }) + vec2(12.0, 12.0);
+    if (used - size).length() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, used));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// A dialog in the middle of the window, over a veil.
+pub fn dialog<M>(ui: &mut Ui, m: f32, close: M, width: f32, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>)) {
+    let m = m.clamp(0.0, 1.0);
+    let window = ui.max_rect();
+    if scrim(ui, window, 0.45 * m, "dialog-scrim") { out.push(close) }
+    let id = egui::Id::unique("dialog-height");
+    let w = width.min(window.width() - 32.0 - 52.0) + 52.0;
+    let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(200.0);
+    let rect = Rect::from_center_size(window.center() + vec2(0.0, 14.0 * (1.0 - m)), vec2(w, h) * (0.95 + 0.05 * m));
+    draw_surface(ui.painter(), &dialog_surface(), rect, m);
+    ui.interact(rect, egui::Id::unique("dialog-panel"), Sense::click());
+    let used = area(ui, rect.shrink(26.0), rect, |ui| {
+        content(ui, out);
+        ui.min_rect().height()
+    }) + 52.0;
+    if (used - h).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, used));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The sync's state for the rail: an icon and what it means.
+pub fn sync_badge(state: &crate::ctx::SyncState, pending: usize) -> Option<(char, String)> {
+    use crate::ctx::SyncState::*;
+    Some(match state {
+        Local => return None,
+        Syncing => (icon::REFRESH, t("Synchronizing…")),
+        Synced if pending == 0 => (icon::CLOUD, t("Synchronized")),
+        Synced | Offline => (icon::CLOUD_OFF, qbix_core::tf("Offline · {0} changes waiting", &[&pending])),
+        SignIn => (icon::ALERT, t("Sign in again to synchronize")),
+        Error(e) => (icon::ALERT, e.clone()),
+    })
+}

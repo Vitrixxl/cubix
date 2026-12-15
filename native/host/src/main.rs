@@ -1,6 +1,6 @@
 fn main() {
     quick_graphics();
-    qbixhost::run(winit::event_loop::EventLoop::new().expect("an event loop"));
+    qbixhost::run(winit::event_loop::EventLoop::with_user_event().build().expect("an event loop"));
 }
 
 /// A quick start, as the iced app's: Vulkan on the integrated card, a sleeping NVIDIA card left asleep (waking it

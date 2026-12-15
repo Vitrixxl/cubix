@@ -1,0 +1,185 @@
+//! A case's picture (from above, in 3D, or the catalogue's own for the other puzzles) and the player that turns an
+//! algorithm on a 3D cube, move by move, the cube turned by a drag.
+use crate::cube3d::{self, Mask, View3};
+use crate::spring::Spring;
+use egui::{Rect, Sense, Ui, vec2};
+use qbix_core::alg;
+use qbix_core::catalog::Case;
+use qbix_core::cube::Cube;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+mod pictures {
+    include!(concat!(env!("OUT_DIR"), "/cases.rs"));
+}
+
+/// The catalogue's picture of a case of another puzzle ("/cases/sq1-shape-1.svg" → its PNG), decoded once.
+fn picture(ui: &Ui, c: &Case) -> Option<egui::TextureHandle> {
+    thread_local! {
+        static TEXTURES: std::cell::RefCell<HashMap<&'static str, Option<egui::TextureHandle>>> = std::cell::RefCell::new(HashMap::new());
+    }
+    static BYTES: OnceLock<HashMap<&'static str, &'static [u8]>> = OnceLock::new();
+    let bytes = BYTES.get_or_init(|| pictures::CASES.iter().copied().collect());
+    let name = c.diagram.as_deref()?.rsplit('/').next()?.trim_end_matches(".svg").trim_end_matches(".png");
+    let (&key, &png) = bytes.get_key_value(name)?;
+    TEXTURES.with_borrow_mut(|t| {
+        t.entry(key).or_insert_with(|| {
+            let rgba = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.to_rgba8();
+            let image = egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw());
+            Some(ui.ctx().load_texture(key, image, egui::TextureOptions::LINEAR))
+        }).clone()
+    })
+}
+
+/// A case's picture at `size`.
+pub fn case(ui: &mut Ui, c: &Case, size: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    if !ui.is_rect_visible(rect) { return response }
+    match c.size() {
+        Some(n) => {
+            let mut cube = Cube::solved(n);
+            cube.apply(&alg::expand(&c.setup));
+            let mask = Mask::for_stage(&c.stage);
+            if cube3d::top_view(&c.stage) { cube3d::draw_top(ui.painter(), rect, &cube, &cube3d::CASE, mask) } else { cube3d::draw(ui.painter(), rect, &cube, &cube3d::CASE, mask, &View3::default()) }
+        }
+        None => match picture(ui, c) {
+            Some(t) => {
+                let s = t.size_vec2();
+                let k = (size / s.x).min(size / s.y);
+                ui.painter().image(t.id(), Rect::from_center_size(rect.center(), s * k), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+            }
+            None => crate::kit::icon_at(ui.painter(), rect.center(), crate::icon::BOX, size * 0.4, crate::theme::ink3()),
+        },
+    }
+    response
+}
+
+/// A picture of a cube after moves, with a mask (a method step's algorithms): from above when `top`, in the WCA's
+/// scheme (white on top) when `wca`, the cases' otherwise.
+pub fn moves(ui: &mut Ui, setup: &str, n: usize, mask: Mask, top: bool, wca: bool, size: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let mut cube = Cube::solved(n);
+        cube.apply(&alg::expand(setup));
+        let scheme = if wca { &cube3d::WCA } else { &cube3d::CASE };
+        if top { cube3d::draw_top(ui.painter(), rect, &cube, scheme, mask) } else { cube3d::draw(ui.painter(), rect, &cube, scheme, mask, &View3::default()) }
+    }
+    response
+}
+
+/// What the player's cube was turned by: a drag (its share of the cube's width each way), or its end.
+pub enum Turned {
+    Drag(f32, f32),
+    Release,
+}
+
+/// An algorithm played on a cube: the case it starts from, its moves, where it is and how fast it goes.
+pub struct Player {
+    start: Cube,
+    pub moves: Vec<String>,
+    /// Moves done.
+    pub at: usize,
+    /// How far into the next move (0–1).
+    progress: f32,
+    pub playing: bool,
+    pub speed: f32,
+    mask: Mask,
+    scheme: [crate::theme::Color; 6],
+    yaw: Spring,
+    pitch: Spring,
+}
+
+impl Player {
+    /// The player of `algorithm` on the cube `setup` makes (the case), at its start.
+    pub fn new(n: usize, setup: &str, algorithm: &str, mask: Mask) -> Self {
+        let mut start = Cube::solved(n);
+        start.apply(&alg::expand(setup));
+        let moves = alg::expand(algorithm).split_whitespace().map(String::from).filter(|m| alg::parse(m, n).is_some()).collect();
+        let view = View3::default();
+        Self { start, moves, at: 0, progress: 0.0, playing: false, speed: 1.0, mask, scheme: cube3d::CASE, yaw: Spring::smooth(view.yaw), pitch: Spring::smooth(view.pitch) }
+    }
+
+    pub fn play(&mut self) {
+        if self.at >= self.moves.len() {
+            self.at = 0;
+            self.progress = 0.0;
+        }
+        self.playing = !self.playing;
+    }
+
+    pub fn forward(&mut self) {
+        self.playing = false;
+        if self.progress > 0.0 { self.progress = 0.0; self.at = (self.at + 1).min(self.moves.len()) } else if self.at < self.moves.len() { self.at += 1 }
+    }
+
+    pub fn back(&mut self) {
+        self.playing = false;
+        self.progress = 0.0;
+        self.at = self.at.saturating_sub(1);
+    }
+
+    pub fn restart(&mut self) {
+        self.playing = false;
+        self.progress = 0.0;
+        self.at = 0;
+    }
+
+    /// Moves time on; whether it still moves.
+    pub fn step(&mut self, dt: f32) -> bool {
+        let turning = self.yaw.step(dt) | self.pitch.step(dt);
+        if !self.playing { return turning }
+        // A quarter turn in about a third of a second at speed 1, a little pause between moves.
+        self.progress += dt * 2.6 * self.speed;
+        if self.progress >= 1.18 {
+            self.progress = 0.0;
+            self.at += 1;
+            if self.at >= self.moves.len() {
+                self.playing = false;
+                return turning;
+            }
+        }
+        true
+    }
+
+    fn state(&self) -> (Cube, View3) {
+        let mut cube = self.start.clone();
+        for m in &self.moves[..self.at.min(self.moves.len())] {
+            cube.apply(m);
+        }
+        let mut view = View3 { yaw: self.yaw.value, pitch: self.pitch.value, turning: None };
+        if self.at < self.moves.len() && self.progress > 0.0 && let Some(m) = alg::parse(&self.moves[self.at], cube.n) {
+            let p = self.progress.min(1.0);
+            // Eased in and out.
+            let e = p * p * (3.0 - 2.0 * p);
+            let quarters = match m.quarters { 3 => -1.0, q => q as f32 };
+            view.turning = Some((m.axis, m.layers, quarters * std::f32::consts::FRAC_PI_2 * e));
+        }
+        (cube, view)
+    }
+
+    pub fn turn_view(&mut self, dyaw: f32, dpitch: f32) {
+        self.yaw.set(self.yaw.value + dyaw);
+        self.pitch.set((self.pitch.value + dpitch).clamp(-1.3, 1.3));
+    }
+
+    /// Back to the usual angle.
+    pub fn settle_view(&mut self) {
+        let v = View3::default();
+        let turns = ((self.yaw.value - v.yaw) / std::f32::consts::TAU).round();
+        self.yaw.to(v.yaw + turns * std::f32::consts::TAU);
+        self.pitch.to(v.pitch);
+    }
+
+    /// The cube as it stands, `size` wide; turned by a drag.
+    pub fn view(&self, ui: &mut Ui, size: f32) -> Option<Turned> {
+        let (cube, view) = self.state();
+        let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::drag());
+        cube3d::draw(ui.painter(), rect, &cube, &self.scheme, self.mask, &view);
+        let grab = if response.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab };
+        let response = response.on_hover_cursor(grab);
+        if response.drag_stopped() { return Some(Turned::Release) }
+        let d = response.drag_delta();
+        let k = 3.0 / rect.width().max(1.0);
+        (d != egui::Vec2::ZERO).then(|| Turned::Drag(d.x * k, d.y * k))
+    }
+}

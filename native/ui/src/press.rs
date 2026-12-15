@@ -1,0 +1,325 @@
+//! Everything you can press: one widget whose hover and press are springs, so each button answers the pointer at
+//! once and settles smoothly; it sinks a little when pressed, and says when it cannot be pressed. `switch` is the
+//! on/off toggle.
+//!
+//! What a button holds is a row of `Bit`s (texts, icons, room that grows), measured first so the button can size
+//! itself around them, as iced's widget did.
+use crate::spring::Spring;
+use crate::surface::{boxed, fill, radius};
+use crate::theme::*;
+use egui::{Align2, FontId, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Look {
+    /// The one main action of a screen: the accent, filled.
+    Primary,
+    /// A secondary action that matters: a tint of the accent, its text in the accent.
+    Tonal,
+    /// A plain action on the track's grey.
+    Soft,
+    /// Nothing until the pointer comes, then the track's grey.
+    Ghost,
+    /// A segment among others in a track: the chosen one raised on its own thumb.
+    Tab { on: bool },
+    /// A section in the rail: the chosen one on a panel of its own.
+    Nav { on: bool },
+    /// A filter among others: outlined, the chosen one tinted with the accent.
+    Chip { on: bool },
+    /// A destructive action: a red tint.
+    Danger,
+}
+
+/// A piece of what a button (or a row) shows, laid out from left to right and centred across.
+pub enum Bit {
+    /// A text: its words, size, weight and colour.
+    Text(String, f32, u16, Color),
+    /// An icon of Lucide's font.
+    Icon(char, f32, Color),
+    /// Room that takes what the others leave.
+    Fill,
+    /// A fixed gap.
+    Gap(f32),
+    /// Lines over one another (a title and what it says), each a text, `gap` apart; as wide as what is left.
+    Lines(Vec<(String, f32, u16, Color)>, f32),
+    /// Something drawn of its own, at a size.
+    Paint(Vec2, Box<dyn FnOnce(&egui::Painter, Rect)>),
+}
+
+pub fn text(s: impl Into<String>, size: f32, weight: u16, colour: Color) -> Bit { Bit::Text(s.into(), size, weight, colour) }
+pub fn icon(g: char, size: f32, colour: Color) -> Bit { Bit::Icon(g, size, colour) }
+
+/// How wide a button is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum W {
+    Fixed(f32),
+    Fill,
+    Shrink,
+}
+
+impl From<f32> for W {
+    fn from(w: f32) -> Self { W::Fixed(w) }
+}
+
+enum Sized {
+    Galley(Arc<egui::Galley>),
+    Stack(Vec<Arc<egui::Galley>>, f32),
+    Fill,
+    Gap(f32),
+    Paint(Vec2, Box<dyn FnOnce(&egui::Painter, Rect)>),
+}
+
+impl Sized {
+    fn size(&self) -> Vec2 {
+        match self {
+            Sized::Galley(g) => g.size(),
+            Sized::Stack(lines, gap) => vec2(lines.iter().map(|g| g.size().x).fold(0.0, f32::max), lines.iter().map(|g| g.size().y).sum::<f32>() + gap * lines.len().saturating_sub(1) as f32),
+            Sized::Fill => Vec2::ZERO,
+            Sized::Gap(w) => vec2(*w, 0.0),
+            Sized::Paint(s, _) => *s,
+        }
+    }
+}
+
+pub fn galley(ui: &Ui, s: String, size: f32, weight: u16, colour: Color, wrap: f32) -> Arc<egui::Galley> {
+    let font = FontId::new(size, crate::theme::text(weight));
+    ui.fonts_mut(|f| f.layout(s, font, colour.into(), wrap))
+}
+
+pub fn icon_galley(ui: &Ui, g: char, size: f32, colour: Color) -> Arc<egui::Galley> { ui.fonts_mut(|f| f.layout_no_wrap(g.to_string(), FontId::new(size, icons()), colour.into())) }
+
+/// A row of bits laid out in `rect`: measured, the room left shared by the `Fill`s, each centred across.
+pub struct RowLayout {
+    bits: Vec<Sized>,
+    spacing: f32,
+}
+
+impl RowLayout {
+    pub fn new(ui: &Ui, bits: Vec<Bit>, spacing: f32, wrap: f32) -> Self {
+        let bits = bits.into_iter().map(|b| match b {
+            Bit::Text(s, size, w, c) => Sized::Galley(galley(ui, s, size, w, c, f32::INFINITY)),
+            Bit::Icon(g, size, c) => Sized::Galley(icon_galley(ui, g, size, c)),
+            Bit::Fill => Sized::Fill,
+            Bit::Gap(w) => Sized::Gap(w),
+            Bit::Lines(lines, gap) => Sized::Stack(lines.into_iter().map(|(s, size, w, c)| galley(ui, s, size, w, c, wrap)).collect(), gap),
+            Bit::Paint(size, f) => Sized::Paint(size, f),
+        }).collect();
+        RowLayout { bits, spacing }
+    }
+
+    /// The size the row needs (`Fill`s take none).
+    pub fn size(&self) -> Vec2 {
+        let n = self.bits.iter().filter(|b| !matches!(b, Sized::Fill)).count();
+        let w: f32 = self.bits.iter().map(|b| b.size().x).sum::<f32>() + self.spacing * n.saturating_sub(1) as f32;
+        vec2(w, self.bits.iter().map(|b| b.size().y).fold(0.0, f32::max))
+    }
+
+    /// Draws the row in `rect`; with no `Fill` it sits in the middle.
+    pub fn paint(self, painter: &egui::Painter, rect: Rect) {
+        let need = self.size();
+        let fills = self.bits.iter().filter(|b| matches!(b, Sized::Fill)).count();
+        let spare = (rect.width() - need.x).max(0.0);
+        let mut x = if fills == 0 { rect.left() + spare / 2.0 } else { rect.left() };
+        let cy = rect.center().y;
+        let mut first = true;
+        for bit in self.bits {
+            if matches!(bit, Sized::Fill) {
+                x += spare / fills as f32;
+                continue;
+            }
+            if !first { x += self.spacing }
+            first = false;
+            let s = bit.size();
+            match bit {
+                Sized::Galley(g) => painter.galley(pos2(x, cy - s.y / 2.0), g, egui::Color32::WHITE),
+                Sized::Stack(lines, gap) => {
+                    let mut y = cy - s.y / 2.0;
+                    for g in lines {
+                        let h = g.size().y;
+                        painter.galley(pos2(x, y), g, egui::Color32::WHITE);
+                        y += h + gap;
+                    }
+                }
+                Sized::Paint(size, f) => f(painter, Rect::from_min_size(pos2(x, cy - size.y / 2.0), size)),
+                _ => {}
+            }
+            x += s.x;
+        }
+    }
+}
+
+pub struct Press {
+    look: Look,
+    bits: Vec<Bit>,
+    enabled: bool,
+    width: W,
+    height: Option<f32>,
+    radius: f32,
+    padding: Vec2,
+    spacing: f32,
+    opacity: f32,
+    id: Option<egui::Id>,
+}
+
+/// A button of `look` showing `bits`, 40 tall, 16 of room at its sides.
+pub fn press(look: Look, bits: Vec<Bit>) -> Press { Press { look, bits, enabled: true, width: W::Shrink, height: Some(40.0), radius: 10.0, padding: vec2(16.0, 0.0), spacing: 7.0, opacity: 1.0, id: None } }
+
+impl Press {
+    pub fn width(mut self, w: impl Into<W>) -> Self {
+        self.width = w.into();
+        self
+    }
+    /// A fixed height; `None` lets the content and the padding decide.
+    pub fn height(mut self, h: impl Into<Option<f32>>) -> Self {
+        self.height = h.into();
+        self
+    }
+    pub fn radius(mut self, r: f32) -> Self {
+        self.radius = r;
+        self
+    }
+    /// The room around the content: across, then down.
+    pub fn padding(mut self, x: f32, y: f32) -> Self {
+        self.padding = vec2(x, y);
+        self
+    }
+    pub fn spacing(mut self, s: f32) -> Self {
+        self.spacing = s;
+        self
+    }
+    pub fn opacity(mut self, o: f32) -> Self {
+        self.opacity = o.clamp(0.0, 1.0);
+        self
+    }
+    /// Whether it can be pressed (one that cannot says so, washed out).
+    pub fn enabled(mut self, on: bool) -> Self {
+        self.enabled = on;
+        self
+    }
+    pub fn id(mut self, id: impl std::hash::Hash + std::fmt::Debug) -> Self {
+        self.id = Some(egui::Id::unique(id));
+        self
+    }
+
+    /// Lays the button out where the `ui` places the next widget.
+    pub fn show(self, ui: &mut Ui) -> Response {
+        let wrap = match self.width {
+            W::Fixed(w) => w - 2.0 * self.padding.x,
+            W::Fill => ui.available_width() - 2.0 * self.padding.x,
+            W::Shrink => f32::INFINITY,
+        };
+        let layout = RowLayout::new(ui, self.bits, self.spacing, wrap.max(10.0));
+        let need = layout.size();
+        let w = match self.width {
+            W::Fixed(w) => w,
+            W::Fill => ui.available_width(),
+            W::Shrink => need.x + 2.0 * self.padding.x,
+        };
+        let h = self.height.unwrap_or(need.y + 2.0 * self.padding.y);
+        let (rect, response) = ui.allocate_exact_size(vec2(w, h), if self.enabled { Sense::click() } else { Sense::hover() });
+        paint(ui, self.id.unwrap_or(response.id), self.look, self.enabled, self.radius, self.opacity, rect, &response, layout, self.padding);
+        if self.enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
+    }
+
+    /// Draws the button at `rect`, and answers presses there.
+    pub fn show_at(self, ui: &mut Ui, rect: Rect) -> Response {
+        let layout = RowLayout::new(ui, self.bits, self.spacing, (rect.width() - 2.0 * self.padding.x).max(10.0));
+        let response = ui.interact(rect, self.id.unwrap_or_else(|| ui.next_auto_id()), if self.enabled { Sense::click() } else { Sense::hover() });
+        ui.skip_ahead_auto_ids(1);
+        paint(ui, response.id, self.look, self.enabled, self.radius, self.opacity, rect, &response, layout, self.padding);
+        response
+    }
+}
+
+/// The resting, hovered and pressed fills of a look.
+fn fills(look: Look) -> (Color, Color, Color) {
+    match look {
+        Look::Primary => (acc(), acc_hi(), acc_lo()),
+        Look::Tonal => (acc_tint(), acc_tint2(), acc_tint2()),
+        Look::Soft => (track(), mix(track(), ink(), 0.07), mix(track(), ink(), 0.12)),
+        Look::Ghost => (fade(track(), 0.0), track(), line2()),
+        Look::Tab { on: false } => (fade(ink(), 0.0), fade(ink(), 0.05), fade(ink(), 0.08)),
+        Look::Tab { on: true } => (raised(), raised(), raised()),
+        Look::Nav { on: false } => (fade(ink(), 0.0), fade(ink(), 0.05), fade(ink(), 0.08)),
+        Look::Nav { on: true } => (fade(ink(), 0.14), fade(ink(), 0.16), fade(ink(), 0.18)),
+        Look::Chip { on: false } => (fade(sunken(), 0.0), sunken(), track()),
+        Look::Chip { on: true } => (acc_tint(), acc_tint2(), acc_tint2()),
+        Look::Danger => (bad_soft(), bad_soft2(), bad_soft2()),
+    }
+}
+
+/// The springs of hover and press of a widget, stepped by the frame's time; asks for frames while they move.
+pub fn springs(ui: &Ui, id: egui::Id, hover: bool, down: bool) -> (f32, f32) {
+    let dt = ui.input(|i| i.stable_dt).min(1.0 / 20.0);
+    let (h, p, moving) = ui.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(id.with("springs"), || (Spring::quick(0.0), Spring::quick(0.0)));
+        s.0.to(if hover { 1.0 } else { 0.0 });
+        s.1.to(if down { 1.0 } else { 0.0 });
+        let moving = s.0.step(dt) | s.1.step(dt);
+        (s.0.value, s.1.value, moving)
+    });
+    if moving { ui.ctx().request_repaint() }
+    (h, p)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, r: f32, opacity: f32, rect: Rect, response: &Response, layout: RowLayout, padding: Vec2) {
+    if !ui.is_rect_visible(rect) { return }
+    // No hover on a phone: a finger leaves its pointer where it lifted, lighting what is there.
+    let hover = enabled && response.hovered() && !cfg!(target_os = "android") && !ui.input(|i| i.any_touches());
+    let down = enabled && response.is_pointer_button_down_on();
+    let (h, p) = springs(ui, id, hover, down);
+    // Pressed, the button sinks: 3% smaller around its centre.
+    let s = 1.0 - 0.03 * p;
+    let scaled = Rect::from_center_size(rect.center(), rect.size() * s);
+    // Round, soft to the eye: every button rounds 1.4 times what it asks (small ones a little less).
+    let corner = ((if r == 10.0 && rect.height() <= 34.0 { 8.0 } else { r }) * 1.4).min(rect.height() / 2.0) * s;
+    let strength = if enabled { 1.0 } else { 0.45 } * opacity;
+    let (rest, over, pressed) = fills(look);
+    let colour = fade(mix(mix(rest, over, h), pressed, p), strength);
+    let painter = ui.painter();
+    let quiet = matches!(look, Look::Ghost | Look::Tab { on: false } | Look::Nav { on: false } | Look::Chip { .. });
+    let colour = if !enabled && !quiet { fade(track(), opacity) } else { colour };
+    // Only the chosen segment stands a hair above its track.
+    if matches!(look, Look::Tab { on: true }) && enabled {
+        let shadow = egui::epaint::Shadow { offset: [0, 1], blur: 2, spread: 0, color: fade(shade(), 0.2 * (1.0 - p) * strength).into() };
+        painter.add(shadow.as_shape(scaled, radius(corner)));
+    }
+    match look {
+        Look::Chip { on } if enabled => boxed(painter, scaled, corner, colour, fade(if on { acc_edge() } else { line() }, strength)),
+        _ => fill(painter, scaled, corner, colour),
+    }
+    layout.paint(painter, rect.shrink2(vec2(padding.x, 0.0)));
+    // What cannot be pressed is washed out by its own fill (or the page's, if it has none).
+    if !enabled {
+        let veil = if colour.a > 0.5 { colour } else { sheet() };
+        fill(painter, scaled, corner, fade(veil, 0.55 * opacity));
+    }
+}
+
+/// An on/off switch whose knob glides to its side.
+pub fn switch(ui: &mut Ui, on: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::click());
+    let id = response.id;
+    let dt = ui.input(|i| i.stable_dt).min(1.0 / 20.0);
+    let hover = response.hovered() && !cfg!(target_os = "android");
+    let (k, h, moving) = ui.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(id.with("switch"), || (Spring::quick(if on { 1.0 } else { 0.0 }), Spring::quick(0.0)));
+        s.0.to(if on { 1.0 } else { 0.0 });
+        s.1.to(if hover { 1.0 } else { 0.0 });
+        let moving = s.0.step(dt) | s.1.step(dt);
+        (s.0.value, s.1.value, moving)
+    });
+    if moving { ui.ctx().request_repaint() }
+    // Off, a veil of ink that reads on any surface; on, the accent.
+    let colour = mix(mix(raised(), ink(), 0.1 + 0.06 * h), mix(acc(), ink(), 0.1 * h), k);
+    let painter = ui.painter();
+    fill(painter, rect, 12.0, colour);
+    let d = 18.0;
+    let x = rect.left() + 3.0 + (rect.width() - d - 6.0) * k;
+    painter.circle_filled(Pos2::new(x + d / 2.0, rect.top() + 3.0 + d / 2.0), d / 2.0, egui::Color32::WHITE);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Text drawn at a point, as the painter's `text` does, in the app's faces.
+pub fn label_at(painter: &egui::Painter, at: Pos2, anchor: Align2, s: impl ToString, size: f32, weight: u16, colour: Color) -> Rect { painter.text(at, anchor, s, FontId::new(size, crate::theme::text(weight)), colour.into()) }
