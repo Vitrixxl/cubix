@@ -324,7 +324,10 @@ impl Page {
                 if ctx.update {
                     kit::line(t("Version")).sub(t("A new version is available")).right(|ui| if kit::button(Look::Primary, None, t("Update"), true).show(ui).clicked() { out.push(Msg::Update) }).show(ui);
                 } else {
-                    kit::line(t("Version")).value(env!("CARGO_PKG_VERSION")).show(ui);
+                    // A served build says when it was made: what tells two of them apart.
+                    let build = crate::ctx::build();
+                    let made = if build > 0 { format!("{} · {}", env!("CARGO_PKG_VERSION"), qbix_core::date::with_time(build as i64 * 60_000)) } else { env!("CARGO_PKG_VERSION").to_string() };
+                    kit::line(t("Version")).value(made).show(ui);
                 }
             });
         });
