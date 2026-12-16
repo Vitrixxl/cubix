@@ -196,7 +196,9 @@ pub struct Store {
     pub journey: BTreeMap<String, Value>,
     pub outbox: Vec<Op>,
     pub cursor: i64,
-    /// The current timer session of each context, by its key.
+    /// The current timer session of each context, by its key: this run's only. A session lasts while the app is open,
+    /// the next launch starts another, and two devices open at once each keep their own.
+    #[serde(skip)]
     pub current: BTreeMap<String, i64>,
     next: i64,
     #[serde(skip)]
@@ -321,22 +323,16 @@ impl Store {
         id
     }
 
-    /// The timer session of `context` solves go to: the current one, or its latest, made when there is none.
+    /// The timer session of `context` solves go to: this run's, made with its first solve.
     pub fn session(&mut self, context: &Context) -> i64 {
-        let key = context_key(context);
-        if let Some(&id) = self.current.get(&key) && self.session_row(id).is_some() { return id }
-        if let Some(s) = self.sessions.iter().rev().find(|s| s.mode == "playground" && s.context() == *context) {
-            let id = s.id;
-            self.current.insert(key, id);
-            return id;
+        match self.current_session(context) {
+            Some(id) => id,
+            None => self.new_session("playground", context, vec![], None),
         }
-        self.new_session("playground", context, vec![], None)
     }
 
-    /// The timer session of `context` shown now: the current one, or its latest; None before any.
-    pub fn current_session(&self, context: &Context) -> Option<i64> {
-        self.current.get(&context_key(context)).copied().filter(|id| self.session_row(*id).is_some()).or_else(|| self.sessions.iter().rev().find(|s| s.mode == "playground" && s.context() == *context).map(|s| s.id))
-    }
+    /// The timer session of `context` shown now: this run's; None before its first solve.
+    pub fn current_session(&self, context: &Context) -> Option<i64> { self.current.get(&context_key(context)).copied().filter(|id| self.session_row(*id).is_some()) }
 
     pub fn sessions_of<'a>(&'a self, mode: &'a str, context: &'a Context) -> impl DoubleEndedIterator<Item = &'a Session> { self.sessions.iter().filter(move |s| s.mode == mode && s.context() == *context) }
 

@@ -439,5 +439,12 @@
  "No learned case in this set": "Ningún caso aprendido en este set",
  "Choose among all cases to pick from every one.": "Elige entre todos los casos para escoger cualquiera.",
  "Show the solution": "Mostrar la solución",
- "The case's algorithm under the time, from the start of each try": "El algoritmo del caso bajo el tiempo, desde el inicio de cada intento"
+ "The case's algorithm under the time, from the start of each try": "El algoritmo del caso bajo el tiempo, desde el inicio de cada intento",
+ "One phase": "Una fase",
+ "The whole solve, one time": "Toda la resolución, un solo tiempo",
+ "F2L, last layer": "F2L, última capa",
+ "Cross, F2L, last layer": "Cruz, F2L, última capa",
+ "Cross, F2L, OLL, PLL": "Cruz, F2L, OLL, PLL",
+ "Search the guides": "Buscar en las guías",
+ "Nothing in the guides for “{0}”": "Nada en las guías para «{0}»"
 }

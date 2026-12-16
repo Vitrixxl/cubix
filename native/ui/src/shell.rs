@@ -134,11 +134,11 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         bodies(ui, body_rect, body, leaving, flip, &motion, out);
         draw_surface(ui.painter(), &nav_surface(), capsule, a);
         // The capsule split in as many equal places as it has tabs; the lit one on a pill filling its place but for a
-        // hair all around. The icons are light, the lit one on its pill.
+        // hair all around, as wide at its ends as above and below. The icons are light, the lit one on its pill.
         let inset = 4.0;
-        let step = (capsule.width() - 2.0 * inset) / MAIN.len() as f32;
+        let step = (capsule.width() - inset) / MAIN.len() as f32;
         for (i, &(s, g, _)) in MAIN.iter().enumerate() {
-            let cell = Rect::from_min_size(pos2(capsule.left() + inset + step * i as f32, capsule.top() + inset), vec2(step, capsule.height() - 2.0 * inset)).shrink2(vec2(2.0, 0.0));
+            let cell = Rect::from_min_size(pos2(capsule.left() + inset + step * i as f32, capsule.top() + inset), vec2(step - inset, capsule.height() - 2.0 * inset));
             let on = section == s;
             if press(Look::Nav { on }, vec![Bit::Icon(g, 24.0, fade(if on { ink() } else { ink2() }, a))]).radius(cell.height() / 2.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id(("nav", i)).show_at(ui, cell).clicked() { out.push(go(s)) }
         }
@@ -196,7 +196,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         let profile_tip = sync.as_ref().map_or_else(|| t("Profile"), |s| format!("{} · {}", t("Profile"), s.1));
         let seven: Vec<(Section, char, String)> = MAIN.iter().map(|&(s, g, name)| (s, g, t(name))).chain(REST[..3].iter().map(|&(s, g, name, _)| (s, g, if s == Section::Profile { profile_tip.clone() } else { t(name) }))).collect();
         let capsule_h = 7.0 * 54.0 + 6.0;
-        let total = capsule_h + 2.0 * (10.0 + 60.0);
+        let total = capsule_h + 3.0 * (10.0 + 60.0);
         let top = window.center().y - total / 2.0;
         let capsule = Rect::from_min_size(pos2(window.left() + 24.0, top), vec2(60.0, capsule_h));
         draw_surface(ui.painter(), &nav_surface(), capsule, a);
@@ -211,6 +211,10 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             draw_surface(ui.painter(), &nav_surface(), round, a);
             cell(ui, s, g, t(name), round.center());
         }
+        // Under them, on the accent: a coffee offered.
+        let cup = Rect::from_min_size(pos2(capsule.left(), capsule.bottom() + 10.0 + 2.0 * 70.0), vec2(60.0, 60.0));
+        let r = press(Look::Primary, vec![Bit::Icon(icon::COFFEE, 22.0, fade(on_acc(), a))]).radius(30.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id("rail-coffee").show_at(ui, cup);
+        if kit::hint(r, t("Buy me a coffee")).clicked() { crate::ctx::open_url(COFFEE); }
     }
     if let Some(d) = opened { drawer_dialog(ui, window, d, motion.drawer, motion.content, out) }
     if let Some((text, action)) = toast && motion.toast > 0.002 { toast_layer(ui, window, text, action, motion.toast, phone, out) }
@@ -339,7 +343,15 @@ fn sections<M>(ui: &mut Ui, section: Section, user: String, signed_in: bool, syn
     for &(s, g, name, sub) in &REST {
         if entry(t(name), t(sub), g, s == section, true).show(ui).clicked() { out.push(go(s)) }
     }
+    ui.add_space(8.0);
+    if press(Look::Primary, vec![Bit::Icon(icon::COFFEE, 20.0, on_acc()), Bit::Text(t("Buy me a coffee"), 16.0, 600, on_acc())]).width(W::Fill).height(54.0).radius(14.0).spacing(10.0).id("menu-coffee").show(ui).clicked() {
+        crate::ctx::open_url(COFFEE);
+    }
+    ui.add_space(6.0);
 }
+
+/// Where a coffee is offered to the one making the app.
+const COFFEE: &str = "https://buymeacoffee.com/vitrixxl";
 
 fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: Option<M>, close: M, f: f32, out: &mut Vec<M>) {
     ui.horizontal(|ui| {

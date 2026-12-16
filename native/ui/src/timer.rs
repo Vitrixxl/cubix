@@ -56,6 +56,8 @@ pub enum Msg {
     // Typing times instead of timing them.
     Typed(String),
     SaveTyped,
+    /// Timed in phases: how many.
+    Phases(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,6 +68,8 @@ pub enum Pane {
     Sessions,
     /// A time typed instead of timed.
     Entry,
+    /// How many phases a solve is timed in.
+    Phases,
 }
 
 pub struct Page {
@@ -237,7 +241,7 @@ impl Page {
             return Task::none();
         }
         // Timed in phases: each press before the last phase marks the end of one.
-        let phases: usize = ctx.store.settings.pref("timer.phases").and_then(|p| p.parse().ok()).unwrap_or(1);
+        let phases = Self::phases(ctx);
         if self.timer.phase == Phase::Running && self.splits.len() + 1 < phases {
             self.splits.push(self.timer.elapsed(now));
             return Task::none();
@@ -295,6 +299,11 @@ impl Page {
             }
             Msg::Drawer(None) if self.menu_open && ctx.phone => self.menu_open = false,
             Msg::Drawer(None) => self.open = Some(false),
+            Msg::Phases(n) => {
+                ctx.store.settings.set_pref("timer.phases", n.to_string());
+                ctx.changed();
+                self.open = Some(false);
+            }
             Msg::Menu(open) => {
                 self.menu_open = open;
                 self.menu.to(if open { 1.0 } else { 0.0 });
@@ -574,7 +583,10 @@ impl Page {
             })
         };
         let mut tools = vec![tool(icon::PENCIL, self.is_open() && self.pane == Pane::Entry, t("Enter a time"), Msg::Drawer(Some(Pane::Entry)))];
-        if !Self::attempt_mode(ctx) { tools.push(tool(icon::FLAG, comp, t("Competition round"), Msg::Comp(!comp))) }
+        if !Self::attempt_mode(ctx) {
+            tools.push(tool(icon::SPLIT, Self::phases(ctx) > 1 || (self.is_open() && self.pane == Pane::Phases), t("Phases"), Msg::Drawer(Some(Pane::Phases))));
+            tools.push(tool(icon::FLAG, comp, t("Competition round"), Msg::Comp(!comp)));
+        }
         tools.push(tool(icon::LIST, self.is_open() && self.pane == Pane::Session, t("Session"), Msg::Drawer(Some(Pane::Session))));
         tools
     }
@@ -977,6 +989,7 @@ impl Page {
         let pane = self.pane;
         let body = piece(move |ui: &mut Ui, out: &mut Vec<Msg>| match pane {
             Pane::Entry => self.entry_view(ui, out),
+            Pane::Phases => Self::phases_view(ui, ctx, out),
             Pane::Session => self.session_view(ui, ctx, out),
             Pane::Solves => self.solves_view(ui, ctx, out),
             Pane::Solve(id) => self.solve_view(ui, id, ctx, out),
@@ -984,12 +997,25 @@ impl Page {
         });
         let (title, sub, back): (String, Option<String>, Option<Msg>) = match self.pane {
             Pane::Entry => (t("Enter a time"), None, None),
+            Pane::Phases => (t("Phases"), None, None),
             Pane::Session => (session_title(&ctx.store, session), Some(qbix_core::i18n::plural(n, "{0} solve", "{0} solves")), None),
             Pane::Solves => (t("All solves"), Some(n.to_string()), Some(Msg::Drawer(Some(Pane::Session)))),
             Pane::Solve(id) => (ctx.store.get(id).map_or_else(|| t("Solve"), fmt_solve_of), ctx.store.get(id).map(|s| date::with_time(s.at())), Some(Msg::Drawer(Some(Pane::Solves)))),
             Pane::Sessions => (t("Sessions"), Some(Self::context(ctx).label()), Some(Msg::Drawer(Some(Pane::Session)))),
         };
         Drawer { wide: false, open: self.is_open(), key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
+    }
+
+    /// How many phases a solve is timed in: each press before the last ends one.
+    fn phases(ctx: &Ctx) -> usize { ctx.store.settings.pref("timer.phases").and_then(|p| p.parse().ok()).unwrap_or(1) }
+
+    fn phases_view(ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        let n = Self::phases(ctx);
+        let choices = [(t("One phase"), t("The whole solve, one time")), (tf("{0} phases", &[&2]), t("F2L, last layer")), (tf("{0} phases", &[&3]), t("Cross, F2L, last layer")), (tf("{0} phases", &[&4]), t("Cross, F2L, OLL, PLL"))];
+        for (i, (title, sub)) in choices.into_iter().enumerate() {
+            if kit::option(ui, title, sub, n == i + 1) { out.push(Msg::Phases(i as u8 + 1)) }
+        }
     }
 
     /// A time typed instead of timed: it joins the session with the scramble shown.
