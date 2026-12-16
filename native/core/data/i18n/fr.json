@@ -419,5 +419,7 @@
  "Delete this solve?": "Supprimer ce temps ?",
  "Delete this session and its solves?": "Supprimer cette session et ses temps ?",
  "Delete the last try?": "Supprimer le dernier essai ?",
- "Remove this friend?": "Retirer cet ami ?"
+ "Remove this friend?": "Retirer cet ami ?",
+ "Tap for the next one": "Appuie pour passer au suivant",
+ "Press Space for the next one": "Espace pour passer au suivant"
 }

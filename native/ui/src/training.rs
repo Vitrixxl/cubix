@@ -476,7 +476,7 @@ impl Page {
             Msg::Press if self.menu_open || matches!(self.acts(ctx), Kind::Recognition | Kind::Daily) || self.module == Some("cross") => {}
             Msg::Press => {
                 // After a solve, a press only goes on to the next case: it is seen before a hold starts its time.
-                if self.timer.phase == Phase::Stopped && self.revealed {
+                if self.goes_on() {
                     task = self.next(ctx);
                 } else if let Some(stop) = self.timer.press(now) {
                     task = self.stopped(stop, ctx)
@@ -1106,7 +1106,7 @@ impl Page {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 kit::centre_row(ui, "case-actions", 8.0, |ui| {
                     if !alone && kit::button(Look::Soft, Some(icon::EYE), if self.revealed { t("Hide case") } else { t("Reveal case") }, false).show(ui).clicked() { out.push(Msg::Reveal) }
-                    if kit::button(Look::Soft, None, t("Next case"), false).show(ui).clicked() { out.push(Msg::Next) }
+                    if kit::button(if self.goes_on() { Look::Primary } else { Look::Soft }, None, t("Next case"), false).show(ui).clicked() { out.push(Msg::Next) }
                 });
                 self.fixes(ui, ctx, out);
             },
@@ -1140,7 +1140,7 @@ impl Page {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 kit::centre_row(ui, "steps-actions", 8.0, |ui| {
                     if steps::has_solutions(spec) && kit::button(Look::Soft, Some(icon::EYE), if self.revealed { t("Hide") } else { t("Solutions") }, false).show(ui).clicked() { out.push(Msg::Reveal) }
-                    if kit::button(Look::Soft, None, t("New state"), false).show(ui).clicked() { out.push(Msg::Next) }
+                    if kit::button(if self.goes_on() { Look::Primary } else { Look::Soft }, None, t("New state"), false).show(ui).clicked() { out.push(Msg::Next) }
                 });
                 self.fixes(ui, ctx, out);
             },
@@ -1187,8 +1187,13 @@ impl Page {
         );
     }
 
+    /// After a try, a press brings the next case instead of starting a time: what the pad says and lights.
+    fn goes_on(&self) -> bool { self.timer.phase == Phase::Stopped && self.revealed }
+
     fn pad_hint(&self, ctx: &Ctx) -> String {
         match self.timer.phase {
+            _ if self.goes_on() && ctx.phone => t("Tap for the next one"),
+            _ if self.goes_on() => t("Press Space for the next one"),
             Phase::Holding => t("Keep holding…"),
             Phase::Ready => t("Release to start"),
             Phase::Running if ctx.phone => t("Tap to stop"),
@@ -1526,7 +1531,7 @@ impl Page {
                 let (r, _) = ui.allocate_exact_size(vec2(g.size().x, size), egui::Sense::hover());
                 ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, egui::Color32::WHITE);
                 under(ui);
-                tx(ui, self.pad_hint(ctx), 13.0, 400, ink3());
+                tx(ui, self.pad_hint(ctx), 13.0, if self.goes_on() { 600 } else { 400 }, if self.goes_on() { acc_ink() } else { ink3() });
             })
         });
         if a > 0.5 { kit::place(ui, Rect::from_min_max(pos2(room.left(), room.bottom() - foot_h), room.max), Align::Center, |ui| foot(ui, out)); }
