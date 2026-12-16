@@ -273,6 +273,7 @@ pub fn button(look: Look, glyph: Option<char>, label: impl Into<String>, small: 
     let colour = match look {
         Look::Primary => on_acc(),
         Look::Danger => bad(),
+        Look::Alarm => Color::WHITE,
         Look::Tonal => acc_ink(),
         _ => ink(),
     };

@@ -429,5 +429,9 @@
  "Solve it: the cube stops the time": "Resuélvelo: el cubo para el tiempo",
  "Tap Done once it is solved": "Pulsa Hecho cuando esté resuelto",
  "Space once it is solved": "Espacio cuando esté resuelto",
- "Back to the one before": "Volver al anterior"
+ "Back to the one before": "Volver al anterior",
+ "It leaves its session and your statistics, on every device.": "Sale de su sesión y de tus estadísticas, en todos tus dispositivos.",
+ "Its solves leave your statistics, on every device.": "Sus tiempos salen de tus estadísticas, en todos tus dispositivos.",
+ "It leaves the training's figures.": "Sale de las cifras del entrenamiento.",
+ "You will no longer see each other's times. You can ask again later.": "Ya no veréis los tiempos del otro. Podrás pedirlo de nuevo más tarde."
 }

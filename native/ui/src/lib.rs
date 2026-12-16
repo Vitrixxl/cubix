@@ -125,7 +125,8 @@ pub struct App {
     toast_text: Option<(String, Option<ToastAction>)>,
     /// A deletion waiting for its confirmation: the question, then what it does; the dialog's motion; set while it is
     /// done, once confirmed.
-    ask: Option<(String, Box<Message>)>,
+    /// A deletion asked: its question, what it does, the name of its button, and the deletion itself.
+    ask: Option<([String; 3], Box<Message>)>,
     asking: Spring,
     confirmed: bool,
     toast_until: Option<Instant>,
@@ -417,10 +418,10 @@ impl App {
             return self.update(*m);
         }
         // What deletes something is asked first, in a dialog.
-        if let Some(question) = deletion(&message)
+        if let Some(said) = deletion(&message)
             && !std::mem::take(&mut self.confirmed)
         {
-            self.ask = Some((qbix_core::t(question), Box::new(message)));
+            self.ask = Some((said.map(qbix_core::t), Box::new(message)));
             self.asking.to(1.0);
             self.moving = true;
             return Task::none();
@@ -814,14 +815,22 @@ impl App {
         let mut view = self.page(self.section);
         // A deletion's question over the page, and over what it shows over itself.
         if self.asking.value > 0.002 {
-            let (m, question, under) = (self.asking.value, self.ask.as_ref().map_or_else(String::new, |a| a.0.clone()), view.overlay.take());
+            let (m, said, under) = (self.asking.value, self.ask.as_ref().map(|a| a.0.clone()).unwrap_or_default(), view.overlay.take());
             view.overlay = Some(page::piece(move |ui: &mut Ui, out: &mut Vec<Message>| {
                 if let Some(under) = under { under(ui, out) }
-                shell::dialog(ui, m, Message::Confirm(false), 400.0, out, |ui, out| {
-                    ui.spacing_mut().item_spacing.y = 20.0;
-                    kit::h2(ui, question);
-                    kit::row(ui, 8.0, |ui| {
-                        if kit::button(press::Look::Danger, Some(icon::TRASH), qbix_core::t("Delete"), false).show(ui).clicked() { out.push(Message::Confirm(true)) }
+                // The question, what it does, then the answers at the bottom right, under a hairline across the dialog.
+                let [question, detail, action] = said;
+                shell::dialog(ui, m, Message::Confirm(false), 440.0, out, |ui, out| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    kit::tx(ui, question, 20.0, 700, theme::ink());
+                    kit::tx(ui, detail, 14.0, 400, theme::ink2());
+                    ui.add_space(14.0);
+                    let across = ui.max_rect().expand2(egui::vec2(26.0, 0.0)).x_range();
+                    ui.painter().hline(across, ui.cursor().top(), egui::Stroke::new(1.0, theme::line2()));
+                    ui.add_space(14.0);
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 40.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if kit::button(press::Look::Alarm, None, action, false).show(ui).clicked() { out.push(Message::Confirm(true)) }
                         if kit::button(press::Look::Soft, None, qbix_core::t("Cancel"), false).show(ui).clicked() { out.push(Message::Confirm(false)) }
                     });
                 });
@@ -875,12 +884,12 @@ impl App {
 }
 
 /// The question a message that deletes something asks first, if it does.
-fn deletion(m: &Message) -> Option<&'static str> {
+fn deletion(m: &Message) -> Option<[&'static str; 3]> {
     Some(match m {
-        Message::Timer(timer::Msg::Delete(_)) => "Delete this solve?",
-        Message::Timer(timer::Msg::DeleteSession(_)) => "Delete this session and its solves?",
-        Message::Training(training::Msg::Delete | training::Msg::AvgDelete) => "Delete the last try?",
-        Message::Social(social::Msg::Unfriend(_)) => "Remove this friend?",
+        Message::Timer(timer::Msg::Delete(_)) => ["Delete this solve?", "It leaves its session and your statistics, on every device.", "Delete"],
+        Message::Timer(timer::Msg::DeleteSession(_)) => ["Delete this session and its solves?", "Its solves leave your statistics, on every device.", "Delete"],
+        Message::Training(training::Msg::Delete | training::Msg::AvgDelete) => ["Delete the last try?", "It leaves the training's figures.", "Delete"],
+        Message::Social(social::Msg::Unfriend(_)) => ["Remove this friend?", "You will no longer see each other's times. You can ask again later.", "Remove"],
         _ => return None,
     })
 }

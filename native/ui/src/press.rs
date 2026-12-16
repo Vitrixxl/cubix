@@ -23,6 +23,8 @@ pub enum Look {
     Tab { on: bool },
     /// A section in the rail: the chosen one on a panel of its own.
     Nav { on: bool },
+    /// What cannot be undone, asked for in a dialog: the red, filled.
+    Alarm,
     /// A filter among others: outlined, the chosen one tinted with the accent.
     Chip { on: bool },
     /// A destructive action: a red tint.
@@ -256,6 +258,7 @@ fn fills(look: Look) -> (Color, Color, Color) {
         Look::Chip { on: false } => (fade(sunken(), 0.0), sunken(), track()),
         Look::Chip { on: true } => (acc_tint(), acc_tint2(), acc_tint2()),
         Look::Danger => (bad_soft(), bad_soft2(), bad_soft2()),
+        Look::Alarm => (mix(bad(), Color::BLACK, 0.2), mix(bad(), Color::BLACK, 0.1), mix(bad(), Color::BLACK, 0.3)),
     }
 }
 
