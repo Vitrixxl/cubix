@@ -70,8 +70,6 @@ pub struct Ctx {
     pub phone: bool,
     pub width: f32,
     pub height: f32,
-    /// How open the drawer is (0–1), for what is placed beside it.
-    pub drawer: f32,
     pub toast: Option<(String, Option<ToastAction>)>,
     /// The server offers a newer build than this one.
     pub update: bool,
@@ -86,7 +84,7 @@ pub struct Ctx {
 impl Ctx {
     pub fn new(store: Store) -> Self {
         let sync = if store.signed_in() { SyncState::Offline } else { SyncState::Local };
-        Self { store, sync, phone: false, width: 1440.0, height: 900.0, drawer: 0.0, toast: None, update: false, pull: false, live: None, ble: None, smart: Smart::default() }
+        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: false, pull: false, live: None, ble: None, smart: Smart::default() }
     }
 
     /// The store changed: it is written now, and goes up at the next synchronisation.

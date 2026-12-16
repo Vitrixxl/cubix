@@ -104,6 +104,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     fill(ui.painter(), window, 0.0, ground()[0]);
     let View { title, lead, tabs, tools, body, drawer, overlay, more: about, solo, .. } = view;
 
+    // A desktop's drawer, as a dialog over the page and its rail.
+    let mut opened = None;
     if solo {
         let (top, bottom, sides) = if !phone { (30.0, 24.0, 40.0) } else if cfg!(target_os = "android") { (40.0, 30.0, 20.0) } else { (12.0, 16.0, 20.0) };
         let rect = Rect::from_min_max(window.min + vec2(sides, top), window.max - vec2(sides, bottom));
@@ -159,11 +161,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             });
         }
     } else {
-        // The side drawer takes its room at the right; the rest is the page.
-        // A wide pane grows from the usual one, and back.
-        let full = ui.ctx().animate_value_with_time(egui::Id::unique("drawer-width"), if drawer.as_ref().is_some_and(|d| d.wide) { DRAWER_WIDE } else { DRAWER }, 0.22);
-        let side_w = if drawer.as_ref().is_some() { full * motion.drawer.max(0.0) } else { 0.0 };
-        let main = Rect::from_min_max(window.min, pos2(window.right() - side_w, window.bottom()));
+        // What a page opens over itself comes as a dialog: the page keeps all its room.
+        let main = window;
         let head = Rect::from_min_max(pos2(main.left() + if height >= 700.0 { 28.0 } else { 148.0 }, main.top() + 30.0), pos2(main.right() - 40.0, main.top() + 70.0));
         area(ui, head, head, |ui| {
             ui.horizontal_centered(|ui| {
@@ -190,7 +189,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         });
         let body_rect = Rect::from_min_max(pos2(main.left() + 148.0, main.top() + 84.0), pos2(main.right() - 40.0, main.bottom() - 24.0));
         bodies(ui, body_rect, body, leaving, flip, &motion, out);
-        if let Some(d) = drawer { side_drawer(ui, Rect::from_min_max(pos2(main.right(), window.top()), window.max), full, d, motion.drawer, motion.content, out) }
+        // Drawn once the rail is: the dialog stands over everything of the page.
+        opened = drawer;
         // The navigation: a vertical capsule of seven icons, then two round buttons. Their names come as tooltips.
         let profile_tip = sync.as_ref().map_or_else(|| t("Profile"), |s| format!("{} · {}", t("Profile"), s.1));
         let seven: Vec<(Section, char, String)> = MAIN.iter().map(|&(s, g, name)| (s, g, t(name))).chain(REST[..3].iter().map(|&(s, g, name, _)| (s, g, if s == Section::Profile { profile_tip.clone() } else { t(name) }))).collect();
@@ -211,6 +211,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             cell(ui, s, g, t(name), round.center());
         }
     }
+    if let Some(d) = opened { drawer_dialog(ui, window, d, motion.drawer, motion.content, out) }
     if let Some((text, action)) = toast && motion.toast > 0.002 { toast_layer(ui, window, text, action, motion.toast, phone, out) }
     if let Some(o) = overlay { area(ui, window, window, |ui| o(ui, out)) }
 }
@@ -364,28 +365,40 @@ fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: 
     });
 }
 
-const DRAWER: f32 = 360.0;
-const DRAWER_WIDE: f32 = 560.0;
+/// A drawer's dialog, as wide as it is (on the desktop), or wider for what is seen better large.
+const DRAWER: f32 = 540.0;
+const DRAWER_WIDE: f32 = 760.0;
 /// How far a phone's sheet hangs under the screen: its bottom corners are never seen.
 const FOOT: f32 = 24.0;
 
-#[allow(clippy::too_many_arguments)]
-fn side_drawer<M: Clone>(ui: &mut Ui, room: Rect, full: f32, d: Drawer<'_, M>, open: f32, content: f32, out: &mut Vec<M>) {
-    let w = open.max(0.0);
-    if w <= 0.002 { return }
-    let c = (content * w).clamp(0.0, 1.0);
+/// A page's drawer on the desktop: a dialog over the page, its title and the way back at its top, what it shows under
+/// them; it comes in from 0.8 of its size, transparent, and leaves the same way, as every dialog does.
+fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, content: f32, out: &mut Vec<M>) {
+    let m = open.clamp(0.0, 1.0);
+    if m <= 0.002 { return }
+    let c = (content * m).clamp(0.0, 1.0);
     let f = c * c;
-    // A pane floating at the window's right, as the navigation does at its left: no hairline cuts the window.
-    let pane = Rect::from_min_size(pos2(room.left(), room.top() + 16.0), vec2(full - 16.0, room.height() - 32.0));
-    fill(ui.painter(), pane, 20.0, sunken());
-    let inner = pane.shrink2(vec2(24.0, 22.0)).translate(vec2(48.0 * (1.0 - c), 0.0));
-    area(ui, inner, pane.intersect(room), |ui| {
-        ui.spacing_mut().item_spacing.y = 18.0;
-        drawer_head(ui, d.title, d.sub, d.back, d.close, f, out);
-        let below = ui.available_rect_before_wrap();
-        (d.body)(ui, out);
-        // The content fades in under a veil of the pane's colour.
-        if f < 1.0 { fill(ui.painter(), below, 0.0, fade(sunken(), (1.0 - f) * 0.9)) }
+    if scrim(ui, window, 0.45 * m, "drawer-scrim") { out.push(d.close.clone()) }
+    let w = (if d.wide { DRAWER_WIDE } else { DRAWER }).min(window.width() - 64.0);
+    let h = (window.height() * 0.84).min(780.0);
+    let rect = Rect::from_center_size(window.center(), vec2(w, h));
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drawer-layer"));
+    let s = 0.8 + 0.2 * m;
+    ui.ctx().set_transform_layer(layer, egui::emath::TSTransform::new(rect.center().to_vec2() * (1.0 - s), s));
+    ui.scope_builder(UiBuilder::new().layer_id(layer).max_rect(rect), |ui| {
+        ui.multiply_opacity(m);
+        // The pane's colour, under which its cards and lists were made to show.
+        draw_surface(ui.painter(), &crate::surface::Material { fill: sunken(), ..dialog_surface() }, rect, 1.0);
+        ui.interact(rect, egui::Id::unique("drawer-panel"), Sense::click());
+        let inner = rect.shrink2(vec2(24.0, 22.0));
+        area(ui, inner, rect, |ui| {
+            ui.spacing_mut().item_spacing.y = 18.0;
+            drawer_head(ui, d.title, d.sub, d.back, d.close, f, out);
+            let below = ui.available_rect_before_wrap();
+            (d.body)(ui, out);
+            // A change of what it shows fades in under a veil of the dialog's colour.
+            if f < 1.0 { fill(ui.painter(), below, 0.0, fade(sunken(), (1.0 - f) * 0.9)) }
+        });
     });
 }
 

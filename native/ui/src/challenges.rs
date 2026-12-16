@@ -532,7 +532,7 @@ impl Page {
         if self.menu.value > 0.002 {
             let events: Vec<&qbix_core::puzzles::Event> = qbix_core::puzzles::events().iter().filter(|e| !e.puzzle.starts_with('r') && (tab != Tab::Daily || e.solve_mode == "standard") && (tab != Tab::Duel || !qbix_core::puzzles::attempt_mode(&e.solve_mode))).collect();
             let (m, phone) = (self.menu.value, ctx.phone);
-            let right = if phone { 20.0 } else { 40.0 + 360.0 * ctx.drawer };
+            let right = if phone { 20.0 } else { 40.0 };
             view.overlay = Some(piece(move |ui, out| {
                 shell::popover(ui, phone, m, Msg::Menu(false), 76.0, right, out, |ui, out| {
                     let w = if phone { (ui.available_width() - 22.0) / 2.0 } else { 210.0 };

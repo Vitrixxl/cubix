@@ -784,7 +784,6 @@ impl App {
             }
             self.drawer_key = key;
         }
-        self.ctx.drawer = self.drawer.value.max(0.0);
         if let Some(t) = self.ctx.toast.take() {
             self.toast_text = Some(t);
             self.toast.to(1.0);

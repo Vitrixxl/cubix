@@ -286,7 +286,7 @@ impl Page {
                 ctx.toast_with(t("Solve deleted"), ToastAction::UndoDelete);
                 if self.last(&ctx.store).is_none() || self.timer.phase == Phase::Stopped { self.timer.reset() }
             }
-            Msg::Drawer(Some(p)) if self.is_open(ctx) && self.pane == p => self.open = Some(false),
+            Msg::Drawer(Some(p)) if self.is_open() && self.pane == p => self.open = Some(false),
             Msg::Drawer(Some(p)) => {
                 self.pane = p;
                 self.open = Some(true);
@@ -521,7 +521,7 @@ impl Page {
         self.timer.hold = Duration::from_millis(hold_ms);
     }
 
-    fn is_open(&self, ctx: &Ctx) -> bool { self.open.unwrap_or(!ctx.phone) }
+    fn is_open(&self) -> bool { self.open.unwrap_or(false) }
 
     fn chrome(&self) -> f32 { 1.0 - self.focus.value.clamp(0.0, 1.0) }
 
@@ -573,9 +573,9 @@ impl Page {
                 if kit::hint(r, tip).clicked() { out.push(m) }
             })
         };
-        let mut tools = vec![tool(icon::PENCIL, self.is_open(ctx) && self.pane == Pane::Entry, t("Enter a time"), Msg::Drawer(Some(Pane::Entry)))];
+        let mut tools = vec![tool(icon::PENCIL, self.is_open() && self.pane == Pane::Entry, t("Enter a time"), Msg::Drawer(Some(Pane::Entry)))];
         if !Self::attempt_mode(ctx) { tools.push(tool(icon::FLAG, comp, t("Competition round"), Msg::Comp(!comp))) }
-        tools.push(tool(if ctx.phone { icon::PANEL_BOTTOM } else { icon::PANEL_RIGHT }, self.is_open(ctx) && self.pane == Pane::Session, t("Session"), Msg::Drawer(Some(Pane::Session))));
+        tools.push(tool(icon::LIST, self.is_open() && self.pane == Pane::Session, t("Session"), Msg::Drawer(Some(Pane::Session))));
         tools
     }
 
@@ -991,7 +991,7 @@ impl Page {
             Pane::Solve(id) => (ctx.store.get(id).map_or_else(|| t("Solve"), fmt_solve_of), ctx.store.get(id).map(|s| date::with_time(s.at())), Some(Msg::Drawer(Some(Pane::Solves)))),
             Pane::Sessions => (t("Sessions"), Some(Self::context(ctx).label()), Some(Msg::Drawer(Some(Pane::Session)))),
         };
-        Drawer { wide: false, open: self.is_open(ctx), key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
+        Drawer { wide: false, open: self.is_open(), key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
     }
 
     /// A time typed instead of timed: it joins the session with the scramble shown.

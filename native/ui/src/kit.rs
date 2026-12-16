@@ -168,7 +168,8 @@ impl<'a> Line<'a> {
         });
         remembered(ui, keys[1], Some(vec2(words, used.y)));
         ui.add_space(pad);
-        let card = Rect::from_min_max(egui::pos2(card.left(), top), egui::pos2(card.right(), ui.cursor().top()));
+        // As much room under the words as over them: the gap to the next item is not the card's.
+        let card = Rect::from_min_max(egui::pos2(card.left(), top), egui::pos2(card.right(), rect.bottom() + pad));
         let (mut h, mut p) = (0.0, 0.0);
         let pressed = self.on && {
             let response = ui.interact(card, id.with("line"), Sense::click());

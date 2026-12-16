@@ -938,7 +938,7 @@ impl Page {
         if !setting_up && !matches!(acts, Kind::Steps | Kind::Blind | Kind::Average) { view.drawer = Some(self.drawer(ctx)) }
         if self.menu.value > 0.002 {
             let (m, phone) = (self.menu.value, ctx.phone);
-            let right = if phone { 20.0 } else { 40.0 + 360.0 * ctx.drawer + 44.0 };
+            let right = if phone { 20.0 } else { 40.0 + 44.0 };
             view.overlay = Some(piece(move |ui, out| {
                 shell::popover(ui, phone, m, Msg::Menu(false), 76.0, right, out, |ui, out| {
                     egui::Frame::new().inner_margin(8).show(ui, |ui| {

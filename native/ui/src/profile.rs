@@ -312,7 +312,7 @@ impl Page {
             view.tools.push(piece(move |ui, out| if picker::button(ui, label, open, 1.0) { out.push(Msg::Menu(!open)) }));
             if self.menu.value > 0.002 {
                 let (m, phone) = (self.menu.value, ctx.phone);
-                let right = if phone { 20.0 } else { 40.0 + 360.0 * ctx.drawer };
+                let right = if phone { 20.0 } else { 40.0 };
                 view.overlay = Some(piece(move |ui, out| {
                     shell::popover(ui, phone, m, Msg::Menu(false), 76.0, right, out, |ui, out| kit::scroll(ui, "profile-pick", |ui| if let Some(next) = picker::menu(ui, &c, if phone { None } else { Some(470.0) }) { out.push(Msg::Pick(next)) }))
                 }));
