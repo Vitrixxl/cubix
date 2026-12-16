@@ -120,6 +120,28 @@ pub fn moves(ui: &mut Ui, setup: &str, n: usize, mask: Mask, top: bool, wca: boo
     response
 }
 
+/// A 3×3 in the WCA colours after `setup`, turned whole by a drag to see its other sides; a new setup brings it back
+/// to the usual angle.
+pub fn turnable(ui: &mut Ui, setup: &str, size: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::drag());
+    let id = response.id.with("angle");
+    let (mut yaw, mut pitch) = ui.data(|d| d.get_temp::<(f32, f32, String)>(id)).filter(|a| a.2 == setup).map_or((View3::default().yaw, View3::default().pitch), |a| (a.0, a.1));
+    let d = response.drag_delta();
+    if d != egui::Vec2::ZERO {
+        let k = 3.0 / rect.width().max(1.0);
+        yaw += d.x * k;
+        pitch = (pitch + d.y * k).clamp(-1.3, 1.3);
+    }
+    ui.data_mut(|data| data.insert_temp(id, (yaw, pitch, setup.to_string())));
+    if ui.is_rect_visible(rect) {
+        let mut cube = Cube::solved(3);
+        cube.apply(&alg::expand(setup));
+        cube3d::draw(ui.painter(), rect, &cube, &cube3d::WCA, Mask::Full, &View3 { yaw, pitch, ..View3::default() });
+    }
+    let grab = if response.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab };
+    response.on_hover_cursor(grab)
+}
+
 /// What the player's cube was turned by: a drag (its share of the cube's width each way), or its end.
 pub enum Turned {
     Drag(f32, f32),

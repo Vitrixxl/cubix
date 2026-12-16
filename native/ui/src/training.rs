@@ -1174,7 +1174,7 @@ impl Page {
             out,
             None,
             |ui| {
-                if !self.scramble.is_empty() && !matches!(self.timer.phase, Phase::Running) { diagram::moves(ui, &self.scramble, 3, crate::cube3d::Mask::Full, false, true, 120.0); }
+                if !self.scramble.is_empty() && !matches!(self.timer.phase, Phase::Running) { diagram::turnable(ui, &self.scramble, 120.0); }
                 if self.revealed {
                     match &self.solutions {
                         Some(list) => {
@@ -1214,7 +1214,7 @@ impl Page {
                     let mut cube = qbix_core::cube::Cube::solved(3);
                     cube.apply(&self.scramble);
                     let setup = format!("{} {}", self.scramble, qbix_core::alg::upright(&cube).unwrap_or_default());
-                    diagram::moves(ui, &setup, 3, crate::cube3d::Mask::Full, false, true, if ctx.phone { 220.0 } else { 260.0 });
+                    diagram::turnable(ui, &setup, if ctx.phone { 220.0 } else { 260.0 });
                 }
                 if self.revealed && !self.scramble.is_empty() {
                     let m = qbix_core::bld::memo(&self.scramble);
@@ -1743,7 +1743,7 @@ impl Page {
             },
             |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
-                if self.scramble.is_empty() { ui.add_space(side) } else { diagram::moves(ui, &self.scramble, 3, crate::cube3d::Mask::Full, false, true, side); }
+                if self.scramble.is_empty() { ui.add_space(side) } else { diagram::turnable(ui, &self.scramble, side); }
                 tx(ui, tf("Cross + 1 in {0} moves", &[&n]), 17.0, 600, ink());
                 if self.revealed {
                     match &self.solutions {
