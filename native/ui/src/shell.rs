@@ -38,7 +38,7 @@ pub const REST: [(Section, char, &str, &str); 5] = [
     (Section::Social, icon::CHAT, "Social", "Messages, friends, groups, coaching"),
     (Section::Profile, icon::USER, "Profile", "Records, statistics, awards, analysis"),
     (Section::Devices, icon::BLUETOOTH, "Devices", "Smart cubes"),
-    (Section::Settings, icon::SETTINGS, "Settings", "Account, appearance, timer, data"),
+    (Section::Settings, icon::SETTINGS, "Settings", "Account, appearance, data"),
     (Section::Help, icon::HELP, "Help", "Guides"),
 ];
 

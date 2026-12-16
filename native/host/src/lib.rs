@@ -128,6 +128,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         // SAFETY: two NUL-terminated strings that live through the call; 6 is ANDROID_LOG_ERROR.
         unsafe { __android_log_write(6, c"qbix".as_ptr(), text.as_ptr()) };
     }));
+    qbix_ui::set_activity(app.activity_as_ptr() as usize);
     if let Some(dir) = app.internal_data_path() {
         // SAFETY: set once, before any other thread starts.
         unsafe { std::env::set_var("QBIX_DATA_DIR", dir) };

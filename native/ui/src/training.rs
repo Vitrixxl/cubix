@@ -1466,9 +1466,8 @@ impl Page {
                                 let name = crate::press::galley1(ui, c.title().to_string(), 13.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }, w - 8.0);
                                 let (rect, _) = ui.allocate_exact_size(vec2(w, 12.0 + size + 6.0 + name.size().y + 10.0), egui::Sense::hover());
                                 if press(Look::Chip { on }, vec![]).radius(12.0).padding(0.0, 0.0).id(("pick-case", c.id.as_str())).show_at(ui, rect).clicked() { out.push(Msg::ToggleCase(c.id.clone())) }
-                                // A learned case is marked as the algorithms mark it: outlined green, a check at its corner.
+                                // A learned case is marked as the algorithms mark it: a check at its corner.
                                 let learned = ctx.store.is_learned(&c.id);
-                                if learned && !on { crate::surface::boxed(ui.painter(), rect, 16.8, fade(ok(), 0.09), fade(ok(), 0.45)) }
                                 let pic = egui::Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 12.0), vec2(size, size));
                                 diagram::draw_case(ui, pic, c);
                                 if learned {

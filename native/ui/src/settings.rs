@@ -19,13 +19,6 @@ pub enum Msg {
     Language(String),
     Mode(&'static str),
     Accent(&'static str),
-    Inspection,
-    HideRunning,
-    Hold(u64),
-    Phases(u8),
-    RandomAuf,
-    /// How the training's cases come: random, least, slowest, due.
-    Order(&'static str),
     /// Handled by the app: installs the build the server offers.
     Update,
     Server(String),
@@ -39,12 +32,12 @@ pub enum Msg {
     Delete,
     Deleted(Result<serde_json::Value, ApiError>),
     Export(&'static str),
-    ImportPath(String),
-    Import,
+    /// The file explorer opened, to pick a file to import; then what was picked.
+    Pick,
+    Picked(Option<(String, Vec<u8>)>),
 }
 
 pub struct Page {
-    import_path: String,
     server: Option<String>,
     username: Option<String>,
     error: Option<String>,
@@ -53,7 +46,7 @@ pub struct Page {
 }
 
 impl Page {
-    pub fn new() -> Self { Self { import_path: String::new(), server: None, username: None, error: None, confirm: Spring::smooth(0.0), confirming: false } }
+    pub fn new() -> Self { Self { server: None, username: None, error: None, confirm: Spring::smooth(0.0), confirming: false } }
 
     pub fn step_motion(&mut self, dt: f32) -> bool { self.confirm.step(dt) }
 
@@ -72,31 +65,6 @@ impl Page {
             Msg::Accent(a) => {
                 ctx.store.settings.set_pref("theme.accent", a);
                 crate::theme::apply_settings(&ctx.store.settings);
-                ctx.changed();
-            }
-            Msg::Inspection => {
-                ctx.store.settings.inspection = !ctx.store.settings.inspection;
-                ctx.changed();
-            }
-            Msg::HideRunning => {
-                ctx.store.settings.hide_running = !ctx.store.settings.hide_running;
-                ctx.changed();
-            }
-            Msg::Hold(ms) => {
-                ctx.store.settings.hold_ms = ms;
-                ctx.changed();
-            }
-            Msg::Phases(n) => {
-                ctx.store.settings.set_pref("timer.phases", n.to_string());
-                ctx.changed();
-            }
-            Msg::RandomAuf => {
-                let off = ctx.store.settings.pref("training.auf") == Some("off");
-                ctx.store.settings.set_pref("training.auf", if off { "on" } else { "off" });
-                ctx.changed();
-            }
-            Msg::Order(o) => {
-                ctx.store.settings.training_order = o.into();
                 ctx.changed();
             }
             Msg::Update => {}
@@ -160,11 +128,9 @@ impl Page {
                 }
                 Err(e) => self.error = Some(e.message()),
             },
-            Msg::ImportPath(p) => self.import_path = p,
-            Msg::Import => {
-                let path = self.import_path.trim().trim_start_matches("file://").to_string();
-                self.import_file(&path, ctx);
-            }
+            Msg::Pick => return Task::perform(crate::ctx::spawn(crate::ctx::pick_file), Msg::Picked),
+            Msg::Picked(Some((_, bytes))) => self.import_text(&String::from_utf8_lossy(&bytes), ctx),
+            Msg::Picked(None) => {}
             Msg::Export(kind) => match export(ctx, kind) {
                 Ok(path) => ctx.toast(tf("Saved in {0}", &[&path])),
                 Err(e) => ctx.toast(e),
@@ -175,18 +141,20 @@ impl Page {
 
     /// Reads another timer's export (or Qbix's) and adds its solves.
     pub fn import_file(&mut self, path: &str, ctx: &mut Ctx) {
-        let text = match std::fs::read(path) {
-            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-            Err(e) => return ctx.toast(e.to_string()),
-        };
+        match std::fs::read(path) {
+            Ok(b) => self.import_text(&String::from_utf8_lossy(&b), ctx),
+            Err(e) => ctx.toast(e.to_string()),
+        }
+    }
+
+    fn import_text(&mut self, text: &str, ctx: &mut Ctx) {
         let fallback = ctx.store.settings.context.event_id();
-        match qbix_core::import::read(&text, &fallback) {
+        match qbix_core::import::read(text, &fallback) {
             Ok(import) => {
                 let added = qbix_core::import::apply(&mut ctx.store, &import);
                 ctx.changed();
                 let skipped: usize = import.skipped.values().sum();
                 ctx.toast(if skipped > 0 { tf("{0}: {1} solves imported, {2} left out", &[&import.app, &added, &skipped]) } else { tf("{0}: {1} solves imported", &[&import.app, &added]) });
-                self.import_path.clear();
             }
             Err(e) => ctx.toast(e),
         }
@@ -267,22 +235,6 @@ impl Page {
                 }).show(ui);
             });
         });
-        let phases = s.pref("timer.phases").unwrap_or("1").to_string();
-        kit::sec(ui, t("Timer"), None, |ui| {
-            kit::rows(ui, |ui| {
-                toggle(ui, "WCA inspection", "15 s, +2 after 15 s, DNF after 17 s, beeps at 8 and 12 s", s.inspection, Msg::Inspection, out);
-                toggle(ui, "Hide the time while solving", "The time shows once the solve is over", s.hide_running, Msg::HideRunning, out);
-                kit::line(t("Hold before start")).right(|ui| {
-                    let holds = [0u64, 150, 300, 550];
-                    let items: Vec<(String, bool)> = holds.iter().map(|ms| (if *ms == 0 { "0".to_string() } else { format!("{:.2}", *ms as f64 / 1000.0) }, s.hold_ms == *ms)).collect();
-                    if let Some(i) = kit::segments(ui, &items) { out.push(Msg::Hold(holds[i])) }
-                }).show(ui);
-                kit::line(t("Phases")).sub(t("Cross, F2L, LL…")).right(|ui| {
-                    let items: Vec<(String, bool)> = (1u8..=4).map(|n| (n.to_string(), phases == n.to_string())).collect();
-                    if let Some(i) = kit::segments(ui, &items) { out.push(Msg::Phases(i as u8 + 1)) }
-                }).show(ui);
-            });
-        });
         if let Some(e) = &self.error { tx(ui, e.clone(), 13.0, 500, bad()); }
     }
 
@@ -292,19 +244,7 @@ impl Page {
     }
 
     fn right(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let s = &ctx.store.settings;
         ui.spacing_mut().item_spacing.y = 32.0;
-        let order = s.training_order.as_str();
-        kit::sec(ui, t("Training"), None, |ui| {
-            kit::rows(ui, |ui| {
-                toggle(ui, "Random AUF", "Adds a random U turn before the case", s.pref("training.auf") != Some("off"), Msg::RandomAuf, out);
-                stacked(ui, t("Draw order"), None, |ui| {
-                    let orders = [("random", "Random"), ("least", "Least practised first"), ("slowest", "Slowest first"), ("due", "Due for review")];
-                    let items: Vec<(String, bool)> = orders.iter().map(|&(id, label)| (t(label), order == id || (id == "random" && !["least", "slowest", "due"].contains(&order)))).collect();
-                    if let Some(i) = kit::pills(ui, &items) { out.push(Msg::Order(orders[i].0)) }
-                });
-            });
-        });
         kit::sec(ui, t("Data"), None, |ui| {
             kit::rows(ui, |ui| {
                 kit::line(t("Export all solves")).sub(qbix_core::i18n::plural(ctx.store.solves.len(), "{0} solve", "{0} solves")).right(|ui| {
@@ -313,8 +253,8 @@ impl Page {
                 }).show(ui);
                 stacked(ui, t("Import"), Some(format!("{}, Qbix", qbix_core::import::APPS.join(", "))), |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    field_row(ui, "/home/…/cstimer.txt", self.import_path.clone(), t("Import"), !self.import_path.trim().is_empty(), Msg::ImportPath, Msg::Import, out);
-                    kit::small(ui, t("Give the file's path, or drop it on the window. Duplicates are skipped and the sessions in the file are kept."));
+                    if kit::button(Look::Primary, Some(icon::UPLOAD), t("Choose a file"), false).width(W::Fill).show(ui).clicked() { out.push(Msg::Pick) }
+                    kit::small(ui, t(if ctx.phone { "Duplicates are skipped and the sessions in the file are kept." } else { "Or drop it on the window. Duplicates are skipped and the sessions in the file are kept." }));
                 });
             });
         });
@@ -345,11 +285,6 @@ fn stacked(ui: &mut Ui, title: String, sub: Option<String>, control: impl FnOnce
         });
         control(ui);
     });
-}
-
-/// An on/off setting: chosen or not by its own look.
-fn toggle(ui: &mut Ui, title: &str, sub: &str, on: bool, m: Msg, out: &mut Vec<Msg>) {
-    if kit::option(ui, t(title), t(sub), on) { out.push(m) }
 }
 
 /// A field and the button that saves it (Enter does too).

@@ -159,6 +159,55 @@ pub fn install(url: &str) -> bool {
     done.inspect_err(|e| eprintln!("install: {e}")).unwrap_or(false)
 }
 
+/// A file picked in the system's file explorer, read whole: its name and its bytes; None when none was picked.
+/// Blocks until the explorer is closed.
+#[cfg(not(target_os = "android"))]
+pub fn pick_file() -> Option<(String, Vec<u8>)> {
+    let path = rfd::FileDialog::new().pick_file()?;
+    Some((path.file_name()?.to_string_lossy().into_owned(), std::fs::read(&path).ok()?))
+}
+
+/// The activity (QbixActivity), as the host was given it: ndk_context's context is the application's.
+#[cfg(target_os = "android")]
+static ACTIVITY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(target_os = "android")]
+pub fn set_activity(activity: usize) { ACTIVITY.store(activity, std::sync::atomic::Ordering::Relaxed) }
+
+/// A file picked in the system's file explorer: QbixActivity opens it, then is asked for the file until it has one.
+#[cfg(target_os = "android")]
+pub fn pick_file() -> Option<(String, Vec<u8>)> {
+    use jni::objects::{JByteArray, JObject};
+    let android = ndk_context::android_context();
+    let pick = || -> jni::errors::Result<Vec<u8>> {
+        // SAFETY: the VM is the process's own; the activity's reference is the host's, alive as long as the process.
+        let vm = unsafe { jni::JavaVM::from_raw(android.vm().cast()) }?;
+        let mut env = vm.attach_current_thread()?;
+        let activity = unsafe { JObject::from_raw(ACTIVITY.load(std::sync::atomic::Ordering::Relaxed) as jni::sys::jobject) };
+        if activity.is_null() { return Ok(vec![]) }
+        let ask = |env: &mut jni::JNIEnv| -> jni::errors::Result<Vec<u8>> {
+            env.call_method(&activity, "pick", "()V", &[])?;
+            let class = env.get_object_class(&activity)?;
+            // ponytail: asked every 200 ms for at most an hour; a callback into Rust if it ever matters.
+            for _ in 0..18_000 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let b = env.call_static_method(&class, "take", "()[B", &[])?.l()?;
+                if !b.is_null() { return env.convert_byte_array(JByteArray::from(b)) }
+            }
+            Ok(vec![])
+        };
+        let got = ask(&mut env);
+        // An exception left pending would end the process when the thread leaves the VM.
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_describe();
+            let _ = env.exception_clear();
+        }
+        got
+    };
+    let bytes = pick().inspect_err(|e| eprintln!("pick_file: {e}")).ok().filter(|b| !b.is_empty())?;
+    Some((String::new(), bytes))
+}
+
 /// Opens an address in the person's browser (the system's: xdg-open on Linux, UIKit's on the iPhone).
 #[cfg(not(target_os = "android"))]
 pub fn open_url(url: &str) -> bool { webbrowser::open(url).is_ok() }

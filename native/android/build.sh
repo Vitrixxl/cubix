@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the Android app (NativeActivity, no Java): ./build.sh [x86_64|arm64|all] → target/qbix.apk, the site's APK,
+# Builds the Android app (NativeActivity, and a class of Java for the file explorer): ./build.sh [x86_64|arm64|all] → target/qbix.apk, the site's APK,
 # which installs its own updates; ./build.sh play → target/qbix.aab, for the Play Store, which brings them instead.
 # The Rust toolchain with the Android targets and a JDK live in ~/.local/share/qbix-toolchain, apart from the system's.
 set -e
@@ -33,6 +33,10 @@ build() { # target abi clang
 case $abis in x86_64|all) build x86_64-linux-android x86_64 x86_64-linux-android ;; esac
 case $abis in arm64|all) build aarch64-linux-android arm64-v8a aarch64-linux-android ;; esac
 "$BT/aapt2" compile --dir android/res -o $out/res.zip
+# The activity: NativeActivity, with what only Java is given (a file picked in the explorer).
+mkdir -p $out/classes $out/dex
+javac --release 11 -nowarn -classpath "$JAR" -d $out/classes $(find android/java -name '*.java')
+"$BT/d8" --release --min-api 30 --lib "$JAR" --output $out/dex $(find $out/classes -name '*.class')
 if [ $play ]; then
   # The bundle: the module's files as aapt2 writes them for it, which bundletool gathers, signed with the upload key.
   bt=$T/bundletool-1.18.3.jar
@@ -47,7 +51,8 @@ for root, _, files in os.walk(sys.argv[2]):
     for f in files:
         path = os.path.join(root, f)
         z.write(path, os.path.relpath(path, os.path.dirname(sys.argv[2])))
-z.close()" $out/proto.zip $out/lib $out/base.zip
+z.write(sys.argv[4], 'dex/classes.dex')
+z.close()" $out/proto.zip $out/lib $out/base.zip $out/dex/classes.dex
   rm -f $tgt/qbix.aab && java -jar $bt build-bundle --modules=$out/base.zip --output=$tgt/qbix.aab
   # The upload key: Play signs the app with its own, and knows the app's uploads by this one. Keep both files safe.
   key=$T/upload.keystore pass=$T/upload.pass
@@ -64,7 +69,8 @@ for root, _, files in os.walk(sys.argv[2]):
     for f in files:
         path = os.path.join(root, f)
         z.write(path, os.path.relpath(path, os.path.dirname(sys.argv[2])))
-z.close()" $out/base.apk $out/lib
+z.write(sys.argv[3], 'classes.dex')
+z.close()" $out/base.apk $out/lib $out/dex/classes.dex
 "$BT/zipalign" -f -p 4 $out/base.apk $out/aligned.apk
 key=$T/debug.keystore
 [ -f $key ] || keytool -genkeypair -keystore $key -storepass android -keypass android -alias qbix -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Qbix debug" >/dev/null 2>&1

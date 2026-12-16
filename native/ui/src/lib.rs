@@ -9,6 +9,8 @@ mod ble;
 mod challenges;
 mod charts;
 mod ctx;
+#[cfg(target_os = "android")]
+pub use ctx::set_activity;
 mod cube3d;
 mod devices;
 mod diagram;
@@ -601,12 +603,7 @@ impl App {
             Message::Training(m) => self.training.update(m, &mut self.ctx).map(Message::Training),
             Message::Help(m) => self.help.update(m, &mut self.ctx).map(Message::Help),
             Message::Devices(m) => self.devices.update(m, &mut self.ctx).map(Message::Devices),
-            Message::Settings(m) => {
-                let task = self.settings.update(m, &mut self.ctx).map(Message::Settings);
-                let s = &self.ctx.store.settings;
-                self.timer.set_inspection(s.inspection, s.hold_ms);
-                task
-            }
+            Message::Settings(m) => self.settings.update(m, &mut self.ctx).map(Message::Settings),
             Message::Ble(BleIn::Started(h)) => {
                 self.ctx.ble = Some(h);
                 Task::none()

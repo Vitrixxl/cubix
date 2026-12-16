@@ -281,20 +281,18 @@ impl Page {
         });
     }
 
-    /// A case in a grid: its diagram and its name in a tile. Once learned the tile says so at a glance: tinted and
-    /// edged in green, a check in its corner, its name in full ink; a case still to learn stays plain, its name muted.
+    /// A case in a grid: its diagram and its name in a tile; once learned, a check in its corner, nothing else.
     fn card(&self, ui: &mut Ui, ctx: &Ctx, c: &Case, size: f32, named: bool, out: &mut Vec<Msg>) {
         let learned = ctx.store.is_learned(&c.id);
         let on = self.open && self.case.as_deref() == Some(c.id.as_str());
         let inner = size + 22.0;
         // One line each, cut where too long: every tile of a grid is as tall as the others.
-        let name = crate::press::galley1(ui, c.title().to_string(), 13.0, if learned { 600 } else { 500 }, if learned { ink() } else { ink3() }, inner);
+        let name = crate::press::galley1(ui, c.title().to_string(), 13.0, 600, ink(), inner);
         let detail = named.then(|| crate::press::galley1(ui, c.detail().unwrap_or_default().to_string(), 12.0, 400, ink3(), inner));
         let h = 10.0 + size + 5.0 + name.size().y + detail.as_ref().map_or(0.0, |d| 5.0 + d.size().y) + 10.0;
         let (rect, _) = ui.allocate_exact_size(vec2(inner + 12.0, h), Sense::hover());
         if !ui.is_rect_visible(rect) { return }
         let pressed = press(Look::Chip { on }, vec![]).radius(12.0).padding(0.0, 0.0).id(("case", c.id.as_str())).show_at(ui, rect).clicked();
-        if learned && !on { crate::surface::boxed(ui.painter(), rect, 16.8, fade(ok(), 0.09), fade(ok(), 0.45)) }
         let pic = Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 10.0), vec2(size, size));
         diagram::draw_case(ui, pic, c);
         let mut y = pic.bottom() + 5.0;

@@ -446,5 +446,10 @@
  "Cross, F2L, last layer": "Croce, F2L, ultimo strato",
  "Cross, F2L, OLL, PLL": "Croce, F2L, OLL, PLL",
  "Search the guides": "Cerca nelle guide",
- "Nothing in the guides for “{0}”": "Niente nelle guide per «{0}»"
+ "Nothing in the guides for “{0}”": "Niente nelle guide per «{0}»",
+ "Timer settings": "Impostazioni del timer",
+ "Choose a file": "Scegli un file",
+ "Duplicates are skipped and the sessions in the file are kept.": "I duplicati vengono saltati e le sessioni del file mantenute.",
+ "Or drop it on the window. Duplicates are skipped and the sessions in the file are kept.": "Oppure trascinalo sulla finestra. I duplicati vengono saltati e le sessioni del file mantenute.",
+ "Account, appearance, data": "Account, aspetto, dati"
 }
