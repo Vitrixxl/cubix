@@ -319,7 +319,7 @@ impl Page {
             }
         }
         if let Some(a) = self.award.as_ref().filter(|_| self.solve.is_none()).and_then(|id| self.summary.as_ref()?.awards.iter().find(|a| &a.id == id)) {
-            view.drawer = Some(Drawer { open: self.open, key: a.id.clone(), title: a.title.clone(), sub: Some(a.group.clone()), back: None, close: Msg::Drawer(false), body: piece(move |ui, _| award_detail(ui, a)) });
+            view.drawer = Some(Drawer { wide: false, open: self.open, key: a.id.clone(), title: a.title.clone(), sub: Some(a.group.clone()), back: None, close: Msg::Drawer(false), body: piece(move |ui, _| award_detail(ui, a)) });
         }
         view
     }

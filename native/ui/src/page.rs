@@ -20,6 +20,8 @@ pub fn map_piece<'a, M: 'a, N: 'a>(p: Piece<'a, M>, f: impl Fn(M) -> N + 'a) -> 
 }
 
 pub struct Drawer<'a, M> {
+    /// Whether it asks for more room than the usual pane (on the desktop): what it shows is seen better large.
+    pub wide: bool,
     /// Whether it is open: the shell keeps drawing a closing drawer until it is gone.
     pub open: bool,
     /// What it shows: a change cross-fades the content.
@@ -59,7 +61,7 @@ impl<'a, M: 'a> View<'a, M> {
             tabs: self.tabs.into_iter().map(|(n, m, on)| (n, f(m), on)).collect(),
             tools: self.tools.into_iter().map(|p| map_piece(p, f.clone())).collect(),
             body: map_piece(self.body, f.clone()),
-            drawer: self.drawer.map(|d| Drawer { open: d.open, key: d.key, title: d.title, sub: d.sub, back: d.back.map(&f), close: f(d.close), body: map_piece(d.body, f.clone()) }),
+            drawer: self.drawer.map(|d| Drawer { wide: d.wide, open: d.open, key: d.key, title: d.title, sub: d.sub, back: d.back.map(&f), close: f(d.close), body: map_piece(d.body, f.clone()) }),
             overlay: self.overlay.map(|p| map_piece(p, f.clone())),
             chrome: self.chrome,
             more: self.more.map(|(n, v, m)| (n, v, f(m))),

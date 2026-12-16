@@ -810,7 +810,7 @@ impl App {
                 if let Some(s) = self.profile.solve.and_then(|id| self.ctx.store.get(id)) {
                     let id = s.id;
                     let body = page::map_piece(page::piece(move |ui: &mut Ui, out: &mut Vec<timer::Msg>| self.timer.solve_view(ui, id, &self.ctx, out)), Message::Timer);
-                    view.drawer = Some(page::Drawer { open: self.profile.open, key: format!("solve:{id}"), title: timer::fmt_solve_of(s), sub: Some(qbix_core::date::with_time(s.at())), back: None, close: Message::Profile(profile::Msg::Drawer(false)), body });
+                    view.drawer = Some(page::Drawer { wide: false, open: self.profile.open, key: format!("solve:{id}"), title: timer::fmt_solve_of(s), sub: Some(qbix_core::date::with_time(s.at())), back: None, close: Message::Profile(profile::Msg::Drawer(false)), body });
                 }
                 view
             }

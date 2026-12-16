@@ -437,5 +437,7 @@
  "Choose its cases": "Choisir ses cas",
  "The whole set": "Tout le set",
  "No learned case in this set": "Aucun cas appris dans ce set",
- "Choose among all cases to pick from every one.": "Choisis parmi tous les cas pour piocher dans chacun."
+ "Choose among all cases to pick from every one.": "Choisis parmi tous les cas pour piocher dans chacun.",
+ "Show the solution": "Afficher la solution",
+ "The case's algorithm under the time, from the start of each try": "L'algorithme du cas sous le temps, dès le début de chaque essai"
 }

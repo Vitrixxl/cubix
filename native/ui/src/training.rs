@@ -1085,6 +1085,8 @@ impl Page {
             let setup = Self::setup_shown(ctx);
             if kit::option(ui, t("Show the setup"), t("The moves that make the case; without them, the case is drawn"), setup) { out.push(Msg::Set("training.setup", if setup { "off" } else { "on" }.into())) }
             if kit::option(ui, t("Random AUF"), t("Adds a random U turn before the case"), ctx.store.settings.pref("training.auf") != Some("off")) { out.push(Msg::RandomAuf) }
+            let solution = Self::solution_shown(ctx);
+            if kit::option(ui, t("Show the solution"), t("The case's algorithm under the time, from the start of each try"), solution) { out.push(Msg::Set("training.solution", if solution { "off" } else { "on" }.into())) }
         });
         Self::view_settings(ui, ctx, out);
     }
@@ -1189,7 +1191,7 @@ impl Page {
             out,
             picture,
             |ui| {
-                if self.revealed || alone {
+                if self.revealed || alone || Self::solution_shown(ctx) {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     if !drawn { diagram::case_in(ui, c, 110.0, shown); }
                     tx(ui, c.title().to_string(), 15.0, 600, fade(ink(), a));
@@ -1362,7 +1364,7 @@ impl Page {
             Pane::Set(_) => Some(Msg::Drawer(Some(Pane::Choose))),
             _ => None,
         };
-        Drawer { open: self.open, key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
+        Drawer { wide: matches!(pane, Pane::Set(_)), open: self.open, key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
     }
 
     /// The cases to train, chosen by set: of each set its learned cases only, or all of them; or at once every learned
@@ -1428,34 +1430,46 @@ impl Page {
         let pool = Self::pool(ctx);
         let only_learned = Self::only_learned(ctx);
         let cases: Vec<&Case> = catalog().cases_of_set(id).filter(|c| !only_learned || ctx.store.is_learned(&c.id)).collect();
-        if cases.is_empty() { return kit::middle(ui, "set-cases", |ui| kit::empty(ui, t("No learned case in this set"), t("Choose among all cases to pick from every one."))) }
         let chosen = cases.iter().filter(|c| pool.contains(&c.id)).count();
+        // The learned cases alone, or all: as in the choice of the sets, what shows is what is trained.
+        ui.spacing_mut().item_spacing.y = 14.0;
+        let items = [(t("Learned"), only_learned), (t("All cases"), !only_learned)];
+        if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Set("training.pick", if i == 0 { "learned" } else { "all" }.into())) }
+        if cases.is_empty() { return kit::middle(ui, "set-cases", |ui| kit::empty(ui, t("No learned case in this set"), t("Choose among all cases to pick from every one."))) }
         kit::scroll(ui, "set-cases", |ui| {
             egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
                 if kit::option(ui, t("The whole set"), tf("{0} of {1} chosen", &[&chosen, &cases.len()]), chosen == cases.len()) { out.push(Msg::ToggleSet(id.to_string())) }
                 // By group, as the algorithms show them: a case is found by its shape. Every tile as wide as the
-                // others, a short group's too: as many a row as fit at 64.
+                // others, a short group's too: as many a row as fit at 100.
                 let groups: Vec<(String, Vec<&Case>)> = catalog().groups(id).into_iter().map(|(g, cs)| (g, cs.into_iter().filter(|c| cases.iter().any(|k| k.id == c.id)).collect::<Vec<_>>())).filter(|(_, cs)| !cs.is_empty()).collect();
                 let many = groups.len() > 1;
                 let full = ui.available_width();
-                let per = ((full + 6.0) / (64.0 + 6.0)).floor().max(1.0);
-                let w = ((full - 6.0 * (per - 1.0)) / per).floor();
+                let per = ((full + 8.0) / (100.0 + 8.0)).floor().max(1.0);
+                let w = ((full - 8.0 * (per - 1.0)) / per).floor();
                 for (group, cs) in groups {
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.y = 8.0;
                         if many { kit::label(ui, t(&group)); }
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                             for &c in &cs {
                                 let on = pool.contains(&c.id);
-                                let size = (w - 16.0).min(96.0);
-                                let name = crate::press::galley1(ui, c.title().to_string(), 12.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }, w - 8.0);
-                                let (rect, _) = ui.allocate_exact_size(vec2(w, 8.0 + size + 4.0 + name.size().y + 8.0), egui::Sense::hover());
-                                if press(Look::Chip { on }, vec![]).radius(10.0).padding(0.0, 0.0).id(("pick-case", c.id.as_str())).show_at(ui, rect).clicked() { out.push(Msg::ToggleCase(c.id.clone())) }
-                                let pic = egui::Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 8.0), vec2(size, size));
+                                let size = (w - 24.0).min(120.0);
+                                let name = crate::press::galley1(ui, c.title().to_string(), 13.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }, w - 8.0);
+                                let (rect, _) = ui.allocate_exact_size(vec2(w, 12.0 + size + 6.0 + name.size().y + 10.0), egui::Sense::hover());
+                                if press(Look::Chip { on }, vec![]).radius(12.0).padding(0.0, 0.0).id(("pick-case", c.id.as_str())).show_at(ui, rect).clicked() { out.push(Msg::ToggleCase(c.id.clone())) }
+                                // A learned case is marked as the algorithms mark it: outlined green, a check at its corner.
+                                let learned = ctx.store.is_learned(&c.id);
+                                if learned && !on { crate::surface::boxed(ui.painter(), rect, 16.8, fade(ok(), 0.09), fade(ok(), 0.45)) }
+                                let pic = egui::Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 12.0), vec2(size, size));
                                 diagram::draw_case(ui, pic, c);
-                                ui.painter().galley(pos2(rect.center().x - name.size().x / 2.0, pic.bottom() + 4.0), name, egui::Color32::WHITE);
+                                if learned {
+                                    let at = pos2(rect.right() - 6.0 - 9.0, rect.top() + 6.0 + 9.0);
+                                    ui.painter().circle_filled(at, 9.0, ok());
+                                    kit::icon_at(ui.painter(), at, icon::CHECK, 11.0, sheet());
+                                }
+                                ui.painter().galley(pos2(rect.center().x - name.size().x / 2.0, pic.bottom() + 6.0), name, egui::Color32::WHITE);
                             }
                         });
                     });
@@ -1810,6 +1824,9 @@ impl Page {
 
     /// Whether a case's setup is given to make it on the cube, or the case drawn instead.
     fn setup_shown(ctx: &Ctx) -> bool { ctx.store.settings.pref("training.setup") != Some("off") }
+
+    /// Whether a case's algorithm shows from the start of its try, not once revealed.
+    fn solution_shown(ctx: &Ctx) -> bool { ctx.store.settings.pref("training.solution") == Some("on") }
 
     /// How cases are drawn: in 3D or from above, and, in 3D, the far sides' stickers that matter.
     fn view_settings(ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {

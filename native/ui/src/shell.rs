@@ -160,7 +160,9 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         }
     } else {
         // The side drawer takes its room at the right; the rest is the page.
-        let side_w = if drawer.as_ref().is_some() { DRAWER * motion.drawer.max(0.0) } else { 0.0 };
+        // A wide pane grows from the usual one, and back.
+        let full = ui.ctx().animate_value_with_time(egui::Id::unique("drawer-width"), if drawer.as_ref().is_some_and(|d| d.wide) { DRAWER_WIDE } else { DRAWER }, 0.22);
+        let side_w = if drawer.as_ref().is_some() { full * motion.drawer.max(0.0) } else { 0.0 };
         let main = Rect::from_min_max(window.min, pos2(window.right() - side_w, window.bottom()));
         let head = Rect::from_min_max(pos2(main.left() + if height >= 700.0 { 28.0 } else { 148.0 }, main.top() + 30.0), pos2(main.right() - 40.0, main.top() + 70.0));
         area(ui, head, head, |ui| {
@@ -188,7 +190,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         });
         let body_rect = Rect::from_min_max(pos2(main.left() + 148.0, main.top() + 84.0), pos2(main.right() - 40.0, main.bottom() - 24.0));
         bodies(ui, body_rect, body, leaving, flip, &motion, out);
-        if let Some(d) = drawer { side_drawer(ui, Rect::from_min_max(pos2(main.right(), window.top()), window.max), d, motion.drawer, motion.content, out) }
+        if let Some(d) = drawer { side_drawer(ui, Rect::from_min_max(pos2(main.right(), window.top()), window.max), full, d, motion.drawer, motion.content, out) }
         // The navigation: a vertical capsule of seven icons, then two round buttons. Their names come as tooltips.
         let profile_tip = sync.as_ref().map_or_else(|| t("Profile"), |s| format!("{} · {}", t("Profile"), s.1));
         let seven: Vec<(Section, char, String)> = MAIN.iter().map(|&(s, g, name)| (s, g, t(name))).chain(REST[..3].iter().map(|&(s, g, name, _)| (s, g, if s == Section::Profile { profile_tip.clone() } else { t(name) }))).collect();
@@ -363,16 +365,18 @@ fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: 
 }
 
 const DRAWER: f32 = 360.0;
+const DRAWER_WIDE: f32 = 560.0;
 /// How far a phone's sheet hangs under the screen: its bottom corners are never seen.
 const FOOT: f32 = 24.0;
 
-fn side_drawer<M: Clone>(ui: &mut Ui, room: Rect, d: Drawer<'_, M>, open: f32, content: f32, out: &mut Vec<M>) {
+#[allow(clippy::too_many_arguments)]
+fn side_drawer<M: Clone>(ui: &mut Ui, room: Rect, full: f32, d: Drawer<'_, M>, open: f32, content: f32, out: &mut Vec<M>) {
     let w = open.max(0.0);
     if w <= 0.002 { return }
     let c = (content * w).clamp(0.0, 1.0);
     let f = c * c;
     // A pane floating at the window's right, as the navigation does at its left: no hairline cuts the window.
-    let pane = Rect::from_min_size(pos2(room.left(), room.top() + 16.0), vec2(DRAWER - 16.0, room.height() - 32.0));
+    let pane = Rect::from_min_size(pos2(room.left(), room.top() + 16.0), vec2(full - 16.0, room.height() - 32.0));
     fill(ui.painter(), pane, 20.0, sunken());
     let inner = pane.shrink2(vec2(24.0, 22.0)).translate(vec2(48.0 * (1.0 - c), 0.0));
     area(ui, inner, pane.intersect(room), |ui| {

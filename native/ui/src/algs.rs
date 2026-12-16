@@ -483,7 +483,7 @@ impl Page {
             Pane::Case => self.case_view(ui, ctx, c, out),
             Pane::Algs => self.algs_view(ui, ctx, c, out),
         });
-        Some(Drawer { open: self.open, key: format!("{}:{:?}", c.id, self.pane), title, sub, back, close: Msg::Drawer(None), body })
+        Some(Drawer { wide: false, open: self.open, key: format!("{}:{:?}", c.id, self.pane), title, sub, back, close: Msg::Drawer(None), body })
     }
 
     fn case_view(&self, ui: &mut Ui, ctx: &Ctx, c: &Case, out: &mut Vec<Msg>) {

@@ -974,7 +974,7 @@ impl Page {
         let n = session.map_or(0, |s| ctx.store.solves_of(s).count());
         if ctx.phone && self.menu_open {
             let c = Self::context(ctx);
-            return Drawer { open: true, key: "pick".into(), title: t("Puzzle and scramble"), sub: None, back: None, close: Msg::Menu(false), body: piece(move |ui, out| kit::scroll(ui, "pick", |ui| if let Some(next) = picker::menu(ui, c, None) { out.push(Msg::Pick(next)) })) };
+            return Drawer { wide: false, open: true, key: "pick".into(), title: t("Puzzle and scramble"), sub: None, back: None, close: Msg::Menu(false), body: piece(move |ui, out| kit::scroll(ui, "pick", |ui| if let Some(next) = picker::menu(ui, c, None) { out.push(Msg::Pick(next)) })) };
         }
         let pane = self.pane;
         let body = piece(move |ui: &mut Ui, out: &mut Vec<Msg>| match pane {
@@ -991,7 +991,7 @@ impl Page {
             Pane::Solve(id) => (ctx.store.get(id).map_or_else(|| t("Solve"), fmt_solve_of), ctx.store.get(id).map(|s| date::with_time(s.at())), Some(Msg::Drawer(Some(Pane::Solves)))),
             Pane::Sessions => (t("Sessions"), Some(Self::context(ctx).label()), Some(Msg::Drawer(Some(Pane::Session)))),
         };
-        Drawer { open: self.is_open(ctx), key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
+        Drawer { wide: false, open: self.is_open(ctx), key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
     }
 
     /// A time typed instead of timed: it joins the session with the scramble shown.

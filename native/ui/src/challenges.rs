@@ -562,7 +562,7 @@ impl Page {
         }
         if let Some((key, data)) = &self.wca_open && tab == Tab::Wca {
             let title = wca_title(data.as_ref());
-            view.drawer = Some(Drawer { open: self.open, key: key.clone(), title, sub: None, back: None, close: Msg::Drawer(false), body: piece(move |ui, _| wca_detail(ui, data.as_ref())) });
+            view.drawer = Some(Drawer { wide: false, open: self.open, key: key.clone(), title, sub: None, back: None, close: Msg::Drawer(false), body: piece(move |ui, _| wca_detail(ui, data.as_ref())) });
         }
         view
     }

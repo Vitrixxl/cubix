@@ -285,7 +285,7 @@ impl Page {
                 Side::Group(Some(Ok(v))) => self.group_view(ui, v, out),
                 Side::Coach(id, slots) => self.coach_view(ui, id, self.coach(id), slots.as_ref(), out),
             });
-            view.drawer = Some(Drawer { open: self.open, key, title, sub: None, back: None, close: Msg::Drawer(false), body });
+            view.drawer = Some(Drawer { wide: false, open: self.open, key, title, sub: None, back: None, close: Msg::Drawer(false), body });
         }
         view
     }

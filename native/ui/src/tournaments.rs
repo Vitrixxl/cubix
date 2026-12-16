@@ -436,7 +436,7 @@ impl Page {
                 Err(_) => t("Tournament"),
                 Ok(v) => s(v, "name"),
             };
-            view.drawer = Some(Drawer { open: self.open, key: d.as_ref().map(|v| n(v, "id").to_string()).unwrap_or_default(), title, sub: None, back: None, close: Msg::Drawer(false), body: piece(move |ui, out| match d {
+            view.drawer = Some(Drawer { wide: false, open: self.open, key: d.as_ref().map(|v| n(v, "id").to_string()).unwrap_or_default(), title, sub: None, back: None, close: Msg::Drawer(false), body: piece(move |ui, out| match d {
                 Err(e) => { kit::small(ui, e.clone()); }
                 Ok(v) => self.detail_view(ui, v, out),
             }) });
