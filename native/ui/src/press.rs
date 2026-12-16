@@ -25,6 +25,8 @@ pub enum Look {
     Nav { on: bool },
     /// What cannot be undone, asked for in a dialog: the red, filled.
     Alarm,
+    /// The way out of a dialog: darker than it, outlined.
+    Outline,
     /// A filter among others: outlined, the chosen one tinted with the accent.
     Chip { on: bool },
     /// A destructive action: a red tint.
@@ -258,6 +260,7 @@ fn fills(look: Look) -> (Color, Color, Color) {
         Look::Chip { on: false } => (fade(sunken(), 0.0), sunken(), track()),
         Look::Chip { on: true } => (acc_tint(), acc_tint2(), acc_tint2()),
         Look::Danger => (bad_soft(), bad_soft2(), bad_soft2()),
+        Look::Outline => (mix(sunken(), shade(), 0.25), sunken(), track()),
         Look::Alarm => (mix(bad(), Color::BLACK, 0.2), mix(bad(), Color::BLACK, 0.1), mix(bad(), Color::BLACK, 0.3)),
     }
 }
@@ -301,6 +304,7 @@ fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, r: f32, opacity: f32,
     }
     match look {
         Look::Chip { on } if enabled => boxed(painter, scaled, corner, colour, fade(if on { acc_edge() } else { line() }, strength)),
+        Look::Outline => boxed(painter, scaled, corner, colour, fade(line2(), strength)),
         _ => fill(painter, scaled, corner, colour),
     }
     layout.paint(painter, rect.shrink2(vec2(padding.x, 0.0)));

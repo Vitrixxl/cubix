@@ -484,12 +484,15 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
 }
 
 /// A dialog in the middle of the window, over a veil.
+/// The room inside a dialog, all around.
+pub const DIALOG_PAD: f32 = 20.0;
+
 pub fn dialog<M>(ui: &mut Ui, m: f32, close: M, width: f32, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>)) {
     let m = m.clamp(0.0, 1.0);
     let window = ui.max_rect();
     if scrim(ui, window, 0.45 * m, "dialog-scrim") { out.push(close) }
     let id = egui::Id::unique("dialog-height");
-    let w = width.min(window.width() - 32.0 - 52.0) + 52.0;
+    let w = width.min(window.width() - 32.0 - 2.0 * DIALOG_PAD) + 2.0 * DIALOG_PAD;
     let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(200.0);
     let rect = Rect::from_center_size(window.center(), vec2(w, h));
     // The dialog and all it holds come in from 0.8 of their size, transparent, and leave the same way: drawn on a
@@ -501,10 +504,10 @@ pub fn dialog<M>(ui: &mut Ui, m: f32, close: M, width: f32, out: &mut Vec<M>, co
         ui.multiply_opacity(m);
         draw_surface(ui.painter(), &dialog_surface(), rect, 1.0);
         ui.interact(rect, egui::Id::unique("dialog-panel"), Sense::click());
-        area(ui, rect.shrink(26.0), rect, |ui| {
+        area(ui, rect.shrink(DIALOG_PAD), rect, |ui| {
             content(ui, out);
             ui.min_rect().height()
-        }) + 52.0
+        }) + 2.0 * DIALOG_PAD
     }).inner;
     if (used - h).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, used));

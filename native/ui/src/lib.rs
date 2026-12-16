@@ -824,17 +824,19 @@ impl App {
                 // The question, what it does, then the answers at the bottom right, under a hairline across the dialog.
                 let [question, detail, action] = said;
                 shell::dialog(ui, m, Message::Confirm(false), 440.0, out, |ui, out| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    kit::tx(ui, question, 20.0, 700, theme::ink());
+                    // As much room between the hairline and the answers as under them.
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    kit::tx(ui, question, 19.0, 700, theme::ink());
+                    ui.add_space(6.0);
                     kit::tx(ui, detail, 14.0, 400, theme::ink2());
-                    ui.add_space(14.0);
-                    let across = ui.max_rect().expand2(egui::vec2(26.0, 0.0)).x_range();
+                    ui.add_space(shell::DIALOG_PAD);
+                    let across = ui.max_rect().expand2(egui::vec2(shell::DIALOG_PAD, 0.0)).x_range();
                     ui.painter().hline(across, ui.cursor().top(), egui::Stroke::new(1.0, theme::line2()));
-                    ui.add_space(14.0);
-                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 40.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(shell::DIALOG_PAD);
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 36.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if kit::button(press::Look::Alarm, None, action, false).show(ui).clicked() { out.push(Message::Confirm(true)) }
-                        if kit::button(press::Look::Soft, None, qbix_core::t("Cancel"), false).show(ui).clicked() { out.push(Message::Confirm(false)) }
+                        if kit::button(press::Look::Alarm, None, action, false).height(36.0).radius(9.0).show(ui).clicked() { out.push(Message::Confirm(true)) }
+                        if kit::button(press::Look::Outline, None, qbix_core::t("Cancel"), false).height(36.0).radius(9.0).show(ui).clicked() { out.push(Message::Confirm(false)) }
                     });
                 });
             }));
