@@ -433,5 +433,9 @@
  "It leaves its session and your statistics, on every device.": "Sale de su sesión y de tus estadísticas, en todos tus dispositivos.",
  "Its solves leave your statistics, on every device.": "Sus tiempos salen de tus estadísticas, en todos tus dispositivos.",
  "It leaves the training's figures.": "Sale de las cifras del entrenamiento.",
- "You will no longer see each other's times. You can ask again later.": "Ya no veréis los tiempos del otro. Podrás pedirlo de nuevo más tarde."
+ "You will no longer see each other's times. You can ask again later.": "Ya no veréis los tiempos del otro. Podrás pedirlo de nuevo más tarde.",
+ "Choose its cases": "Elegir sus casos",
+ "The whole set": "Todo el set",
+ "No learned case in this set": "Ningún caso aprendido en este set",
+ "Choose among all cases to pick from every one.": "Elige entre todos los casos para escoger cualquiera."
 }

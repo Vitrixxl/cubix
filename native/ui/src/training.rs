@@ -49,6 +49,8 @@ pub enum Msg {
     /// The cases of a round.
     Pool(Vec<String>),
     ToggleSet(String),
+    /// One case more or less among those trained.
+    ToggleCase(String),
     RandomAuf,
     Penalty(Penalty),
     Delete,
@@ -92,6 +94,8 @@ pub enum Msg {
 pub enum Pane {
     Choose,
     ByCase,
+    /// The cases of a set, to choose one by one.
+    Set(&'static str),
     /// The sets of a daily module: `learn` or `recog`.
     Sets(&'static str),
     /// The daily training's settings.
@@ -608,6 +612,11 @@ impl Page {
                     let new: Vec<String> = ids.into_iter().filter(|id| !pool.contains(id)).collect();
                     pool.extend(new)
                 }
+                return self.update(Msg::Pool(pool), ctx);
+            }
+            Msg::ToggleCase(id) => {
+                let mut pool = Self::picked(ctx);
+                if let Some(i) = pool.iter().position(|x| *x == id) { pool.remove(i); } else { pool.push(id) }
                 return self.update(Msg::Pool(pool), ctx);
             }
             Msg::RandomAuf => {
@@ -1316,6 +1325,7 @@ impl Page {
         let title = match pane {
             Pane::Choose => t("Choose cases"),
             Pane::ByCase => t("By case"),
+            Pane::Set(id) => catalog().sets.iter().find(|s| s.id == id).map_or_else(String::new, |s| t(&s.label)),
             Pane::Sets(module) => t(if module == "learn" { "Set to learn" } else { "Sets to recognise" }),
             Pane::Daily => t("Daily training"),
         };
@@ -1323,6 +1333,7 @@ impl Page {
         let body = piece(move |ui: &mut Ui, out: &mut Vec<Msg>| match pane {
             Pane::Choose => self.choose_view(ui, ctx, out),
             Pane::ByCase => self.by_case_view(ui, ctx),
+            Pane::Set(id) => self.set_view(ui, ctx, id, out),
             Pane::Daily => self.daily_settings(ui, ctx, out),
             Pane::Sets(module) => {
                 let learn = module == "learn";
@@ -1345,7 +1356,12 @@ impl Page {
             }
         });
         // A daily module's sets open from the daily settings, and go back to them.
-        let back = (matches!(pane, Pane::Sets(_)) && Self::kind(ctx) == Kind::Daily).then_some(Msg::Drawer(Some(Pane::Daily)));
+        let back = match pane {
+            Pane::Sets(_) if Self::kind(ctx) == Kind::Daily => Some(Msg::Drawer(Some(Pane::Daily))),
+            // A set's cases open from the choice of the sets, and go back to it.
+            Pane::Set(_) => Some(Msg::Drawer(Some(Pane::Choose))),
+            _ => None,
+        };
         Drawer { open: self.open, key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
     }
 
@@ -1389,13 +1405,46 @@ impl Page {
                                 let on = chosen == cases.len();
                                 let all = if only_learned { qbix_core::i18n::plural(cases.len(), "{0} learned", "{0} learned") } else { qbix_core::i18n::plural(cases.len(), "{0} case", "{0} cases") };
                                 let sub = if chosen > 0 && !on { tf("{0} of {1} chosen", &[&chosen, &cases.len()]) } else { all };
-                                if kit::option(ui, t(&s.label), sub, on) { out.push(Msg::ToggleSet(s.id.clone())) }
+                                // The card takes the whole set; the arrow beside it opens its cases, to choose some.
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    let card = ui.allocate_ui(vec2(ui.available_width() - 44.0 - 8.0, 0.0), |ui| if kit::option(ui, t(&s.label), sub, on) { out.push(Msg::ToggleSet(s.id.clone())) }).response.rect;
+                                    let r = press(Look::Chip { on: chosen > 0 && !on }, vec![Bit::Icon(icon::CHEVRON_RIGHT, 16.0, ink2())]).width(W::Fixed(44.0)).height(card.height()).radius(10.0).padding(0.0, 0.0).id(("open-set", s.id.as_str())).show(ui);
+                                    if kit::hint(r, t("Choose its cases")).clicked() { out.push(Msg::Drawer(Some(Pane::Set(s.id.as_str())))) }
+                                });
                             }
                         }
                     });
                 });
             },
         );
+    }
+
+    /// A set's cases, each chosen or not by a press on its tile; the whole set at once over them.
+    fn set_view(&self, ui: &mut Ui, ctx: &Ctx, id: &'static str, out: &mut Vec<Msg>) {
+        let pool = Self::pool(ctx);
+        let only_learned = Self::only_learned(ctx);
+        let cases: Vec<&Case> = catalog().cases_of_set(id).filter(|c| !only_learned || ctx.store.is_learned(&c.id)).collect();
+        if cases.is_empty() { return kit::middle(ui, "set-cases", |ui| kit::empty(ui, t("No learned case in this set"), t("Choose among all cases to pick from every one."))) }
+        let chosen = cases.iter().filter(|c| pool.contains(&c.id)).count();
+        kit::scroll(ui, "set-cases", |ui| {
+            egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 14.0;
+                if kit::option(ui, t("The whole set"), tf("{0} of {1} chosen", &[&chosen, &cases.len()]), chosen == cases.len()) { out.push(Msg::ToggleSet(id.to_string())) }
+                kit::grid(ui, cases.len(), 84.0, 8.0, |i, ui| {
+                    let c = cases[i];
+                    let on = pool.contains(&c.id);
+                    let w = ui.available_width();
+                    let size = (w - 24.0).min(96.0);
+                    let name = crate::press::galley1(ui, c.title().to_string(), 13.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }, w - 12.0);
+                    let (rect, _) = ui.allocate_exact_size(vec2(w, 10.0 + size + 6.0 + name.size().y + 10.0), egui::Sense::hover());
+                    if press(Look::Chip { on }, vec![]).radius(12.0).padding(0.0, 0.0).id(("pick-case", c.id.as_str())).show_at(ui, rect).clicked() { out.push(Msg::ToggleCase(c.id.clone())) }
+                    let pic = egui::Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 10.0), vec2(size, size));
+                    diagram::draw_case(ui, pic, c);
+                    ui.painter().galley(pos2(rect.center().x - name.size().x / 2.0, pic.bottom() + 6.0), name, egui::Color32::WHITE);
+                });
+            });
+        });
     }
 
     /// Whether a set adds its learned cases only to those trained.

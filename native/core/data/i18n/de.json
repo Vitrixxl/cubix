@@ -433,5 +433,9 @@
  "It leaves its session and your statistics, on every device.": "Sie verschwindet aus ihrer Session und deiner Statistik, auf allen Geräten.",
  "Its solves leave your statistics, on every device.": "Ihre Zeiten verschwinden aus deiner Statistik, auf allen Geräten.",
  "It leaves the training's figures.": "Er verschwindet aus den Zahlen des Trainings.",
- "You will no longer see each other's times. You can ask again later.": "Ihr seht eure Zeiten nicht mehr. Du kannst später erneut fragen."
+ "You will no longer see each other's times. You can ask again later.": "Ihr seht eure Zeiten nicht mehr. Du kannst später erneut fragen.",
+ "Choose its cases": "Seine Fälle wählen",
+ "The whole set": "Das ganze Set",
+ "No learned case in this set": "Kein gelernter Fall in diesem Set",
+ "Choose among all cases to pick from every one.": "Wähle unter allen Fällen, um jeden nehmen zu können."
 }
