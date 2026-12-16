@@ -690,11 +690,9 @@ impl Page {
         // place is part of the pad.
         let foot = if phone { 46.0 + 10.0 + kit::tool_size() } else { 0.0 };
         let middle = Rect::from_min_max(pad.min, pos2(pad.right(), pad.bottom() - foot - if phone { 10.0 } else { 0.0 }));
-        let pressed = ui.interact(middle, egui::Id::unique("timer-pad"), Sense::click_and_drag());
-        if pressed.is_pointer_button_down_on() && !ui.data(|d| d.get_temp::<bool>(egui::Id::unique("pad-down")).unwrap_or(false)) { out.push(Msg::Press) }
-        let down = pressed.is_pointer_button_down_on();
-        if !down && ui.data(|d| d.get_temp::<bool>(egui::Id::unique("pad-down")).unwrap_or(false)) { out.push(Msg::Release) }
-        ui.data_mut(|d| d.insert_temp(egui::Id::unique("pad-down"), down));
+        let (began, ended) = kit::hold(ui, middle, "timer-pad");
+        if began { out.push(Msg::Press) }
+        if ended { out.push(Msg::Release) }
         kit::place(ui, middle, Align::Center, |ui| {
             kit::middle(ui, "time", |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;

@@ -654,7 +654,9 @@ pub fn hold(ui: &mut Ui, rect: Rect, id: &str) -> (bool, bool) {
     let response = ui.interact(rect, egui::Id::unique(id), Sense::click_and_drag());
     let key = egui::Id::unique(id).with("down");
     let was = ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
-    let down = response.is_pointer_button_down_on();
+    // A press starts on the pad (not on a button over it), and lasts until the finger leaves the screen: a touch held
+    // still is a long press to egui, which forgets the press it began, though nothing was released.
+    let down = if was { ui.input(|i| i.pointer.any_down()) } else { response.is_pointer_button_down_on() };
     ui.data_mut(|d| d.insert_temp(key, down));
     (down && !was, was && !down)
 }
