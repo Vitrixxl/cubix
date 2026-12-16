@@ -58,6 +58,8 @@ pub enum Msg {
     Solutions(u64, Vec<(String, String)>),
     /// A recognition case done: its time stops.
     Recognised,
+    /// Back to the case or the scramble before.
+    Back,
     Seconds(u32),
     /// How the cases come: random, least, slowest, due.
     Order(String),
@@ -96,7 +98,19 @@ pub enum Pane {
     Daily,
 }
 
+/// A case or a scramble left for the next one, as it was: what going back brings again.
+struct Past {
+    current: Option<String>,
+    scramble: String,
+    auf: String,
+    revealed: bool,
+    solutions: Option<Vec<(String, String)>>,
+    last: Option<i64>,
+}
+
 pub struct Page {
+    /// The cases and scrambles of this training before the one shown, the last one last.
+    past: Vec<Past>,
     timer: Timer,
     current: Option<String>,
     previous: Option<String>,
@@ -190,6 +204,7 @@ impl Page {
             previous: None,
             scramble: String::new(),
             auf: String::new(),
+            past: Vec::new(),
             revealed: false,
             last: None,
             session: None,
@@ -314,6 +329,10 @@ impl Page {
     }
 
     fn next(&mut self, ctx: &mut Ctx) -> Task<Msg> {
+        if !self.scramble.is_empty() || self.current.is_some() {
+            if self.past.len() >= 50 { self.past.remove(0); }
+            self.past.push(Past { current: self.current.clone(), scramble: self.scramble.clone(), auf: self.auf.clone(), revealed: self.revealed, solutions: self.solutions.clone(), last: self.last });
+        }
         self.revealed = false;
         self.solutions = None;
         self.timer.reset();
@@ -427,6 +446,7 @@ impl Page {
         self.times.clear();
         self.current = None;
         self.scramble.clear();
+        self.past.clear();
         self.next(ctx)
     }
 
@@ -624,6 +644,17 @@ impl Page {
                 ctx.changed();
                 task = self.next(ctx);
             }
+            Msg::Back => {
+                if let Some(p) = self.past.pop() {
+                    (self.current, self.scramble, self.auf, self.revealed, self.solutions, self.last) = (p.current, p.scramble, p.auf, p.revealed, p.solutions, p.last);
+                    self.timer.reset();
+                    // What was still being worked out for the case left comes too late for this one.
+                    self.asked += 1;
+                    (self.shown_at, self.armed) = (now, false);
+                    self.swap.set(0.0);
+                    self.swap.to(1.0);
+                }
+            }
             Msg::Scrambled(asked, s) => {
                 if asked == self.asked {
                     self.scramble = s;
@@ -644,11 +675,13 @@ impl Page {
                 self.zen = true;
                 self.open = false;
                 (self.known, self.missed) = (0, 0);
-        self.times.clear();
+                self.times.clear();
                 task = self.next(ctx);
+                self.past.clear();
             }
             Msg::Stop => {
                 (self.module, self.recap, self.zen) = (None, false, false);
+                self.past.clear();
                 self.timer.reset();
                 self.current = None;
                 self.scramble.clear();
@@ -754,6 +787,8 @@ impl Page {
             }
             // Out of a training, its keys do nothing.
             keyboard::Event::KeyPressed { .. } if !self.zen && self.module.is_none() => {}
+            // The case or the scramble before, from any training.
+            keyboard::Event::KeyPressed { key: Key::Named(Named::ArrowLeft), .. } if self.timer.phase == Phase::Idle || self.timer.phase == Phase::Stopped => return self.update(Msg::Back, ctx),
             keyboard::Event::KeyPressed { key, .. } => {
                 if self.timer.phase == Phase::Running {
                     if let Some(stop) = self.timer.press(now) { task = self.stopped(stop, ctx) }
@@ -852,6 +887,9 @@ impl Page {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 if press(Look::Soft, vec![Bit::Icon(icon::CLOSE, 20.0, fade(ink(), a))]).width(W::Fixed(44.0)).height(44.0).radius(22.0).padding(0.0, 0.0).opacity(a).show(ui).clicked() { out.push(Msg::Stop) }
+                let back = !self.past.is_empty();
+                let r = press(Look::Soft, vec![Bit::Icon(icon::BACK, 18.0, fade(if back { ink() } else { ink3() }, a))]).width(W::Fixed(44.0)).height(44.0).radius(22.0).padding(0.0, 0.0).opacity(a).enabled(back).show(ui);
+                if kit::hint(r, t("Back to the one before")).clicked() { out.push(Msg::Back) }
                 tx1(ui, name, 15.0, 600, fade(ink(), a));
                 let counted = crate::press::galley(ui, count.clone(), 13.0, 500, ink3(), f32::INFINITY).size().x;
                 let w = ui.available_width() - counted - 12.0;
