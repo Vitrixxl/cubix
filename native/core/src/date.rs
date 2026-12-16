@@ -23,6 +23,14 @@ pub fn short(ms: i64) -> String {
     if d.year() == local(crate::store::now_ms() as i64).year() { format!("{} {}", d.day(), month) } else { format!("{} {} {}", d.day(), month, d.year()) }
 }
 
+/// A local day (as `day` counts them), as `short` writes it, its weekday first: "Mon 22 Nov".
+pub fn of_day(day: i64) -> String {
+    let Some(d) = chrono::NaiveDate::from_num_days_from_ce_opt(day as i32) else { return String::new() };
+    let month = crate::i18n::t(MONTHS[d.month0() as usize]);
+    let weekday = crate::i18n::t(WEEKDAYS[d.weekday().num_days_from_monday() as usize]);
+    if d.year() == local(crate::store::now_ms() as i64).year() { format!("{weekday} {} {month}", d.day()) } else { format!("{weekday} {} {month} {}", d.day(), d.year()) }
+}
+
 /// "22 Nov, 14:05".
 pub fn with_time(ms: i64) -> String { format!("{}, {}", short(ms), local(ms).format("%H:%M")) }
 

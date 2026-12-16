@@ -57,15 +57,48 @@ pub fn heat(ui: &mut Ui, days: &std::collections::HashMap<i64, usize>, today: i6
     let weekday = (today - 1).rem_euclid(7);
     let last_monday = today - weekday;
     let most = days.values().copied().max().unwrap_or(1).max(1) as f32;
+    let cell = |w: usize, d: usize| Rect::from_min_size(pos2(r.left() + w as f32 * (wide + gap), r.top() + d as f32 * (high + gap)), vec2(wide, high));
+    let day_of = |w: usize, d: usize| last_monday - 7 * (weeks - 1 - w) as i64 + d as i64;
+    // The day under the pointer, or the one touched last (a touch again, or elsewhere, lets it go): its count is told.
+    let at = |p: Pos2| -> Option<i64> {
+        let (w, d) = (((p.x - r.left()) / (wide + gap)).floor(), ((p.y - r.top()) / (high + gap)).floor());
+        (w >= 0.0 && d >= 0.0 && (w as usize) < weeks && d < 7.0).then(|| day_of(w as usize, d as usize)).filter(|day| *day <= today)
+    };
+    let id = ui.scope_id().with("heat-day");
+    let response = ui.interact(r, id, Sense::click());
+    if response.clicked() {
+        let touched = response.interact_pointer_pos().and_then(at);
+        let held = ui.data(|d| d.get_temp::<i64>(id));
+        ui.data_mut(|d| match touched { Some(t) if Some(t) != held => { d.insert_temp(id, t); } _ => { d.remove::<i64>(id); } });
+    }
+    let over = if cfg!(target_os = "android") { None } else { response.hover_pos().and_then(at) };
+    let picked = over.or_else(|| ui.data(|d| d.get_temp::<i64>(id)));
+    let mut told = None;
     for w in 0..weeks {
         for d in 0..7 {
-            let day = last_monday - 7 * (weeks - 1 - w) as i64 + d as i64;
+            let day = day_of(w, d);
             if day > today { continue }
-            let n = days.get(&day).copied().unwrap_or(0) as f32;
-            let colour = if n == 0.0 { track() } else { mix(track(), acc(), 0.3 + 0.7 * (n / most).sqrt()) };
-            let at = pos2(r.left() + w as f32 * (wide + gap), r.top() + d as f32 * (high + gap));
-            ui.painter().rect_filled(Rect::from_min_size(at, vec2(wide, high)), CornerRadius::same(2), colour);
+            let n = days.get(&day).copied().unwrap_or(0);
+            let colour = if n == 0 { track() } else { mix(track(), acc(), 0.3 + 0.7 * (n as f32 / most).sqrt()) };
+            let rect = cell(w, d);
+            ui.painter().rect_filled(rect, CornerRadius::same(2), colour);
+            if picked == Some(day) {
+                ui.painter().rect_stroke(rect.expand(1.0), CornerRadius::same(3), egui::Stroke::new(1.5, ink()), egui::StrokeKind::Outside);
+                told = Some((rect, n, day));
+            }
         }
+    }
+    // Over the day: its solves and its date, in a bubble kept inside the chart's width.
+    if let Some((rect, n, day)) = told {
+        let text = format!("{} · {}", qbix_core::i18n::plural(n, "{0} solve", "{0} solves"), qbix_core::date::of_day(day));
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
+        let galley = painter.layout_no_wrap(text, FontId::new(13.0, crate::theme::text(600)), ink().into());
+        let size = galley.size() + vec2(20.0, 12.0);
+        let left = (rect.center().x - size.x / 2.0).clamp(r.left(), (r.right() - size.x).max(r.left()));
+        let top = if rect.top() - size.y - 6.0 >= ui.clip_rect().top() { rect.top() - size.y - 6.0 } else { rect.bottom() + 6.0 };
+        let bubble = Rect::from_min_size(pos2(left, top), size);
+        crate::surface::draw_surface(&painter, &crate::surface::Material { fill: raised(), radius: 10.0, shadow: 0.4, blur: 16.0 }, bubble, 1.0);
+        painter.galley(bubble.min + vec2(10.0, 6.0), galley, ink().into());
     }
 }
 

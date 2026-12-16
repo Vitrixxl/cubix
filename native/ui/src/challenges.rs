@@ -3,7 +3,7 @@
 use crate::ctx::{Ctx, spawn};
 use crate::icon;
 use crate::kit::{self, tx, tx1};
-use crate::page::{Drawer, View, piece};
+use crate::page::{View, piece};
 use crate::press::{Bit, Look, W, press};
 use crate::shell;
 use crate::spring::Spring;
@@ -12,7 +12,7 @@ use crate::task::keyboard::{self, Key, key::Named};
 use crate::theme::*;
 use crate::tournaments;
 use egui::{Align, Margin, Rect, Ui, pos2, vec2};
-use qbix_core::api::{ApiError, encode};
+use qbix_core::api::ApiError;
 use qbix_core::daily::{self, Board, Day};
 use qbix_core::time::{Penalty, average_of, effective, fmt_solve, fmt_time};
 use qbix_core::timer::{Phase, Stop, Timer};
@@ -26,14 +26,6 @@ pub enum Tab {
     Tournaments,
     Daily,
     Wca,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum WcaTab {
-    Rankings,
-    Records,
-    Competitions,
-    People,
 }
 
 #[derive(Debug, Clone)]
@@ -54,16 +46,7 @@ pub enum Msg {
     // Daily.
     Board(Result<Board, ApiError>),
     History(Result<Vec<Day>, ApiError>),
-    // WCA.
-    Wca(WcaTab),
-    WcaKind(&'static str),
-    WcaRegion(String),
-    WcaQuery(String),
-    WcaSearch,
-    WcaPage(i64),
-    WcaLoaded(String, Result<Value, ApiError>),
-    WcaOpen(String),
-    Drawer(bool),
+    Wca(crate::wca::Msg),
     Tournaments(tournaments::Msg),
 }
 
@@ -118,19 +101,14 @@ pub struct Page {
     daily_board: Option<Result<Board, String>>,
     daily_history: Vec<Day>,
     daily_last: Option<Stop>,
-    // WCA.
-    wca: WcaTab,
-    wca_kind: &'static str,
-    wca_region: String,
-    wca_query: String,
-    wca_page: i64,
-    wca_data: Option<Result<Value, String>>,
-    wca_open: Option<(String, Option<Result<Value, String>>)>,
-    open: bool,
+    pub wca: crate::wca::Page,
     pub tournaments: tournaments::Page,
     /// The records shown over a phone's duel card while there is no duel yet.
     bests: crate::ctx::Memo<qbix_core::puzzles::Context, [Option<f64>; 3]>,
 }
+
+/// The WCA's id of the event chosen (Blindfolded's 333bf for the 3×3's blindfolded mode).
+fn wca_event(ctx: &Ctx) -> &'static str { qbix_core::puzzles::event(&Page::event(ctx)).map_or("333", |e| e.id.as_str()) }
 
 pub fn label_of(event: &str) -> String { qbix_core::puzzles::event(event).map_or_else(|| event.to_string(), |e| t(&e.label)) }
 
@@ -150,14 +128,7 @@ impl Page {
             daily_board: None,
             daily_history: vec![],
             daily_last: None,
-            wca: WcaTab::Rankings,
-            wca_kind: "single",
-            wca_region: "world".into(),
-            wca_query: String::new(),
-            wca_page: 1,
-            wca_data: None,
-            wca_open: None,
-            open: false,
+            wca: crate::wca::Page::new(),
             tournaments: tournaments::Page::new(),
             bests: Default::default(),
         }
@@ -197,7 +168,7 @@ impl Page {
                 Task::none()
             }
             Tab::Daily => self.load_daily(ctx, None, false),
-            Tab::Wca => self.load_wca(ctx),
+            Tab::Wca => self.wca.enter(ctx, wca_event(ctx)).map(Msg::Wca),
             Tab::Tournaments => self.tournaments.enter(ctx).map(Msg::Tournaments),
         }
     }
@@ -219,29 +190,6 @@ impl Page {
         if !signed || attempt.is_some() { return board }
         let (api, event) = (ctx.api(), Self::daily_event(ctx));
         Task::batch([board, Task::perform(spawn(move || api.get::<Vec<Day>>(&format!("daily/{event}/history"))), Msg::History)])
-    }
-
-    fn wca_path(&self, ctx: &Ctx) -> String {
-        let event = qbix_core::puzzles::event(&Self::event(ctx)).map_or("333", |e| e.id.as_str()).to_string();
-        let region = encode(&self.wca_region);
-        match self.wca {
-            WcaTab::Rankings => format!("wca/rankings/{event}/{}?region={region}&page={}", self.wca_kind, self.wca_page),
-            WcaTab::Records => format!("wca/records?region={region}"),
-            WcaTab::Competitions => format!("wca/competitions?status=upcoming&page={}{}", self.wca_page, if self.wca_query.trim().is_empty() { String::new() } else { format!("&q={}", encode(self.wca_query.trim())) }),
-            WcaTab::People => format!("wca/search?q={}", encode(self.wca_query.trim())),
-        }
-    }
-
-    fn load_wca(&mut self, ctx: &Ctx) -> Task<Msg> {
-        if self.wca == WcaTab::People && self.wca_query.trim().len() < 2 {
-            self.wca_data = None;
-            return Task::none();
-        }
-        let path = self.wca_path(ctx);
-        self.wca_data = None;
-        let api = ctx.api();
-        let key = path.clone();
-        Task::perform(spawn(move || api.get_within::<Value>(&path, 30)), move |r| Msg::WcaLoaded(key.clone(), r))
     }
 
     pub fn step(&mut self, dt: f32, now: Instant, ctx: &mut Ctx) -> (bool, Task<Msg>) {
@@ -372,7 +320,6 @@ impl Page {
             Msg::Tab(tab) => {
                 ctx.store.settings.set_pref("challenges.tab", match tab { Tab::Duel => "duel", Tab::Tournaments => "tournaments", Tab::Daily => "daily", Tab::Wca => "wca" });
                 ctx.changed();
-                self.open = false;
                 self.timer.reset();
                 return self.enter(ctx);
             }
@@ -387,7 +334,6 @@ impl Page {
                 self.menu.to(0.0);
                 self.daily_board = None;
                 self.daily_last = None;
-                self.wca_page = 1;
                 return self.enter(ctx);
             }
             Msg::Press => {
@@ -436,45 +382,7 @@ impl Page {
                 self.daily_board = Some(r.map_err(|e| e.message()));
             }
             Msg::History(r) => self.daily_history = r.unwrap_or_default(),
-            Msg::Wca(tab) => {
-                self.wca = tab;
-                self.wca_page = 1;
-                return self.load_wca(ctx);
-            }
-            Msg::WcaKind(k) => {
-                self.wca_kind = k;
-                self.wca_page = 1;
-                return self.load_wca(ctx);
-            }
-            Msg::WcaRegion(r) => {
-                self.wca_region = r;
-                self.wca_page = 1;
-                return self.load_wca(ctx);
-            }
-            Msg::WcaQuery(q) => self.wca_query = q,
-            Msg::WcaSearch => {
-                self.wca_page = 1;
-                return self.load_wca(ctx);
-            }
-            Msg::WcaPage(p) => {
-                self.wca_page = p.max(1);
-                return self.load_wca(ctx);
-            }
-            Msg::WcaLoaded(key, r) => {
-                if self.wca_open.as_ref().is_some_and(|o| o.0 == key) {
-                    self.wca_open = Some((key, Some(r.map_err(|e| e.message()))));
-                } else if key == self.wca_path(ctx) {
-                    self.wca_data = Some(r.map_err(|e| e.message()));
-                }
-            }
-            Msg::WcaOpen(path) => {
-                self.wca_open = Some((path.clone(), None));
-                self.open = true;
-                let api = ctx.api();
-                let key = path.clone();
-                return Task::perform(spawn(move || api.get_within::<Value>(&path, 30)), move |r| Msg::WcaLoaded(key.clone(), r));
-            }
-            Msg::Drawer(open) => self.open = open,
+            Msg::Wca(m) => return self.wca.update(m, ctx, wca_event(ctx)).map(Msg::Wca),
             Msg::Tournaments(m) => return self.tournaments.update(m, ctx).map(Msg::Tournaments),
         }
         self.follow(ctx);
@@ -489,7 +397,7 @@ impl Page {
             keyboard::Event::KeyPressed { repeat: true, .. } => {}
             keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. } => {
                 if self.menu_open { return self.update(Msg::Menu(false), ctx) }
-                if self.timer.phase == Phase::Running { if let Some(stop) = self.timer.press(now) { task = self.stopped(stop, ctx) } } else if matches!(self.timer.phase, Phase::Holding | Phase::Ready) { self.timer.cancel() } else { self.open = false }
+                if self.timer.phase == Phase::Running { if let Some(stop) = self.timer.press(now) { task = self.stopped(stop, ctx) } } else if matches!(self.timer.phase, Phase::Holding | Phase::Ready) { self.timer.cancel() } else if Self::tab(ctx) == Tab::Wca { return self.update(Msg::Wca(crate::wca::Msg::Close), ctx) }
             }
             keyboard::Event::KeyPressed { key, .. } if timed => {
                 if self.timer.phase == Phase::Running || key == Key::Named(Named::Space) { if let Some(stop) = self.timer.press(now) { task = self.stopped(stop, ctx) } }
@@ -517,13 +425,18 @@ impl Page {
         let mut view = View::new(t("Challenges"), move |ui: &mut Ui, out: &mut Vec<Msg>| match tab {
             Tab::Duel => self.duel_view(ui, ctx, out),
             Tab::Daily => self.daily_view(ui, ctx, out),
-            Tab::Wca => self.wca_view(ui, ctx, out),
-            Tab::Tournaments => {}
+            Tab::Wca | Tab::Tournaments => {}
         });
+        // The WCA's page: its body and its dialog, the event chosen at the top for its rankings alone.
+        if tab == Tab::Wca {
+            let w = self.wca.view(ctx, wca_event(ctx)).map(Msg::Wca);
+            view.body = w.body;
+            view.drawer = w.drawer;
+        }
         view.chrome = a;
         view.tabs = self.tabs(tab);
         let event = Self::event(ctx);
-        let can_pick = !matches!(self.duel, Duel::Racing(_) | Duel::Searching { .. }) || tab != Tab::Duel;
+        let can_pick = (!matches!(self.duel, Duel::Racing(_) | Duel::Searching { .. }) || tab != Tab::Duel) && (tab != Tab::Wca || ctx.store.settings.pref("wca.tab").is_none_or(|t| t == "rankings"));
         if can_pick {
             let label = if tab == Tab::Daily { label_of(&Self::daily_event(ctx)) } else { label_of(&event) };
             let open = self.menu_open;
@@ -559,10 +472,6 @@ impl Page {
                     });
                 })
             }));
-        }
-        if let Some((key, data)) = &self.wca_open && tab == Tab::Wca {
-            let title = wca_title(data.as_ref());
-            view.drawer = Some(Drawer { wide: false, open: self.open, key: key.clone(), title, sub: None, back: None, close: Msg::Drawer(false), body: piece(move |ui, _| wca_detail(ui, data.as_ref())) });
         }
         view
     }
@@ -861,178 +770,7 @@ impl Page {
             },
         );
     }
-
-    fn wca_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        ui.spacing_mut().item_spacing.y = 18.0;
-        let tabs = [(WcaTab::Rankings, "Rankings"), (WcaTab::Records, "Records"), (WcaTab::Competitions, "Competitions"), (WcaTab::People, "People")];
-        let sub: Vec<(String, bool)> = tabs.iter().map(|(k, n)| (t(n), *k == self.wca)).collect();
-        kit::column(ui, 12.0, |ui| {
-            let picked = if ctx.phone { kit::pills(ui, &sub) } else { kit::segments(ui, &sub) };
-            if let Some(i) = picked { out.push(Msg::Wca(tabs[i].0)) }
-            if matches!(self.wca, WcaTab::Rankings | WcaTab::Records) {
-                kit::column(ui, 8.0, |ui| {
-                    if self.wca == WcaTab::Rankings && let Some(i) = kit::pills(ui, &[(t("Single"), self.wca_kind == "single"), (t("Average"), self.wca_kind == "average")]) { out.push(Msg::WcaKind(["single", "average"][i])) }
-                    let regions = [("world", "World"), ("europe", "Europe"), ("north-america", "North America"), ("asia", "Asia"), ("oceania", "Oceania"), ("south-america", "South America"), ("africa", "Africa"), ("FR", "France")];
-                    let items: Vec<(String, bool)> = regions.iter().map(|(id, n)| (t(n), self.wca_region == *id)).collect();
-                    if let Some(i) = kit::pills(ui, &items) { out.push(Msg::WcaRegion(regions[i].0.to_string())) }
-                });
-            }
-            if matches!(self.wca, WcaTab::People | WcaTab::Competitions) {
-                let mut query = self.wca_query.clone();
-                let w = if ctx.phone { ui.available_width() } else { 420.0 };
-                let r = ui.allocate_ui(vec2(w, 40.0), |ui| kit::field(ui, &t(if self.wca == WcaTab::People { "Name or WCA ID" } else { "A competition's name" }), &mut query)).inner;
-                if r.changed() { out.push(Msg::WcaQuery(query)) }
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { out.push(Msg::WcaSearch) }
-            }
-        });
-        match &self.wca_data {
-            None if self.wca == WcaTab::People => kit::middle(ui, "wca-find", |ui| kit::empty(ui, t("Find a cuber"), t("Type at least two letters of a name, or a WCA ID."))),
-            None => kit::middle(ui, "wca-loading", |ui| { kit::small(ui, t("Loading…")); }),
-            Some(Err(e)) => kit::middle(ui, "wca-error", |ui| kit::empty(ui, t("The WCA cannot be reached."), e.clone())),
-            Some(Ok(v)) => self.wca_list(ui, ctx, v, out),
-        }
-    }
-
-    fn wca_list(&self, ui: &mut Ui, ctx: &Ctx, v: &Value, out: &mut Vec<Msg>) {
-        let event = qbix_core::puzzles::event(&Self::event(ctx)).map_or("333", |e| e.id.as_str()).to_string();
-        let flag = |c: &str| -> String { if c.len() == 2 && c.chars().all(|x| x.is_ascii_uppercase()) { c.chars().map(|x| char::from_u32(0x1f1a5 + x as u32).unwrap_or(' ')).collect() } else { String::new() } };
-        let s = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        let n = |x: &Value, k: &str| x.get(k).and_then(Value::as_i64).unwrap_or(0);
-        let person_row = |ui: &mut Ui, id: String, name: String, country: String, right: String, left: String, out: &mut Vec<Msg>| {
-            let lead = Bit::Paint(vec2(40.0, 18.0), Box::new(move |p: &egui::Painter, r: Rect| { crate::press::label_at(p, r.left_center(), egui::Align2::LEFT_CENTER, left, 14.0, 400, ink3()); }));
-            let bits = vec![lead, Bit::Text(format!("{} {name}", flag(&country)), 14.0, 600, ink()), Bit::Fill, Bit::Text(right, 14.0, 400, ink3()), Bit::Icon(icon::CHEVRON_RIGHT, 14.0, ink3())];
-            if press(Look::Chip { on: false }, bits).width(W::Fill).height(44.0).radius(9.0).padding(14.0, 0.0).spacing(12.0).id(("person", id.clone())).show(ui).clicked() { out.push(Msg::WcaOpen(format!("wca/persons/{id}"))) }
-            ui.add_space(6.0);
-        };
-        kit::scroll(ui, "wca", |ui| {
-            egui::Frame::new().inner_margin(Margin { right: 12, bottom: 20, ..Margin::ZERO }).show(ui, |ui| {
-                ui.set_max_width(820.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                match self.wca {
-                    WcaTab::Rankings => {
-                        let rows = v["rows"].as_array().cloned().unwrap_or_default();
-                        let pages = n(v, "pages");
-                        for r in &rows { person_row(ui, s(r, "id"), s(r, "name"), s(r, "country"), wca_result(&event, self.wca_kind, n(r, "best")), n(r, "rank").to_string(), out) }
-                        ui.add_space(14.0);
-                        kit::row(ui, 10.0, |ui| {
-                            if press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 16.0, ink2())]).width(W::Fixed(40.0)).padding(0.0, 0.0).enabled(self.wca_page > 1).show(ui).clicked() { out.push(Msg::WcaPage(self.wca_page - 1)) }
-                            kit::small(ui, tf("Page {0} of {1}", &[&self.wca_page, &pages]));
-                            if press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_RIGHT, 16.0, ink2())]).width(W::Fixed(40.0)).padding(0.0, 0.0).enabled(self.wca_page < pages).show(ui).clicked() { out.push(Msg::WcaPage(self.wca_page + 1)) }
-                        });
-                    }
-                    WcaTab::Records => {
-                        for r in v.as_array().cloned().unwrap_or_default() {
-                            let ev = s(&r, "event");
-                            let held = |k: &str| r.get(k).map(|h| (wca_result(&ev, k, n(h, "best")), h["holders"].as_array().map(|a| a.iter().map(|x| s(x, "name")).collect::<Vec<_>>().join(", ")).unwrap_or_default()));
-                            let first = if ctx.phone { 96.0 } else { 180.0 };
-                            kit::panel(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 16.0;
-                                    ui.allocate_ui(vec2(first, 36.0), |ui| ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| tx(ui, label_of(&ev), 15.0, 500, ink())));
-                                    let each = (ui.available_width() - 16.0) / 2.0;
-                                    for x in [held("single"), held("average")] {
-                                        ui.allocate_ui(vec2(each, 36.0), |ui| {
-                                            ui.set_width(each);
-                                            if let Some((v, who)) = x {
-                                                ui.vertical(|ui| {
-                                                    ui.spacing_mut().item_spacing.y = 1.0;
-                                                    tx(ui, v, 15.0, 600, ink());
-                                                    kit::small(ui, who);
-                                                });
-                                            }
-                                        });
-                                    }
-                                });
-                            });
-                            ui.add_space(6.0);
-                        }
-                    }
-                    WcaTab::Competitions => {
-                        for c in v["items"].as_array().cloned().unwrap_or_default() {
-                            ui.add_space(6.0);
-                            if kit::item(ui, None, s(&c, "name"), Some(format!("{} {} · {} → {}", flag(&s(&c, "country")), s(&c, "city"), s(&c, "start"), s(&c, "end")))) { out.push(Msg::WcaOpen(format!("wca/competitions/{}", s(&c, "id")))) }
-                        }
-                    }
-                    WcaTab::People => {
-                        for p in v.as_array().cloned().unwrap_or_default() { person_row(ui, s(&p, "id"), s(&p, "name"), s(&p, "country"), s(&p, "id"), String::new(), out) }
-                    }
-                }
-            });
-        });
-    }
 }
-
-/// A person's or a competition's name, once loaded.
-fn wca_title(data: Option<&Result<Value, String>>) -> String {
-    match data {
-        None => t("Loading…"),
-        Some(Err(_)) => t("The WCA cannot be reached."),
-        Some(Ok(v)) => v.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
-    }
-}
-
-/// A person (their records by event, their medals) or a competition (where, when, its events).
-fn wca_detail(ui: &mut Ui, data: Option<&Result<Value, String>>) {
-    let s = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    match data {
-        None => {}
-        Some(Err(e)) => {
-            kit::small(ui, e.clone());
-        }
-        Some(Ok(v)) if v.get("records").is_some() => {
-            let medals = &v["medals"];
-            let n = |x: &Value, k: &str| x.get(k).and_then(Value::as_i64).unwrap_or(0);
-            ui.spacing_mut().item_spacing.y = 20.0;
-            kit::small(ui, format!("{} · {} · {}", s(v, "id"), s(v, "countryName"), tf("{0} competitions", &[&n(v, "competitions")])));
-            kit::stats(ui, vec![(t("gold"), n(medals, "gold").to_string()), (t("silver"), n(medals, "silver").to_string()), (t("bronze"), n(medals, "bronze").to_string())]);
-            kit::scroll(ui, "person", |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
-                let row = |ui: &mut Ui, cells: [(String, f32, u16, Color); 3]| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), egui::Sense::hover());
-                    let xs = [rect.left(), rect.right() - 152.0, rect.right() - 76.0];
-                    for (k, (text, size, w, c)) in cells.into_iter().enumerate() { crate::press::label_at(ui.painter(), pos2(xs[k], rect.center().y), egui::Align2::LEFT_CENTER, text, size, w, c); }
-                };
-                row(ui, [(t("Event"), 13.0, 400, ink3()), (t("Single"), 13.0, 400, ink3()), (t("Average"), 13.0, 400, ink3())]);
-                if let Some(map) = v["records"].as_object() {
-                    for ev in qbix_core::puzzles::events().iter().map(|e| e.id.as_str()).chain(["333bf", "333fm", "333mbf"]) {
-                        let Some(r) = map.get(ev) else { continue };
-                        let best = |k: &str| r.get(k).and_then(|x| x.get("best")).and_then(Value::as_i64).map_or("–".into(), |b| wca_result(ev, k, b));
-                        row(ui, [(label_of(ev), 14.0, 500, ink()), (best("single"), 14.0, 600, ink()), (best("average"), 14.0, 400, ink3())]);
-                    }
-                }
-            });
-        }
-        Some(Ok(v)) => {
-            let events = v["events"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(label_of).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-            ui.spacing_mut().item_spacing.y = 12.0;
-            kit::small(ui, format!("{} · {} → {}", s(v, "city"), s(v, "start"), s(v, "end")));
-            kit::body(ui, s(v, "venue"));
-            kit::small(ui, s(v, "address"));
-            kit::label(ui, t("Events"));
-            kit::small(ui, events);
-            kit::small(ui, s(v, "url"));
-        }
-    }
-}
-
-/// A WCA result as the WCA writes it (centiseconds; moves for Fewest Moves; cubes for Multi-Blind).
-pub fn wca_result(event: &str, kind: &str, value: i64) -> String {
-    match value {
-        -1 => return "DNF".into(),
-        -2 => return "DNS".into(),
-        v if v <= 0 => return "–".into(),
-        _ => {}
-    }
-    if event == "333fm" { return if kind == "single" { value.to_string() } else { format!("{:.2}", value as f64 / 100.0) } }
-    if event == "333mbf" {
-        let missed = value % 100;
-        let seconds = (value / 100) % 100_000;
-        let solved = 99 - value / 10_000_000 + missed;
-        return format!("{solved}/{} {}:{:02}", solved + missed, seconds / 60, seconds % 60);
-    }
-    fmt_time(Some(value as f64 * 10.0))
-}
-
 
 /// The day's finished times as bars, the bar of `mine` in the accent.
 fn histogram(ui: &mut Ui, b: &Board, mine: Option<f64>) {

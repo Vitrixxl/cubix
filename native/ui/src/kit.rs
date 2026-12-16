@@ -311,14 +311,6 @@ pub fn icon_at(painter: &egui::Painter, at: egui::Pos2, g: char, size: f32, colo
     crate::press::paint_icon(painter, at, galley);
 }
 
-/// A row to press: an icon, a title and what it says, an arrow. True if pressed.
-pub fn item(ui: &mut Ui, glyph: Option<char>, title: impl Into<String>, sub: Option<String>) -> bool {
-    let mut l = line(title).on(true);
-    if let Some(g) = glyph { l = l.lead(move |ui| { tile(ui, 36.0, 9.0, acc_tint(), |p, r| icon_at(p, r.center(), g, 18.0, acc_ink())); }) }
-    if let Some(s) = sub { l = l.sub(s) }
-    l.show(ui)
-}
-
 /// A line of text to type in, in the app's style.
 pub fn field(ui: &mut Ui, placeholder: &str, value: &mut String) -> Response { field_of(ui, placeholder, value, 15.0, Margin::symmetric(12, 10)) }
 
@@ -361,8 +353,16 @@ pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<
     // The track's room around its segments is part of its height: 44 on a phone, 40 on the desktop.
     let h = if phone() { 36.0 } else { 32.0 };
     let (gap, pad) = (2.0, if fill { 6.0 } else { 18.0 });
-    let names: Vec<_> = items.iter().map(|(name, on)| crate::press::galley(ui, name.clone(), 14.0, if *on { 600 } else { 500 }, ink(), f32::INFINITY)).collect();
     let gaps = gap * items.len().saturating_sub(1) as f32;
+    // Sharing a width, the names are made smaller until the longest fits its segment.
+    let size = if fill {
+        let room = (ui.available_width() - 8.0 - gaps) / items.len().max(1) as f32 - 12.0;
+        let widest = items.iter().map(|(name, _)| crate::press::galley(ui, name.clone(), 14.0, 600, ink(), f32::INFINITY).size().x).fold(0.0, f32::max);
+        if widest > room { (14.0 * room / widest).max(11.0) } else { 14.0 }
+    } else {
+        14.0
+    };
+    let names: Vec<_> = items.iter().map(|(name, on)| crate::press::galley(ui, name.clone(), size, if *on { 600 } else { 500 }, ink(), f32::INFINITY)).collect();
     let width = if fill { ui.available_width() } else { names.iter().map(|g| g.size().x + 2.0 * pad).sum::<f32>() + gaps + 8.0 };
     let (track_rect, _) = ui.allocate_exact_size(vec2(width, h + 8.0), Sense::hover());
     let inner = track_rect.shrink(4.0);

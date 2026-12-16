@@ -31,6 +31,7 @@ mod theme;
 mod timer;
 mod tournaments;
 mod training;
+mod wca;
 
 use ctx::{Ctx, SyncState, ToastAction};
 use egui::{Ui, Vec2};
