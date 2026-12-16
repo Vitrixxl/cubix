@@ -421,5 +421,12 @@
  "Delete the last try?": "Supprimer le dernier essai ?",
  "Remove this friend?": "Retirer cet ami ?",
  "Tap for the next one": "Appuie pour passer au suivant",
- "Press Space for the next one": "Espace pour passer au suivant"
+ "Press Space for the next one": "Espace pour passer au suivant",
+ "No limit": "Sans limite",
+ "mean {0}": "moyenne {0}",
+ "Next: {0}": "Suivant : {0}",
+ "Set the case up on your cube": "Mets le cas en place sur ton cube",
+ "Solve it: the cube stops the time": "Résous-le : le cube arrête le temps",
+ "Tap Done once it is solved": "Appuie sur Terminé une fois résolu",
+ "Space once it is solved": "Espace une fois résolu"
 }

@@ -56,7 +56,8 @@ pub enum Msg {
     Moves(u32),
     Scrambled(u64, String),
     Solutions(u64, Vec<(String, String)>),
-    Knew(bool),
+    /// A recognition case done: its time stops.
+    Recognised,
     Seconds(u32),
     /// How the cases come: random, least, slowest, due.
     Order(String),
@@ -108,6 +109,11 @@ pub struct Page {
     asked: u64,
     solutions: Option<Vec<(String, String)>>,
     shown_at: Instant,
+    /// Recognition: how long each case took to be recognised and done, this session (ms), and when the last answer showed.
+    times: Vec<u64>,
+    answered_at: Instant,
+    /// Recognition with a smart cube: whether the case stands on the cube yet (its time runs from then).
+    armed: bool,
     known: usize,
     missed: usize,
     open: bool,
@@ -121,9 +127,8 @@ pub struct Page {
     now: Instant,
     stats: HashMap<String, CaseStats>,
     stats_revision: u64,
-    /// The daily module running, and whether the next one follows it.
+    /// The daily module running.
     module: Option<&'static str>,
-    chain: bool,
     /// The training just ended: its figures show.
     recap: bool,
     /// A tab's training started: the window is the training's alone.
@@ -191,6 +196,9 @@ impl Page {
             asked: 0,
             solutions: None,
             shown_at: Instant::now(),
+            times: Vec::new(),
+            answered_at: Instant::now(),
+            armed: false,
             known: 0,
             missed: 0,
             open: false,
@@ -205,7 +213,6 @@ impl Page {
             stats: HashMap::new(),
             stats_revision: u64::MAX,
             module: None,
-            chain: false,
             recap: false,
             zen: false,
             setup: None,
@@ -312,6 +319,7 @@ impl Page {
         self.timer.reset();
         self.last = None;
         self.shown_at = Instant::now();
+        self.armed = false;
         self.asked += 1;
         self.swap.set(0.0);
         self.swap.to(1.0);
@@ -382,7 +390,7 @@ impl Page {
             routine::settle(&mut ctx.store);
             self.revealed = true;
             ctx.changed();
-            return if routine::done(&ctx.store, "avg") { self.finish(ctx) } else { Task::none() };
+            return if routine::done(&ctx.store, "avg") { self.finish() } else { Task::none() };
         }
         let new = NewSolve { time_ms: stop.ms, penalty: stop.penalty, scramble: Some(self.scramble.clone()), case_id: self.current.clone(), ..Default::default() };
         let id = if self.acts(ctx) == Kind::Steps {
@@ -403,7 +411,7 @@ impl Page {
         };
         ctx.changed();
         self.refresh_stats(ctx);
-        if ended { self.finish(ctx) } else { Task::none() }
+        if ended { self.finish() } else { Task::none() }
     }
 
     /// A daily module starts: its cases drawn, its first try ready.
@@ -416,19 +424,19 @@ impl Page {
         self.module = Some(module);
         self.open = false;
         (self.known, self.missed) = (0, 0);
+        self.times.clear();
         self.current = None;
         self.scramble.clear();
         self.next(ctx)
     }
 
-    /// The module running is done for today: the next one follows when they were started together.
-    fn finish(&mut self, ctx: &mut Ctx) -> Task<Msg> {
+    /// The module running is done for today: its figures, and the next one only when it is asked for.
+    fn finish(&mut self) -> Task<Msg> {
         self.module = None;
         self.current = None;
         self.scramble.clear();
         self.timer.reset();
-        if let Some(m) = routine::next(&ctx.store).filter(|_| self.chain) { return self.start(m, ctx) }
-        // Nothing follows: the figures, kept out of the way until now.
+        // The figures, and what follows when something does: the next module is never started unasked.
         self.recap = true;
         Task::none()
     }
@@ -442,14 +450,64 @@ impl Page {
         let mut task = Task::none();
         if let Some(stop) = self.timer.tick(now) { task = self.stopped(stop, ctx) }
         // Recognition: the card turns over once its seconds are gone.
-        if self.acts(ctx) == Kind::Recognition && self.current.is_some() && !self.revealed {
-            if now - self.shown_at >= Duration::from_secs(Self::seconds(ctx) as u64) { self.revealed = true } else { moving = true }
+        // Recognition: with a time per case, the answer shows once it is gone, then the next case comes; without,
+        // the time runs until it is stopped, by a smart cube solved when one is connected.
+        if self.acts(ctx) == Kind::Recognition && self.current.is_some() {
+            let seconds = Self::seconds(ctx);
+            if self.revealed {
+                if seconds > 0 {
+                    if now - self.answered_at >= Duration::from_millis(1500) { task = self.recog_next(ctx) } else { moving = true }
+                }
+            } else if seconds > 0 && now - self.shown_at >= Duration::from_secs(seconds as u64) {
+                task = self.recognised(now, ctx);
+            } else {
+                moving = true;
+                if let Some(cube) = ctx.smart.cube.as_ref().filter(|_| seconds == 0) {
+                    if !self.armed && cube.same_up_to_turning(&Self::case_state(&self.scramble)) {
+                        (self.armed, self.shown_at) = (true, now);
+                    } else if self.armed && cube.is_solved() {
+                        task = self.recognised(now, ctx);
+                    }
+                }
+            }
         }
         self.follow();
         (moving || self.timer.needs_ticks(), task)
     }
 
-    fn seconds(ctx: &Ctx) -> u32 { ctx.store.settings.pref("training.seconds").and_then(|s| s.parse().ok()).unwrap_or(4) }
+    /// The time a recognition case shows for; none (0): until it is stopped.
+    fn seconds(ctx: &Ctx) -> u32 { ctx.store.settings.pref("training.seconds").and_then(|s| s.parse().ok()).unwrap_or(0) }
+
+    /// The cube once a case is set up on a solved one.
+    fn case_state(scramble: &str) -> qbix_core::cube::Cube {
+        let mut cube = qbix_core::cube::Cube::solved(3);
+        cube.apply(scramble);
+        cube
+    }
+
+    /// A recognition case stopped, or its seconds gone: its answer shows, its time counted.
+    fn recognised(&mut self, now: Instant, ctx: &mut Ctx) -> Task<Msg> {
+        if self.revealed || self.current.is_none() { return Task::none() }
+        let ms = (now - self.shown_at).as_millis() as u64;
+        (self.revealed, self.answered_at) = (true, now);
+        if Self::seconds(ctx) == 0 { self.times.push(ms) }
+        if self.module == Some("recog") {
+            let d = routine::today_mut(&mut ctx.store);
+            d.recog += 1;
+            d.recog_known += 1;
+            // A case left open does not count for more than half a minute.
+            d.recog_ms += ms.min(30_000);
+            routine::settle(&mut ctx.store);
+            ctx.changed();
+        }
+        Task::none()
+    }
+
+    /// The next recognition case, or the end of the daily module once it has had its count.
+    fn recog_next(&mut self, ctx: &mut Ctx) -> Task<Msg> {
+        if self.module == Some("recog") && routine::done(&ctx.store, "recog") { return self.finish() }
+        self.next(ctx)
+    }
 
     fn follow(&mut self) {
         let phase = self.timer.phase;
@@ -488,6 +546,7 @@ impl Page {
             Msg::Release => {
                 if let Some(stop) = self.timer.release(now) { task = self.stopped(stop, ctx) }
             }
+            Msg::Next if self.acts(ctx) == Kind::Recognition => task = self.recog_next(ctx),
             Msg::Next => task = self.next(ctx),
             Msg::Reveal => {
                 self.revealed = !self.revealed;
@@ -573,32 +632,19 @@ impl Page {
                 }
             }
             Msg::Solutions(asked, r) => if asked == self.asked { self.solutions = Some(r) },
-            Msg::Knew(k) => {
-                if k { self.known += 1 } else { self.missed += 1 }
-                if self.module == Some("recog") {
-                    let d = routine::today_mut(&mut ctx.store);
-                    d.recog += 1;
-                    d.recog_known += k as u32;
-                    // A card left open does not count for more than half a minute.
-                    d.recog_ms += (now - self.shown_at).as_millis().min(30_000) as u64;
-                    routine::settle(&mut ctx.store);
-                    ctx.changed();
-                    if routine::done(&ctx.store, "recog") { return self.finish(ctx) }
-                }
-                task = self.next(ctx);
-            }
+            Msg::Recognised => task = self.recognised(now, ctx),
             Msg::Module(m) => {
                 routine::toggle(&mut ctx.store, m);
                 ctx.changed();
             }
             Msg::Start(m) => {
-                self.chain = m.is_none();
                 if let Some(m) = m.or_else(|| routine::next(&ctx.store)) { task = self.start(m, ctx) }
             }
             Msg::Begin => {
                 self.zen = true;
                 self.open = false;
                 (self.known, self.missed) = (0, 0);
+        self.times.clear();
                 task = self.next(ctx);
             }
             Msg::Stop => {
@@ -672,7 +718,7 @@ impl Page {
             Msg::Found(found) => {
                 if let Some(moves) = routine::cross_answered(&mut ctx.store, found) { ctx.toast(tf("Next step: cross + 1 in {0} moves", &[&moves])) }
                 ctx.changed();
-                task = if routine::done(&ctx.store, "cross") { self.finish(ctx) } else { self.next(ctx) };
+                task = if routine::done(&ctx.store, "cross") { self.finish() } else { self.next(ctx) };
             }
             Msg::AvgPenalty(p) => {
                 if let Some(last) = routine::today_mut(&mut ctx.store).avg.last_mut() { last.1 = if last.1 == p { Penalty::None } else { p } }
@@ -722,9 +768,7 @@ impl Page {
                 } else if self.acts(ctx) == Kind::Daily {
                 } else if self.acts(ctx) == Kind::Recognition {
                     match &key {
-                        Key::Named(Named::Space) => return self.update(if self.revealed { Msg::Knew(true) } else { Msg::Reveal }, ctx),
-                        Key::Named(Named::Backspace) => return self.update(Msg::Knew(false), ctx),
-                        Key::Character(c) if c == "x" => return self.update(Msg::Knew(false), ctx),
+                        Key::Named(Named::Space) | Key::Named(Named::Enter) => return self.update(if self.revealed { Msg::Next } else { Msg::Recognised }, ctx),
                         _ => {}
                     }
                 } else if key == Key::Named(Named::Space) {
@@ -795,7 +839,7 @@ impl Page {
                 }
                 None if zen => {
                     let count = match acts {
-                        Kind::Recognition => tf("{0} found of {1}", &[&self.known, &(self.known + self.missed)]),
+                        Kind::Recognition => Self::recog_count(&self.times),
                         Kind::Review => qbix_core::i18n::plural(self.round(ctx).len(), "{0} case", "{0} cases"),
                         _ => qbix_core::i18n::plural(self.session.map_or(0, |s| ctx.store.solves_of(s).count()), "{0} try", "{0} tries"),
                     };
@@ -1032,8 +1076,8 @@ impl Page {
         Self::config(ui, "recognition", out, start, |ui, out| {
             let seconds = Self::seconds(ctx);
             kit::sec(ui, t("Time per case"), None, |ui| {
-                let choices = [2u32, 4, 8];
-                let items: Vec<(String, bool)> = choices.iter().map(|s| (format!("{s} s"), *s == seconds)).collect();
+                let choices = [0u32, 2, 4, 8];
+                let items: Vec<(String, bool)> = choices.iter().map(|&s| (if s == 0 { t("No limit") } else { format!("{s} s") }, s == seconds)).collect();
                 if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Seconds(choices[i])) }
             });
             Self::view_settings(ui, ctx, out);
@@ -1453,12 +1497,20 @@ impl Page {
                                     let cases = d.learn_cases.iter().filter_map(|c| catalog().case(c)).map(|c| c.title().to_string()).collect::<Vec<_>>().join(", ");
                                     kit::line(t("Learn new cases")).sub(cases).value(if d.learn >= routine::LEARN_TRIES { t("Learned") } else { format!("{} / {}", d.learn, routine::LEARN_TRIES) }).show(ui);
                                 }
-                                if d.recog > 0 { kit::line(t("Recognition")).sub(qbix_core::i18n::plural(d.recog as usize, "{0} case", "{0} cases")).value(tf("{0} found of {1}", &[&d.recog_known, &d.recog])).show(ui); }
+                                if d.recog > 0 { kit::line(t("Recognition")).sub(qbix_core::i18n::plural(d.recog as usize, "{0} case", "{0} cases")).value(tf("mean {0}", &[&fmt_solve(d.recog_ms / d.recog as u64, Default::default())])).show(ui); }
                                 if d.tried > 0 { kit::line(t("Cross + 1")).sub(tf("{0} moves", &[&d.cross_moves])).value(tf("{0} found of {1}", &[&d.found, &d.tried])).show(ui); }
                             });
                         }
                         self.figures(ui, ctx);
-                        if kit::button(Look::Primary, None, t("Done"), false).width(W::Fill).height(50.0).show(ui).clicked() { out.push(Msg::Stop) }
+                        // What follows today, started only when asked.
+                        match routine::next(&ctx.store).and_then(|m| routine::MODULES.iter().find(|x| x.0 == m)) {
+                            Some(&(m, name)) => kit::row(ui, 8.0, |ui| {
+                                let w = (ui.available_width() - 8.0) / 2.0;
+                                if kit::button(Look::Soft, None, t("Done"), false).width(W::Fixed(w)).height(50.0).show(ui).clicked() { out.push(Msg::Stop) }
+                                if kit::button(Look::Primary, None, tf("Next: {0}", &[&t(name)]), false).width(W::Fixed(w)).height(50.0).show(ui).clicked() { out.push(Msg::Start(Some(m))) }
+                            }),
+                            None => if kit::button(Look::Primary, None, t("Done"), false).width(W::Fill).height(50.0).show(ui).clicked() { out.push(Msg::Stop) },
+                        }
                     });
                 });
             });
@@ -1497,6 +1549,7 @@ impl Page {
 
     /// A module's try laid out as on the timer: the scramble at the top, the rest of the window the pad with the time
     /// in its middle, what there is to press at its foot (gone while a solve runs).
+    #[allow(clippy::too_many_arguments)]
     fn stage(&self, ui: &mut Ui, ctx: &Ctx, last: Option<String>, out: &mut Vec<Msg>, picture: Option<Picture>, under: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
         let a = self.chrome();
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
@@ -1586,13 +1639,22 @@ impl Page {
         });
     }
 
-    /// The daily recognition: the case large in the middle, its seconds running out, then its name and whether it was known.
+    /// What a recognition session counts: its cases, and their mean once one was timed.
+    fn recog_count(times: &[u64]) -> String {
+        let cases = qbix_core::i18n::plural(times.len(), "{0} case", "{0} cases");
+        if times.is_empty() { return cases }
+        format!("{cases} · {}", tf("mean {0}", &[&fmt_solve(times.iter().sum::<u64>() / times.len() as u64, Default::default())]))
+    }
+
+    /// Recognition: the case large in the middle, its time running from when it shows (or its seconds running out),
+    /// then its name, its algorithm and the time it took.
     fn recog_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let Some(c) = self.current.as_deref().and_then(|id| catalog().case(id)) else { return };
         let seconds = Self::seconds(ctx);
-        let gone = ((self.now - self.shown_at).as_secs_f32() / seconds as f32).clamp(0.0, 1.0);
+        let elapsed = (self.now - self.shown_at).as_secs_f32();
         let (solid, shown) = (Self::solid(ctx), Self::shown(ctx));
-        // The view chosen over the case, for the stages seen from above too.
+        // With a smart cube, the case is first set up on it: its time runs once it stands there, until it is solved.
+        let smart = seconds == 0 && ctx.smart.cube.is_some();
         let view = std::cell::Cell::new(None);
         self.focus(
             ui,
@@ -1611,17 +1673,24 @@ impl Page {
                 if self.revealed {
                     tx(ui, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 22.0, 600, ink());
                     Self::centred_text(ui, Self::alg_of(ctx, c), 17.0, 600, ink());
-                } else {
+                    if seconds == 0 && let Some(&ms) = self.times.last() { tx(ui, fmt_solve(ms, Default::default()), 34.0, 600, acc_ink()); }
+                } else if seconds > 0 {
+                    let gone = (elapsed / seconds as f32).clamp(0.0, 1.0);
                     kit::short_bar(ui, 240.0, 1.0 - gone, acc());
                     kit::small(ui, tf("{0} s left for this case", &[&format!("{:.1}", seconds as f32 * (1.0 - gone))]));
+                } else if smart && !self.armed {
+                    kit::small(ui, t("Set the case up on your cube"));
+                    Self::centred_text(ui, self.scramble.clone(), 17.0, 600, ink());
+                } else {
+                    tx(ui, format!("{:.1}", elapsed), 34.0, 600, ink2());
+                    kit::small(ui, if smart { t("Solve it: the cube stops the time") } else if ctx.phone { t("Tap Done once it is solved") } else { t("Space once it is solved") });
                 }
             },
             |ui, out| {
-                if self.revealed {
-                    Self::answers(ui, Msg::Knew(false), Msg::Knew(true), t("Got it"), out);
-                } else if kit::button(Look::Primary, Some(icon::EYE), t("Reveal"), false).width(W::Fill).height(56.0).show(ui).clicked() {
-                    out.push(Msg::Reveal)
-                }
+                let (name, m) = if self.revealed { (t("Next case"), Msg::Next) } else if seconds > 0 { (t("Reveal"), Msg::Recognised) } else { (t("Done"), Msg::Recognised) };
+                // With a time per case, the next comes of itself: nothing needs pressing.
+                let look = if seconds > 0 { Look::Soft } else { Look::Primary };
+                if kit::button(look, None, name, false).width(W::Fill).height(56.0).show(ui).clicked() { out.push(m) }
             },
         );
         if let Some(v) = view.take() { out.push(v) }

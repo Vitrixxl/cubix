@@ -93,6 +93,25 @@ impl Cube {
         })
     }
 
+    /// Whether this cube, held some other way, is `other`: the same stickers once turned whole (a smart cube knows
+    /// its own frame, not how it is held), whatever colour each side has (a case is set up yellow on top).
+    pub fn same_up_to_turning(&self, other: &Cube) -> bool {
+        let goal = other.by_centres();
+        ["", "x", "x2", "x'", "z", "z'"].iter().any(|up| {
+            ["", "y", "y2", "y'"].iter().any(|around| {
+                let mut c = self.clone();
+                c.apply(&format!("{up} {around}"));
+                c.by_centres() == goal
+            })
+        })
+    }
+
+    /// Its stickers by the face whose centre has their colour, rather than by colour.
+    fn by_centres(&self) -> [Vec<u8>; 6] {
+        let centres = self.centres();
+        self.net().map(|f| f.into_iter().map(|c| centres.iter().position(|&k| k == c).unwrap_or(6) as u8).collect())
+    }
+
     pub fn is_solved(&self) -> bool { self.net().iter().all(|f| f.iter().all(|s| *s == f[0])) }
 
     /// The colour of the sticker facing `normal` at `pos`.
@@ -175,5 +194,17 @@ mod tests {
         c.apply("U");
         // U turns the front row to the left: F's top row shows what was on R.
         assert_eq!(c.net()[2][0..3], [RED; 3]);
+    }
+
+    #[test]
+    fn same_up_to_turning() {
+        // A case set up white on top, and the same moves made on a cube held yellow on top, green in front.
+        let mut case = Cube::solved(3);
+        case.apply("R U R' U R U2 R'");
+        let mut held = Cube::solved(3);
+        held.apply("z2 R U R' U R U2 R'");
+        assert!(held.same_up_to_turning(&case));
+        held.apply("U");
+        assert!(!held.same_up_to_turning(&case));
     }
 }
