@@ -100,6 +100,8 @@ pub struct Page {
     current: Option<String>,
     previous: Option<String>,
     scramble: String,
+    /// The random U turn the case was given: its undoing comes before the algorithm shown.
+    auf: String,
     revealed: bool,
     last: Option<i64>,
     session: Option<i64>,
@@ -182,6 +184,7 @@ impl Page {
             current: None,
             previous: None,
             scramble: String::new(),
+            auf: String::new(),
             revealed: false,
             last: None,
             session: None,
@@ -344,8 +347,8 @@ impl Page {
         self.current = Some(round[pick].clone());
         let c = catalog().case(&round[pick]).unwrap();
         let random_auf = ctx.store.settings.pref("training.auf") != Some("off");
-        let (s, _) = qbix_core::scramble::case(c, seed(self.asked));
-        self.scramble = if random_auf { s } else { qbix_core::alg::expand(&c.setup) };
+        let (s, auf) = qbix_core::scramble::case(c, seed(self.asked));
+        (self.scramble, self.auf) = if random_auf { (s, auf) } else { (qbix_core::alg::expand(&c.setup), String::new()) };
         Task::none()
     }
 
@@ -1099,7 +1102,10 @@ impl Page {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     if !drawn { diagram::case_in(ui, c, 110.0, shown); }
                     tx(ui, c.title().to_string(), 15.0, 600, fade(ink(), a));
-                    Self::centred_text(ui, Self::alg_of(ctx, c), 16.0, 600, fade(ink(), a));
+                    // The case as it stands, turned by its AUF: that turn undone first.
+                    let alg = Self::alg_of(ctx, c);
+                    let alg = if self.auf.is_empty() { alg } else { format!("({}) {alg}", qbix_core::alg::invert(&self.auf)) };
+                    Self::centred_text(ui, alg, 16.0, 600, fade(ink(), a));
                 }
             },
             |ui, out| {
