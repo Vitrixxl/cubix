@@ -1194,17 +1194,18 @@ impl Page {
                 if self.revealed || alone || Self::solution_shown(ctx) {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     if !drawn { diagram::case_in(ui, c, 110.0, shown); }
-                    tx(ui, c.title().to_string(), 15.0, 600, fade(ink(), a));
-                    // The case as it stands, turned by its AUF: that turn undone first.
+                    tx(ui, c.title().to_string(), 18.0, 600, fade(ink2(), a));
+                    // The case as it stands, turned by its AUF: that turn undone first. Large enough to be read
+                    // while the cube is in the hands.
                     let alg = Self::alg_of(ctx, c);
                     let alg = if self.auf.is_empty() { alg } else { format!("({}) {alg}", qbix_core::alg::invert(&self.auf)) };
-                    Self::centred_text(ui, alg, 16.0, 600, fade(ink(), a));
+                    Self::centred_text(ui, alg, if ctx.phone { 22.0 } else { 26.0 }, 600, fade(ink(), a));
                 }
             },
             |ui, out| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 kit::centre_row(ui, "case-actions", 8.0, |ui| {
-                    if !alone && kit::button(Look::Soft, Some(icon::EYE), if self.revealed { t("Hide case") } else { t("Reveal case") }, false).show(ui).clicked() { out.push(Msg::Reveal) }
+                    if !alone && !Self::solution_shown(ctx) && kit::button(Look::Soft, Some(icon::EYE), if self.revealed { t("Hide case") } else { t("Reveal case") }, false).show(ui).clicked() { out.push(Msg::Reveal) }
                     if kit::button(if self.goes_on() { Look::Primary } else { Look::Soft }, None, t("Next case"), false).show(ui).clicked() { out.push(Msg::Next) }
                 });
                 self.fixes(ui, ctx, out);
