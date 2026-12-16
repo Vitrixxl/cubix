@@ -102,15 +102,21 @@ pub struct View3 {
     pub turning: Option<(usize, Vec<i32>, f32)>,
     /// The stickers of the sides turned away that matter to the case, drawn floating beyond them, the cube smaller.
     pub hints: bool,
+    /// The room those stickers take kept whether they show or not: where they can be asked for, the cube stays as
+    /// large with them as without, whatever the case.
+    pub room: bool,
 }
 
 impl Default for View3 {
-    fn default() -> Self { Self { yaw: -std::f32::consts::FRAC_PI_4, pitch: 0.55, turning: None, hints: false } }
+    fn default() -> Self { Self { yaw: -std::f32::consts::FRAC_PI_4, pitch: 0.55, turning: None, hints: false, room: false } }
 }
 
 impl View3 {
-    pub fn hinted(hints: bool) -> Self { Self { hints, ..Self::default() } }
+    pub fn hinted(hints: bool, room: bool) -> Self { Self { hints, room: room || hints, ..Self::default() } }
 }
+
+/// How large the cube is drawn where the far sides' stickers may float beside it.
+const ROOM: f32 = 0.74;
 
 fn rotate(v: [f32; 3], axis: usize, a: f32) -> [f32; 3] {
     let (s, c) = a.sin_cos();
@@ -134,7 +140,7 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
     // Doubled coordinates to the unit cube: half size 1, a cubie's half `unit`.
     let unit = 1.0 / n as f32;
     let eye = |p: [f32; 3]| rotate(rotate(p, 1, view.yaw), 0, view.pitch);
-    let scale = size.x.min(size.y) * 0.2564 * if view.hints { 0.62 } else { 1.0 };
+    let scale = size.x.min(size.y) * 0.2564 * if view.room { ROOM } else { 1.0 };
     let centre = rect.center();
     let project = |p: [f32; 3]| {
         let k = 10.0 / (10.0 - p[2]);
@@ -249,13 +255,15 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
         }
     }
     shapes.sort_by(|a, b| a.depth.total_cmp(&b.depth));
-    // With the far sides' stickers floating beside it, the cube stays in the middle of the room and is drawn as large
-    // as the stickers furthest from it, on any side, let it be.
+    // With the far sides' stickers floating beside it, the cube stays in the middle of the room, as large as without
+    // them; only stickers that would leave the room make it smaller.
     if view.hints {
         let reach = shapes.iter().flat_map(|f| f.points.iter()).fold(egui::Vec2::splat(1.0), |r, p| r.max((*p - centre).abs()));
-        let fit = (size.x / 2.0 / reach.x).min(size.y / 2.0 / reach.y).min(1.0 / 0.62) * 0.96;
-        for f in &mut shapes {
-            for p in &mut f.points { *p = centre + (*p - centre) * fit }
+        let fit = ((size.x / 2.0 / reach.x).min(size.y / 2.0 / reach.y) * 0.98).min(1.0);
+        if fit < 1.0 {
+            for f in &mut shapes {
+                for p in &mut f.points { *p = centre + (*p - centre) * fit }
+            }
         }
     }
     shapes.into_iter().map(|q| if q.line { Shape::line_segment([q.points[0], q.points[1]], Stroke::new(1.0, q.fill)) } else { Shape::Path(PathShape { points: q.points, closed: true, fill: q.fill.into(), stroke: PathStroke::NONE }) }).collect()

@@ -37,6 +37,8 @@ fn picture(ui: &Ui, c: &Case) -> Option<egui::TextureHandle> {
 pub struct Shown {
     pub solid: bool,
     pub hints: bool,
+    /// Where the hidden stickers can be asked for: the cube keeps their room, so that it stays as large with them.
+    pub room: bool,
 }
 
 /// A case's picture at `size`.
@@ -60,7 +62,7 @@ pub fn draw_case_in(ui: &Ui, rect: Rect, c: &Case, shown: Shown) {
     match c.size() {
         // A catalogue's case in 3D: its picture made once, kept while it stays in sight.
         Some(_) if !top && let Some(id) = catalog().case(&c.id).filter(|k| std::ptr::eq(*k, c)).map(|k| k.id.as_str()) => {
-            let mut shapes = ui.ctx().memory_mut(|m| m.caches.cache::<egui::cache::FrameCache<Vec<egui::Shape>, Pictures>>().get((id, size.to_bits(), shown.hints)).clone());
+            let mut shapes = ui.ctx().memory_mut(|m| m.caches.cache::<egui::cache::FrameCache<Vec<egui::Shape>, Pictures>>().get((id, size.to_bits(), shown.hints, shown.room)).clone());
             for s in &mut shapes {
                 s.translate(rect.center().to_vec2());
             }
@@ -89,7 +91,7 @@ fn scrambled_in(ui: &Ui, rect: Rect, c: &Case, moves: &str, shown: Shown) {
     let mut cube = Cube::solved(c.size().unwrap_or(3));
     cube.apply(&alg::expand(moves));
     let mask = Mask::for_stage(&c.stage);
-    if cube3d::top_view(&c.stage) && !shown.solid { cube3d::draw_top(ui.painter(), rect, &cube, &cube3d::CASE, mask) } else { cube3d::draw(ui.painter(), rect, &cube, &cube3d::CASE, mask, &View3::hinted(shown.hints)) }
+    if cube3d::top_view(&c.stage) && !shown.solid { cube3d::draw_top(ui.painter(), rect, &cube, &cube3d::CASE, mask) } else { cube3d::draw(ui.painter(), rect, &cube, &cube3d::CASE, mask, &View3::hinted(shown.hints, shown.room)) }
 }
 
 /// The 3D pictures of the cases in sight, by case, size and hints, drawn around the origin: a grid of F2L cases is
@@ -97,13 +99,13 @@ fn scrambled_in(ui: &Ui, rect: Rect, c: &Case, moves: &str, shown: Shown) {
 #[derive(Default)]
 struct Pictures;
 
-impl egui::cache::ComputerMut<(&'static str, u32, bool), Vec<egui::Shape>> for Pictures {
-    fn compute(&mut self, (id, size, hints): (&'static str, u32, bool)) -> Vec<egui::Shape> {
+impl egui::cache::ComputerMut<(&'static str, u32, bool, bool), Vec<egui::Shape>> for Pictures {
+    fn compute(&mut self, (id, size, hints, room): (&'static str, u32, bool, bool)) -> Vec<egui::Shape> {
         let Some(c) = catalog().case(id) else { return vec![] };
         let mut cube = Cube::solved(c.size().unwrap_or(3));
         cube.apply(&alg::expand(&c.setup));
         let side = f32::from_bits(size);
-        cube3d::shapes(Rect::from_center_size(egui::Pos2::ZERO, vec2(side, side)), &cube, &cube3d::CASE, Mask::for_stage(&c.stage), &View3::hinted(hints))
+        cube3d::shapes(Rect::from_center_size(egui::Pos2::ZERO, vec2(side, side)), &cube, &cube3d::CASE, Mask::for_stage(&c.stage), &View3::hinted(hints, room))
     }
 }
 

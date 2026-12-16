@@ -1822,7 +1822,7 @@ impl Page {
     fn solid(ctx: &Ctx) -> bool { ctx.store.settings.pref("training.view") != Some("top") }
 
     /// How a training draws its cases: in 3D or from above, with the far sides' stickers that matter or not.
-    fn shown(ctx: &Ctx) -> diagram::Shown { diagram::Shown { solid: Self::solid(ctx), hints: ctx.store.settings.pref("training.hidden") == Some("on") } }
+    fn shown(ctx: &Ctx) -> diagram::Shown { diagram::Shown { solid: Self::solid(ctx), hints: ctx.store.settings.pref("training.hidden") == Some("on"), room: true } }
 
     fn hints_toggle(on: bool) -> Msg { Msg::Set("training.hidden", if on { "off" } else { "on" }.into()) }
 
