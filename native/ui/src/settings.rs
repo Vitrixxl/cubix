@@ -200,16 +200,22 @@ impl Page {
         if self.confirm.value > 0.002 {
             let m = self.confirm.value;
             view.overlay = Some(piece(move |ui, out| {
-                shell::dialog(ui, m, Msg::AskDelete(false), 460.0, out, |ui, out| {
-                    ui.spacing_mut().item_spacing.y = 18.0;
-                    kit::h2(ui, t("Delete your account?"));
-                    kit::body(ui, t("Every solve, learned case and message goes, on every device. This cannot be undone."));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if kit::button(Look::Danger, None, t("Delete for good"), false).show(ui).clicked() { out.push(Msg::Delete) }
-                        if kit::button(Look::Soft, None, t("Cancel"), false).show(ui).clicked() { out.push(Msg::AskDelete(false)) }
-                    });
-                })
+                shell::dialog(
+                    ui,
+                    m,
+                    Msg::AskDelete(false),
+                    460.0,
+                    out,
+                    |ui, _| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        kit::tx(ui, t("Delete your account?"), 19.0, 700, ink());
+                        kit::tx(ui, t("Every solve, learned case and message goes, on every device. This cannot be undone."), 14.0, 400, ink2());
+                    },
+                    |ui, out| {
+                        if kit::button(Look::Alarm, None, t("Delete for good"), false).height(36.0).radius(9.0).show(ui).clicked() { out.push(Msg::Delete) }
+                        if kit::button(Look::Outline, None, t("Cancel"), false).height(36.0).radius(9.0).show(ui).clicked() { out.push(Msg::AskDelete(false)) }
+                    },
+                )
             }));
         }
         view

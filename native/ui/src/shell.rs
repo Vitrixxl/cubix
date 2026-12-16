@@ -484,14 +484,17 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
 }
 
 /// A dialog in the middle of the window, over a veil.
-/// The room inside a dialog, all around.
+/// The room inside a dialog, around what it says.
 pub const DIALOG_PAD: f32 = 20.0;
 
-pub fn dialog<M>(ui: &mut Ui, m: f32, close: M, width: f32, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>)) {
+/// A dialog: what it says, then its answers at the bottom right, in a darker band of their own under a hairline.
+#[allow(clippy::too_many_arguments)]
+pub fn dialog<M>(ui: &mut Ui, m: f32, close: M, width: f32, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>), answers: impl FnOnce(&mut Ui, &mut Vec<M>)) {
     let m = m.clamp(0.0, 1.0);
     let window = ui.max_rect();
     if scrim(ui, window, 0.45 * m, "dialog-scrim") { out.push(close) }
     let id = egui::Id::unique("dialog-height");
+    let foot_h = 36.0 + 2.0 * 12.0;
     let w = width.min(window.width() - 32.0 - 2.0 * DIALOG_PAD) + 2.0 * DIALOG_PAD;
     let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(200.0);
     let rect = Rect::from_center_size(window.center(), vec2(w, h));
@@ -502,12 +505,25 @@ pub fn dialog<M>(ui: &mut Ui, m: f32, close: M, width: f32, out: &mut Vec<M>, co
     ui.ctx().set_transform_layer(layer, egui::emath::TSTransform::new(rect.center().to_vec2() * (1.0 - s), s));
     let used = ui.scope_builder(UiBuilder::new().layer_id(layer).max_rect(rect), |ui| {
         ui.multiply_opacity(m);
-        draw_surface(ui.painter(), &dialog_surface(), rect, 1.0);
+        let surface = dialog_surface();
+        draw_surface(ui.painter(), &surface, rect, 1.0);
         ui.interact(rect, egui::Id::unique("dialog-panel"), Sense::click());
-        area(ui, rect.shrink(DIALOG_PAD), rect, |ui| {
+        let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - foot_h), rect.max);
+        let r = surface.radius as u8;
+        ui.painter().rect_filled(foot, egui::CornerRadius { nw: 0, ne: 0, sw: r, se: r }, fade(shade(), 0.22));
+        ui.painter().hline(foot.x_range(), foot.top(), egui::Stroke::new(1.0, line2()));
+        let said = Rect::from_min_max(rect.min + vec2(DIALOG_PAD, DIALOG_PAD), pos2(rect.right() - DIALOG_PAD, foot.top() - DIALOG_PAD));
+        let used = area(ui, said, rect, |ui| {
             content(ui, out);
             ui.min_rect().height()
-        }) + 2.0 * DIALOG_PAD
+        });
+        area(ui, foot.shrink2(vec2(DIALOG_PAD, 12.0)), foot, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                answers(ui, out)
+            })
+        });
+        used + 2.0 * DIALOG_PAD + foot_h
     }).inner;
     if (used - h).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, used));
