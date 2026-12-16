@@ -1198,7 +1198,11 @@ impl Page {
                     // The case as it stands, turned by its AUF: that turn undone first. Large enough to be read
                     // while the cube is in the hands.
                     let alg = Self::alg_of(ctx, c);
-                    let alg = if self.auf.is_empty() { alg } else { format!("({}) {alg}", qbix_core::alg::invert(&self.auf)) };
+                    // On a last layer, a first turn of the whole cube about U is a turn of the top: one turn shown.
+                    let alg = if self.auf.is_empty() { alg } else {
+                        let ll = matches!(c.stage.as_str(), "OLL" | "PLL" | "COLL" | "ZBLL" | "OLLCP" | "ELL" | "CLL" | "Parity");
+                        match qbix_core::alg::lead_auf(&alg, &self.auf, ll) { (lead, rest) if lead.is_empty() => rest, (lead, rest) => format!("({lead}) {rest}") }
+                    };
                     Self::centred_text(ui, alg, if ctx.phone { 22.0 } else { 26.0 }, 600, fade(ink(), a));
                 }
             },

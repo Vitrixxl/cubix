@@ -143,18 +143,19 @@ pub fn combine_auf(setup: &str, auf: &str) -> String {
     tokens.join(" ")
 }
 
-/// An algorithm made to start from its case shown after `auf`: the turn undoing it merged into its first U turns.
-pub fn compensate_auf(alg: &str, auf: &str) -> String {
-    let clean = alg.split_whitespace().collect::<Vec<_>>().join(" ");
-    let Some(mut q) = u_quarters(&invert(auf)) else { return clean };
-    let mut rest: Vec<&str> = clean.split_whitespace().collect();
+/// An algorithm made to start from its case shown after `auf`: the turn of the top undoing it, merged with the
+/// algorithm's first turns of the top and, on a last layer, its first turns of the whole cube about U (once the
+/// layers below are solved, the cube turned whole looks the same as its top turned). Returns that turn and the rest.
+pub fn lead_auf(alg: &str, auf: &str, last_layer: bool) -> (String, String) {
+    let mut q = u_quarters(&invert(auf)).unwrap_or(0);
+    let mut rest: Vec<&str> = alg.split_whitespace().collect();
     while let Some(first) = rest.first() {
-        let Some(fq) = u_quarters(first) else { break };
+        let y = || parse(first, 3).filter(|m| last_layer && m.axis == 1 && m.layers.len() == 3).map(|m| m.quarters);
+        let Some(fq) = u_quarters(first).or_else(y) else { break };
         q = (q + fq) % 4;
         rest.remove(0);
     }
-    let lead = u_of(q);
-    [lead.to_string(), rest.join(" ")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+    (u_of(q).to_string(), rest.join(" "))
 }
 
 /// The rotation bringing a cube's centres back to white on top and green in front, if it has centres.
@@ -183,7 +184,16 @@ mod tests {
         assert_eq!(invert("R U2 F'"), "F U2 R'");
         assert_eq!(mirror("R U R'"), "L' U' L");
         assert_eq!(combine_auf("R U R' U", "U2"), "R U R' U'");
-        assert_eq!(compensate_auf("U R U' R'", "U"), "R U' R'");
+        assert_eq!(lead_auf("U R U' R'", "U", false), (String::new(), "R U' R'".into()));
+        assert_eq!(lead_auf("y R U2 R2", "U2", false), ("U2".into(), "y R U2 R2".into()));
+        assert_eq!(lead_auf("y R U2 R2", "U2", true), ("U'".into(), "R U2 R2".into()));
+        // OLL 18 turned by U2, then that lead and the rest: its top oriented.
+        let alg = "y R U2 R2 F R F' U2 M' U R U' r'";
+        let mut c = Cube::solved(3);
+        c.apply(&combine_auf(&invert(alg), "U2"));
+        let (lead, rest) = lead_auf(alg, "U2", true);
+        c.apply(&format!("{lead} {rest}"));
+        assert!(AUFS.iter().any(|a| { let mut d = c.clone(); d.apply(a); d.same_up_to_turning(&Cube::solved(3)) }));
         let mut c = Cube::solved(3);
         c.apply("R U r' M2 E S' x y' z2 R3 U2'");
         let undo = invert("R U r' M2 E S' x y' z2 R3 U2'");
