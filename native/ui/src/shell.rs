@@ -491,13 +491,21 @@ pub fn dialog<M>(ui: &mut Ui, m: f32, close: M, width: f32, out: &mut Vec<M>, co
     let id = egui::Id::unique("dialog-height");
     let w = width.min(window.width() - 32.0 - 52.0) + 52.0;
     let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(200.0);
-    let rect = Rect::from_center_size(window.center() + vec2(0.0, 14.0 * (1.0 - m)), vec2(w, h) * (0.95 + 0.05 * m));
-    draw_surface(ui.painter(), &dialog_surface(), rect, m);
-    ui.interact(rect, egui::Id::unique("dialog-panel"), Sense::click());
-    let used = area(ui, rect.shrink(26.0), rect, |ui| {
-        content(ui, out);
-        ui.min_rect().height()
-    }) + 52.0;
+    let rect = Rect::from_center_size(window.center(), vec2(w, h));
+    // The dialog and all it holds come in from 0.8 of their size, transparent, and leave the same way: drawn on a
+    // layer of their own, scaled about their middle.
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("dialog-layer"));
+    let s = 0.8 + 0.2 * m;
+    ui.ctx().set_transform_layer(layer, egui::emath::TSTransform::new(rect.center().to_vec2() * (1.0 - s), s));
+    let used = ui.scope_builder(UiBuilder::new().layer_id(layer).max_rect(rect), |ui| {
+        ui.multiply_opacity(m);
+        draw_surface(ui.painter(), &dialog_surface(), rect, 1.0);
+        ui.interact(rect, egui::Id::unique("dialog-panel"), Sense::click());
+        area(ui, rect.shrink(26.0), rect, |ui| {
+            content(ui, out);
+            ui.min_rect().height()
+        }) + 52.0
+    }).inner;
     if (used - h).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, used));
         ui.ctx().request_repaint();

@@ -125,8 +125,9 @@ pub struct App {
     toast_text: Option<(String, Option<ToastAction>)>,
     /// A deletion waiting for its confirmation: the question, then what it does; the dialog's motion; set while it is
     /// done, once confirmed.
-    /// A deletion asked: its question, what it does, the name of its button, and the deletion itself.
-    ask: Option<([String; 3], Box<Message>)>,
+    ask: Option<Box<Message>>,
+    /// What the dialog says, kept while it leaves after the answer.
+    said: [String; 3],
     asking: Spring,
     confirmed: bool,
     toast_until: Option<Instant>,
@@ -213,6 +214,7 @@ impl App {
             toast: Spring::smooth(0.0),
             toast_text: None,
             ask: None,
+            said: Default::default(),
             asking: Spring::smooth(0.0),
             confirmed: false,
             toast_until: None,
@@ -421,7 +423,8 @@ impl App {
         if let Some(said) = deletion(&message)
             && !std::mem::take(&mut self.confirmed)
         {
-            self.ask = Some((said.map(qbix_core::t), Box::new(message)));
+            self.said = said.map(qbix_core::t);
+            self.ask = Some(Box::new(message));
             self.asking.to(1.0);
             self.moving = true;
             return Task::none();
@@ -429,7 +432,7 @@ impl App {
         if let Message::Confirm(yes) = message {
             self.asking.to(0.0);
             self.moving = true;
-            let Some((_, m)) = self.ask.take().filter(|_| yes) else { return Task::none() };
+            let Some(m) = self.ask.take().filter(|_| yes) else { return Task::none() };
             self.confirmed = true;
             return self.update(*m);
         }
@@ -815,7 +818,7 @@ impl App {
         let mut view = self.page(self.section);
         // A deletion's question over the page, and over what it shows over itself.
         if self.asking.value > 0.002 {
-            let (m, said, under) = (self.asking.value, self.ask.as_ref().map(|a| a.0.clone()).unwrap_or_default(), view.overlay.take());
+            let (m, said, under) = (self.asking.value, self.said.clone(), view.overlay.take());
             view.overlay = Some(page::piece(move |ui: &mut Ui, out: &mut Vec<Message>| {
                 if let Some(under) = under { under(ui, out) }
                 // The question, what it does, then the answers at the bottom right, under a hairline across the dialog.
