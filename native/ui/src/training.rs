@@ -1402,16 +1402,20 @@ impl Page {
                             ui.spacing_mut().item_spacing.y = 8.0;
                             for (s, cases) in sets {
                                 let chosen = cases.iter().filter(|c| pool.contains(&c.id)).count();
-                                let on = chosen == cases.len();
-                                let all = if only_learned { qbix_core::i18n::plural(cases.len(), "{0} learned", "{0} learned") } else { qbix_core::i18n::plural(cases.len(), "{0} case", "{0} cases") };
-                                let sub = if chosen > 0 && !on { tf("{0} of {1} chosen", &[&chosen, &cases.len()]) } else { all };
-                                // The card takes the whole set; the arrow beside it opens its cases, to choose some.
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    let card = ui.allocate_ui(vec2(ui.available_width() - 44.0 - 8.0, 0.0), |ui| if kit::option(ui, t(&s.label), sub, on) { out.push(Msg::ToggleSet(s.id.clone())) }).response.rect;
-                                    let r = press(Look::Chip { on: chosen > 0 && !on }, vec![Bit::Icon(icon::CHEVRON_RIGHT, 16.0, ink2())]).width(W::Fixed(44.0)).height(card.height()).radius(10.0).padding(0.0, 0.0).id(("open-set", s.id.as_str())).show(ui);
-                                    if kit::hint(r, t("Choose its cases")).clicked() { out.push(Msg::Drawer(Some(Pane::Set(s.id.as_str())))) }
-                                });
+                                let (on, partial) = (chosen == cases.len(), chosen > 0 && chosen < cases.len());
+                                // One line: the set, how many of its cases are chosen, and the arrow that opens them to
+                                // choose some; the rest of the card takes or leaves the whole set.
+                                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), egui::Sense::hover());
+                                let bits = vec![
+                                    Bit::Text(t(&s.label), 15.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }),
+                                    Bit::Fill,
+                                    Bit::Text(format!("{chosen}/{}", cases.len()), 13.0, 500, if on || partial { acc_mute() } else { ink3() }),
+                                    Bit::Paint(vec2(30.0, 30.0), Box::new(|_, _| {})),
+                                ];
+                                if press(Look::Chip { on }, bits).radius(10.0).padding(14.0, 0.0).spacing(8.0).id(("set", s.id.as_str())).show_at(ui, row).clicked() { out.push(Msg::ToggleSet(s.id.clone())) }
+                                let arrow = Rect::from_center_size(pos2(row.right() - 14.0 - 15.0, row.center().y), vec2(30.0, 30.0));
+                                let r = press(Look::Ghost, vec![Bit::Icon(icon::CHEVRON_RIGHT, 16.0, ink2())]).radius(8.0).padding(0.0, 0.0).id(("open-set", s.id.as_str())).show_at(ui, arrow);
+                                if kit::hint(r, t("Choose its cases")).clicked() { out.push(Msg::Drawer(Some(Pane::Set(s.id.as_str())))) }
                             }
                         }
                     });
