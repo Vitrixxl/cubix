@@ -133,21 +133,22 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         }
         bodies(ui, body_rect, body, leaving, flip, &motion, out);
         draw_surface(ui.painter(), &nav_surface(), capsule, a);
-        // Each lit tab keeps the same room to the capsule's edges across as down (as the round button's does): the
-        // first and the last stand as far from its ends as from its top, the others evenly between them.
-        let (inset, cell_w, cell_h) = (6.0, 56.0, 44.0);
-        let step = (capsule.width() - 2.0 * inset - cell_w) / (MAIN.len() - 1).max(1) as f32;
+        // The capsule split in as many equal places as it has tabs; the lit one on a pill filling its place but for a
+        // hair all around. The icons are light, the lit one on its pill.
+        let inset = 4.0;
+        let step = (capsule.width() - 2.0 * inset) / MAIN.len() as f32;
         for (i, &(s, g, _)) in MAIN.iter().enumerate() {
-            let cell = Rect::from_min_size(pos2(capsule.left() + inset + step * i as f32, capsule.center().y - cell_h / 2.0), vec2(cell_w, cell_h));
+            let cell = Rect::from_min_size(pos2(capsule.left() + inset + step * i as f32, capsule.top() + inset), vec2(step, capsule.height() - 2.0 * inset)).shrink2(vec2(2.0, 0.0));
             let on = section == s;
-            if press(Look::Nav { on }, vec![Bit::Icon(g, 22.0, fade(if on { ink() } else { ink3() }, a))]).radius(22.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id(("nav", i)).show_at(ui, cell).clicked() { out.push(go(s)) }
+            if press(Look::Nav { on }, vec![Bit::Icon(g, 24.0, fade(if on { ink() } else { ink2() }, a))]).radius(cell.height() / 2.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id(("nav", i)).show_at(ui, cell).clicked() { out.push(go(s)) }
         }
-        // The round button opens the choice of the other sections, and stays lit while one of them shows.
-        draw_surface(ui.painter(), &nav_surface(), round, a);
-        let lit = menu == Menu::Sections || REST.iter().any(|r| r.0 == section);
-        if press(Look::Nav { on: lit }, vec![Bit::Icon(icon::ELLIPSIS, 22.0, fade(if lit { ink() } else { ink3() }, a))]).radius(22.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id("nav-more").show_at(ui, Rect::from_center_size(round.center(), vec2(44.0, 44.0))).clicked() {
-            out.push(on_menu(if menu == Menu::Sections { Menu::Closed } else { Menu::Sections }))
-        }
+        // Beside it, the button that opens the other sections: filled with the ink, its icon in the ground's colour.
+        let r = press(Look::Ghost, vec![]).radius(18.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id("nav-more").show_at(ui, round);
+        let open = menu == Menu::Sections;
+        let shade_by = if r.is_pointer_button_down_on() { 0.16 } else if r.hovered() { 0.08 } else { 0.0 };
+        crate::surface::draw_surface(ui.painter(), &crate::surface::Material { fill: fade(mix(ink(), ground()[0], shade_by), a), radius: 18.0, shadow: 0.3, blur: 24.0 }, round, a);
+        icon_at(ui.painter(), round.center(), if open { icon::CLOSE } else { icon::ELLIPSIS }, 24.0, fade(ground()[0], a));
+        if r.clicked() { out.push(on_menu(if open { Menu::Closed } else { Menu::Sections })) }
         if let Some(d) = drawer { bottom_sheet(ui, window, d, motion.drawer, motion.content, out) }
         if menu == Menu::Sections {
             let about = about.map(|(n, v, m)| (n, v, pick(m)));
