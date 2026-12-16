@@ -1217,14 +1217,16 @@ impl Page {
     fn steps_zen(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let (spec, _) = self.target(ctx);
         let last = self.last.and_then(|id| ctx.store.get(id)).map(|s| fmt_solve(s.time_ms, s.penalty));
+        // The state to solve over the time, as large as the room lets it be, as a case is: turned by a drag.
+        let size = if ctx.phone { ctx.width - 40.0 } else { 360.0_f32 };
+        let picture: Option<Picture> = (!self.scramble.is_empty()).then(|| Box::new(move |ui: &mut Ui, room: f32| { diagram::turnable(ui, &self.scramble, size.min(room)); }) as Picture);
         self.stage(
             ui,
             ctx,
             last,
             out,
-            None,
+            picture,
             |ui| {
-                if !self.scramble.is_empty() && !matches!(self.timer.phase, Phase::Running) { diagram::turnable(ui, &self.scramble, 120.0); }
                 if self.revealed {
                     match &self.solutions {
                         Some(list) => {
@@ -1676,14 +1678,15 @@ impl Page {
         let size = if ctx.phone { 112.0 } else { 200.0 } * if digits.len() > 5 { 0.8 } else { 1.0 };
         ui.add_space(8.0);
         // The case drawn in place of the moves that make it, when its setup is not shown.
-        if picture.is_some() { return self.stage_rest(ui, ctx, digits, size, out, picture, under, foot) }
+        // A step's state comes with its moves: they are what scrambles the cube.
+        if picture.is_some() && self.acts(ctx) != Kind::Steps { return self.stage_rest(ui, ctx, digits, size, out, picture, under, foot) }
         let text = if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.replace(' ', "\u{2004}") };
         let scramble_size = if ctx.phone { 20.0 } else { 27.0 };
         let mut job = egui::text::LayoutJob::simple(text, egui::FontId::new(scramble_size, crate::theme::text(600)), fade(ink(), self.swap.value.clamp(0.0, 1.0) * a).into(), ui.available_width());
         job.halign = if ctx.phone { Align::Min } else { Align::Center };
         for section in &mut job.sections { section.format.line_height = Some(scramble_size * 1.5) }
         ui.with_layout(egui::Layout::top_down(if ctx.phone { Align::Min } else { Align::Center }), |ui| ui.add(egui::Label::new(job).selectable(false)));
-        self.stage_rest(ui, ctx, digits, size, out, None, under, foot)
+        self.stage_rest(ui, ctx, digits, size, out, picture, under, foot)
     }
 
     /// The rest of a try under what it starts from: the pad with the time in its middle, what to press at its foot.
