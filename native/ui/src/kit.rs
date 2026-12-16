@@ -455,16 +455,19 @@ fn area<R>(ui: &mut Ui, id: &str, scroll: egui::ScrollArea, add: impl FnOnce(&mu
         let key = egui::Id::unique(id).with("scroll-id");
         let glide = if cfg!(target_os = "macos") { 0.0 } else { coast(ui, id) };
         let mut scroll = scroll.id_salt(id);
+        // It stops at the end of what it holds, as at its top: pushed further, the scroll would come back to it on
+        // the next frame, a jolt at every glide that reaches the bottom.
         if glide != 0.0
-            && let Some(at) = ui.data(|d| d.get_temp::<egui::Id>(key)).and_then(|sid| egui::scroll_area::State::load(ui.ctx(), sid))
+            && let Some((sid, end)) = ui.data(|d| d.get_temp::<(egui::Id, f32)>(key))
+            && let Some(at) = egui::scroll_area::State::load(ui.ctx(), sid)
         {
-            scroll = scroll.vertical_scroll_offset((at.clamped_offset().y - glide).max(0.0));
+            scroll = scroll.vertical_scroll_offset((at.clamped_offset().y - glide).clamp(0.0, end.max(0.0)));
         }
         let o = scroll.show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
         });
-        ui.data_mut(|d| d.insert_temp(key, o.id));
+        ui.data_mut(|d| d.insert_temp(key, (o.id, o.content_size.y - o.inner_rect.height())));
         o.inner
     }).inner
 }

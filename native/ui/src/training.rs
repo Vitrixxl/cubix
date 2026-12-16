@@ -1403,18 +1403,17 @@ impl Page {
                             for (s, cases) in sets {
                                 let chosen = cases.iter().filter(|c| pool.contains(&c.id)).count();
                                 let (on, partial) = (chosen == cases.len(), chosen > 0 && chosen < cases.len());
-                                // One line: the set, how many of its cases are chosen, and the arrow that opens them to
-                                // choose some; the rest of the card takes or leaves the whole set.
+                                // One line: the set and how many of its cases are chosen, a press taking or leaving
+                                // them all; beside it, a button of its own opens them, to choose some.
                                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), egui::Sense::hover());
+                                let (card, open) = (Rect::from_min_max(row.min, pos2(row.right() - 48.0 - 8.0, row.bottom())), Rect::from_min_max(pos2(row.right() - 48.0, row.top()), row.max));
                                 let bits = vec![
                                     Bit::Text(t(&s.label), 15.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }),
                                     Bit::Fill,
                                     Bit::Text(format!("{chosen}/{}", cases.len()), 13.0, 500, if on || partial { acc_mute() } else { ink3() }),
-                                    Bit::Paint(vec2(30.0, 30.0), Box::new(|_, _| {})),
                                 ];
-                                if press(Look::Chip { on }, bits).radius(10.0).padding(14.0, 0.0).spacing(8.0).id(("set", s.id.as_str())).show_at(ui, row).clicked() { out.push(Msg::ToggleSet(s.id.clone())) }
-                                let arrow = Rect::from_center_size(pos2(row.right() - 14.0 - 15.0, row.center().y), vec2(30.0, 30.0));
-                                let r = press(Look::Ghost, vec![Bit::Icon(icon::CHEVRON_RIGHT, 16.0, ink2())]).radius(8.0).padding(0.0, 0.0).id(("open-set", s.id.as_str())).show_at(ui, arrow);
+                                if press(Look::Chip { on }, bits).radius(10.0).padding(14.0, 0.0).id(("set", s.id.as_str())).show_at(ui, card).clicked() { out.push(Msg::ToggleSet(s.id.clone())) }
+                                let r = press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_RIGHT, 18.0, ink())]).radius(10.0).padding(0.0, 0.0).id(("open-set", s.id.as_str())).show_at(ui, open);
                                 if kit::hint(r, t("Choose its cases")).clicked() { out.push(Msg::Drawer(Some(Pane::Set(s.id.as_str())))) }
                             }
                         }
@@ -1435,18 +1434,32 @@ impl Page {
             egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
                 if kit::option(ui, t("The whole set"), tf("{0} of {1} chosen", &[&chosen, &cases.len()]), chosen == cases.len()) { out.push(Msg::ToggleSet(id.to_string())) }
-                kit::grid(ui, cases.len(), 84.0, 8.0, |i, ui| {
-                    let c = cases[i];
-                    let on = pool.contains(&c.id);
-                    let w = ui.available_width();
-                    let size = (w - 24.0).min(96.0);
-                    let name = crate::press::galley1(ui, c.title().to_string(), 13.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }, w - 12.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(w, 10.0 + size + 6.0 + name.size().y + 10.0), egui::Sense::hover());
-                    if press(Look::Chip { on }, vec![]).radius(12.0).padding(0.0, 0.0).id(("pick-case", c.id.as_str())).show_at(ui, rect).clicked() { out.push(Msg::ToggleCase(c.id.clone())) }
-                    let pic = egui::Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 10.0), vec2(size, size));
-                    diagram::draw_case(ui, pic, c);
-                    ui.painter().galley(pos2(rect.center().x - name.size().x / 2.0, pic.bottom() + 6.0), name, egui::Color32::WHITE);
-                });
+                // By group, as the algorithms show them: a case is found by its shape. Every tile as wide as the
+                // others, a short group's too: as many a row as fit at 64.
+                let groups: Vec<(String, Vec<&Case>)> = catalog().groups(id).into_iter().map(|(g, cs)| (g, cs.into_iter().filter(|c| cases.iter().any(|k| k.id == c.id)).collect::<Vec<_>>())).filter(|(_, cs)| !cs.is_empty()).collect();
+                let many = groups.len() > 1;
+                let full = ui.available_width();
+                let per = ((full + 6.0) / (64.0 + 6.0)).floor().max(1.0);
+                let w = ((full - 6.0 * (per - 1.0)) / per).floor();
+                for (group, cs) in groups {
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        if many { kit::label(ui, t(&group)); }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            for &c in &cs {
+                                let on = pool.contains(&c.id);
+                                let size = (w - 16.0).min(96.0);
+                                let name = crate::press::galley1(ui, c.title().to_string(), 12.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }, w - 8.0);
+                                let (rect, _) = ui.allocate_exact_size(vec2(w, 8.0 + size + 4.0 + name.size().y + 8.0), egui::Sense::hover());
+                                if press(Look::Chip { on }, vec![]).radius(10.0).padding(0.0, 0.0).id(("pick-case", c.id.as_str())).show_at(ui, rect).clicked() { out.push(Msg::ToggleCase(c.id.clone())) }
+                                let pic = egui::Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 8.0), vec2(size, size));
+                                diagram::draw_case(ui, pic, c);
+                                ui.painter().galley(pos2(rect.center().x - name.size().x / 2.0, pic.bottom() + 4.0), name, egui::Color32::WHITE);
+                            }
+                        });
+                    });
+                }
             });
         });
     }
