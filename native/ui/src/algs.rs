@@ -213,9 +213,31 @@ impl Page {
         }
         let (menu_open, phone) = (self.menu_open, ctx.phone);
         view.tools = vec![piece(move |ui, out| if crate::picker::button(ui, label, menu_open, 1.0) { out.push(Msg::Menu(!menu_open)) })];
-        // The menu of methods, and the case opened, each over the page as it comes and goes.
+        // The menu of methods, and the case opened, each over the page as it comes and goes: in a dialog on the
+        // desktop, in the sheet that rises from the bottom on a phone.
         let (m, shown) = (self.menu.value, self.shown.value);
-        let case = self.case.as_deref().and_then(|id| catalog().case(id)).filter(|_| shown > 0.002);
+        let opened = self.case.as_deref().and_then(|id| catalog().case(id));
+        if phone && let Some(c) = opened {
+            let detail = c.detail().map_or_else(|| format!("{} · {}", t(&c.set_label), t(&c.group)), |d| format!("{d} · {}", t(&c.set_label)));
+            let body = piece(move |ui: &mut Ui, out: &mut Vec<Msg>| {
+                kit::with_foot(
+                    ui,
+                    "case-foot",
+                    14.0,
+                    out,
+                    |ui, out| if kit::button(Look::Primary, None, t("Train this case"), false).width(W::Fill).show(ui).clicked() { out.push(Msg::Train(vec![c.id.clone()])) },
+                    |ui, out| {
+                        kit::scroll(ui, "case", |ui| {
+                            ui.vertical_centered(|ui| self.player_view(ui, c, 220.0, out));
+                            ui.add_space(14.0);
+                            self.about_view(ui, ctx, c, out);
+                        })
+                    },
+                )
+            });
+            view.drawer = Some(crate::page::Drawer { wide: false, open: self.open, key: c.id.clone(), title: c.title().to_string(), sub: Some(detail), back: None, close: Msg::Close, body });
+        }
+        let case = opened.filter(|_| !phone && shown > 0.002);
         if m > 0.002 || case.is_some() {
             let right = if phone { 20.0 } else { 40.0 + 44.0 };
             view.overlay = Some(piece(move |ui, out| {
@@ -529,24 +551,10 @@ impl Page {
         ui.spacing_mut().item_spacing.y = 18.0;
         // The algorithm in full, its moves wrapping: the one just played on the accent, those before it muted.
         kit::sec(ui, t("Algorithm"), None, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-                match &self.player {
-                    Some(p) => {
-                        // Each move a tile of its own size, so that the row wraps between them.
-                        for (i, m) in p.moves.iter().enumerate() {
-                            let (now, done) = (i + 1 == p.at, i < p.at);
-                            let g = crate::press::galley(ui, m.clone(), 18.0, 600, if now { on_acc() } else if done { ink3() } else { ink() }, f32::INFINITY);
-                            let (r, _) = ui.allocate_exact_size(vec2(g.size().x + 18.0, g.size().y + 10.0), Sense::hover());
-                            if now { crate::surface::fill(ui.painter(), r, 7.0, acc()) } else { crate::surface::boxed(ui.painter(), r, 7.0, Color::TRANSPARENT, line2()) }
-                            ui.painter().galley(r.center() - g.size() / 2.0, g, egui::Color32::WHITE);
-                        }
-                    }
-                    None => {
-                        tx(ui, current.clone(), 20.0, 600, ink());
-                    }
-                }
-            });
+            // As it is written, its brackets kept: the move being played on the accent, those before it muted.
+            let written = c.algorithms.iter().find(|a| a.executable() == current).map_or_else(|| current.clone(), |a| a.display());
+            let at = self.player.as_ref().map(|p| (p.at, p.moves.len()));
+            ui.add(egui::Label::new(written_job(&written, at, if ctx.phone { 20.0 } else { 22.0 }, ui.available_width())).selectable(false));
             if let Some(p) = &c.probability { kit::small(ui, tf("Probability {0}", &[p])); }
             if let Some(n) = &c.notes { kit::small(ui, t(n)); }
         });
@@ -556,7 +564,8 @@ impl Page {
         });
         if c.algorithms.len() > 1 {
             kit::sec(ui, t("Other algorithms"), None, |ui| {
-                kit::scroll_upto(ui, "algorithms", 200.0, |ui| {
+                // In the dialog, a scroll of their own; in a phone's sheet, the sheet's scroll.
+                let mut list = |ui: &mut Ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     for a in &c.algorithms {
                         let on = a.executable() == current;
@@ -574,8 +583,70 @@ impl Page {
                         }).show(ui);
                         if made { out.push(Msg::Choose(c.id.clone(), a.executable())) }
                     }
-                });
+                };
+                if ctx.phone { list(ui) } else { kit::scroll_upto(ui, "algorithms", 200.0, list) }
             });
         }
+    }
+}
+
+/// A written algorithm's words, each split into its moves (with their place among the written moves) and the marks
+/// around them: `(R` is `(` then the move `R`.
+fn written_parts(alg: &str) -> Vec<Vec<(String, Option<usize>)>> {
+    let mut n = 0;
+    alg.split_whitespace()
+        .map(|word| {
+            let chars: Vec<char> = word.chars().collect();
+            let (mut parts, mut i) = (vec![], 0);
+            while i < chars.len() {
+                let start = i;
+                while i < chars.len() && chars[i].is_ascii_digit() { i += 1 }
+                if i < chars.len() && "UDFBRLudfbrlMESxyz".contains(chars[i]) {
+                    i += 1;
+                    if i < chars.len() && chars[i] == 'w' { i += 1 }
+                    while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '\'') { i += 1 }
+                    parts.push((chars[start..i].iter().collect(), Some(n)));
+                    n += 1;
+                } else {
+                    i = start + 1;
+                    parts.push((chars[start..i].iter().collect(), None));
+                }
+            }
+            parts
+        })
+        .collect()
+}
+
+/// A written algorithm laid out to wrap at `width`, the move `at` (played so far, of how many played) on the accent
+/// and those before it muted, when the moves played are the moves written one for one (no repeated group).
+fn written_job(alg: &str, at: Option<(usize, usize)>, size: f32, width: f32) -> egui::text::LayoutJob {
+    let words = written_parts(alg);
+    let count = words.iter().flatten().filter(|p| p.1.is_some()).count();
+    let at = at.filter(|&(_, len)| len == count).map(|(at, _)| at);
+    let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping { max_width: width, ..Default::default() }, ..Default::default() };
+    let format = |colour: Color| egui::TextFormat { font_id: egui::FontId::new(size, text(600)), color: colour.into(), line_height: Some(size * 1.5), ..Default::default() };
+    for (w, word) in words.iter().enumerate() {
+        if w > 0 { job.append(" ", 0.0, format(ink())) }
+        for (part, move_at) in word {
+            let colour = match (move_at, at) {
+                (Some(k), Some(at)) if k + 1 == at => acc_ink(),
+                (Some(k), Some(at)) if *k < at => ink3(),
+                (None, _) => ink2(),
+                _ => ink(),
+            };
+            job.append(part, 0.0, format(colour));
+        }
+    }
+    job
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn written_moves_are_counted_past_their_brackets() {
+        let parts = super::written_parts("(U) [R U R' U'] y2 r'2");
+        let moves: Vec<&str> = parts.iter().flatten().filter(|p| p.1.is_some()).map(|p| p.0.as_str()).collect();
+        assert_eq!(moves, ["U", "R", "U", "R'", "U'", "y2", "r'2"]);
+        assert_eq!(parts[0].iter().map(|p| p.0.as_str()).collect::<String>(), "(U)");
     }
 }
