@@ -486,5 +486,11 @@
  "Arrows to move · Enter to open · Esc to close": "Pfeile zum Bewegen · Enter zum Öffnen · Esc zum Schließen",
  "Search the app: a case, a page, a guide…": "In der App suchen: ein Fall, eine Seite, eine Anleitung…",
  "Page": "Seite",
- "Guide": "Anleitung"
+ "Guide": "Anleitung",
+ "Train the {0} case chosen": "Den gewählten Fall trainieren",
+ "Train the {0} cases chosen": "Die {0} gewählten Fälle trainieren",
+ "Train these {0} cases": "Diese {0} Fälle trainieren",
+ "Mark as learned": "Als gelernt markieren",
+ "Mark as new": "Als neu markieren",
+ "Let them go": "Auswahl aufheben"
 }

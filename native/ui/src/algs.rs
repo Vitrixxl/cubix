@@ -44,6 +44,14 @@ pub enum Msg {
     TrainSteps(String),
     /// An intuitive step marked mastered, or not.
     Mastered(String, bool),
+    /// The cases chosen together (drawn round with the pointer, or pressed with Ctrl): all of them, or one more or
+    /// one less.
+    Select(Vec<String>),
+    Toggle(String),
+    /// The menu a right press opens, where, on which cases; or closed.
+    Context(Option<(f32, f32, Vec<String>)>),
+    /// Cases marked learned, or new, together.
+    LearnAll(Vec<String>, bool),
 }
 
 pub struct Page {
@@ -55,6 +63,8 @@ pub struct Page {
     menu: Spring,
     menu_open: bool,
     query: String,
+    selected: Vec<String>,
+    context: Option<(egui::Pos2, Vec<String>)>,
 }
 
 /// A case's algorithm as the player turns it: the learned one first.
@@ -63,7 +73,7 @@ fn chosen<'a>(ctx: &'a Ctx, c: &'a Case) -> Option<String> {
 }
 
 impl Page {
-    pub fn new() -> Self { Self { case: None, shown: Spring::smooth(0.0), open: false, player: None, menu: Spring::smooth(0.0), menu_open: false, query: String::new() } }
+    pub fn new() -> Self { Self { case: None, shown: Spring::smooth(0.0), open: false, player: None, menu: Spring::smooth(0.0), menu_open: false, query: String::new(), selected: vec![], context: None } }
 
     fn puzzle(ctx: &Ctx) -> String { ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string() }
 
@@ -110,6 +120,11 @@ impl Page {
     }
 
     pub fn update(&mut self, msg: Msg, ctx: &mut Ctx) -> Task<Msg> {
+        // A selection is of the cases shown: another step, set, puzzle or method lets it go.
+        if matches!(msg, Msg::Step(_) | Msg::Set(_) | Msg::Puzzle(_) | Msg::Method(_)) {
+            self.selected.clear();
+            self.context = None;
+        }
         match msg {
             Msg::Menu(open) => {
                 self.menu_open = open;
@@ -126,6 +141,19 @@ impl Page {
                 self.menu_open = false;
                 self.menu.to(0.0);
                 self.open = false;
+                ctx.changed();
+            }
+            Msg::Select(ids) => self.selected = ids,
+            Msg::Toggle(id) => {
+                if let Some(i) = self.selected.iter().position(|x| *x == id) { self.selected.remove(i); } else { self.selected.push(id) }
+            }
+            Msg::Context(c) => self.context = c.map(|(x, y, ids)| (egui::pos2(x, y), ids)),
+            Msg::LearnAll(ids, on) => {
+                for id in ids {
+                    let algs = ctx.store.learned.get(&id).cloned().unwrap_or_default();
+                    ctx.store.set_learned(&id, on, algs);
+                }
+                self.context = None;
                 ctx.changed();
             }
             Msg::Step(i) => {
@@ -174,7 +202,11 @@ impl Page {
     }
 
     pub fn escape(&mut self) {
-        if self.menu_open {
+        if self.context.is_some() {
+            self.context = None;
+        } else if !self.selected.is_empty() && !self.open {
+            self.selected.clear();
+        } else if self.menu_open {
             self.menu_open = false;
             self.menu.to(0.0);
         } else {
@@ -240,14 +272,40 @@ impl Page {
             view.drawer = Some(crate::page::Drawer { wide: false, open: self.open, key: c.id.clone(), title: c.title().to_string(), sub: Some(detail), back: None, close: Msg::Close, body });
         }
         let case = opened.filter(|_| !phone && shown > 0.002);
-        if m > 0.002 || case.is_some() {
+        let context = self.context.clone();
+        if m > 0.002 || case.is_some() || context.is_some() {
             let right = if phone { 20.0 } else { 40.0 + 44.0 };
             view.overlay = Some(piece(move |ui, out| {
                 if m > 0.002 { shell::popover(ui, phone, m, Msg::Menu(false), 76.0, right, out, |ui, out| self.menu_view(ui, ctx, &puzzle, out)) }
                 if let Some(c) = case { self.case_dialog(ui, ctx, c, shown, out) }
+                if let Some((at, ids)) = context { shell::menu_at(ui, at, Msg::Context(None), out, |ui, out| Self::context_view(ui, ctx, &ids, out)) }
             }));
         }
         view
+    }
+
+    /// What a right press offers for the cases it was on: train them, mark them learned or new, open the one.
+    fn context_view(ui: &mut Ui, ctx: &Ctx, ids: &[String], out: &mut Vec<Msg>) {
+        let n = ids.len();
+        let learned = ids.iter().filter(|id| ctx.store.is_learned(id)).count();
+        let item = |ui: &mut Ui, g: char, name: String, colour: Color| press(Look::Tab { on: false }, vec![Bit::Icon(g, 15.0, colour), Bit::Text(name, 14.0, 500, ink()), Bit::Fill]).width(W::Fill).height(36.0).radius(8.0).padding(10.0, 0.0).spacing(10.0).show(ui).clicked();
+        if n > 1 {
+            egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 6, bottom: 6 }).show(ui, |ui| kit::label(ui, qbix_core::i18n::plural(n, "{0} case", "{0} cases")));
+        }
+        if n == 1 && item(ui, icon::EYE, t("Open"), ink3()) {
+            out.push(Msg::Context(None));
+            out.push(Msg::Case(ids[0].clone()));
+        }
+        if item(ui, icon::TARGET, if n == 1 { t("Train this case") } else { tf("Train these {0} cases", &[&n]) }, acc_ink()) {
+            out.push(Msg::Context(None));
+            out.push(Msg::Train(ids.to_vec()));
+        }
+        if learned < n && item(ui, icon::CHECK, t("Mark as learned"), ok()) { out.push(Msg::LearnAll(ids.to_vec(), true)) }
+        if learned > 0 && item(ui, icon::RESET, t("Mark as new"), ink3()) { out.push(Msg::LearnAll(ids.to_vec(), false)) }
+        if n > 1 && item(ui, icon::CLOSE, t("Let them go"), ink3()) {
+            out.push(Msg::Context(None));
+            out.push(Msg::Select(vec![]));
+        }
     }
 
     fn menu_view(&self, ui: &mut Ui, ctx: &Ctx, puzzle: &str, out: &mut Vec<Msg>) {
@@ -284,17 +342,29 @@ impl Page {
     }
 
     /// A case in a grid: its diagram and its name in a tile; once learned, a check in its corner, nothing else.
-    fn card(&self, ui: &mut Ui, ctx: &Ctx, c: &Case, size: f32, named: bool, out: &mut Vec<Msg>) {
+    #[allow(clippy::too_many_arguments)]
+    fn card(&self, ui: &mut Ui, ctx: &Ctx, c: &Case, size: f32, named: bool, rects: &mut Vec<(String, Rect)>, out: &mut Vec<Msg>) {
         let learned = ctx.store.is_learned(&c.id);
-        let on = self.open && self.case.as_deref() == Some(c.id.as_str());
+        let selected = self.selected.contains(&c.id);
+        let on = selected || (self.open && self.case.as_deref() == Some(c.id.as_str()));
         let inner = size + 22.0;
         // One line each, cut where too long: every tile of a grid is as tall as the others.
         let name = crate::press::galley1(ui, c.title().to_string(), 13.0, 600, ink(), inner);
         let detail = named.then(|| crate::press::galley1(ui, c.detail().unwrap_or_default().to_string(), 12.0, 400, ink3(), inner));
         let h = 10.0 + size + 5.0 + name.size().y + detail.as_ref().map_or(0.0, |d| 5.0 + d.size().y) + 10.0;
         let (rect, _) = ui.allocate_exact_size(vec2(inner + 12.0, h), Sense::hover());
+        rects.push((c.id.clone(), rect));
         if !ui.is_rect_visible(rect) { return }
-        let pressed = press(Look::Chip { on }, vec![]).radius(12.0).padding(0.0, 0.0).id(("case", c.id.as_str())).show_at(ui, rect).clicked();
+        let response = press(Look::Chip { on }, vec![]).radius(12.0).padding(0.0, 0.0).id(("case", c.id.as_str())).show_at(ui, rect);
+        // Ctrl adds it to the cases chosen or takes it out; a right press opens their menu (its own, outside them).
+        let command = ui.input(|i| i.modifiers.command);
+        let pressed = response.clicked() && !command;
+        if response.clicked() && command { out.push(Msg::Toggle(c.id.clone())) }
+        if response.secondary_clicked() && let Some(p) = response.interact_pointer_pos() {
+            let ids = if selected { self.selected.clone() } else { vec![c.id.clone()] };
+            if !selected { out.push(Msg::Select(vec![c.id.clone()])) }
+            out.push(Msg::Context(Some((p.x, p.y, ids))));
+        }
         let pic = Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 10.0), vec2(size, size));
         diagram::draw_case(ui, pic, c);
         let mut y = pic.bottom() + 5.0;
@@ -310,13 +380,13 @@ impl Page {
     }
 
     /// Tiles that wrap onto the next row, 8 apart.
-    fn grid<'c>(&self, ui: &mut Ui, ctx: &Ctx, cases: impl IntoIterator<Item = &'c Case>, size: f32, out: &mut Vec<Msg>) {
+    fn grid<'c>(&self, ui: &mut Ui, ctx: &Ctx, cases: impl IntoIterator<Item = &'c Case>, size: f32, rects: &mut Vec<(String, Rect)>, out: &mut Vec<Msg>) {
         // A line under every name when one of them has a name of its own.
         let cases: Vec<&Case> = cases.into_iter().collect();
         let named = cases.iter().any(|c| c.detail().is_some());
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            for c in cases { self.card(ui, ctx, c, size, named, out) }
+            for c in cases { self.card(ui, ctx, c, size, named, rects, out) }
         });
     }
 
@@ -328,8 +398,14 @@ impl Page {
         let learning: Vec<String> = ids.iter().filter(|id| ctx.store.is_learned(id)).cloned().collect();
         let (total, known) = (ids.len(), learning.len());
         // Training takes the cases learned, or the whole set while none is.
-        let train_label = if learning.is_empty() { t("Send set to Training") } else { t("Train the learned cases") };
-        let train_ids = if learning.is_empty() { ids } else { learning };
+        // The cases chosen together first, when there are.
+        let (train_label, train_ids) = if !self.selected.is_empty() {
+            (qbix_core::i18n::plural(self.selected.len(), "Train the {0} case chosen", "Train the {0} cases chosen"), self.selected.clone())
+        } else if learning.is_empty() {
+            (t("Send set to Training"), ids)
+        } else {
+            (t("Train the learned cases"), learning)
+        };
         // A search looks among the step's cases (its sets' all), in their groups, named after their set when it has
         // several.
         let query = self.query.trim();
@@ -379,12 +455,47 @@ impl Page {
             kit::scroll(ui, "cases", |ui| {
                 egui::Frame::new().inner_margin(Margin { right: if phone { 8 } else { 14 }, bottom: if phone { 4 } else { 20 }, ..Margin::ZERO }).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
+                    // On the desktop, a press and a drag from anywhere draws a frame: the cases it touches are chosen
+                    // (Ctrl keeps those chosen before). Behind the tiles, as tall as they were last time: their
+                    // presses stay theirs.
+                    let band_id = ui.make_persistent_id("cases-band");
+                    let top = ui.cursor().min;
+                    let last_h: f32 = ui.data(|d| d.get_temp(band_id.with("h"))).unwrap_or(0.0);
+                    let back = (!phone).then(|| ui.interact(Rect::from_min_size(top, vec2(ui.available_width(), last_h.max(40.0))), band_id, Sense::click_and_drag()));
+                    let mut rects: Vec<(String, Rect)> = vec![];
                     for (group, cases) in &groups {
                         if many {
                             ui.add_space(14.0);
                             kit::label(ui, if query.is_empty() { t(group) } else { group.clone() });
                         }
-                        self.grid(ui, ctx, cases.iter().copied(), size, out);
+                        self.grid(ui, ctx, cases.iter().copied(), size, &mut rects, out);
+                    }
+                    let h = ui.cursor().min.y - top.y;
+                    if (h - last_h).abs() > 0.5 { ui.data_mut(|d| d.insert_temp(band_id.with("h"), h)); }
+                    if let Some(back) = back {
+                        // Where the frame began, from the top of the tiles: it holds while the list scrolls.
+                        if back.drag_started() && let Some(p) = ui.input(|i| i.pointer.press_origin()).or(back.interact_pointer_pos()) {
+                            let kept = if ui.input(|i| i.modifiers.command) { self.selected.clone() } else { vec![] };
+                            ui.data_mut(|d| d.insert_temp(band_id.with("start"), (p - top, kept)));
+                        }
+                        if (back.dragged() || back.drag_stopped())
+                            && let Some((from, kept)) = ui.data(|d| d.get_temp::<(egui::Vec2, Vec<String>)>(band_id.with("start")))
+                            && let Some(now) = ui.ctx().pointer_latest_pos()
+                        {
+                            let band = Rect::from_two_pos(top + from, now);
+                            let mut chosen = kept;
+                            for (id, r) in &rects {
+                                if r.intersects(band) && !chosen.contains(id) { chosen.push(id.clone()) }
+                            }
+                            if chosen != self.selected { out.push(Msg::Select(chosen)) }
+                            if back.dragged() {
+                                ui.painter().rect(band, 4.0, fade(acc(), 0.12), egui::Stroke::new(1.0, acc()), egui::StrokeKind::Inside);
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                        // A press on nothing lets the cases go; a right press there opens their menu.
+                        if back.clicked() && !self.selected.is_empty() { out.push(Msg::Select(vec![])) }
+                        if back.secondary_clicked() && !self.selected.is_empty() && let Some(p) = back.interact_pointer_pos() { out.push(Msg::Context(Some((p.x, p.y, self.selected.clone())))) }
                     }
                 });
             });

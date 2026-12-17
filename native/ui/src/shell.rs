@@ -525,6 +525,37 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
     }
 }
 
+/// A menu where the pointer was pressed (a right press): kept inside the window, closed by a press outside it.
+pub fn menu_at<M>(ui: &mut Ui, at: egui::Pos2, close: M, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>)) {
+    let window = ui.max_rect();
+    let outside = ui.interact(window, egui::Id::unique("context-outside"), Sense::click());
+    if outside.clicked() || outside.secondary_clicked() { out.push(close) }
+    let id = egui::Id::unique("context-size");
+    let size = ui.data(|d| d.get_temp::<Vec2>(id)).unwrap_or(vec2(240.0, 160.0));
+    let x = at.x.min(window.right() - size.x - 8.0).max(window.left() + 8.0);
+    let y = if at.y + size.y > window.bottom() - 8.0 { (at.y - size.y).max(window.top() + 8.0) } else { at.y };
+    let rect = Rect::from_min_size(pos2(x, y), size);
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("context-layer"));
+    let ctx = ui.ctx().clone();
+    let used = kit::modal(&ctx, || {
+        ui.scope_builder(UiBuilder::new().layer_id(layer).max_rect(rect), |ui| {
+            draw_surface(ui.painter(), &float_surface(), rect, 1.0);
+            ui.interact(rect, egui::Id::unique("context-panel"), Sense::click());
+            area(ui, rect.shrink(6.0), rect, |ui| {
+                ui.set_min_width(228.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                content(ui, out);
+                ui.min_rect().size()
+            })
+        })
+        .inner
+    }) + vec2(12.0, 12.0);
+    if (used - size).length() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, used));
+        ui.ctx().request_repaint();
+    }
+}
+
 /// A dialog in the middle of the window, over a veil.
 /// The room inside a dialog, around what it says.
 pub const DIALOG_PAD: f32 = 20.0;

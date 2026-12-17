@@ -21,12 +21,40 @@ struct Host {
     painter: egui_wgpu::winit::Painter,
     window: Option<(Arc<Window>, egui_winit::State)>,
     repaint_at: Option<Instant>,
+    /// `QBIX_INPUT`: the pointer's moves and presses played into the app, for the captures (shot.sh's compositor has
+    /// no pointer). "1.0 move 150,190; 1.1 down 150,190; 1.6 up 700,500; 2.5 right 300,250": seconds after start.
+    script: Vec<(f64, egui::Event)>,
+    started: Instant,
+}
+
+/// `QBIX_INPUT` read: each step's time and the events it makes.
+fn script() -> Vec<(f64, egui::Event)> {
+    let Ok(text) = std::env::var("QBIX_INPUT") else { return vec![] };
+    let mut out = vec![];
+    for step in text.split(';') {
+        let words: Vec<&str> = step.split_whitespace().collect();
+        let [at, what, xy] = words[..] else { continue };
+        let (Ok(at), Some((x, y))) = (at.parse::<f64>(), xy.split_once(',')) else { continue };
+        let pos = egui::pos2(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+        let button = |button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+        out.push((at, egui::Event::PointerMoved(pos)));
+        match what {
+            "down" => out.push((at, button(egui::PointerButton::Primary, true))),
+            "up" => out.push((at, button(egui::PointerButton::Primary, false))),
+            "right" => out.extend([(at, button(egui::PointerButton::Secondary, true)), (at + 0.05, button(egui::PointerButton::Secondary, false))]),
+            _ => {}
+        }
+    }
+    out
 }
 
 impl Host {
     fn redraw(&mut self) {
         let Some((window, state)) = &mut self.window else { return };
-        let raw = state.take_egui_input(window);
+        let mut raw = state.take_egui_input(window);
+        let now = self.started.elapsed().as_secs_f64();
+        while self.script.first().is_some_and(|s| s.0 <= now) { raw.events.push(self.script.remove(0).1) }
+        let pending = !self.script.is_empty();
         let app = &mut self.app;
         let full = self.egui.run_ui(raw, |ui| app.ui(ui));
         state.handle_platform_output(window, full.platform_output);
@@ -34,6 +62,7 @@ impl Host {
         let mut textures = full.textures_delta;
         self.painter.paint_and_update_textures(ROOT, full.pixels_per_point, [0.0, 0.0, 0.0, 1.0], &primitives, &mut textures, Vec::new(), window);
         if let Some(delay) = full.viewport_output.get(&ROOT).map(|v| v.repaint_delay) { self.ask(delay) }
+        if pending { self.ask(Duration::from_millis(16)) }
     }
 
     /// A frame in `delay`: now, at a time, or never (`Duration::MAX`).
@@ -109,7 +138,7 @@ pub fn run(event_loop: EventLoop<Wake>) {
         let _ = proxy.send_event(Wake(info.delay));
     });
     let painter = pollster::block_on(egui_wgpu::winit::Painter::new(egui.clone(), egui_wgpu::WgpuConfiguration::default(), false, Default::default()));
-    let mut host = Host { app: qbix_ui::App::new(), egui, painter, window: None, repaint_at: None };
+    let mut host = Host { app: qbix_ui::App::new(), egui, painter, window: None, repaint_at: None, script: script(), started: Instant::now() };
     event_loop.run_app(&mut host).expect("the event loop runs");
 }
 
