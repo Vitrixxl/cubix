@@ -120,6 +120,30 @@ pub fn mirror(alg: &str) -> String {
         .join(" ")
 }
 
+/// The triggers an algorithm is made of, in brackets where it has none: the sexy move (R U R' U') and its
+/// reverse, the sledgehammer (R' F R F') and the hedgeslammer, on either hand, wide or not. Read in pieces, it is
+/// learned in pieces.
+pub fn triggers(alg: &str) -> String {
+    if alg.contains(['(', '[']) { return alg.to_string() }
+    const KNOWN: [&str; 14] = [
+        "R U R' U'", "U R U' R'", "R' F R F'", "F R' F' R", "L' U' L U", "U' L' U L", "L F' L' F", "F' L F L'",
+        "r U R' U'", "r U r' U'", "U r U' r'", "r' F R F'", "l' U' L U", "l' U' l U",
+    ];
+    let tokens: Vec<&str> = alg.split_whitespace().collect();
+    let mut out: Vec<String> = vec![];
+    let mut i = 0;
+    while i < tokens.len() {
+        if i + 4 <= tokens.len() && KNOWN.contains(&tokens[i..i + 4].join(" ").as_str()) {
+            out.push(format!("({})", tokens[i..i + 4].join(" ")));
+            i += 4;
+        } else {
+            out.push(tokens[i].to_string());
+            i += 1;
+        }
+    }
+    out.join(" ")
+}
+
 /// The algorithm's length, rotations not counted.
 pub fn move_count(alg: &str) -> usize { expand(alg).split_whitespace().filter(|m| !m.starts_with(['x', 'y', 'z'])).count() }
 
@@ -184,6 +208,9 @@ mod tests {
         assert_eq!(invert("R U2 F'"), "F U2 R'");
         assert_eq!(mirror("R U R'"), "L' U' L");
         assert_eq!(combine_auf("R U R' U", "U2"), "R U R' U'");
+        assert_eq!(triggers("R U R' U R' F R F' U2 R' F R F'"), "R U R' U (R' F R F') U2 (R' F R F')");
+        assert_eq!(triggers("F R U R' U' F'"), "F (R U R' U') F'");
+        assert_eq!(triggers("(R U R' U') R' F R F'"), "(R U R' U') R' F R F'");
         assert_eq!(lead_auf("U R U' R'", "U", false), (String::new(), "R U' R'".into()));
         assert_eq!(lead_auf("y R U2 R2", "U2", false), ("U2".into(), "y R U2 R2".into()));
         assert_eq!(lead_auf("y R U2 R2", "U2", true), ("U'".into(), "R U2 R2".into()));

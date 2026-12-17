@@ -18,8 +18,11 @@ pub struct Alg {
 }
 
 impl Alg {
-    /// As the player reads it: "(U) R U R'".
-    pub fn display(&self) -> String { self.pre_auf.as_ref().map_or_else(|| self.alg.clone(), |p| format!("({p}) {}", self.alg)) }
+    /// As the player reads it, its triggers in brackets: "(U) F (R U R' U') F'".
+    pub fn display(&self) -> String {
+        let alg = crate::alg::triggers(&self.alg);
+        self.pre_auf.as_ref().map_or(alg.clone(), |p| format!("({p}) {alg}"))
+    }
     /// As it is turned.
     pub fn executable(&self) -> String { self.pre_auf.as_ref().map_or_else(|| self.alg.clone(), |p| format!("{p} {}", self.alg)) }
 }

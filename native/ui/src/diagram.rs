@@ -195,6 +195,13 @@ impl Player {
         self.at = self.at.saturating_sub(1);
     }
 
+    /// Stops after the `n` first moves.
+    pub fn seek(&mut self, n: usize) {
+        self.playing = false;
+        self.progress = 0.0;
+        self.at = n.min(self.moves.len());
+    }
+
     pub fn restart(&mut self) {
         self.playing = false;
         self.progress = 0.0;

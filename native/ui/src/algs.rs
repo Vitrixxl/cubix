@@ -32,6 +32,8 @@ pub enum Msg {
     Back,
     Forward,
     Restart,
+    /// The player stopped after this many moves (a move of the written algorithm pressed).
+    Seek(usize),
     Speed,
     Drag(f32, f32),
     DragEnd,
@@ -157,6 +159,7 @@ impl Page {
             Msg::Back => if let Some(p) = &mut self.player { p.back() },
             Msg::Forward => if let Some(p) = &mut self.player { p.forward() },
             Msg::Restart => if let Some(p) = &mut self.player { p.restart() },
+            Msg::Seek(n) => if let Some(p) = &mut self.player { p.seek(n) },
             Msg::Speed => if let Some(p) = &mut self.player { p.speed = match p.speed { s if s < 0.75 => 1.0, s if s < 1.5 => 2.0, _ => 0.5 } },
             Msg::Drag(x, y) => if let Some(p) = &mut self.player { p.turn_view(x, y) },
             Msg::DragEnd => if let Some(p) = &mut self.player { p.settle_view() },
@@ -557,9 +560,20 @@ impl Page {
         // The algorithm in full, its moves wrapping: the one just played on the accent, those before it muted.
         kit::sec(ui, t("Algorithm"), None, |ui| {
             // As it is written, its brackets kept: the move being played on the accent, those before it muted.
-            let written = c.algorithms.iter().find(|a| a.executable() == current).map_or_else(|| current.clone(), |a| a.display());
+            let written = c.algorithms.iter().find(|a| a.executable() == current).map_or_else(|| qbix_core::alg::triggers(&current), |a| a.display());
             let at = self.player.as_ref().map(|p| (p.at, p.moves.len()));
-            ui.add(egui::Label::new(written_job(&written, at, if ctx.phone { 20.0 } else { 22.0 }, ui.available_width())).selectable(false));
+            // A move pressed takes the cube to the moment it is done.
+            let (pos, galley, response) = egui::Label::new(written_job(&written, at, if ctx.phone { 20.0 } else { 22.0 }, ui.available_width())).selectable(false).sense(egui::Sense::click()).layout_in_ui(ui);
+            ui.painter().galley(pos, galley.clone(), egui::Color32::WHITE);
+            let moves = written_moves(&written);
+            let count = moves.iter().flatten().max().map_or(0, |m| m + 1);
+            if at.is_some_and(|(_, len)| len == count) {
+                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if response.clicked() && let Some(p) = response.interact_pointer_pos() {
+                    let i = galley.cursor_from_pos(p - pos).index.0;
+                    if let Some(m) = moves.get(i).copied().flatten().or_else(|| i.checked_sub(1).and_then(|j| moves.get(j).copied().flatten())) { out.push(Msg::Seek(m + 1)) }
+                }
+            }
             if let Some(p) = &c.probability { kit::small(ui, tf("Probability {0}", &[p])); }
             if let Some(n) = &c.notes { kit::small(ui, t(n)); }
         });
@@ -629,6 +643,16 @@ fn written_parts(alg: &str) -> Vec<Vec<(String, Option<usize>)>> {
         .collect()
 }
 
+/// Each character of a written algorithm as `written_job` lays it out, and the move it belongs to.
+fn written_moves(alg: &str) -> Vec<Option<usize>> {
+    let mut out = vec![];
+    for (w, word) in written_parts(alg).iter().enumerate() {
+        if w > 0 { out.push(None) }
+        for (part, at) in word { out.extend(part.chars().map(|_| *at)) }
+    }
+    out
+}
+
 /// A written algorithm laid out to wrap at `width`, the move `at` (played so far, of how many played) on the accent
 /// and those before it muted, when the moves played are the moves written one for one (no repeated group).
 fn written_job(alg: &str, at: Option<(usize, usize)>, size: f32, width: f32) -> egui::text::LayoutJob {
@@ -660,5 +684,7 @@ mod tests {
         let moves: Vec<&str> = parts.iter().flatten().filter(|p| p.1.is_some()).map(|p| p.0.as_str()).collect();
         assert_eq!(moves, ["U", "R", "U", "R'", "U'", "y2", "r'2"]);
         assert_eq!(parts[0].iter().map(|p| p.0.as_str()).collect::<String>(), "(U)");
+        let chars = super::written_moves("(U) R2");
+        assert_eq!(chars, [None, Some(0), None, None, Some(1), Some(1)]);
     }
 }

@@ -1324,7 +1324,7 @@ impl Page {
         });
     }
 
-    fn alg_of(ctx: &Ctx, c: &Case) -> String { ctx.store.learned.get(&c.id).and_then(|v| v.first().cloned()).or_else(|| c.algorithms.first().map(|x| x.display())).unwrap_or_default() }
+    fn alg_of(ctx: &Ctx, c: &Case) -> String { ctx.store.learned.get(&c.id).and_then(|v| v.first().map(|a| qbix_core::alg::triggers(a))).or_else(|| c.algorithms.first().map(|x| x.display())).unwrap_or_default() }
 
     fn centred_text(ui: &mut Ui, s: String, size: f32, weight: u16, colour: Color) { ui.add(egui::Label::new(kit::rich(s, size, weight, colour)).wrap().halign(Align::Center).selectable(false)); }
 
