@@ -563,6 +563,12 @@ impl Page {
             if let Some(p) = &c.probability { kit::small(ui, tf("Probability {0}", &[p])); }
             if let Some(n) = &c.notes { kit::small(ui, t(n)); }
         });
+        // How to set the case up on a solved cube, white on top as the algorithm starts.
+        if !c.setup.trim().is_empty() {
+            kit::sec(ui, t("Setup"), None, |ui| {
+                tx(ui, qbix_core::alg::expand(&c.setup), if ctx.phone { 16.0 } else { 17.0 }, 500, ink2());
+            });
+        }
         kit::sec(ui, t("Status"), None, |ui| {
             let items = [(t("New"), !learned), (t("Learned"), learned)];
             ui.allocate_ui(vec2(220.0, 40.0), |ui| if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Learned(c.id.clone(), i == 1)) });
