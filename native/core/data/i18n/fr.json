@@ -482,5 +482,9 @@
  "Sep": "sept.",
  "Oct": "oct.",
  "Nov": "nov.",
- "Dec": "déc."
+ "Dec": "déc.",
+ "Arrows to move · Enter to open · Esc to close": "Flèches pour se déplacer · Entrée pour ouvrir · Échap pour fermer",
+ "Search the app: a case, a page, a guide…": "Chercher dans l'app : un cas, une page, un guide…",
+ "Page": "Page",
+ "Guide": "Guide"
 }

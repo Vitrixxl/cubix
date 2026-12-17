@@ -91,6 +91,12 @@ enum Message {
     Training(training::Msg),
     /// What deletes asked first, answered: done, or left.
     Confirm(bool),
+    /// Ctrl+K's search over the whole app: opened or closed, what is typed, the result taken (its messages, in turn).
+    Palette(bool),
+    PaletteQuery(String),
+    Run(Vec<Message>),
+    /// A case opened in the algorithms, wherever it was found.
+    OpenCase(String),
 }
 
 pub struct App {
@@ -133,6 +139,10 @@ pub struct App {
     said: [String; 3],
     asking: Spring,
     confirmed: bool,
+    /// Ctrl+K's search: what is looked for while it is open, the result the arrows are on, its motion.
+    palette: Option<String>,
+    palette_at: usize,
+    palette_m: Spring,
     toast_until: Option<Instant>,
     last_frame: Option<Instant>,
     moving: bool,
@@ -219,6 +229,10 @@ impl App {
             ask: None,
             said: Default::default(),
             asking: Spring::smooth(0.0),
+            // QBIX_PALETTE opens Ctrl+K's search on its words, for the captures.
+            palette: std::env::var("QBIX_PALETTE").ok(),
+            palette_at: 0,
+            palette_m: Spring::smooth(if std::env::var_os("QBIX_PALETTE").is_some() { 1.0 } else { 0.0 }),
             confirmed: false,
             toast_until: None,
             last_frame: None,
@@ -418,7 +432,31 @@ impl App {
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 6] { [&mut self.drawer, &mut self.content, &mut self.enter, &mut self.toast, &mut self.menu, &mut self.asking] }
+    fn springs(&mut self) -> [&mut Spring; 7] { [&mut self.drawer, &mut self.content, &mut self.enter, &mut self.toast, &mut self.menu, &mut self.asking, &mut self.palette_m] }
+
+    /// What Ctrl+K finds for `q`: the sections, the cases (the algorithms' puzzle's first), the guides that hold it.
+    /// Each with its icon, its name, what it is, and what opens it.
+    fn found(&self, q: &str) -> Vec<(char, String, String, Vec<Message>)> {
+        let q = q.trim();
+        let low = q.to_lowercase();
+        let mut out: Vec<(char, String, String, Vec<Message>)> = vec![];
+        let sections = shell::MAIN.iter().map(|&(s, g, n)| (s, g, n)).chain(shell::REST.iter().map(|&(s, g, n, _)| (s, g, n)));
+        for (s, g, name) in sections {
+            if low.is_empty() || qbix_core::t(name).to_lowercase().contains(&low) { out.push((g, qbix_core::t(name), qbix_core::t("Page"), vec![Message::Go(s)])) }
+        }
+        if low.is_empty() { return out }
+        let puzzle = self.ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string();
+        let mut cases: Vec<&qbix_core::catalog::Case> = qbix_core::catalog::catalog().cases.iter().filter(|c| c.matches(q)).collect();
+        cases.sort_by_key(|c| c.puzzle() != puzzle);
+        for c in cases.into_iter().take(8) {
+            let what = [qbix_core::t(&c.set_label), c.detail().unwrap_or_default().to_string()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+            out.push((icon::GRID, c.title().to_string(), what, vec![Message::OpenCase(c.id.clone())]));
+        }
+        for (id, name) in help::matching(q).into_iter().take(5) {
+            out.push((icon::HELP, name, qbix_core::t("Guide"), vec![Message::Go(Section::Help), Message::Help(help::Msg::Query(q.to_string())), Message::Help(help::Msg::Open(id))]));
+        }
+        out
+    }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         if let Message::Pick(m) = message {
@@ -512,6 +550,51 @@ impl App {
                 _ => Task::none(),
             },
             Message::Key(_) if self.ask.is_some() => Task::none(),
+            // Ctrl+K opens the search over the whole app, and closes it; while it is open it takes the keys.
+            Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Character(c), modifiers, .. }) if c == "k" && modifiers.command => self.update(Message::Palette(self.palette.is_none())),
+            Message::Key(keyboard::Event::KeyPressed { key, .. }) if self.palette.is_some() => {
+                use keyboard::key::Named as N;
+                let n = self.found(self.palette.as_deref().unwrap_or("")).len();
+                match key {
+                    keyboard::Key::Named(N::Escape | N::BrowserBack) => self.update(Message::Palette(false)),
+                    keyboard::Key::Named(N::ArrowDown) => {
+                        self.palette_at = (self.palette_at + 1).min(n.saturating_sub(1));
+                        Task::none()
+                    }
+                    keyboard::Key::Named(N::ArrowUp) => {
+                        self.palette_at = self.palette_at.saturating_sub(1);
+                        Task::none()
+                    }
+                    keyboard::Key::Named(N::Enter) => match self.found(self.palette.as_deref().unwrap_or("")).into_iter().nth(self.palette_at) {
+                        Some((.., run)) => self.update(Message::Run(run)),
+                        None => Task::none(),
+                    },
+                    _ => Task::none(),
+                }
+            }
+            Message::Key(_) if self.palette.is_some() => Task::none(),
+            Message::Palette(open) => {
+                self.palette = open.then(String::new);
+                self.palette_at = 0;
+                self.palette_m.to(open as u8 as f32);
+                self.moving = true;
+                Task::none()
+            }
+            Message::PaletteQuery(q) => {
+                if self.palette.is_some() { self.palette = Some(q) }
+                self.palette_at = 0;
+                Task::none()
+            }
+            Message::Run(messages) => {
+                let mut tasks = vec![self.update(Message::Palette(false))];
+                for m in messages { tasks.push(self.update(m)) }
+                Task::batch(tasks)
+            }
+            Message::OpenCase(id) => {
+                let task = self.update(Message::Go(Section::Algs));
+                self.algs.show(&id, &self.ctx);
+                task
+            }
             // Android's back button closes the round button's menu, else the drawer open, else what Escape closes.
             Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::BrowserBack), modifiers, repeat }) => {
                 let close = self.page(self.section).drawer.filter(|d| d.open).map(|d| d.close);
@@ -817,6 +900,57 @@ impl App {
 
     fn draw(&self, ui: &mut Ui, out: &mut Vec<Message>) {
         let mut view = self.page(self.section);
+        // Ctrl+K's search, over the page and what it shows over itself.
+        if self.palette_m.value > 0.002 {
+            let (m, under) = (self.palette_m.value, view.overlay.take());
+            let query = self.palette.clone().unwrap_or_default();
+            let found = self.found(&query);
+            let at = self.palette_at;
+            let top = ui.max_rect().top() + ui.max_rect().height() * 0.14;
+            view.overlay = Some(page::piece(move |ui: &mut Ui, out: &mut Vec<Message>| {
+                if let Some(under) = under { under(ui, out) }
+                shell::dialog_at(
+                    ui,
+                    m,
+                    Message::Palette(false),
+                    600.0,
+                    Some(top),
+                    out,
+                    |ui, out| {
+                        ui.spacing_mut().item_spacing.y = 12.0;
+                        let mut q = query.clone();
+                        let id = egui::Id::unique("palette-field");
+                        let r = egui::Frame::new().fill(theme::sunken().into()).corner_radius(12).stroke(egui::Stroke::new(1.5, theme::acc())).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                kit::icon_label(ui, icon::SEARCH, 17.0, theme::ink3());
+                                ui.add(egui::TextEdit::singleline(&mut q).id(id).hint_text(kit::rich(qbix_core::t("Search the app: a case, a page, a guide…"), 16.0, 400, theme::ink3())).font(egui::FontId::new(16.0, theme::text(400))).text_color(theme::ink().into()).frame(egui::Frame::NONE).desired_width(f32::INFINITY))
+                            }).inner
+                        }).inner;
+                        if m > 0.5 && !r.has_focus() { r.request_focus() }
+                        if r.changed() { out.push(Message::PaletteQuery(q)) }
+                        if found.is_empty() {
+                            kit::small(ui, qbix_core::t("Nothing found"));
+                            return;
+                        }
+                        // The dialog itself scrolls when they outgrow the window.
+                        ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            for (i, (g, name, what, run)) in found.into_iter().enumerate() {
+                                let on = i == at;
+                                let bits = vec![press::Bit::Icon(g, 16.0, if on { theme::acc_ink() } else { theme::ink3() }), press::Bit::Text(name, 15.0, 600, theme::ink()), press::Bit::Fill, press::Bit::Text(what, 13.0, 400, theme::ink3())];
+                                let row = press::press(press::Look::Tab { on }, bits).width(press::W::Fill).height(42.0).radius(10.0).padding(12.0, 0.0).spacing(12.0).id(("palette", i)).show(ui);
+                                if on { row.scroll_to_me(None) }
+                                if row.clicked() { out.push(Message::Run(run)) }
+                            }
+                        });
+                    },
+                    |ui, _| {
+                        kit::small(ui, qbix_core::t("Arrows to move · Enter to open · Esc to close"));
+                    },
+                );
+            }));
+        }
         // A deletion's question over the page, and over what it shows over itself.
         if self.asking.value > 0.002 {
             let (m, said, under) = (self.asking.value, self.said.clone(), view.overlay.take());

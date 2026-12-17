@@ -34,6 +34,7 @@ pub const COFFEE: char = '\u{e09a}';
 pub const UPLOAD: char = '\u{e32a}';
 pub const GLOBE: char = '\u{e0eb}';
 pub const MAP_PIN: char = '\u{e114}';
+pub const SEARCH: char = '\u{e154}';
 pub const EXTERNAL_LINK: char = '\u{e0bd}';
 pub const EYE: char = '\u{e0be}';
 pub const CHART: char = '\u{e2a4}';

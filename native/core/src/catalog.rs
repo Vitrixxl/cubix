@@ -53,6 +53,13 @@ pub struct Case {
 }
 
 impl Case {
+    /// Whether its id, its name or one of its algorithms holds `query` (brackets aside), case aside.
+    pub fn matches(&self, query: &str) -> bool {
+        let q = query.trim().to_lowercase();
+        let moves = q.replace(['(', ')', '[', ']'], "");
+        self.id.to_lowercase().contains(&q) || self.name.to_lowercase().contains(&q) || (moves.len() > 2 && self.algorithms.iter().any(|a| a.alg.to_lowercase().replace(['(', ')', '[', ']'], "").contains(&moves)))
+    }
+
     pub fn puzzle(&self) -> String { self.puzzle_id.clone().unwrap_or_else(|| self.cube_size.unwrap_or(3).to_string().repeat(3)) }
     pub fn size(&self) -> Option<usize> { if self.puzzle_id.is_some() { None } else { Some(self.cube_size.unwrap_or(3)) } }
 
@@ -136,12 +143,6 @@ impl Catalog {
         }
         out
     }
-    /// Cases whose id, name or algorithms hold `query`.
-    pub fn search<'a>(&'a self, puzzle: &str, query: &str) -> Vec<&'a Case> {
-        let q = query.to_lowercase();
-        let moves = q.replace(['(', ')', '[', ']'], "");
-        self.cases.iter().filter(|c| c.puzzle() == puzzle && (c.id.to_lowercase().contains(&q) || c.name.to_lowercase().contains(&q) || (moves.len() > 2 && c.algorithms.iter().any(|a| a.alg.to_lowercase().replace(['(', ')', '[', ']'], "").contains(&moves))))).take(200).collect()
-    }
 }
 
 #[cfg(test)]
@@ -152,6 +153,7 @@ mod tests {
         assert!(c.cases.len() > 4000);
         let sune = c.case("OLL 27").unwrap();
         assert_eq!(sune.set, "oll");
+        assert!(sune.matches("oll 27") && sune.matches("r u r' u r u2 r'") && !sune.matches("pll"));
         assert!(c.sets_of("333").any(|s| s.id == "pll"));
         assert!(c.sets_of("444").any(|s| s.id == "4x4-parity"));
         for case in c.cases.iter().filter(|c| c.size().is_some()) {

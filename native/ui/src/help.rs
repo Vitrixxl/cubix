@@ -222,6 +222,11 @@ fn found(q: &str) -> Vec<(&'static Guide, String)> {
     out
 }
 
+/// The guides whose text holds `q`: their id and their name.
+pub fn matching(q: &str) -> Vec<(String, String)> {
+    guides().iter().filter(|g| t(&g.name).to_lowercase().contains(&q.to_lowercase()) || passages(g).iter().any(|p| !spots(p, q).is_empty())).map(|g| (g.id.clone(), t(&g.name))).collect()
+}
+
 /// A passage found, in its card under its guide's name; true when pressed.
 fn result(ui: &mut Ui, i: usize, guide: &str, passage: &str, q: &str) -> bool {
     let under = ui.painter().add(egui::Shape::Noop);

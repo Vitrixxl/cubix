@@ -363,12 +363,15 @@ pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<
         14.0
     };
     let names: Vec<_> = items.iter().map(|(name, on)| crate::press::galley(ui, name.clone(), size, if *on { 600 } else { 500 }, ink(), f32::INFINITY)).collect();
-    let width = if fill { ui.available_width() } else { names.iter().map(|g| g.size().x + 2.0 * pad).sum::<f32>() + gaps + 8.0 };
+    // Each segment as wide as its name in bold, chosen or not: the track keeps its width from one choice to the next,
+    // and the thumb slides rather than jump.
+    let widths: Vec<f32> = items.iter().map(|(name, _)| crate::press::galley(ui, name.clone(), size, 600, ink(), f32::INFINITY).size().x).collect();
+    let width = if fill { ui.available_width() } else { widths.iter().map(|w| w + 2.0 * pad).sum::<f32>() + gaps + 8.0 };
     let (track_rect, _) = ui.allocate_exact_size(vec2(width, h + 8.0), Sense::hover());
     let inner = track_rect.shrink(4.0);
     let mut x = inner.left();
-    let rects: Vec<Rect> = names.iter().map(|g| {
-        let w = if fill { (inner.width() - gaps) / items.len().max(1) as f32 } else { g.size().x + 2.0 * pad };
+    let rects: Vec<Rect> = widths.iter().map(|g| {
+        let w = if fill { (inner.width() - gaps) / items.len().max(1) as f32 } else { g + 2.0 * pad };
         let r = Rect::from_min_size(egui::pos2(x, inner.top()), vec2(w, h));
         x += w + gap;
         r
@@ -443,6 +446,28 @@ pub fn scroll_upto<R>(ui: &mut Ui, id: &str, max: f32, add: impl FnOnce(&mut Ui)
 /// A scroll kept at its bottom while it is there (a conversation, whose newest message is last).
 pub fn scroll_of<R>(ui: &mut Ui, id: &str, bottom: bool, add: impl FnOnce(&mut Ui) -> R) -> R { area(ui, id, egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(bottom), add) }
 
+/// The frame a dialog, a sheet or a menu was last drawn in, and whether what is drawn now is inside one.
+static MODAL_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+static IN_MODAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Draws what a dialog, a sheet or a menu holds: while one is open, the scrolls under it stand still and the wheel
+/// or the finger scrolls what it holds.
+pub fn modal<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
+    use std::sync::atomic::Ordering::Relaxed;
+    MODAL_FRAME.store(ctx.cumulative_frame_nr(), Relaxed);
+    let was = IN_MODAL.swap(true, Relaxed);
+    let r = f();
+    IN_MODAL.store(was, Relaxed);
+    r
+}
+
+/// Whether a scroll drawn now lies under an open dialog, sheet or menu (one drawn this frame or the last).
+fn under_modal(ui: &Ui) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let at = MODAL_FRAME.load(Relaxed);
+    at != u64::MAX && at + 1 >= ui.ctx().cumulative_frame_nr() && !IN_MODAL.load(Relaxed)
+}
+
 /// A scroll in the app's style: a thin bar floating over the content, flung by a touchpad.
 fn area<R>(ui: &mut Ui, id: &str, scroll: egui::ScrollArea, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope(|ui| {
@@ -454,8 +479,10 @@ fn area<R>(ui: &mut Ui, id: &str, scroll: egui::ScrollArea, add: impl FnOnce(&mu
         // The glide moves the scroll where it was by its share of this frame, before it is laid out: asked of egui as
         // a scroll, it would come a frame late, and be dropped when the touchpad's last event arrives.
         let key = egui::Id::unique(id).with("scroll-id");
-        let glide = if cfg!(target_os = "macos") { 0.0 } else { coast(ui, id) };
+        let still = under_modal(ui);
+        let glide = if cfg!(target_os = "macos") || still { 0.0 } else { coast(ui, id) };
         let mut scroll = scroll.id_salt(id);
+        if still { scroll = scroll.scroll_source(egui::scroll_area::ScrollSource::NONE) }
         // It stops at the end of what it holds, as at its top: pushed further, the scroll would come back to it on
         // the next frame, a jolt at every glide that reaches the bottom.
         if glide != 0.0

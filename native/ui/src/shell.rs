@@ -404,13 +404,16 @@ fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f3
         draw_surface(ui.painter(), &crate::surface::Material { fill: sunken(), ..dialog_surface() }, rect, 1.0);
         ui.interact(rect, egui::Id::unique("drawer-panel"), Sense::click());
         let inner = rect.shrink2(vec2(24.0, 22.0));
-        area(ui, inner, rect, |ui| {
-            ui.spacing_mut().item_spacing.y = 18.0;
-            drawer_head(ui, d.title, d.sub, d.back, d.close, f, out);
-            let below = ui.available_rect_before_wrap();
-            (d.body)(ui, out);
-            // A change of what it shows fades in under a veil of the dialog's colour.
-            if f < 1.0 { fill(ui.painter(), below, 0.0, fade(sunken(), (1.0 - f) * 0.9)) }
+        let ctx = ui.ctx().clone();
+        kit::modal(&ctx, || {
+            area(ui, inner, rect, |ui| {
+                ui.spacing_mut().item_spacing.y = 18.0;
+                drawer_head(ui, d.title, d.sub, d.back, d.close, f, out);
+                let below = ui.available_rect_before_wrap();
+                (d.body)(ui, out);
+                // A change of what it shows fades in under a veil of the dialog's colour.
+                if f < 1.0 { fill(ui.painter(), below, 0.0, fade(sunken(), (1.0 - f) * 0.9)) }
+            })
         });
     });
 }
@@ -426,11 +429,14 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
     draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
     ui.interact(pane, egui::Id::unique("sheet-pane"), Sense::click());
     let inner = Rect::from_min_max(pane.min + vec2(20.0, 12.0), pane.max - vec2(20.0, 28.0 + 2.0 * FOOT));
-    area(ui, inner, inner.expand(2.0), |ui| {
-        ui.spacing_mut().item_spacing.y = 16.0;
-        grab(ui);
-        drawer_head(ui, d.title, d.sub, d.back, d.close, c, out);
-        (d.body)(ui, out);
+    let ctx = ui.ctx().clone();
+    kit::modal(&ctx, || {
+        area(ui, inner, inner.expand(2.0), |ui| {
+            ui.spacing_mut().item_spacing.y = 16.0;
+            grab(ui);
+            drawer_head(ui, d.title, d.sub, d.back, d.close, c, out);
+            (d.body)(ui, out);
+        })
     });
 }
 
@@ -481,12 +487,15 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
         draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
         ui.interact(pane, egui::Id::unique("menu-pane"), Sense::click());
         let inner = Rect::from_min_max(pane.min + vec2(12.0, 12.0), pos2(pane.right() - 12.0, window.bottom() + 2000.0));
-        let used = area(ui, inner, window, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            grab(ui);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            content(ui, out);
-            ui.min_rect().height()
+        let ctx = ui.ctx().clone();
+        let used = kit::modal(&ctx, || {
+            area(ui, inner, window, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                grab(ui);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                content(ui, out);
+                ui.min_rect().height()
+            })
         });
         let next = used + 12.0 + foot;
         if (next - h).abs() > 0.5 {
@@ -502,10 +511,13 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
     let rect = Rect::from_center_size(rect.center(), rect.size() * (0.94 + 0.06 * m));
     draw_surface(ui.painter(), &float_surface(), rect, m);
     ui.interact(rect, egui::Id::unique("menu-panel"), Sense::click());
-    let used = area(ui, rect.shrink(6.0), rect, |ui| {
-        ui.set_min_width(200.0);
-        content(ui, out);
-        ui.min_rect().size()
+    let ctx = ui.ctx().clone();
+    let used = kit::modal(&ctx, || {
+        area(ui, rect.shrink(6.0), rect, |ui| {
+            ui.set_min_width(200.0);
+            content(ui, out);
+            ui.min_rect().size()
+        })
     }) + vec2(12.0, 12.0);
     if (used - size).length() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, used));
@@ -519,21 +531,28 @@ pub const DIALOG_PAD: f32 = 20.0;
 
 /// A dialog: what it says, then its answers at the bottom right, in a darker band of their own under a hairline.
 #[allow(clippy::too_many_arguments)]
-pub fn dialog<M>(ui: &mut Ui, m: f32, close: M, width: f32, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>), answers: impl FnOnce(&mut Ui, &mut Vec<M>)) {
+pub fn dialog<M>(ui: &mut Ui, m: f32, close: M, width: f32, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>), answers: impl FnOnce(&mut Ui, &mut Vec<M>)) { dialog_at(ui, m, close, width, None, out, content, answers) }
+
+/// A dialog as `dialog` draws it, its top at `top` when given (what grows as it is used stays where it began).
+#[allow(clippy::too_many_arguments)]
+pub fn dialog_at<M>(ui: &mut Ui, m: f32, close: M, width: f32, top: Option<f32>, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>), answers: impl FnOnce(&mut Ui, &mut Vec<M>)) {
     let m = m.clamp(0.0, 1.0);
     let window = ui.max_rect();
     if scrim(ui, window, 0.45 * m, "dialog-scrim") { out.push(close) }
     let id = egui::Id::unique("dialog-height");
     let foot_h = 36.0 + 2.0 * 12.0;
     let w = width.min(window.width() - 32.0 - 2.0 * DIALOG_PAD) + 2.0 * DIALOG_PAD;
-    let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(200.0);
-    let rect = Rect::from_center_size(window.center(), vec2(w, h));
+    // As tall as what it holds, within the window: past that, what it says scrolls between its title and its answers.
+    let room = window.height() - 48.0 - top.map_or(0.0, |y| y - window.top());
+    let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(200.0).min(room.max(160.0));
+    let rect = match top { Some(y) => Rect::from_min_size(pos2(window.center().x - w / 2.0, y), vec2(w, h)), None => Rect::from_center_size(window.center(), vec2(w, h)) };
     // The dialog and all it holds come in from 0.8 of their size, transparent, and leave the same way: drawn on a
     // layer of their own, scaled about their middle.
     let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("dialog-layer"));
     let s = 0.8 + 0.2 * m;
     ui.ctx().set_transform_layer(layer, egui::emath::TSTransform::new(rect.center().to_vec2() * (1.0 - s), s));
-    let used = ui.scope_builder(UiBuilder::new().layer_id(layer).max_rect(rect), |ui| {
+    let ctx = ui.ctx().clone();
+    let used = kit::modal(&ctx, || ui.scope_builder(UiBuilder::new().layer_id(layer).max_rect(rect), |ui| {
         ui.multiply_opacity(m);
         let surface = dialog_surface();
         draw_surface(ui.painter(), &surface, rect, 1.0);
@@ -544,8 +563,10 @@ pub fn dialog<M>(ui: &mut Ui, m: f32, close: M, width: f32, out: &mut Vec<M>, co
         ui.painter().hline(foot.x_range(), foot.top(), egui::Stroke::new(1.0, line2()));
         let said = Rect::from_min_max(rect.min + vec2(DIALOG_PAD, DIALOG_PAD), pos2(rect.right() - DIALOG_PAD, foot.top() - DIALOG_PAD));
         let used = area(ui, said, rect, |ui| {
-            content(ui, out);
-            ui.min_rect().height()
+            kit::scroll(ui, "dialog-content", |ui| {
+                content(ui, out);
+                ui.min_rect().height()
+            })
         });
         area(ui, foot.shrink2(vec2(DIALOG_PAD, 12.0)), foot, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -554,7 +575,7 @@ pub fn dialog<M>(ui: &mut Ui, m: f32, close: M, width: f32, out: &mut Vec<M>, co
             })
         });
         used + 2.0 * DIALOG_PAD + foot_h
-    }).inner;
+    }).inner);
     if (used - h).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, used));
         ui.ctx().request_repaint();

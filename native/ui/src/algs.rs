@@ -198,7 +198,6 @@ impl Page {
         let step_i = Self::step_index(ctx);
         let body_puzzle = puzzle.clone();
         let mut view = View::new(t("Algs"), move |ui: &mut Ui, out: &mut Vec<Msg>| match (method, Self::step(ctx)) {
-            (Some(_), Some(_)) if !self.query.trim().is_empty() => self.search(ui, ctx, &body_puzzle, out),
             (Some(_), Some(step)) if !step.sets.is_empty() => self.cases(ui, ctx, step, out),
             (Some(_), Some(step)) => self.explain(ui, ctx, step, &body_puzzle, out),
             _ => kit::middle(ui, "no-method", |ui| kit::empty(ui, t("No method yet"), t("This puzzle's algorithms are coming."))),
@@ -328,7 +327,19 @@ impl Page {
         // Training takes the cases learned, or the whole set while none is.
         let train_label = if learning.is_empty() { t("Send set to Training") } else { t("Train the learned cases") };
         let train_ids = if learning.is_empty() { ids } else { learning };
-        let about = format!("{} · {}", catalog().set(&set).map_or_else(String::new, |s| t(&s.description)), tf("{0} of {1} learned", &[&known, &total]));
+        // A search looks among the step's cases (its sets' all), in their groups, named after their set when it has
+        // several.
+        let query = self.query.trim();
+        let groups: Vec<(String, Vec<&Case>)> = if query.is_empty() {
+            catalog().groups(&set)
+        } else {
+            step.sets.iter().flat_map(|s| {
+                let label = catalog().set(s).map_or_else(String::new, |x| t(&x.label));
+                catalog().groups(s).into_iter().map(move |(g, cs)| (if step.sets.len() > 1 { format!("{label} · {}", t(&g)) } else { t(&g) }, cs)).collect::<Vec<_>>()
+            }).map(|(g, cs)| (g, cs.into_iter().filter(|c| c.matches(query)).collect::<Vec<_>>())).filter(|(_, cs)| !cs.is_empty()).collect()
+        };
+        let found: usize = groups.iter().map(|g| g.1.len()).sum();
+        let about = if query.is_empty() { format!("{} · {}", catalog().set(&set).map_or_else(String::new, |s| t(&s.description)), tf("{0} of {1} learned", &[&known, &total])) } else { qbix_core::i18n::plural(found, "{0} case", "{0} cases") };
         let search_field = |ui: &mut Ui, width: f32, out: &mut Vec<Msg>| {
             let mut query = self.query.clone();
             let r = ui.allocate_ui(vec2(width, 40.0), |ui| kit::field(ui, &t("Search by name or by moves"), &mut query)).inner;
@@ -352,22 +363,25 @@ impl Page {
                     if kit::button(Look::Soft, None, train_label.clone(), true).show(ui).clicked() { out.push(Msg::Train(train_ids.clone())) }
                 });
             }
-            if step.sets.len() > 1 {
+            if step.sets.len() > 1 && query.is_empty() {
                 let sets: Vec<&qbix_core::catalog::Set> = step.sets.iter().filter_map(|s| catalog().set(s)).collect();
                 let items: Vec<(String, bool)> = sets.iter().map(|s| (t(&s.label), s.id == set)).collect();
                 if let Some(i) = kit::pills(ui, &items) { out.push(Msg::Set(sets[i].id.clone())) }
             }
-            let groups = catalog().groups(&set);
+            if found == 0 {
+                kit::middle(ui, "nothing", |ui| kit::empty(ui, t("Nothing found"), t("Try a case's name (Sune, T, OLL 21) or a few moves.")));
+                return;
+            }
             let many = groups.len() > 1;
             kit::scroll(ui, "cases", |ui| {
                 egui::Frame::new().inner_margin(Margin { right: if phone { 8 } else { 14 }, bottom: if phone { 4 } else { 20 }, ..Margin::ZERO }).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
-                    for (group, cases) in groups {
+                    for (group, cases) in &groups {
                         if many {
                             ui.add_space(14.0);
-                            kit::label(ui, t(&group));
+                            kit::label(ui, if query.is_empty() { t(group) } else { group.clone() });
                         }
-                        self.grid(ui, ctx, cases, size, out);
+                        self.grid(ui, ctx, cases.iter().copied(), size, out);
                     }
                 });
             });
@@ -388,28 +402,6 @@ impl Page {
             },
             |ui, out| body(ui, out),
         );
-    }
-
-    fn search(&self, ui: &mut Ui, ctx: &Ctx, puzzle: &str, out: &mut Vec<Msg>) {
-        let found = catalog().search(puzzle, self.query.trim());
-        let size = if ctx.phone { 70.0 } else { 86.0 };
-        ui.spacing_mut().item_spacing.y = 18.0;
-        ui.horizontal(|ui| {
-            let field_w = if ctx.phone { 200.0 } else { 280.0 };
-            let room = ui.available_width() - field_w - 8.0;
-            ui.allocate_ui(vec2(room, 40.0), |ui| {
-                ui.set_min_width(room);
-                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| kit::small(ui, qbix_core::i18n::plural(found.len(), "{0} case", "{0} cases")))
-            });
-            let mut query = self.query.clone();
-            let r = ui.allocate_ui(vec2(field_w, 40.0), |ui| kit::field(ui, &t("Search by name or by moves"), &mut query)).inner;
-            if r.changed() { out.push(Msg::Query(query)) }
-        });
-        if found.is_empty() {
-            kit::middle(ui, "nothing", |ui| kit::empty(ui, t("Nothing found"), t("Try a case's name (Sune, T, OLL 21) or a few moves.")));
-        } else {
-            kit::scroll(ui, "found", |ui| self.grid(ui, ctx, found, size, out));
-        }
     }
 
     /// A step without cases: what to do, its moves on cubes, its tips.
@@ -490,7 +482,7 @@ impl Page {
             ui,
             m,
             Msg::Close,
-            if wide { 780.0 } else { 440.0 },
+            if wide { 920.0 } else { 440.0 },
             out,
             |ui, out| {
                 ui.spacing_mut().item_spacing.y = 4.0;
@@ -500,9 +492,9 @@ impl Page {
                 if wide {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 28.0;
-                        ui.allocate_ui_with_layout(vec2(280.0, 0.0), egui::Layout::top_down(Align::Center), |ui| {
-                            ui.set_width(280.0);
-                            self.player_view(ui, c, 260.0, out)
+                        ui.allocate_ui_with_layout(vec2(320.0, 0.0), egui::Layout::top_down(Align::Center), |ui| {
+                            ui.set_width(320.0);
+                            self.player_view(ui, c, 300.0, out)
                         });
                         ui.vertical(|ui| self.about_view(ui, ctx, c, out));
                     });
@@ -582,7 +574,8 @@ impl Page {
                         if made { out.push(Msg::Choose(c.id.clone(), a.executable())) }
                     }
                 };
-                if ctx.phone { list(ui) } else { kit::scroll_upto(ui, "algorithms", 200.0, list) }
+                // Whole: the dialog scrolls when it does not fit the window.
+                list(ui)
             });
         }
     }
