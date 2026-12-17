@@ -73,7 +73,7 @@ fn chosen<'a>(ctx: &'a Ctx, c: &'a Case) -> Option<String> {
 }
 
 impl Page {
-    pub fn new() -> Self { Self { case: None, shown: Spring::smooth(0.0), open: false, player: None, menu: Spring::smooth(0.0), menu_open: false, query: String::new(), selected: vec![], context: None } }
+    pub fn new() -> Self { Self { case: None, shown: Spring::dialog(0.0), open: false, player: None, menu: Spring::smooth(0.0), menu_open: false, query: String::new(), selected: vec![], context: None } }
 
     fn puzzle(ctx: &Ctx) -> String { ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string() }
 
@@ -674,16 +674,25 @@ impl Page {
             let written = c.algorithms.iter().find(|a| a.executable() == current).map_or_else(|| qbix_core::alg::triggers(&current), |a| a.display());
             let at = self.player.as_ref().map(|p| (p.at, p.moves.len()));
             // A move pressed takes the cube to the moment it is done.
-            let (pos, galley, response) = egui::Label::new(written_job(&written, at, if ctx.phone { 20.0 } else { 22.0 }, ui.available_width())).selectable(false).sense(egui::Sense::click()).layout_in_ui(ui);
-            ui.painter().galley(pos, galley.clone(), egui::Color32::WHITE);
+            // The move under the pointer lights up in the accent.
+            let (size, width) = (if ctx.phone { 20.0 } else { 22.0 }, ui.available_width());
+            let (pos, galley, response) = egui::Label::new(written_job(&written, at, None, size, width)).selectable(false).sense(egui::Sense::click()).layout_in_ui(ui);
             let moves = written_moves(&written);
             let count = moves.iter().flatten().max().map_or(0, |m| m + 1);
-            if at.is_some_and(|(_, len)| len == count) {
+            let move_at = |p: egui::Pos2| {
+                let i = galley.cursor_from_pos(p - pos).index.0;
+                moves.get(i).copied().flatten().or_else(|| i.checked_sub(1).and_then(|j| moves.get(j).copied().flatten()))
+            };
+            let live = at.is_some_and(|(_, len)| len == count);
+            let hovered = if live { response.hover_pos().and_then(move_at) } else { None };
+            let shown = match hovered {
+                Some(h) => ui.fonts_mut(|f| f.layout_job(written_job(&written, at, Some(h), size, width))),
+                None => galley.clone(),
+            };
+            ui.painter().galley(pos, shown, egui::Color32::WHITE);
+            if live {
                 let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                if response.clicked() && let Some(p) = response.interact_pointer_pos() {
-                    let i = galley.cursor_from_pos(p - pos).index.0;
-                    if let Some(m) = moves.get(i).copied().flatten().or_else(|| i.checked_sub(1).and_then(|j| moves.get(j).copied().flatten())) { out.push(Msg::Seek(m + 1)) }
-                }
+                if response.clicked() && let Some(m) = response.interact_pointer_pos().and_then(move_at) { out.push(Msg::Seek(m + 1)) }
             }
             if let Some(p) = &c.probability { kit::small(ui, tf("Probability {0}", &[p])); }
             if let Some(n) = &c.notes { kit::small(ui, t(n)); }
@@ -766,7 +775,7 @@ fn written_moves(alg: &str) -> Vec<Option<usize>> {
 
 /// A written algorithm laid out to wrap at `width`, the move `at` (played so far, of how many played) on the accent
 /// and those before it muted, when the moves played are the moves written one for one (no repeated group).
-fn written_job(alg: &str, at: Option<(usize, usize)>, size: f32, width: f32) -> egui::text::LayoutJob {
+fn written_job(alg: &str, at: Option<(usize, usize)>, hover: Option<usize>, size: f32, width: f32) -> egui::text::LayoutJob {
     let words = written_parts(alg);
     let count = words.iter().flatten().filter(|p| p.1.is_some()).count();
     let at = at.filter(|&(_, len)| len == count).map(|(at, _)| at);
@@ -777,6 +786,7 @@ fn written_job(alg: &str, at: Option<(usize, usize)>, size: f32, width: f32) -> 
         for (part, move_at) in word {
             let colour = match (move_at, at) {
                 (Some(k), Some(at)) if k + 1 == at => acc_ink(),
+                (Some(k), _) if hover == Some(*k) => mix(ink(), acc_ink(), 0.7),
                 (Some(k), Some(at)) if *k < at => ink3(),
                 (None, _) => ink2(),
                 _ => ink(),

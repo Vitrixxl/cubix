@@ -310,7 +310,7 @@ pub struct Page {
 }
 
 impl Page {
-    pub fn new() -> Self { Self { list: None, detail: None, open: false, busy: false, play: None, drawer: Spring::smooth(0.0) } }
+    pub fn new() -> Self { Self { list: None, detail: None, open: false, busy: false, play: None, drawer: Spring::dialog(0.0) } }
 
     pub fn enter(&mut self, ctx: &Ctx) -> Task<Msg> {
         if !ctx.store.signed_in() { return Task::none() }

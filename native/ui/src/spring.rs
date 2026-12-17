@@ -26,6 +26,9 @@ impl Spring {
     /// Surfaces that move (drawer, menus, focus): smooth, a hint of settle.
     pub const fn smooth(value: f32) -> Self { Self::with(value, 210.0, 0.88) }
 
+    /// Dialogs and sheets: as smooth, a little quicker.
+    pub const fn dialog(value: f32) -> Self { Self::with(value, 330.0, 0.9) }
+
     /// Hover and press: quick and firm.
     pub const fn quick(value: f32) -> Self { Self::with(value, 620.0, 0.92) }
 
