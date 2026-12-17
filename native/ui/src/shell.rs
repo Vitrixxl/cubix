@@ -398,7 +398,7 @@ fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f3
     let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drawer-layer"));
     let s = 0.8 + 0.2 * m;
     ui.ctx().set_transform_layer(layer, egui::emath::TSTransform::new(rect.center().to_vec2() * (1.0 - s), s));
-    ui.scope_builder(UiBuilder::new().layer_id(layer).max_rect(rect), |ui| {
+    over(ui, layer, rect, |ui| {
         ui.multiply_opacity(m);
         // The pane's colour, under which its cards and lists were made to show.
         draw_surface(ui.painter(), &crate::surface::Material { fill: sunken(), ..dialog_surface() }, rect, 1.0);
@@ -525,6 +525,16 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
     }
 }
 
+/// What floats over the page at `rect`, on a layer of its own that egui knows as an area: the pointer over it is
+/// over it (its scrolls take the wheel, its buttons the presses), not over the page under it.
+fn over<R>(ui: &Ui, layer: egui::LayerId, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Area::new(layer.id).order(layer.order).fixed_pos(rect.min).movable(false).constrain(false).show(ui.ctx(), |ui| {
+        ui.set_min_size(rect.size());
+        ui.set_max_size(rect.size());
+        add(ui)
+    }).inner
+}
+
 /// A menu where the pointer was pressed (a right press): kept inside the window, closed by a press outside it.
 pub fn menu_at<M>(ui: &mut Ui, at: egui::Pos2, close: M, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>)) {
     let window = ui.max_rect();
@@ -538,7 +548,7 @@ pub fn menu_at<M>(ui: &mut Ui, at: egui::Pos2, close: M, out: &mut Vec<M>, conte
     let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("context-layer"));
     let ctx = ui.ctx().clone();
     let used = kit::modal(&ctx, || {
-        ui.scope_builder(UiBuilder::new().layer_id(layer).max_rect(rect), |ui| {
+        over(ui, layer, rect, |ui| {
             draw_surface(ui.painter(), &float_surface(), rect, 1.0);
             ui.interact(rect, egui::Id::unique("context-panel"), Sense::click());
             area(ui, rect.shrink(6.0), rect, |ui| {
@@ -548,7 +558,6 @@ pub fn menu_at<M>(ui: &mut Ui, at: egui::Pos2, close: M, out: &mut Vec<M>, conte
                 ui.min_rect().size()
             })
         })
-        .inner
     }) + vec2(12.0, 12.0);
     if (used - size).length() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, used));
@@ -583,7 +592,7 @@ pub fn dialog_at<M>(ui: &mut Ui, m: f32, close: M, width: f32, top: Option<f32>,
     let s = 0.8 + 0.2 * m;
     ui.ctx().set_transform_layer(layer, egui::emath::TSTransform::new(rect.center().to_vec2() * (1.0 - s), s));
     let ctx = ui.ctx().clone();
-    let used = kit::modal(&ctx, || ui.scope_builder(UiBuilder::new().layer_id(layer).max_rect(rect), |ui| {
+    let used = kit::modal(&ctx, || over(ui, layer, rect, |ui| {
         ui.multiply_opacity(m);
         let surface = dialog_surface();
         draw_surface(ui.painter(), &surface, rect, 1.0);
@@ -606,7 +615,7 @@ pub fn dialog_at<M>(ui: &mut Ui, m: f32, close: M, width: f32, top: Option<f32>,
             })
         });
         used + 2.0 * DIALOG_PAD + foot_h
-    }).inner);
+    }));
     if (used - h).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, used));
         ui.ctx().request_repaint();

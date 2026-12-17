@@ -22,7 +22,8 @@ struct Host {
     window: Option<(Arc<Window>, egui_winit::State)>,
     repaint_at: Option<Instant>,
     /// `QBIX_INPUT`: the pointer's moves and presses played into the app, for the captures (shot.sh's compositor has
-    /// no pointer). "1.0 move 150,190; 1.1 down 150,190; 1.6 up 700,500; 2.5 right 300,250": seconds after start.
+    /// no pointer). "1.0 move 150,190; 1.1 down 150,190; 1.6 up 700,500; 2.5 right 300,250; 3 wheel 300,250": seconds
+    /// after start.
     script: Vec<(f64, egui::Event)>,
     started: Instant,
 }
@@ -42,6 +43,8 @@ fn script() -> Vec<(f64, egui::Event)> {
             "down" => out.push((at, button(egui::PointerButton::Primary, true))),
             "up" => out.push((at, button(egui::PointerButton::Primary, false))),
             "right" => out.extend([(at, button(egui::PointerButton::Secondary, true)), (at + 0.05, button(egui::PointerButton::Secondary, false))]),
+            // Three notches of the wheel down (content up), one every tenth of a second.
+            "wheel" => out.extend((0..3).map(|k| (at + k as f64 * 0.1, egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, -3.0), modifiers: egui::Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown }))),
             _ => {}
         }
     }
