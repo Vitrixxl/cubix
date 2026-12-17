@@ -227,7 +227,7 @@ impl Page {
                     |ui, out| if kit::button(Look::Primary, None, t("Train this case"), false).width(W::Fill).show(ui).clicked() { out.push(Msg::Train(vec![c.id.clone()])) },
                     |ui, out| {
                         kit::scroll(ui, "case", |ui| {
-                            ui.vertical_centered(|ui| self.player_view(ui, c, 220.0, out));
+                            ui.vertical_centered(|ui| self.player_view(ui, c, 220.0, 0.0, out));
                             ui.add_space(14.0);
                             self.about_view(ui, ctx, c, out);
                         })
@@ -490,16 +490,26 @@ impl Page {
                 tx(ui, detail, 14.0, 500, ink3());
                 ui.add_space(14.0);
                 if wide {
+                    // The cube's column as tall as the words beside it, as far as the window shows them (their height is
+                    // the last frame's): the cube in its middle, the controls at its foot.
+                    let id = egui::Id::unique("case-about-height");
+                    let about_h: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+                    let room = about_h.min(ctx.height - 220.0);
+                    let mut ah = about_h;
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 28.0;
                         ui.allocate_ui_with_layout(vec2(320.0, 0.0), egui::Layout::top_down(Align::Center), |ui| {
                             ui.set_width(320.0);
-                            self.player_view(ui, c, 300.0, out)
+                            self.player_view(ui, c, 300.0, room, out);
                         });
-                        ui.vertical(|ui| self.about_view(ui, ctx, c, out));
+                        ah = ui.vertical(|ui| self.about_view(ui, ctx, c, out)).response.rect.height();
                     });
+                    if (ah - about_h).abs() > 0.5 {
+                        ui.data_mut(|d| d.insert_temp(id, ah));
+                        ui.ctx().request_repaint();
+                    }
                 } else {
-                    ui.vertical_centered(|ui| self.player_view(ui, c, 220.0, out));
+                    ui.vertical_centered(|ui| self.player_view(ui, c, 220.0, 0.0, out));
                     ui.add_space(14.0);
                     self.about_view(ui, ctx, c, out);
                 }
@@ -512,13 +522,18 @@ impl Page {
     }
 
     /// The case on its cube, played move by move, turned by a drag; its controls under it.
-    fn player_view(&self, ui: &mut Ui, c: &Case, size: f32, out: &mut Vec<Msg>) {
+    /// In a column `room` tall (none: as tall as it is), the cube in the middle of it and the controls at its foot.
+    fn player_view(&self, ui: &mut Ui, c: &Case, size: f32, room: f32, out: &mut Vec<Msg>) {
         ui.spacing_mut().item_spacing.y = 12.0;
         let Some(p) = &self.player else {
             diagram::case(ui, c, size.min(200.0));
             return;
         };
-        match p.view(ui, size) {
+        let around = ((room - size - 48.0) / 2.0).max(0.0);
+        ui.add_space(around);
+        let turned = p.view(ui, size);
+        ui.add_space(around);
+        match turned {
             Some(Turned::Drag(x, y)) => out.push(Msg::Drag(x, y)),
             Some(Turned::Release) => out.push(Msg::DragEnd),
             None => {}
