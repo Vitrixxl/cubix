@@ -524,7 +524,7 @@ impl Page {
                     ui.spacing_mut().item_spacing.x = 14.0;
                     if let Some(n) = n {
                         let setup = a.setup.clone().unwrap_or_else(|| qbix_core::alg::invert(&a.alg));
-                        diagram::moves(ui, &setup, n, mask, matches!(mask, crate::cube3d::Mask::Oll | crate::cube3d::Mask::Pll), false, 84.0);
+                        diagram::moves(ui, &setup, n, mask, matches!(mask, crate::cube3d::Mask::Oll | crate::cube3d::Mask::Pll), 84.0);
                     }
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;

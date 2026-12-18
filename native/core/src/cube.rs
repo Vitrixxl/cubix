@@ -93,6 +93,32 @@ impl Cube {
         })
     }
 
+    /// The same cube with its side colours dealt again so that the usual one is in front: a case whose setup ends on a
+    /// turn of the whole cube (`… y`, its algorithm starting on `y'`) keeps its stickers where they are, and reads in
+    /// the colours of every other. Only a turn about the vertical counts, the last layer still on top: where slices
+    /// moved the centres alone, the colours stay the pieces'. A 2×2 has no centre to tell.
+    pub fn facing_front(mut self) -> Self {
+        let n = self.n as i32;
+        if n < 3 { return self }
+        let mut sides = [None; 6];
+        for s in &self.stickers {
+            // A centre: not on the face's rim.
+            if (0..3).any(|i| s.normal[i] == 0 && s.pos[i].abs() == n - 1) { continue }
+            let face = FACES.iter().position(|f| f.0 == s.normal).unwrap_or(0);
+            // Mixed centres (a 4×4 not reduced yet) tell nothing.
+            if *sides[face].get_or_insert(s.colour) != s.colour { return self }
+        }
+        let centres = sides.map(|c| c.unwrap_or(0));
+        let turned = ["", "y", "y2", "y'"].iter().any(|y| {
+            let mut c = Cube::solved(3);
+            c.apply(y);
+            c.centres() == centres
+        });
+        if !turned { return self }
+        for s in &mut self.stickers { s.colour = FACES[centres.iter().position(|&c| c == s.colour).unwrap_or(0)].1 }
+        self
+    }
+
     /// Whether this cube, held some other way, is `other`: the same stickers once turned whole (a smart cube knows
     /// its own frame, not how it is held), whatever colour each side has (a case is set up yellow on top).
     pub fn same_up_to_turning(&self, other: &Cube) -> bool {
@@ -194,6 +220,24 @@ mod tests {
         c.apply("U");
         // U turns the front row to the left: F's top row shows what was on R.
         assert_eq!(c.net()[2][0..3], [RED; 3]);
+    }
+
+    #[test]
+    fn cases_face_front() {
+        // F2L 20's setup ends on a y: same stickers, the usual colours around, for the whole catalogue too.
+        let usual = Cube::solved(3).centres();
+        let after = |m: &str| { let mut c = Cube::solved(3); assert!(c.apply(m)); c };
+        let f2l20 = after("R' U' R U R' U2 R U y").facing_front();
+        assert_eq!(f2l20.centres(), usual);
+        // Its algorithm still solves it.
+        let mut done = f2l20;
+        done.apply("y' U' R' U2 R U' R' U R");
+        assert!(done.is_solved());
+        // Slices moved the centres alone: untouched.
+        assert_eq!(after("M2").facing_front().net(), after("M2").net());
+        for case in crate::catalog::catalog().cases.iter().filter(|c| c.size() == Some(3) && matches!(c.stage.as_str(), "F2L" | "OLL" | "PLL" | "COLL" | "ZBLL" | "OLLCP" | "ELL" | "Last slot")) {
+            assert_eq!(after(&crate::alg::expand(&case.setup)).facing_front().centres(), usual, "{}", case.id);
+        }
     }
 
     #[test]

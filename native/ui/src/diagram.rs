@@ -87,9 +87,15 @@ pub fn scrambled(ui: &mut Ui, c: &Case, moves: &str, size: f32, shown: Shown) ->
     response
 }
 
-fn scrambled_in(ui: &Ui, rect: Rect, c: &Case, moves: &str, shown: Shown) {
-    let mut cube = Cube::solved(c.size().unwrap_or(3));
+/// The cube a case's moves make, in the cases' colours whichever way the moves leave it held.
+fn case_cube(n: usize, moves: &str) -> Cube {
+    let mut cube = Cube::solved(n);
     cube.apply(&alg::expand(moves));
+    cube.facing_front()
+}
+
+fn scrambled_in(ui: &Ui, rect: Rect, c: &Case, moves: &str, shown: Shown) {
+    let cube = case_cube(c.size().unwrap_or(3), moves);
     let mask = Mask::for_stage(&c.stage);
     if cube3d::top_view(&c.stage) && !shown.solid { cube3d::draw_top(ui.painter(), rect, &cube, &cube3d::CASE, mask) } else { cube3d::draw(ui.painter(), rect, &cube, &cube3d::CASE, mask, &View3::hinted(shown.hints, shown.room)) }
 }
@@ -102,21 +108,17 @@ struct Pictures;
 impl egui::cache::ComputerMut<(&'static str, u32, bool, bool), Vec<egui::Shape>> for Pictures {
     fn compute(&mut self, (id, size, hints, room): (&'static str, u32, bool, bool)) -> Vec<egui::Shape> {
         let Some(c) = catalog().case(id) else { return vec![] };
-        let mut cube = Cube::solved(c.size().unwrap_or(3));
-        cube.apply(&alg::expand(&c.setup));
+        let cube = case_cube(c.size().unwrap_or(3), &c.setup);
         let side = f32::from_bits(size);
         cube3d::shapes(Rect::from_center_size(egui::Pos2::ZERO, vec2(side, side)), &cube, &cube3d::CASE, Mask::for_stage(&c.stage), &View3::hinted(hints, room))
     }
 }
 
-/// A picture of a cube after moves, with a mask (a method step's algorithms): from above when `top`, in the WCA's
-/// scheme (white on top) when `wca`, the cases' otherwise.
-pub fn moves(ui: &mut Ui, setup: &str, n: usize, mask: Mask, top: bool, wca: bool, size: f32) -> egui::Response {
+/// A picture of a cube after moves, with a mask (a method step's algorithms): from above when `top`.
+pub fn moves(ui: &mut Ui, setup: &str, n: usize, mask: Mask, top: bool, size: f32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     if ui.is_rect_visible(rect) {
-        let mut cube = Cube::solved(n);
-        cube.apply(&alg::expand(setup));
-        let scheme = if wca { &cube3d::WCA } else { &cube3d::CASE };
+        let (cube, scheme) = (case_cube(n, setup), &cube3d::CASE);
         if top { cube3d::draw_top(ui.painter(), rect, &cube, scheme, mask) } else { cube3d::draw(ui.painter(), rect, &cube, scheme, mask, &View3::default()) }
     }
     response
@@ -169,8 +171,7 @@ pub struct Player {
 impl Player {
     /// The player of `algorithm` on the cube `setup` makes (the case), at its start.
     pub fn new(n: usize, setup: &str, algorithm: &str, mask: Mask) -> Self {
-        let mut start = Cube::solved(n);
-        start.apply(&alg::expand(setup));
+        let start = case_cube(n, setup);
         let moves = alg::expand(algorithm).split_whitespace().map(String::from).filter(|m| alg::parse(m, n).is_some()).collect();
         let view = View3::default();
         Self { start, moves, at: 0, progress: 0.0, playing: false, speed: 1.0, mask, scheme: cube3d::CASE, yaw: Spring::smooth(view.yaw), pitch: Spring::smooth(view.pitch) }
