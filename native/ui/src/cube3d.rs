@@ -128,6 +128,31 @@ fn rotate(v: [f32; 3], axis: usize, a: f32) -> [f32; 3] {
     }
 }
 
+/// A face's outline with its sharpest corners cut by a hair: seen almost edge on, a face is a sliver, whose points
+/// egui's smoothing would stretch into needles across the screen.
+fn blunt(mut points: Vec<Point>) -> Vec<Point> {
+    // A round corner squeezed flat is a heap of points: one is enough.
+    points.dedup_by(|b, a| a.distance(*b) < 0.2);
+    while points.len() > 1 && points[0].distance(points[points.len() - 1]) < 0.2 { points.pop(); }
+    let n = points.len();
+    if n < 3 { return vec![] }
+    let mut out = Vec::with_capacity(n + 4);
+    for i in 0..n {
+        let p = points[i];
+        let (to, from) = (points[(i + 1) % n] - p, points[(i + n - 1) % n] - p);
+        // Sharper than some 70 degrees; a cube's corners seen from the front are far from it.
+        if to.normalized().dot(from.normalized()) > 0.35 {
+            // As far on both sides, so that neither new corner is sharp in its turn.
+            let by = (to.length().min(from.length()) * 0.3).min(0.3);
+            let cut = |v: egui::Vec2| p + v.normalized() * by;
+            out.extend([cut(from), cut(to)]);
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
 /// Draws `cube` in 3D, filling `size`, as the web app paints it (src/shared/cubeScene.ts): flat colours on a dark
 /// body, the stickers reaching the cube's edges and a hairline apart from their neighbours, their free corners
 /// rounded, the cube's own corners softened, seen from five cube widths away.
@@ -149,6 +174,12 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
     let turn = |p: [f32; 3], cubie: [i32; 3]| match &view.turning {
         Some((axis, layers, angle)) if layers.contains(&cubie[*axis]) => rotate(p, *axis, *angle),
         _ => p,
+    };
+    // Whether the eye, 10 away, is in front of a face: near the cube's sides, perspective hides one a little before
+    // it is square to the screen.
+    let faces_eye = |normal: [f32; 3], centre: [f32; 3], cubie: [i32; 3]| {
+        let (n, c) = (eye(turn(normal, cubie)), eye(turn(centre, cubie)));
+        n[2] * 10.0 - (n[0] * c[0] + n[1] * c[1] + n[2] * c[2]) > 0.01
     };
     struct Face {
         depth: f32,
@@ -194,9 +225,9 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
                     for sign in [-1i32, 1] {
                         let mut normal = [0.0; 3];
                         normal[axis] = sign as f32;
-                        if eye(turn(normal, c))[2] <= 0.0 { continue }
                         let mut centre = cf;
                         centre[axis] += sign as f32 * unit;
+                        if !faces_eye(normal, centre, c) { continue }
                         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
                         let tip = c[axis] == sign * edge;
                         let round = CORNERS.map(|(cu, cv)| if tip && c[u] == cu as i32 * edge && c[v] == cv as i32 * edge { unit * 0.24 } else { 0.0 });
@@ -218,7 +249,7 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
     for (pos, normal, colour_of) in cube.stickers() {
         let axis = normal.iter().position(|v| *v != 0).unwrap();
         let cubie = cubie_of(pos, normal, edge);
-        if eye(turn(normal.map(|v| v as f32), cubie))[2] <= 0.0 {
+        if !faces_eye(normal.map(|v| v as f32), pos.map(|v| v as f32 * unit), cubie) {
             // A sticker turned away: drawn beyond its side, smaller, when it tells something of the case (a piece
             // the mask shows, of the last layer or out of its place); never the bottom's.
             let piece = kinds.get(&cubie).copied().unwrap_or_default();
@@ -266,7 +297,7 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
             }
         }
     }
-    shapes.into_iter().map(|q| if q.line { Shape::line_segment([q.points[0], q.points[1]], Stroke::new(1.0, q.fill)) } else { Shape::Path(PathShape { points: q.points, closed: true, fill: q.fill.into(), stroke: PathStroke::NONE }) }).collect()
+    shapes.into_iter().map(|q| if q.line { Shape::line_segment([q.points[0], q.points[1]], Stroke::new(1.0, q.fill)) } else { Shape::Path(PathShape { points: blunt(q.points), closed: true, fill: q.fill.into(), stroke: PathStroke::NONE }) }).collect()
 }
 
 /// Draws a last-layer case from above: the top face and, around it, the top row of each side.
@@ -307,5 +338,32 @@ pub fn draw_top(painter: &Painter, rect: Rect, cube: &Cube, scheme: &[Color; 6],
         sticker((), origin.x + total + gap * 0.2, origin.y + f, strip, cell, tone(r, [m, m, 0]));
         let fr = net[2][i];
         sticker((), origin.x + f, origin.y + total + gap * 0.2, cell, strip, tone(fr, [0, m, m]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_needles_at_any_angle() {
+        let cube = Cube::solved(3);
+        let rect = Rect::from_min_size(Point::ZERO, egui::vec2(400.0, 400.0));
+        // As the screen draws them, smoothed: nothing painted further than a hair from the faces' own points.
+        for yaw in 0..360 {
+            for pitch in -13..=13 {
+                // A little off the round angles too, where the sides are the thinnest.
+                for off in [0.0, 0.0021, -0.0107] {
+                    let view = View3 { yaw: (yaw as f32).to_radians() + off, pitch: pitch as f32 * 0.1, ..View3::default() };
+                    for shape in shapes(rect, &cube, &WCA, Mask::Full, &view) {
+                        let Shape::Path(path) = &shape else { continue };
+                        let around = Rect::from_points(&path.points).expand(1.5);
+                        let mut mesh = egui::Mesh::default();
+                        egui::epaint::Tessellator::new(1.0, Default::default(), [1, 1], vec![]).tessellate_shape(shape.clone(), &mut mesh);
+                        for v in &mesh.vertices { assert!(around.contains(v.pos), "yaw {yaw}+{off} pitch {pitch}: {:?} out of {around:?}", v.pos) }
+                    }
+                }
+            }
+        }
     }
 }
