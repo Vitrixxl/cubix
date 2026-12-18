@@ -1470,11 +1470,7 @@ impl Page {
                                 let learned = ctx.store.is_learned(&c.id);
                                 let pic = egui::Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 12.0), vec2(size, size));
                                 diagram::draw_case(ui, pic, c);
-                                if learned {
-                                    let at = pos2(rect.right() - 6.0 - 9.0, rect.top() + 6.0 + 9.0);
-                                    ui.painter().circle_filled(at, 9.0, ok());
-                                    kit::icon_at(ui.painter(), at, icon::CHECK, 11.0, sheet());
-                                }
+                                kit::learned_mark(ui, &c.id, pos2(rect.right() - 6.0 - 9.0, rect.top() + 6.0 + 9.0), learned);
                                 ui.painter().galley(pos2(rect.center().x - name.size().x / 2.0, pic.bottom() + 6.0), name, egui::Color32::WHITE);
                             }
                         });

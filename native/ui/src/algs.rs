@@ -371,11 +371,7 @@ impl Page {
         ui.painter().galley(pos2(rect.center().x - name.size().x / 2.0, y), name.clone(), egui::Color32::WHITE);
         y += name.size().y + 5.0;
         if let Some(d) = detail { ui.painter().galley(pos2(rect.center().x - d.size().x / 2.0, y), d, egui::Color32::WHITE) }
-        if learned {
-            let at = pos2(rect.right() - 6.0 - 9.0, rect.top() + 10.0 + 9.0);
-            ui.painter().circle_filled(at, 9.0, ok());
-            kit::icon_at(ui.painter(), at, icon::CHECK, 11.0, sheet());
-        }
+        kit::learned_mark(ui, &c.id, pos2(rect.right() - 6.0 - 9.0, rect.top() + 10.0 + 9.0), learned);
         if pressed { out.push(Msg::Case(c.id.clone())) }
     }
 

@@ -137,10 +137,16 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         // hair all around, as wide at its ends as above and below. The icons are light, the lit one on its pill.
         let inset = 4.0;
         let step = (capsule.width() - inset) / MAIN.len() as f32;
+        // The lit pill glides from the section left to the one entered, and fades where the capsule has none of it.
+        let lit = MAIN.iter().position(|m| m.0 == section);
+        let (h, start) = (capsule.height() - 2.0 * inset, capsule.left() + inset);
+        let x = kit::glide(ui, egui::Id::unique("nav-pill"), lit.map_or(0.0, |i| step * i as f32), lit.map(|i| step * i as f32), pill);
+        let shown = kit::glide(ui, egui::Id::unique("nav-pill-shown"), lit.map_or(0.0, |_| 1.0), Some(lit.map_or(0.0, |_| 1.0)), crate::spring::Spring::quick);
+        fill(ui.painter(), Rect::from_min_size(pos2(start + x, capsule.top() + inset), vec2(step - inset, h)), h / 2.0, fade(ink(), 0.14 * a * shown));
         for (i, &(s, g, _)) in MAIN.iter().enumerate() {
-            let cell = Rect::from_min_size(pos2(capsule.left() + inset + step * i as f32, capsule.top() + inset), vec2(step - inset, capsule.height() - 2.0 * inset));
+            let cell = Rect::from_min_size(pos2(start + step * i as f32, capsule.top() + inset), vec2(step - inset, h));
             let on = section == s;
-            if press(Look::Nav { on }, vec![Bit::Icon(g, 24.0, fade(if on { ink() } else { ink2() }, a))]).radius(cell.height() / 2.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id(("nav", i)).show_at(ui, cell).clicked() { out.push(go(s)) }
+            if press(Look::Nav { on: false }, vec![Bit::Icon(g, 24.0, fade(if on { ink() } else { ink2() }, a))]).radius(cell.height() / 2.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id(("nav", i)).show_at(ui, cell).clicked() { out.push(go(s)) }
         }
         // Beside it, the button that opens the other sections: filled with the ink, its icon in the ground's colour.
         let r = press(Look::Ghost, vec![]).radius(18.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id("nav-more").show_at(ui, round);
@@ -200,17 +206,22 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         let top = window.center().y - total / 2.0;
         let capsule = Rect::from_min_size(pos2(window.left() + 24.0, top), vec2(60.0, capsule_h));
         draw_surface(ui.painter(), &nav_surface(), capsule, a);
+        // The lit disc glides down the rail from the section left to the one entered, to the round buttons too.
+        let place = |s: Section| match seven.iter().position(|x| x.0 == s) {
+            Some(i) => capsule.top() + 3.0 + 54.0 * (i as f32 + 0.5),
+            None => capsule.bottom() + 10.0 + 30.0 + REST[3..].iter().position(|r| r.0 == s).unwrap_or(0) as f32 * 70.0,
+        };
+        let y = kit::glide(ui, egui::Id::unique("rail-pill"), place(section), Some(place(section)), pill);
         let mut cell = |ui: &mut Ui, s: Section, g: char, name: String, centre: egui::Pos2| {
             let on = section == s;
-            let r = press(Look::Nav { on }, vec![Bit::Icon(g, 20.0, fade(if on { ink() } else { ink3() }, a))]).radius(22.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id(("rail", s as u8)).show_at(ui, Rect::from_center_size(centre, vec2(44.0, 44.0)));
+            let r = press(Look::Nav { on: false }, vec![Bit::Icon(g, 20.0, fade(if on { ink() } else { ink3() }, a))]).radius(22.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id(("rail", s as u8)).show_at(ui, Rect::from_center_size(centre, vec2(44.0, 44.0)));
             if kit::hint(r, name).clicked() { out.push(go(s)) }
         };
+        let rounds: Vec<Rect> = (0..REST.len() - 3).map(|j| Rect::from_min_size(pos2(capsule.left(), capsule.bottom() + 10.0 + j as f32 * 70.0), vec2(60.0, 60.0))).collect();
+        for &round in &rounds { draw_surface(ui.painter(), &nav_surface(), round, a) }
+        fill(ui.painter(), Rect::from_center_size(pos2(capsule.center().x, y), vec2(44.0, 44.0)), 22.0, fade(ink(), 0.14 * a));
         for (i, (s, g, name)) in seven.into_iter().enumerate() { cell(ui, s, g, name, pos2(capsule.center().x, capsule.top() + 3.0 + 54.0 * (i as f32 + 0.5))) }
-        for (j, &(s, g, name, _)) in REST[3..].iter().enumerate() {
-            let round = Rect::from_min_size(pos2(capsule.left(), capsule.bottom() + 10.0 + j as f32 * 70.0), vec2(60.0, 60.0));
-            draw_surface(ui.painter(), &nav_surface(), round, a);
-            cell(ui, s, g, t(name), round.center());
-        }
+        for (&(s, g, name, _), round) in REST[3..].iter().zip(rounds) { cell(ui, s, g, t(name), round.center()) }
         // Under them, on the accent: a coffee offered.
         let cup = Rect::from_min_size(pos2(capsule.left(), capsule.bottom() + 10.0 + 2.0 * 70.0), vec2(60.0, 60.0));
         let r = press(Look::Primary, vec![Bit::Icon(icon::COFFEE, 22.0, fade(on_acc(), a))]).radius(30.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id("rail-coffee").show_at(ui, cup);
@@ -220,6 +231,9 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     if let Some((text, action)) = toast && motion.toast > 0.002 { toast_layer(ui, window, text, action, motion.toast, phone, out) }
     if let Some(o) = overlay { area(ui, window, window, |ui| o(ui, out)) }
 }
+
+/// The navigation's lit pill: brisk, a hint of settle as it lands.
+fn pill(v: f32) -> crate::spring::Spring { crate::spring::Spring::with(v, 380.0, 0.78) }
 
 /// What a phone shows of a page around its body: its title, and its row over the capsule.
 struct Chrome<'a, M> {

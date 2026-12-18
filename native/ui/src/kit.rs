@@ -306,6 +306,59 @@ pub fn tile(ui: &mut Ui, size: f32, r: f32, bg: Color, draw: impl FnOnce(&egui::
 }
 
 /// An icon centred at a point.
+/// A value that follows `target` on a spring egui keeps under `id`, from `from` the first time it is asked for;
+/// `None` leaves it going where it went. Asks for frames while it moves.
+pub fn glide(ui: &Ui, id: egui::Id, from: f32, target: Option<f32>, make: fn(f32) -> crate::spring::Spring) -> f32 {
+    let dt = ui.input(|i| i.stable_dt).min(1.0 / 20.0);
+    let (v, moving) = ui.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(id, || make(from));
+        if let Some(t) = target { s.to(t) }
+        let moving = s.step(dt);
+        (s.value, moving)
+    });
+    if moving { ui.ctx().request_repaint() }
+    v
+}
+
+/// Confetti thrown up from `from`, `t` seconds after, in the accent and the app's hues: they fly, slow, fall
+/// fluttering and fade. `scale` shrinks the throw on a small screen.
+pub fn confetti(ctx: &egui::Context, from: Rect, t: f32, scale: f32) {
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("confetti")));
+    let colours = [acc(), hue(1), hue(2), hue(3), hue(5), hue(6)];
+    let left = 1.0 - ((t - 1.7) / 0.7).clamp(0.0, 1.0);
+    if left <= 0.0 { return }
+    let (drag, gravity) = (1.8, 1000.0 * scale);
+    // How far a throw has gone against the air, per unit of its speed.
+    let gone = (1.0 - (-drag * t).exp()) / drag;
+    for i in 0..60u32 {
+        // Each piece its own throw, the same at every frame: a hash of its number.
+        let r = |k: u32| (i.wrapping_add(1).wrapping_mul(2_654_435_761) ^ k.wrapping_mul(2_246_822_519)).wrapping_mul(3_266_489_917) as f32 / u32::MAX as f32;
+        let angle = -std::f32::consts::FRAC_PI_2 + (r(1) - 0.5) * 2.2;
+        let speed = (420.0 + 680.0 * r(2)) * scale;
+        let start = egui::pos2(from.left() + r(8) * from.width(), from.center().y);
+        let at = start + vec2(angle.cos() * speed * gone, angle.sin() * speed * gone + gravity / drag * (t - gone));
+        let (sin, cos) = ((r(3) - 0.5) * 12.0 * t + r(4) * 6.3).sin_cos();
+        let (w, h) = ((7.0 + 5.0 * r(5)) * scale, (4.0 + 2.0 * r(9)) * scale);
+        // Turning over as it falls: its width comes and goes.
+        let flutter = (t * (5.0 + 6.0 * r(6)) + r(7) * 6.3).cos().abs().max(0.2);
+        let corner = |x: f32, y: f32| {
+            let (x, y) = (x * w * 0.5 * flutter, y * h * 0.5);
+            egui::pos2(at.x + x * cos - y * sin, at.y + x * sin + y * cos)
+        };
+        let shape = vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
+        painter.add(egui::Shape::convex_polygon(shape, egui::Color32::from(fade(colours[i as usize % colours.len()], left)), Stroke::NONE));
+    }
+}
+
+/// A learned case's check at its tile's corner: it pops in when the case is learned, and shrinks away when it is not.
+pub fn learned_mark(ui: &Ui, case: &str, at: egui::Pos2, learned: bool) {
+    let on = if learned { 1.0 } else { 0.0 };
+    let k = glide(ui, egui::Id::unique(("learned-mark", case)), on, Some(on), |v| crate::spring::Spring::with(v, 520.0, 0.5)).max(0.0);
+    if k < 0.02 { return }
+    ui.painter().circle_filled(at, 9.0 * k, ok());
+    icon_at(ui.painter(), at, crate::icon::CHECK, 11.0 * k, sheet());
+}
+
 pub fn icon_at(painter: &egui::Painter, at: egui::Pos2, g: char, size: f32, colour: Color) {
     let galley = painter.fonts_mut(|f| f.layout_no_wrap(g.to_string(), egui::FontId::new(size, icons()), colour.into()));
     crate::press::paint_icon(painter, at, galley);

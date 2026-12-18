@@ -114,7 +114,13 @@ pub struct Page {
     smart_start: i64,
     smart_solution: Vec<(String, i64)>,
     now: Instant,
+    /// The last solve, when it beat every earlier one of its kind; the seconds since, while its confetti falls.
+    record: Option<i64>,
+    party: Option<f32>,
 }
+
+/// How long a record's confetti falls, in seconds.
+const PARTY: f32 = 2.4;
 
 fn seed() -> u64 { qbix_core::store::now_ms().rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15 }
 
@@ -153,6 +159,9 @@ impl Page {
             smart_start: 0,
             smart_solution: vec![],
             now: Instant::now(),
+            record: None,
+            // QBIX_PARTY=<seconds> shows a record's confetti at that moment, for the captures.
+            party: std::env::var("QBIX_PARTY").ok().and_then(|v| v.parse().ok()),
         };
         match std::env::var("QBIX_STATE").as_deref() {
             Ok("session") => page.open = Some(true),
@@ -196,6 +205,13 @@ impl Page {
         for s in [&mut self.menu, &mut self.focus, &mut self.swap, &mut self.hold, &mut self.ready] {
             moving |= s.step(dt);
         }
+        if let Some(p) = &mut self.party
+            && std::env::var_os("QBIX_PARTY").is_none()
+        {
+            *p += dt;
+            moving = true;
+            if *p > PARTY { self.party = None }
+        }
         let mut task = Task::none();
         if let Some(stop) = self.timer.tick(now) { task = self.stopped(stop, ctx) }
         // The inspection's alerts: a beep at 8 seconds, another at 12 (WCA regulation A3a2).
@@ -225,7 +241,12 @@ impl Page {
     fn save(&mut self, ctx: &mut Ctx, new: NewSolve) -> Task<Msg> {
         let session = Self::session(ctx);
         let c = Self::context(ctx).clone();
-        ctx.store.add(Some(session), &c, new);
+        // A record: faster than every earlier solve of its kind, once there are a few to beat.
+        let earlier: Vec<Option<f64>> = ctx.store.solves_in(&c).map(Solve::value).collect();
+        let id = ctx.store.add(Some(session), &c, new);
+        let beat = earlier.iter().flatten().count() >= 5 && ctx.store.get(id).and_then(Solve::value).zip(best(&earlier)).is_some_and(|(v, b)| v < b);
+        self.record = beat.then_some(id);
+        if beat { self.party = Some(0.0) }
         ctx.changed();
         self.next_scramble(ctx)
     }
@@ -719,7 +740,8 @@ impl Page {
         kit::place(ui, middle, Align::Center, |ui| {
             kit::middle(ui, "time", |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
-                self.time(ui, ctx);
+                let at = self.time(ui, ctx);
+                if let Some(p) = self.party { kit::confetti(ui.ctx(), at, p, if phone { 0.7 } else { 1.0 }) }
                 self.under(ui, ctx);
                 kit::tx(ui, self.hint(ctx), 13.0, 400, ink3());
             })
@@ -869,7 +891,7 @@ impl Page {
     }
 
     /// The time: the running time, the inspection's countdown, or the last solve.
-    fn time(&self, ui: &mut Ui, ctx: &Ctx) {
+    fn time(&self, ui: &mut Ui, ctx: &Ctx) -> Rect {
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
         // Running, the time stays in ink: the accent is for what is pressed.
         let live = ink();
@@ -886,14 +908,25 @@ impl Page {
         // Held, the time turns red; ready, green.
         let colour = mix(mix(colour, bad(), self.hold.value), ok(), self.ready.value);
         let size = if ctx.phone { 112.0 } else { 200.0 } * if digits.chars().any(char::is_alphabetic) || digits.len() > 7 { 0.5 } else if digits.len() > 5 { 0.8 } else { 1.0 };
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(digits, egui::FontId::new(size, display(600)), colour.into()));
+        // A record jumps a little as it lands, and settles.
+        let pop = self.party.filter(|_| !running).map_or(1.0, |p| 1.0 + 0.08 * (-5.0 * p).exp() * (13.0 * p).cos());
+        let g = ui.fonts_mut(|f| f.layout_no_wrap(digits, egui::FontId::new(size * pop, display(600)), colour.into()));
         // As tall as the digits: the line's room above and below them is not the time's.
-        let (rect, _) = ui.allocate_exact_size(vec2(g.size().x, size), Sense::hover());
-        ui.painter().galley(pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, egui::Color32::WHITE);
+        let (rect, _) = ui.allocate_exact_size(vec2(g.size().x / pop, size), Sense::hover());
+        ui.painter().galley(rect.center() - g.size() / 2.0, g, egui::Color32::WHITE);
+        rect
     }
 
     /// Under the time while it runs: the memorisation of a blindfolded solve, the phases so far.
     fn under(&self, ui: &mut Ui, ctx: &Ctx) {
+        // The last solve a record: said under it, in the accent, until the next one.
+        if matches!(self.timer.phase, Phase::Idle | Phase::Stopped) && self.record.is_some() && self.record == self.last(&ctx.store).map(|l| l.id) {
+            let row = crate::press::RowLayout::new(ui, vec![Bit::Icon(icon::TROPHY, 15.0, acc_ink()), Bit::Text(t("New personal best"), 14.0, 600, acc_ink())], 7.0, f32::INFINITY);
+            let (rect, _) = ui.allocate_exact_size(row.size() + vec2(28.0, 0.0) + vec2(0.0, 32.0 - row.size().y), Sense::hover());
+            crate::surface::fill(ui.painter(), rect, 16.0, acc_tint());
+            row.paint(ui.painter(), rect.shrink2(vec2(14.0, 0.0)));
+            return;
+        }
         match (self.memo, Self::mode(ctx) == "blindfolded" && self.timer.phase == Phase::Running) {
             (Some(m), true) => {
                 tx(ui, tf("Memorised in {0}", &[&fmt_time(Some(m as f64))]), 15.0, 600, ok());

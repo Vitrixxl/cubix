@@ -15,6 +15,7 @@ mod cube3d;
 mod devices;
 mod diagram;
 mod help;
+mod intro;
 mod icon;
 mod kit;
 mod page;
@@ -130,6 +131,9 @@ pub struct App {
     /// The prefs before the message being handled: what the page left by a change of tab is drawn from.
     before: std::collections::BTreeMap<String, String>,
     enter: Spring,
+    /// The intro's time, in seconds, and whether it stands still there (QBIX_INTRO, for the captures).
+    intro: f32,
+    intro_still: bool,
     toast: Spring,
     toast_text: Option<(String, Option<ToastAction>)>,
     /// A deletion waiting for its confirmation: the question, then what it does; the dialog's motion; set while it is
@@ -194,6 +198,8 @@ impl App {
             _ => Section::Timer,
         };
         let (tx, rx) = channel();
+        let still = std::env::var("QBIX_INTRO").ok().and_then(|v| v.parse::<f32>().ok());
+        let intro = still.unwrap_or(0.0);
         let mut app = Self {
             ctx,
             section,
@@ -219,11 +225,14 @@ impl App {
             drawer_key: String::new(),
             tab: 0,
             entered: true,
-            slide: Vec2::new(0.0, 1.0),
+            // Under the intro the page waits a little low, and rises into place as it opens.
+            slide: Vec2::new(0.0, 0.06),
             from: None,
             flip: false,
             before: Default::default(),
-            enter: Spring::smooth(1.0),
+            enter: Spring::smooth(if intro < intro::REVEAL { 0.0 } else { 1.0 }),
+            intro,
+            intro_still: still.is_some(),
             toast: Spring::smooth(0.0),
             toast_text: None,
             ask: None,
@@ -535,6 +544,11 @@ impl App {
                 moving |= training_moving;
                 let (challenges_moving, challenges_task) = self.challenges.step(dt, at, &mut self.ctx);
                 moving |= challenges_moving | self.challenges.tournaments.step(dt, at, &self.ctx);
+                if self.intro < intro::END && !self.intro_still {
+                    self.intro += dt.min(1.0 / 20.0);
+                    if self.intro >= intro::REVEAL { self.enter.to(1.0) }
+                    moving = true;
+                }
                 if self.toast_until.is_some_and(|u| at >= u) {
                     self.toast_until = None;
                     self.toast.to(0.0);
@@ -1019,6 +1033,11 @@ impl App {
             out.retain(|m| !matches!(m, Message::Training(training::Msg::Press | training::Msg::Release)));
             if pressed { out.push(Message::Training(training::Msg::Press)) }
             if released { out.push(Message::Training(training::Msg::Release)) }
+        }
+        // The intro over it all: nothing under it takes a press until it opens.
+        if self.intro < intro::END {
+            if self.intro < intro::REVEAL { out.clear() }
+            intro::paint(ui.ctx(), self.intro, self.ctx.phone);
         }
     }
 }
