@@ -136,7 +136,7 @@ impl Page {
             seed: seed(),
             pane: Pane::Session,
             open: None,
-            menu: Spring::smooth(0.0),
+            menu: Spring::dialog(0.0),
             menu_open: false,
             focus: Spring::smooth(0.0),
             swap: Spring::smooth(1.0),

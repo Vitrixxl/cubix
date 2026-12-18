@@ -46,7 +46,7 @@ pub struct Page {
 }
 
 impl Page {
-    pub fn new() -> Self { Self { server: None, username: None, error: None, confirm: Spring::smooth(0.0), confirming: false } }
+    pub fn new() -> Self { Self { server: None, username: None, error: None, confirm: Spring::dialog(0.0), confirming: false } }
 
     pub fn step_motion(&mut self, dt: f32) -> bool { self.confirm.step(dt) }
 

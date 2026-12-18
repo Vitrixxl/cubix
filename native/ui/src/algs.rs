@@ -64,7 +64,10 @@ pub struct Page {
     menu_open: bool,
     query: String,
     selected: Vec<String>,
+    /// The right press's menu, kept while it leaves.
     context: Option<(egui::Pos2, Vec<String>)>,
+    context_m: Spring,
+    context_open: bool,
 }
 
 /// A case's algorithm as the player turns it: the learned one first.
@@ -73,7 +76,7 @@ fn chosen<'a>(ctx: &'a Ctx, c: &'a Case) -> Option<String> {
 }
 
 impl Page {
-    pub fn new() -> Self { Self { case: None, shown: Spring::dialog(0.0), open: false, player: None, menu: Spring::smooth(0.0), menu_open: false, query: String::new(), selected: vec![], context: None } }
+    pub fn new() -> Self { Self { case: None, shown: Spring::dialog(0.0), open: false, player: None, menu: Spring::dialog(0.0), menu_open: false, query: String::new(), selected: vec![], context: None, context_m: Spring::dialog(0.0), context_open: false } }
 
     fn puzzle(ctx: &Ctx) -> String { ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string() }
 
@@ -114,7 +117,8 @@ impl Page {
 
     pub fn step_motion(&mut self, dt: f32) -> bool {
         self.shown.to(self.open as u8 as f32);
-        let mut moving = self.menu.step(dt) | self.shown.step(dt);
+        self.context_m.to(self.context_open as u8 as f32);
+        let mut moving = self.menu.step(dt) | self.shown.step(dt) | self.context_m.step(dt);
         if let Some(p) = &mut self.player { moving |= p.step(dt) }
         moving
     }
@@ -123,7 +127,7 @@ impl Page {
         // A selection is of the cases shown: another step, set, puzzle or method lets it go.
         if matches!(msg, Msg::Step(_) | Msg::Set(_) | Msg::Puzzle(_) | Msg::Method(_)) {
             self.selected.clear();
-            self.context = None;
+            self.context_open = false;
         }
         match msg {
             Msg::Menu(open) => {
@@ -147,13 +151,16 @@ impl Page {
             Msg::Toggle(id) => {
                 if let Some(i) = self.selected.iter().position(|x| *x == id) { self.selected.remove(i); } else { self.selected.push(id) }
             }
-            Msg::Context(c) => self.context = c.map(|(x, y, ids)| (egui::pos2(x, y), ids)),
+            Msg::Context(c) => {
+                self.context_open = c.is_some();
+                if let Some((x, y, ids)) = c { self.context = Some((egui::pos2(x, y), ids)) }
+            }
             Msg::LearnAll(ids, on) => {
                 for id in ids {
                     let algs = ctx.store.learned.get(&id).cloned().unwrap_or_default();
                     ctx.store.set_learned(&id, on, algs);
                 }
-                self.context = None;
+                self.context_open = false;
                 ctx.changed();
             }
             Msg::Step(i) => {
@@ -202,8 +209,8 @@ impl Page {
     }
 
     pub fn escape(&mut self) {
-        if self.context.is_some() {
-            self.context = None;
+        if self.context_open {
+            self.context_open = false;
         } else if !self.selected.is_empty() && !self.open {
             self.selected.clear();
         } else if self.menu_open {
@@ -272,13 +279,14 @@ impl Page {
             view.drawer = Some(crate::page::Drawer { wide: false, open: self.open, key: c.id.clone(), title: c.title().to_string(), sub: Some(detail), back: None, close: Msg::Close, body });
         }
         let case = opened.filter(|_| !phone && shown > 0.002);
-        let context = self.context.clone();
+        let context_m = self.context_m.value;
+        let context = self.context.clone().filter(|_| context_m > 0.002);
         if m > 0.002 || case.is_some() || context.is_some() {
             let right = if phone { 20.0 } else { 40.0 + 44.0 };
             view.overlay = Some(piece(move |ui, out| {
                 if m > 0.002 { shell::popover(ui, phone, m, Msg::Menu(false), 76.0, right, out, |ui, out| self.menu_view(ui, ctx, &puzzle, out)) }
                 if let Some(c) = case { self.case_dialog(ui, ctx, c, shown, out) }
-                if let Some((at, ids)) = context { shell::menu_at(ui, at, Msg::Context(None), out, |ui, out| Self::context_view(ui, ctx, &ids, out)) }
+                if let Some((at, ids)) = context { shell::menu_at(ui, context_m, at, Msg::Context(None), out, |ui, out| Self::context_view(ui, ctx, &ids, out)) }
             }));
         }
         view

@@ -149,7 +149,7 @@ impl Figures {
 
 impl Page {
     pub fn new() -> Self {
-        Self { config: None, web: None, with: "google", name: String::new(), busy: false, error: None, menu: Spring::smooth(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, solve: None, figures: Default::default(), activity: Default::default(), trained: Default::default() }
+        Self { config: None, web: None, with: "google", name: String::new(), busy: false, error: None, menu: Spring::dialog(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, solve: None, figures: Default::default(), activity: Default::default(), trained: Default::default() }
     }
 
     fn tab(ctx: &Ctx) -> Tab {
@@ -314,7 +314,7 @@ impl Page {
                 let (m, phone) = (self.menu.value, ctx.phone);
                 let right = if phone { 20.0 } else { 40.0 };
                 view.overlay = Some(piece(move |ui, out| {
-                    shell::popover(ui, phone, m, Msg::Menu(false), 76.0, right, out, |ui, out| kit::scroll(ui, "profile-pick", |ui| if let Some(next) = picker::menu(ui, &c, if phone { None } else { Some(470.0) }) { out.push(Msg::Pick(next)) }))
+                    shell::popover(ui, phone, m, Msg::Menu(false), 76.0, right, out, |ui, out| if let Some(next) = picker::menu(ui, &c, if phone { None } else { Some(470.0) }) { out.push(Msg::Pick(next)) })
                 }));
             }
         }

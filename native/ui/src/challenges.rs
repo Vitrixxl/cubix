@@ -117,7 +117,7 @@ impl Page {
         Self {
             timer: Timer::new(false),
             now: Instant::now(),
-            menu: Spring::smooth(0.0),
+            menu: Spring::dialog(0.0),
             menu_open: false,
             focus: Spring::smooth(0.0),
             hold: Spring::quick(0.0),
@@ -449,25 +449,23 @@ impl Page {
             view.overlay = Some(piece(move |ui, out| {
                 shell::popover(ui, phone, m, Msg::Menu(false), 76.0, right, out, |ui, out| {
                     let w = if phone { (ui.available_width() - 22.0) / 2.0 } else { 210.0 };
-                    kit::scroll(ui, "events", |ui| {
-                        egui::Frame::new().inner_margin(8).show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 10.0;
-                            kit::label(ui, t("Event"));
-                            let per = events.len().div_ceil(2);
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                for half in [&events[..per], &events[per..]] {
-                                    ui.allocate_ui(vec2(w, 0.0), |ui| {
-                                        ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 2.0;
-                                            for e in half {
-                                                let on = e.id == event;
-                                                if press(Look::Tab { on }, vec![Bit::Text(t(&e.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill]).width(W::Fixed(w)).height(36.0).radius(8.0).padding(10.0, 0.0).show(ui).clicked() { out.push(Msg::Event(e.id.clone())) }
-                                            }
-                                        });
+                    egui::Frame::new().inner_margin(8).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 10.0;
+                        kit::label(ui, t("Event"));
+                        let per = events.len().div_ceil(2);
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            for half in [&events[..per], &events[per..]] {
+                                ui.allocate_ui(vec2(w, 0.0), |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        for e in half {
+                                            let on = e.id == event;
+                                            if press(Look::Tab { on }, vec![Bit::Text(t(&e.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill]).width(W::Fixed(w)).height(36.0).radius(8.0).padding(10.0, 0.0).show(ui).clicked() { out.push(Msg::Event(e.id.clone())) }
+                                        }
                                     });
-                                }
-                            });
+                                });
+                            }
                         });
                     });
                 })

@@ -222,7 +222,7 @@ impl Page {
             missed: 0,
             open: false,
             pane: Pane::Choose,
-            menu: Spring::smooth(0.0),
+            menu: Spring::dialog(0.0),
             menu_open: false,
             focus: Spring::smooth(0.0),
             hold: Spring::quick(0.0),

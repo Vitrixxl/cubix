@@ -140,8 +140,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         // The lit pill glides from the section left to the one entered, and fades where the capsule has none of it.
         let lit = MAIN.iter().position(|m| m.0 == section);
         let (h, start) = (capsule.height() - 2.0 * inset, capsule.left() + inset);
-        let x = kit::glide(ui, egui::Id::unique("nav-pill"), lit.map_or(0.0, |i| step * i as f32), lit.map(|i| step * i as f32), pill);
-        let shown = kit::glide(ui, egui::Id::unique("nav-pill-shown"), lit.map_or(0.0, |_| 1.0), Some(lit.map_or(0.0, |_| 1.0)), crate::spring::Spring::quick);
+        let x = kit::glide(ui.ctx(), egui::Id::unique("nav-pill"), lit.map_or(0.0, |i| step * i as f32), lit.map(|i| step * i as f32), pill);
+        let shown = kit::glide(ui.ctx(), egui::Id::unique("nav-pill-shown"), lit.map_or(0.0, |_| 1.0), Some(lit.map_or(0.0, |_| 1.0)), crate::spring::Spring::quick);
         fill(ui.painter(), Rect::from_min_size(pos2(start + x, capsule.top() + inset), vec2(step - inset, h)), h / 2.0, fade(ink(), 0.14 * a * shown));
         for (i, &(s, g, _)) in MAIN.iter().enumerate() {
             let cell = Rect::from_min_size(pos2(start + step * i as f32, capsule.top() + inset), vec2(step - inset, h));
@@ -211,7 +211,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             Some(i) => capsule.top() + 3.0 + 54.0 * (i as f32 + 0.5),
             None => capsule.bottom() + 10.0 + 30.0 + REST[3..].iter().position(|r| r.0 == s).unwrap_or(0) as f32 * 70.0,
         };
-        let y = kit::glide(ui, egui::Id::unique("rail-pill"), place(section), Some(place(section)), pill);
+        let y = kit::glide(ui.ctx(), egui::Id::unique("rail-pill"), place(section), Some(place(section)), pill);
         let mut cell = |ui: &mut Ui, s: Section, g: char, name: String, centre: egui::Pos2| {
             let on = section == s;
             let r = press(Look::Nav { on: false }, vec![Bit::Icon(g, 20.0, fade(if on { ink() } else { ink3() }, a))]).radius(22.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id(("rail", s as u8)).show_at(ui, Rect::from_center_size(centre, vec2(44.0, 44.0)));
@@ -403,17 +403,13 @@ const FOOT: f32 = 24.0;
 fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, content: f32, out: &mut Vec<M>) {
     let m = open.clamp(0.0, 1.0);
     if m <= 0.002 { return }
-    let c = (content * m).clamp(0.0, 1.0);
+    let c = content.clamp(0.0, 1.0);
     let f = c * c;
     if scrim(ui, window, 0.45 * m, "drawer-scrim") { out.push(d.close.clone()) }
     let w = (if d.wide { DRAWER_WIDE } else { DRAWER }).min(window.width() - 64.0);
     let h = (window.height() * 0.84).min(780.0);
     let rect = Rect::from_center_size(window.center(), vec2(w, h));
-    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drawer-layer"));
-    let s = 0.8 + 0.2 * m;
-    ui.ctx().set_transform_layer(layer, egui::emath::TSTransform::new(rect.center().to_vec2() * (1.0 - s), s));
-    over(ui, layer, rect, |ui| {
-        ui.multiply_opacity(m);
+    float(ui, egui::Id::unique("drawer-layer"), rect, m, |ui| {
         // The pane's colour, under which its cards and lists were made to show.
         draw_surface(ui.painter(), &crate::surface::Material { fill: sunken(), ..dialog_surface() }, rect, 1.0);
         ui.interact(rect, egui::Id::unique("drawer-panel"), Sense::click());
@@ -435,7 +431,7 @@ fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f3
 fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, content: f32, out: &mut Vec<M>) {
     let o = open.clamp(0.0, 1.2);
     if o <= 0.002 { return }
-    let c = (content * o).clamp(0.0, 1.0);
+    let c = content.clamp(0.0, 1.0);
     if scrim(ui, window, 0.45 * o.min(1.0), "sheet-scrim") { out.push(d.close.clone()) }
     // Across the whole screen and against its bottom: only its top corners show, its foot hangs under the screen.
     let top = window.top() + window.height() / 8.0 + FOOT + window.height() * 0.9 * (1.0 - o);
@@ -469,23 +465,25 @@ pub fn scrim(ui: &mut Ui, window: Rect, alpha: f32, id: &str) -> bool {
 fn toast_layer<M: Clone>(ui: &mut Ui, window: Rect, text: String, action: Option<(String, M)>, t: f32, phone: bool, out: &mut Vec<M>) {
     let t = t.clamp(0.0, 1.0);
     // The toast is the ground inverted: the ink as its fill, the ground as its text.
-    let words = crate::press::galley(ui, text, 14.0, 500, fade(sheet(), t), f32::INFINITY);
-    let button = action.as_ref().map(|(name, _)| crate::press::galley(ui, name.clone(), 14.0, 700, fade(sheet(), t), f32::INFINITY));
+    let words = crate::press::galley(ui, text, 14.0, 500, sheet(), f32::INFINITY);
+    let button = action.as_ref().map(|(name, _)| crate::press::galley(ui, name.clone(), 14.0, 700, sheet(), f32::INFINITY));
     let w = words.size().x + button.as_ref().map_or(0.0, |b| 18.0 + b.size().x + 16.0) + 28.0;
     let h = (words.size().y.max(30.0)) + 16.0;
     let x = if phone { window.center().x - w / 2.0 } else { window.right() - 32.0 - w };
-    let y = window.bottom() - if phone { 110.0 } else { 32.0 } - h + 12.0 * (1.0 - t);
+    let y = window.bottom() - if phone { 110.0 } else { 32.0 } - h;
     let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
-    draw_surface(ui.painter(), &crate::surface::Material { fill: ink(), radius: 10.0, shadow: 0.3, blur: 24.0 }, rect, t);
-    ui.painter().galley(pos2(rect.left() + 14.0, rect.center().y - words.size().y / 2.0), words.clone(), egui::Color32::WHITE);
-    if let (Some((name, m)), Some(_)) = (action, button) {
-        let at = Rect::from_min_size(pos2(rect.left() + 14.0 + words.size().x + 18.0, rect.center().y - 15.0), vec2(w - words.size().x - 46.0, 30.0));
-        if press(Look::Ghost, vec![Bit::Text(name, 14.0, 700, fade(sheet(), t))]).padding(8.0, 0.0).id("toast-action").show_at(ui, at).clicked() { out.push(m) }
-    }
+    float(ui, egui::Id::unique("toast-layer"), rect, t, |ui| {
+        draw_surface(ui.painter(), &crate::surface::Material { fill: ink(), radius: 10.0, shadow: 0.3, blur: 24.0 }, rect, 1.0);
+        ui.painter().galley(pos2(rect.left() + 14.0, rect.center().y - words.size().y / 2.0), words.clone(), egui::Color32::WHITE);
+        if let Some((name, m)) = action {
+            let at = Rect::from_min_size(pos2(rect.left() + 14.0 + words.size().x + 18.0, rect.center().y - 15.0), vec2(w - words.size().x - 46.0, 30.0));
+            if press(Look::Ghost, vec![Bit::Text(name, 14.0, 700, sheet())]).padding(8.0, 0.0).id("toast-action").show_at(ui, at).clicked() { out.push(m) }
+        }
+    });
 }
 
 /// A menu closed by a press outside it: floating at a place of the window (`top`, `right`), or rising from the
-/// bottom of a phone, where the thumb is.
+/// bottom of a phone, where the thumb is. As tall as what it holds, within the window: past that, it scrolls.
 #[allow(clippy::too_many_arguments)]
 pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f32, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>)) {
     let m = m.clamp(0.0, 1.0);
@@ -495,23 +493,26 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
         let foot = if cfg!(target_os = "android") { 30.0 } else { 16.0 } + FOOT;
         // Measured first: it rises from under the screen, whole, and leaves the same way.
         let id = egui::Id::unique("menu-height");
-        let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(window.height() * 0.5);
+        let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(window.height() * 0.5).min(window.height() * 0.875 + FOOT);
         let y = window.bottom() + FOOT - h + window.height() * 0.6 * (1.0 - m);
         let pane = Rect::from_min_max(pos2(window.left(), y), pos2(window.right(), y + h));
         draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
         ui.interact(pane, egui::Id::unique("menu-pane"), Sense::click());
-        let inner = Rect::from_min_max(pane.min + vec2(12.0, 12.0), pos2(pane.right() - 12.0, window.bottom() + 2000.0));
+        let inner = Rect::from_min_max(pane.min + vec2(12.0, 12.0), pos2(pane.right() - 12.0, pane.bottom() - foot));
         let ctx = ui.ctx().clone();
         let used = kit::modal(&ctx, || {
             area(ui, inner, window, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 grab(ui);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                content(ui, out);
-                ui.min_rect().height()
+                kit::scroll(ui, "menu-content", |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    content(ui, out);
+                    ui.min_rect().height()
+                })
             })
         });
-        let next = used + 12.0 + foot;
+        // The room over it, its bar and the gap under that.
+        let next = used + 12.0 + 12.0 + foot;
         if (next - h).abs() > 0.5 {
             ui.data_mut(|d| d.insert_temp(id, next));
             ui.ctx().request_repaint();
@@ -521,36 +522,76 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
     if ui.interact(window, egui::Id::unique("menu-outside"), Sense::click()).clicked() { out.push(close) }
     let id = egui::Id::unique("menu-size");
     let size = ui.data(|d| d.get_temp::<Vec2>(id)).unwrap_or(vec2(240.0, 200.0));
-    let rect = Rect::from_min_size(pos2(window.right() - right - size.x, window.top() + top - 10.0 * (1.0 - m)), size);
-    let rect = Rect::from_center_size(rect.center(), rect.size() * (0.94 + 0.06 * m));
-    draw_surface(ui.painter(), &float_surface(), rect, m);
-    ui.interact(rect, egui::Id::unique("menu-panel"), Sense::click());
-    let ctx = ui.ctx().clone();
-    let used = kit::modal(&ctx, || {
-        area(ui, rect.shrink(6.0), rect, |ui| {
-            ui.set_min_width(200.0);
-            content(ui, out);
-            ui.min_rect().size()
-        })
-    }) + vec2(12.0, 12.0);
+    let top = window.top() + top;
+    let rect = Rect::from_min_size(pos2(window.right() - right - size.x, top), vec2(size.x, size.y.min(window.bottom() - 16.0 - top)));
+    let used = menu_pane(ui, "menu", rect, m, 200.0, |ui| content(ui, out));
     if (used - size).length() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, used));
         ui.ctx().request_repaint();
     }
 }
 
-/// What floats over the page at `rect`, on a layer of its own that egui knows as an area: the pointer over it is
-/// over it (its scrolls take the wheel, its buttons the presses), not over the page under it.
-fn over<R>(ui: &Ui, layer: egui::LayerId, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Area::new(layer.id).order(layer.order).fixed_pos(rect.min).movable(false).constrain(false).show(ui.ctx(), |ui| {
+/// What floats over the page at `rect` (a dialog, a menu, the toast, a tooltip), whole: it comes in from 0.8 of its
+/// size about its middle, transparent, as `m` goes to 1, and leaves the same way. Drawn opaque by `add`, on a layer of
+/// its own that egui knows as an area: the pointer over it is over it (its scrolls take the wheel, its buttons the
+/// presses), not over the page under it.
+fn float<R>(ui: &Ui, id: egui::Id, rect: Rect, m: f32, add: impl FnOnce(&mut Ui) -> R) -> R { float_in(ui.ctx(), egui::LayerId::new(egui::Order::Foreground, id), rect, m, add) }
+
+fn float_in<R>(ctx: &egui::Context, layer: egui::LayerId, rect: Rect, m: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let s = 0.8 + 0.2 * m;
+    ctx.set_transform_layer(layer, egui::emath::TSTransform::new(rect.center().to_vec2() * (1.0 - s), s));
+    // The fade is `m`'s alone, not egui's own over it; a tooltip lets the pointer through.
+    egui::Area::new(layer.id).order(layer.order).fixed_pos(rect.min).movable(false).constrain(false).fade_in(false).interactable(layer.order != egui::Order::Tooltip).show(ctx, |ui| {
         ui.set_min_size(rect.size());
         ui.set_max_size(rect.size());
+        ui.multiply_opacity(m);
         add(ui)
     }).inner
 }
 
+/// A word over what it tells of (`by`), floating as the rest does, kept inside the window: it comes and goes with
+/// `on`, holding what it last said where it said it while it leaves.
+pub fn bubble(ctx: &egui::Context, id: egui::Id, on: Option<(Rect, String)>, above: bool, material: crate::surface::Material, colour: Color) {
+    let held = id.with("bubble");
+    let Some((by, text)) = on.clone().or_else(|| ctx.data(|d| d.get_temp::<(Rect, String)>(held))) else { return };
+    let shown = on.is_some() as u8 as f32;
+    let m = kit::glide(ctx, id.with("bubble-m"), 0.0, Some(shown), crate::spring::Spring::dialog).clamp(0.0, 1.0);
+    if on.is_some() { ctx.data_mut(|d| { d.insert_temp(held, (by, text.clone())); }) } else if m <= 0.002 { ctx.data_mut(|d| { d.remove::<(Rect, String)>(held); }) }
+    if m <= 0.002 { return }
+    let words = ctx.fonts_mut(|f| f.layout_no_wrap(text, egui::FontId::new(13.0, crate::theme::text(500)), colour.into()));
+    let size = words.size() + vec2(20.0, 12.0);
+    let window = ctx.content_rect().shrink(8.0);
+    let (over, under) = (by.top() - size.y - 6.0, by.bottom() + 6.0);
+    let y = if above { if over >= window.top() { over } else { under } } else if under + size.y <= window.bottom() { under } else { over };
+    let rect = Rect::from_min_size(pos2((by.center().x - size.x / 2.0).min(window.right() - size.x).max(window.left()), y), size);
+    float_in(ctx, egui::LayerId::new(egui::Order::Tooltip, id.with("bubble-layer")), rect, m, |ui| {
+        draw_surface(ui.painter(), &material, rect, 1.0);
+        ui.painter().galley(rect.min + vec2(10.0, 6.0), words, egui::Color32::WHITE);
+    });
+}
+
+/// A menu's pane at `rect`, floating, and what it holds, which scrolls when it is taller; the size it asks for.
+fn menu_pane(ui: &Ui, id: &str, rect: Rect, m: f32, min_width: f32, content: impl FnOnce(&mut Ui)) -> Vec2 {
+    let ctx = ui.ctx().clone();
+    kit::modal(&ctx, || {
+        float(ui, egui::Id::unique(id).with("layer"), rect, m, |ui| {
+            draw_surface(ui.painter(), &float_surface(), rect, 1.0);
+            ui.interact(rect, egui::Id::unique(id).with("panel"), Sense::click());
+            area(ui, rect.shrink(6.0), rect, |ui| {
+                kit::scroll(ui, id, |ui| {
+                    ui.set_min_width(min_width);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    content(ui);
+                    ui.min_rect().size()
+                })
+            })
+        })
+    }) + vec2(12.0, 12.0)
+}
+
 /// A menu where the pointer was pressed (a right press): kept inside the window, closed by a press outside it.
-pub fn menu_at<M>(ui: &mut Ui, at: egui::Pos2, close: M, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>)) {
+pub fn menu_at<M>(ui: &mut Ui, m: f32, at: egui::Pos2, close: M, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>)) {
+    let m = m.clamp(0.0, 1.0);
     let window = ui.max_rect();
     let outside = ui.interact(window, egui::Id::unique("context-outside"), Sense::click());
     if outside.clicked() || outside.secondary_clicked() { out.push(close) }
@@ -559,20 +600,7 @@ pub fn menu_at<M>(ui: &mut Ui, at: egui::Pos2, close: M, out: &mut Vec<M>, conte
     let x = at.x.min(window.right() - size.x - 8.0).max(window.left() + 8.0);
     let y = if at.y + size.y > window.bottom() - 8.0 { (at.y - size.y).max(window.top() + 8.0) } else { at.y };
     let rect = Rect::from_min_size(pos2(x, y), size);
-    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("context-layer"));
-    let ctx = ui.ctx().clone();
-    let used = kit::modal(&ctx, || {
-        over(ui, layer, rect, |ui| {
-            draw_surface(ui.painter(), &float_surface(), rect, 1.0);
-            ui.interact(rect, egui::Id::unique("context-panel"), Sense::click());
-            area(ui, rect.shrink(6.0), rect, |ui| {
-                ui.set_min_width(228.0);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                content(ui, out);
-                ui.min_rect().size()
-            })
-        })
-    }) + vec2(12.0, 12.0);
+    let used = menu_pane(ui, "context", rect, m, 228.0, |ui| content(ui, out));
     if (used - size).length() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, used));
         ui.ctx().request_repaint();
@@ -600,14 +628,8 @@ pub fn dialog_at<M>(ui: &mut Ui, m: f32, close: M, width: f32, top: Option<f32>,
     let room = window.height() - 48.0 - top.map_or(0.0, |y| y - window.top());
     let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(200.0).min(room.max(160.0));
     let rect = match top { Some(y) => Rect::from_min_size(pos2(window.center().x - w / 2.0, y), vec2(w, h)), None => Rect::from_center_size(window.center(), vec2(w, h)) };
-    // The dialog and all it holds come in from 0.8 of their size, transparent, and leave the same way: drawn on a
-    // layer of their own, scaled about their middle.
-    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("dialog-layer"));
-    let s = 0.8 + 0.2 * m;
-    ui.ctx().set_transform_layer(layer, egui::emath::TSTransform::new(rect.center().to_vec2() * (1.0 - s), s));
     let ctx = ui.ctx().clone();
-    let used = kit::modal(&ctx, || over(ui, layer, rect, |ui| {
-        ui.multiply_opacity(m);
+    let used = kit::modal(&ctx, || float(ui, egui::Id::unique("dialog-layer"), rect, m, |ui| {
         let surface = dialog_surface();
         draw_surface(ui.painter(), &surface, rect, 1.0);
         ui.interact(rect, egui::Id::unique("dialog-panel"), Sense::click());

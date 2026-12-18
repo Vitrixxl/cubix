@@ -220,7 +220,7 @@ impl App {
             training,
             radio: section == Section::Devices,
             drawer: Spring::dialog(0.0),
-            menu: Spring::smooth(if std::env::var_os("QBIX_MENU").is_some() { 1.0 } else { 0.0 }),
+            menu: Spring::dialog(if std::env::var_os("QBIX_MENU").is_some() { 1.0 } else { 0.0 }),
             content: Spring::smooth(1.0),
             drawer_key: String::new(),
             tab: 0,
@@ -233,7 +233,7 @@ impl App {
             enter: Spring::smooth(if intro < intro::REVEAL { 0.0 } else { 1.0 }),
             intro,
             intro_still: still.is_some(),
-            toast: Spring::smooth(0.0),
+            toast: Spring::dialog(0.0),
             toast_text: None,
             ask: None,
             said: Default::default(),
@@ -306,7 +306,6 @@ impl App {
             style.visuals.text_cursor.stroke = egui::Stroke::new(2.0, theme::acc());
             style.interaction.selectable_labels = false;
             style.spacing.item_spacing = Vec2::new(8.0, 8.0);
-            kit::style_tooltips(style);
         });
         self.egui = Some(ctx.clone());
     }

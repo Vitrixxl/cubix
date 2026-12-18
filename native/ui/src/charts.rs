@@ -88,18 +88,9 @@ pub fn heat(ui: &mut Ui, days: &std::collections::HashMap<i64, usize>, today: i6
             }
         }
     }
-    // Over the day: its solves and its date, in a bubble kept inside the chart's width.
-    if let Some((rect, n, day)) = told {
-        let text = format!("{} · {}", qbix_core::i18n::plural(n, "{0} solve", "{0} solves"), qbix_core::date::of_day(day));
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
-        let galley = painter.layout_no_wrap(text, FontId::new(13.0, crate::theme::text(600)), ink().into());
-        let size = galley.size() + vec2(20.0, 12.0);
-        let left = (rect.center().x - size.x / 2.0).clamp(r.left(), (r.right() - size.x).max(r.left()));
-        let top = if rect.top() - size.y - 6.0 >= ui.clip_rect().top() { rect.top() - size.y - 6.0 } else { rect.bottom() + 6.0 };
-        let bubble = Rect::from_min_size(pos2(left, top), size);
-        crate::surface::draw_surface(&painter, &crate::surface::Material { fill: raised(), radius: 10.0, shadow: 0.4, blur: 16.0 }, bubble, 1.0);
-        painter.galley(bubble.min + vec2(10.0, 6.0), galley, ink().into());
-    }
+    // Over the day: its solves and its date, in a bubble.
+    let told = told.map(|(rect, n, day)| (rect, format!("{} · {}", qbix_core::i18n::plural(n, "{0} solve", "{0} solves"), qbix_core::date::of_day(day))));
+    crate::shell::bubble(ui.ctx(), id, told, true, crate::surface::Material { fill: raised(), radius: 10.0, shadow: 0.4, blur: 16.0 }, ink());
 }
 
 /// How the times spread: a bar for each slice of time between the best and the slowest kept (the slowest twentieth

@@ -3,7 +3,7 @@
 //! next widget and answers with its `Response`.
 use crate::icon;
 use crate::press::{self, Bit, Look, W, press};
-use crate::surface::{boxed as boxed_rect, fill as fill_rect, radius};
+use crate::surface::{boxed as boxed_rect, fill as fill_rect};
 use crate::theme::*;
 use egui::{Align, Frame, Layout, Margin, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, vec2};
 
@@ -308,15 +308,15 @@ pub fn tile(ui: &mut Ui, size: f32, r: f32, bg: Color, draw: impl FnOnce(&egui::
 /// An icon centred at a point.
 /// A value that follows `target` on a spring egui keeps under `id`, from `from` the first time it is asked for;
 /// `None` leaves it going where it went. Asks for frames while it moves.
-pub fn glide(ui: &Ui, id: egui::Id, from: f32, target: Option<f32>, make: fn(f32) -> crate::spring::Spring) -> f32 {
-    let dt = ui.input(|i| i.stable_dt).min(1.0 / 20.0);
-    let (v, moving) = ui.data_mut(|d| {
+pub fn glide(ctx: &egui::Context, id: egui::Id, from: f32, target: Option<f32>, make: fn(f32) -> crate::spring::Spring) -> f32 {
+    let dt = ctx.input(|i| i.stable_dt).min(1.0 / 20.0);
+    let (v, moving) = ctx.data_mut(|d| {
         let s = d.get_temp_mut_or_insert_with(id, || make(from));
         if let Some(t) = target { s.to(t) }
         let moving = s.step(dt);
         (s.value, moving)
     });
-    if moving { ui.ctx().request_repaint() }
+    if moving { ctx.request_repaint() }
     v
 }
 
@@ -353,7 +353,7 @@ pub fn confetti(ctx: &egui::Context, from: Rect, t: f32, scale: f32) {
 /// A learned case's check at its tile's corner: it pops in when the case is learned, and shrinks away when it is not.
 pub fn learned_mark(ui: &Ui, case: &str, at: egui::Pos2, learned: bool) {
     let on = if learned { 1.0 } else { 0.0 };
-    let k = glide(ui, egui::Id::unique(("learned-mark", case)), on, Some(on), |v| crate::spring::Spring::with(v, 520.0, 0.5)).max(0.0);
+    let k = glide(ui.ctx(), egui::Id::unique(("learned-mark", case)), on, Some(on), |v| crate::spring::Spring::with(v, 520.0, 0.5)).max(0.0);
     if k < 0.02 { return }
     ui.painter().circle_filled(at, 9.0 * k, ok());
     icon_at(ui.painter(), at, crate::icon::CHECK, 11.0 * k, sheet());
@@ -634,21 +634,21 @@ pub fn kbd(ui: &mut Ui, k: impl Into<String>) -> Response {
     Frame::new().fill(raised().into()).corner_radius(7).stroke(Stroke::new(1.0, line2())).inner_margin(Margin::symmetric(9, 4)).shadow(egui::epaint::Shadow { offset: [0, 1], blur: 2, spread: 0, color: fade(shade(), if is_dark() { 0.45 } else { 0.10 }).into() }).show(ui, |ui| tx1(ui, k, 12.5, 600, ink())).response
 }
 
-/// A tooltip in the app's style, on what `response` covers.
+/// A tooltip in the app's style, on what `response` covers: shown once the pointer rests on it, until it leaves or
+/// presses.
 pub fn hint(response: Response, tip: impl Into<String>) -> Response {
-    let tip = tip.into();
-    response.on_hover_ui(|ui| {
-        tx1(ui, tip, 13.0, 500, sheet());
-    })
-}
-
-/// The look of tooltips: the ink as their fill.
-pub fn style_tooltips(style: &mut egui::Style) {
-    style.visuals.window_fill = ink().into();
-    style.visuals.window_stroke = Stroke::NONE;
-    style.visuals.window_corner_radius = radius(8.0);
-    style.visuals.popup_shadow = egui::epaint::Shadow::NONE;
-    style.spacing.menu_margin = Margin::symmetric(10, 6);
+    let ctx = response.ctx.clone();
+    let id = response.id.with("hint");
+    let was = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let (still, clicked, down) = ctx.input(|i| (i.pointer.time_since_last_movement(), i.pointer.time_since_last_click(), i.pointer.any_down()));
+    let delay = ctx.global_style().interaction.tooltip_delay;
+    // A press lets it go, and it stays away until the pointer moves again.
+    let wanted = response.hovered() && !down && clicked > still + 0.1;
+    let on = wanted && (was || still >= delay);
+    if wanted && !on { ctx.request_repaint_after_secs(delay - still) }
+    if on != was { ctx.data_mut(|d| { d.insert_temp(id, on); }) }
+    crate::shell::bubble(&ctx, id, on.then(|| (response.rect, tip.into())), false, crate::surface::Material { fill: ink(), radius: 8.0, shadow: 0.0, blur: 0.0 }, sheet());
+    response
 }
 
 /// The size `f` took the last time it was drawn under `key` (zero the first time); a change runs the frame again
