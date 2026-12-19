@@ -83,7 +83,7 @@ pub fn draw_case_in(ui: &Ui, rect: Rect, c: &Case, shown: Shown) {
 /// A case after other moves than its setup (a turn of the top before it), with its mask, drawn as `shown`.
 pub fn scrambled(ui: &mut Ui, c: &Case, moves: &str, size: f32, shown: Shown) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    if ui.is_rect_visible(rect) { scrambled_in(ui, rect, c, moves, shown) }
+    if c.size().is_none() { draw_case_in(ui, rect, c, shown) } else if ui.is_rect_visible(rect) { scrambled_in(ui, rect, c, moves, shown) }
     response
 }
 

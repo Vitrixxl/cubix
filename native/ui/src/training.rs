@@ -1171,8 +1171,8 @@ impl Page {
         });
     }
 
-    /// A case to solve, as on the timer: the scramble at the top, the whole window to press, the case and its
-    /// algorithm under the time once shown (from the start while it is learned `alone`).
+    /// A case to solve, as on the timer: the scramble at the top, the whole window to press, the case over the time and
+    /// its algorithm under it once shown (from the start while it is learned `alone`).
     fn case_stage(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>, alone: bool) {
         let Some(c) = self.current.as_deref().and_then(|id| catalog().case(id)) else {
             let (title, sub) = if self.acts(ctx) == Kind::Review { (t("Nothing to review today"), t("The cases you learned come back here when they are due, sooner when they go badly.")) } else { (t("Choose your cases"), t("Train the cases you learned, whole sets, or those you are slowest at.")) };
@@ -1180,8 +1180,9 @@ impl Page {
         };
         let a = self.chrome();
         let last = self.last.and_then(|id| ctx.store.get(id)).map(|s| fmt_solve(s.time_ms, s.penalty));
-        // Without its setup, the case itself, turned by the random AUF as its moves would have.
-        let drawn = !Self::setup_shown(ctx) && !self.scramble.is_empty();
+        // The case itself, turned by the random AUF as its moves would have: always without its setup, else once shown.
+        let told = self.revealed || alone || Self::solution_shown(ctx);
+        let drawn = (told || !Self::setup_shown(ctx)) && !self.scramble.is_empty();
         let (shown, size) = (Self::shown(ctx), if ctx.phone { ctx.width - 40.0 } else { 360.0_f32 });
         let picture: Option<Picture> = drawn.then(|| Box::new(move |ui: &mut Ui, room: f32| { diagram::scrambled(ui, c, &self.scramble, size.min(room), shown); }) as Picture);
         self.stage(
@@ -1191,9 +1192,8 @@ impl Page {
             out,
             picture,
             |ui| {
-                if self.revealed || alone || Self::solution_shown(ctx) {
+                if told {
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    if !drawn { diagram::case_in(ui, c, 110.0, shown); }
                     tx(ui, c.title().to_string(), 18.0, 600, fade(ink2(), a));
                     // The case as it stands, turned by its AUF: that turn undone first. Large enough to be read
                     // while the cube is in the hands.
@@ -1678,7 +1678,7 @@ impl Page {
         ui.add_space(8.0);
         // The case drawn in place of the moves that make it, when its setup is not shown.
         // A step's state comes with its moves: they are what scrambles the cube.
-        if picture.is_some() && self.acts(ctx) != Kind::Steps { return self.stage_rest(ui, ctx, digits, size, out, picture, under, foot) }
+        if picture.is_some() && self.acts(ctx) != Kind::Steps && !Self::setup_shown(ctx) { return self.stage_rest(ui, ctx, digits, size, out, picture, under, foot) }
         let text = if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.replace(' ', "\u{2004}") };
         let scramble_size = if ctx.phone { 20.0 } else { 27.0 };
         let mut job = egui::text::LayoutJob::simple(text, egui::FontId::new(scramble_size, crate::theme::text(600)), fade(ink(), self.swap.value.clamp(0.0, 1.0) * a).into(), ui.available_width());
@@ -1698,8 +1698,15 @@ impl Page {
         let middle = Rect::from_min_max(room.min, pos2(room.right(), room.bottom() - foot_h - 10.0));
         // The case drawn, when it is, stands over the time, the two together in the middle; the time as large as the
         // room left lets it be.
-        let picture_h = if picture.is_some() { (middle.height() * 0.42).min(middle.width()) } else { 0.0 };
-        let size = size.min((middle.height() - picture_h - 70.0) * 0.8).max(40.0);
+        let h = middle.height();
+        let (picture_h, words) = match &picture {
+            None => (0.0, 70.0),
+            // A phone, read from further with the cube in the hands, gives it all that the time and the words leave.
+            Some(_) if ctx.phone && self.acts(ctx) != Kind::Steps => ((h - size - 130.0).clamp(h * 0.45, h * 0.5), 130.0),
+            Some(_) => (h * 0.42, 70.0),
+        };
+        let picture_h = picture_h.min(middle.width());
+        let size = size.min((h - picture_h - words) * 0.8).max(40.0);
         let (began, ended) = kit::hold(ui, middle, "module-pad");
         if began { out.push(Msg::Press) }
         if ended { out.push(Msg::Release) }
