@@ -148,12 +148,12 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             let on = section == s;
             if press(Look::Nav { on: false }, vec![Bit::Icon(g, 24.0, fade(if on { ink() } else { ink2() }, a))]).radius(cell.height() / 2.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id(("nav", i)).show_at(ui, cell).clicked() { out.push(go(s)) }
         }
-        // Beside it, the button that opens the other sections: filled with the ink, its icon in the ground's colour.
+        // Beside it, the button that opens the other sections: filled with the accent, its icon in the colour written on it.
         let r = press(Look::Ghost, vec![]).radius(18.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id("nav-more").show_at(ui, round);
         let open = menu == Menu::Sections;
         let shade_by = if r.is_pointer_button_down_on() { 0.16 } else if r.hovered() { 0.08 } else { 0.0 };
-        crate::surface::draw_surface(ui.painter(), &crate::surface::Material { fill: fade(mix(ink(), ground()[0], shade_by), a), radius: 18.0, shadow: 0.3, blur: 24.0 }, round, a);
-        icon_at(ui.painter(), round.center(), if open { icon::CLOSE } else { icon::ELLIPSIS }, 24.0, fade(ground()[0], a));
+        crate::surface::draw_surface(ui.painter(), &crate::surface::Material { fill: fade(mix(acc(), ground()[0], shade_by), a), radius: 18.0, shadow: 0.3, blur: 24.0 }, round, a);
+        icon_at(ui.painter(), round.center(), if open { icon::CLOSE } else { icon::ELLIPSIS }, 24.0, fade(on_acc(), a));
         if r.clicked() { out.push(on_menu(if open { Menu::Closed } else { Menu::Sections })) }
         if let Some(d) = drawer { bottom_sheet(ui, window, d, motion.drawer, motion.content, out) }
         if menu == Menu::Sections {
