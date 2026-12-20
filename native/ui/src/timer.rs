@@ -85,7 +85,6 @@ pub enum Pane {
 pub struct Page {
     timer: Timer,
     scramble: String,
-    previous: String,
     asked: u64,
     seed: u64,
     pane: Pane,
@@ -94,7 +93,6 @@ pub struct Page {
     menu: Spring,
     menu_open: bool,
     focus: Spring,
-    swap: Spring,
     hold: Spring,
     ready: Spring,
     pub removed: Option<Solve>,
@@ -142,7 +140,6 @@ impl Page {
         let mut page = Self {
             timer,
             scramble: String::new(),
-            previous: String::new(),
             asked: 0,
             seed: seed(),
             pane: Pane::Session,
@@ -150,7 +147,6 @@ impl Page {
             menu: Spring::dialog(0.0),
             menu_open: false,
             focus: Spring::smooth(0.0),
-            swap: Spring::smooth(1.0),
             hold: Spring::quick(0.0),
             ready: Spring::quick(0.0),
             removed: None,
@@ -227,7 +223,7 @@ impl Page {
     pub fn step(&mut self, dt: f32, now: Instant, ctx: &mut Ctx) -> (bool, Task<Msg>) {
         self.now = now;
         let mut moving = false;
-        for s in [&mut self.menu, &mut self.focus, &mut self.swap, &mut self.hold, &mut self.ready] {
+        for s in [&mut self.menu, &mut self.focus, &mut self.hold, &mut self.ready] {
             moving |= s.step(dt);
         }
         if let Some(p) = &mut self.party
@@ -319,9 +315,7 @@ impl Page {
             }
             Msg::Scrambled(asked, s) => {
                 if asked == self.asked {
-                    self.previous = std::mem::replace(&mut self.scramble, s);
-                    self.swap.set(0.0);
-                    self.swap.to(1.0);
+                    self.scramble = s;
                     if steps::crossable(Self::context(ctx), &self.scramble) { task = self.find_crosses(self.scramble.clone()) }
                 }
             }
@@ -798,7 +792,7 @@ impl Page {
         }
     }
 
-    /// The scramble, the new one sliding in over the one it replaces.
+    /// The scramble: a new one takes the place of the last at once.
     fn scrambles(&self, ui: &mut Ui, ctx: &Ctx) {
         let a = self.chrome();
         let phone = ctx.phone;
@@ -809,24 +803,17 @@ impl Page {
             tx(ui, t("The scrambles are in the session drawer."), 14.0, 400, fade(ink3(), a));
             return;
         }
-        let s = self.swap.value.clamp(0.0, 1.0);
+        let long = self.scramble.len() > 180;
+        let size = if phone { if long { 14.5 } else { 20.0 } } else if long { 18.0 } else if self.scramble.len() > 90 { 22.0 } else { 27.0 };
+        // Moves stand apart; the line is centred on the desktop, where it is long enough.
+        let words = self.scramble.replace(' ', if phone { "\u{2004}" } else { "\u{2002}" });
         let width = ui.available_width();
-        let layout = |text: &str, alpha: f32| {
-            let long = text.len() > 180;
-            let size = if phone { if long { 14.5 } else { 20.0 } } else if long { 18.0 } else if text.len() > 90 { 22.0 } else { 27.0 };
-            // Moves stand apart; the line is centred on the desktop, where it is long enough.
-            let words = text.replace(' ', if phone { "\u{2004}" } else { "\u{2002}" });
-            let mut job = egui::text::LayoutJob::simple(words, egui::FontId::new(size, crate::theme::text(600)), fade(ink(), alpha).into(), width);
-            job.halign = if phone { Align::Min } else { Align::Center };
-            for section in &mut job.sections { section.format.line_height = Some(size * 1.5) }
-            ui.fonts_mut(|f| f.layout_job(job))
-        };
-        let now = layout(&self.scramble, s * a);
-        let before = layout(&self.previous, (1.0 - s) * a);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, now.size().y), Sense::hover());
-        let x = if phone { rect.left() } else { rect.center().x };
-        ui.painter().galley(pos2(x, rect.top() - 6.0 * s), before, egui::Color32::WHITE);
-        ui.painter().galley(pos2(x, rect.top() + 8.0 * (1.0 - s)), now, egui::Color32::WHITE);
+        let mut job = egui::text::LayoutJob::simple(words, egui::FontId::new(size, crate::theme::text(600)), fade(ink(), a).into(), width);
+        job.halign = if phone { Align::Min } else { Align::Center };
+        for section in &mut job.sections { section.format.line_height = Some(size * 1.5) }
+        let words = ui.fonts_mut(|f| f.layout_job(job));
+        let (rect, _) = ui.allocate_exact_size(vec2(width, words.size().y), Sense::hover());
+        ui.painter().galley(pos2(if phone { rect.left() } else { rect.center().x }, rect.top()), words, egui::Color32::WHITE);
     }
 
     /// What there is to read under the scramble: the averages, the last solves, the last solve's verdict, the session.
