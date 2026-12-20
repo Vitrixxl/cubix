@@ -14,10 +14,12 @@ use crate::task::keyboard::{self, Key, key::Named};
 use crate::theme::*;
 use egui::{Align, Align2, Layout, Rect, Sense, Ui, pos2, vec2};
 use qbix_core::puzzles::Context;
+use qbix_core::steps::{self, Way};
 use qbix_core::store::{NewSolve, Solve, Store};
 use qbix_core::time::{Penalty, best, fmt_solve, fmt_time, last_average, mean, rolling};
 use qbix_core::timer::{INSPECTION, Phase, Stop, Timer};
 use qbix_core::{date, t, tf};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -61,6 +63,9 @@ pub enum Msg {
     Inspection,
     HideRunning,
     Hold(u64),
+    /// The ways to the cross and some pairs: a solve's shown, then a scramble's found for that many pairs.
+    Cross(String),
+    Crossed(String, usize, Vec<Way>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,6 +78,8 @@ pub enum Pane {
     Entry,
     /// The timer's settings.
     Options,
+    /// The ways to the cross and one, two or three pairs of the scramble shown.
+    Cross,
 }
 
 pub struct Page {
@@ -117,6 +124,10 @@ pub struct Page {
     /// The last solve, when it beat every earlier one of its kind; the seconds since, while its confetti falls.
     record: Option<i64>,
     party: Option<f32>,
+    /// The ways to the cross and one, two and three pairs of each scramble drawn, searched as soon as it is.
+    crosses: HashMap<String, [Option<Vec<Way>>; 3]>,
+    /// The solve's scramble whose ways are shown in its detail.
+    crossed: Option<String>,
 }
 
 /// How long a record's confetti falls, in seconds.
@@ -162,11 +173,14 @@ impl Page {
             record: None,
             // QBIX_PARTY=<seconds> shows a record's confetti at that moment, for the captures.
             party: std::env::var("QBIX_PARTY").ok().and_then(|v| v.parse().ok()),
+            crosses: HashMap::new(),
+            crossed: None,
         };
         match std::env::var("QBIX_STATE").as_deref() {
             Ok("session") => page.open = Some(true),
             Ok("solves") => (page.open, page.pane) = (Some(true), Pane::Solves),
             Ok("sessions") => (page.open, page.pane) = (Some(true), Pane::Sessions),
+            Ok("cross") => (page.open, page.pane) = (Some(true), Pane::Cross),
             Ok("menu") => {
                 page.menu_open = true;
                 page.menu.set(1.0);
@@ -197,6 +211,17 @@ impl Page {
             let one = |s: u64| qbix_core::scramble::practice(&c, s).unwrap_or_else(|| qbix_core::scramble(&qbix_core::scramble::competition_event(&c), s));
             if count == 1 { one(seed) } else { (0..count as u64).map(|i| one(seed.wrapping_add(i * 7919))).collect::<Vec<_>>().join("\n") }
         }), move |s| Msg::Scrambled(asked, s))
+    }
+
+    /// Searches a scramble's crosses with pairs, unless it was done: one, two and three pairs each away from the
+    /// interface, the shorter ones shown while the longer are searched.
+    fn find_crosses(&mut self, scramble: String) -> Task<Msg> {
+        if self.crosses.contains_key(&scramble) { return Task::none() }
+        self.crosses.insert(scramble.clone(), Default::default());
+        Task::batch((1..=3).map(|pairs| {
+            let s = scramble.clone();
+            Task::perform(crate::ctx::spawn(move || (steps::crosses(&s, pairs), s)), move |(ways, s)| Msg::Crossed(s, pairs, ways))
+        }))
     }
 
     pub fn step(&mut self, dt: f32, now: Instant, ctx: &mut Ctx) -> (bool, Task<Msg>) {
@@ -297,8 +322,14 @@ impl Page {
                     self.previous = std::mem::replace(&mut self.scramble, s);
                     self.swap.set(0.0);
                     self.swap.to(1.0);
+                    if steps::crossable(Self::context(ctx), &self.scramble) { task = self.find_crosses(self.scramble.clone()) }
                 }
             }
+            Msg::Cross(s) => {
+                self.crossed = Some(s.clone());
+                task = self.find_crosses(s);
+            }
+            Msg::Crossed(s, pairs, ways) => if let Some(c) = self.crosses.get_mut(&s) { c[pairs - 1] = Some(ways) },
             Msg::Next => task = self.next_scramble(ctx),
             Msg::Penalty(id, p) => {
                 if let Some(s) = ctx.store.get(id) {
@@ -320,6 +351,7 @@ impl Page {
                 self.open = Some(true);
                 self.comment = None;
                 self.name = None;
+                self.crossed = None;
             }
             Msg::Drawer(None) if self.menu_open && ctx.phone => self.menu_open = false,
             Msg::Drawer(None) => self.open = Some(false),
@@ -355,6 +387,7 @@ impl Page {
                     self.timer.reset();
                     self.fmc = None;
                     self.multi = None;
+                    if self.pane == Pane::Cross { self.open = Some(false) }
                     task = self.next_scramble(ctx);
                 }
             }
@@ -614,7 +647,13 @@ impl Page {
                 if kit::hint(r, tip).clicked() { out.push(m) }
             })
         };
-        let mut tools = vec![tool(icon::PENCIL, self.is_open() && self.pane == Pane::Entry, t("Enter a time"), Msg::Drawer(Some(Pane::Entry)))];
+        let mut tools: Vec<crate::page::Piece<'a, Msg>> = vec![];
+        // The cross and its first pairs: a competition gives no such help.
+        if !comp && steps::crossable(Self::context(ctx), &self.scramble) {
+            let on = self.is_open() && self.pane == Pane::Cross;
+            tools.push(piece(move |ui, out| if press(if on { Look::Tonal } else { kit::tool_look() }, vec![Bit::Text("XCross".into(), 14.0, 500, fade(if on { acc_ink() } else { ink3() }, a))]).height(kit::tool_size()).padding(12.0, 0.0).opacity(a).show(ui).clicked() { out.push(Msg::Drawer(Some(Pane::Cross))) }));
+        }
+        tools.push(tool(icon::PENCIL, self.is_open() && self.pane == Pane::Entry, t("Enter a time"), Msg::Drawer(Some(Pane::Entry))));
         if !Self::attempt_mode(ctx) {
             tools.push(tool(icon::SLIDERS, self.is_open() && self.pane == Pane::Options, t("Timer settings"), Msg::Drawer(Some(Pane::Options))));
             tools.push(tool(icon::FLAG, comp, t("Competition round"), Msg::Comp(!comp)));
@@ -1034,6 +1073,11 @@ impl Page {
         let body = piece(move |ui: &mut Ui, out: &mut Vec<Msg>| match pane {
             Pane::Entry => self.entry_view(ui, out),
             Pane::Options => Self::options_view(ui, ctx, out),
+            Pane::Cross => kit::scroll(ui, "cross", |ui| egui::Frame::new().inner_margin(egui::Margin { right: 10, ..Default::default() }).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 18.0;
+                kit::sec(ui, t("Scramble"), None, |ui| tx(ui, self.scramble.clone(), 15.0, 600, ink()));
+                self.crosses_view(ui, &self.scramble);
+            })).inner,
             Pane::Session => self.session_view(ui, ctx, out),
             Pane::Solves => self.solves_view(ui, ctx, out),
             Pane::Solve(id) => self.solve_view(ui, id, ctx, out),
@@ -1042,12 +1086,24 @@ impl Page {
         let (title, sub, back): (String, Option<String>, Option<Msg>) = match self.pane {
             Pane::Entry => (t("Enter a time"), None, None),
             Pane::Options => (t("Timer settings"), None, None),
+            Pane::Cross => ("XCross".into(), Some(t("White on the bottom, green in front")), None),
             Pane::Session => (session_title(&ctx.store, session), Some(qbix_core::i18n::plural(n, "{0} solve", "{0} solves")), None),
             Pane::Solves => (t("All solves"), Some(n.to_string()), Some(Msg::Drawer(Some(Pane::Session)))),
             Pane::Solve(id) => (ctx.store.get(id).map_or_else(|| t("Solve"), fmt_solve_of), ctx.store.get(id).map(|s| date::with_time(s.at())), Some(Msg::Drawer(Some(Pane::Solves)))),
             Pane::Sessions => (t("Sessions"), Some(Self::context(ctx).label()), Some(Msg::Drawer(Some(Pane::Session)))),
         };
         Drawer { wide: false, open: self.is_open(), key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
+    }
+
+    /// The ways to a scramble's cross and one, two and three pairs: each with its slots and its count.
+    fn crosses_view(&self, ui: &mut Ui, scramble: &str) {
+        let Some(found) = self.crosses.get(scramble) else { return };
+        for (name, ways) in ["XCross", "XXCross", "XXXCross"].into_iter().zip(found) {
+            kit::sec(ui, name, None, |ui| match ways {
+                Some(ways) => kit::rows(ui, |ui| for (moves, slots) in ways { kit::alg_line(moves.clone()).sub(format!("{slots} · {}", tf("{0} moves", &[&moves.split_whitespace().count()]))).show(ui); }),
+                None => { kit::small(ui, t("Searching the shortest solutions…")); }
+            });
+        }
     }
 
     /// How many phases a solve is timed in: each press before the last ends one.
@@ -1218,13 +1274,23 @@ impl Page {
                 if kit::button(Look::Danger, Some(icon::TRASH), t("Delete solve"), false).width(W::Fill).show(ui).clicked() { out.push(Msg::Delete(id)) }
             },
             |ui, out| {
-                kit::scroll(ui, "solve", |ui| {
+                // The ways to the cross and its pairs make it scroll: room is left for the bar.
+                let crossed = s.scramble.is_some() && self.crossed == s.scramble;
+                kit::scroll(ui, "solve", |ui| egui::Frame::new().inner_margin(egui::Margin { right: if crossed { 10 } else { 0 }, ..Default::default() }).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 22.0;
                     if let Some(m) = verdict(ui, id, s.penalty, 1.0, 34.0) { out.push(m) }
                     if !details.is_empty() {
                         kit::column(ui, 6.0, |ui| for d in details { kit::small(ui, d); });
                     }
                     kit::sec(ui, t("Scramble"), None, |ui| tx(ui, s.scramble.clone().unwrap_or_default(), 15.0, 600, ink()));
+                    if let Some(scramble) = s.scramble.as_ref().filter(|x| steps::crossable(&Context::new(&s.puzzle_id, &s.solve_mode, &s.scramble_type), x)) {
+                        if crossed {
+                            kit::small(ui, t("White on the bottom, green in front"));
+                            self.crosses_view(ui, scramble);
+                        } else {
+                            kit::sec(ui, "XCross", None, |ui| if kit::button(Look::Soft, Some(icon::EYE), t("Show the shortest solutions"), true).show(ui).clicked() { out.push(Msg::Cross(scramble.clone())) });
+                        }
+                    }
                     kit::sec(ui, t("Comment"), None, |ui| {
                         ui.spacing_mut().item_spacing.y = 8.0;
                         let mut text = comment.clone();
@@ -1239,7 +1305,7 @@ impl Page {
                             kit::line(t("Public link")).sub(if ctx.store.signed_in() { t("Copies a link anyone can open") } else { t("Sign in to share a solve") }).right(|ui| if kit::button(Look::Soft, Some(icon::SHARE), t("Copy"), true).enabled(share.is_some()).show(ui).clicked() && let Some(server) = share { out.push(Msg::Share(server)) }).show(ui);
                         });
                     });
-                });
+                }));
             },
         );
     }

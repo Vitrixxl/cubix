@@ -212,7 +212,9 @@ fn table_of(eo: bool, pieces: &[u8]) -> &'static [u8] {
     map.entry((eo, pieces.to_vec())).or_insert_with(|| Box::leak(group_distances(eo, pieces).into_boxed_slice()))
 }
 
-fn solver(s: &Spec) -> Solver {
+fn solver(s: &Spec) -> Solver { solver_of(&s.goal, s.pairs) }
+
+fn solver_of(goal: &[Pieces], pairs: usize) -> Solver {
     let mut tracked: Vec<u8> = vec![];
     let mut group = |g: &Pieces| {
         let pieces = pieces_of(g);
@@ -221,37 +223,41 @@ fn solver(s: &Spec) -> Solver {
         }
         Group { at: pieces.iter().map(|p| tracked.iter().position(|t| t == p).unwrap() + 1).collect(), eo: g.eo, table: table_of(g.eo, &pieces) }
     };
-    let groups = s.goal.iter().map(&mut group).collect();
-    let options = if s.pairs > 0 { PAIRS.iter().map(|(c, e, _)| group(&Pieces { edges: Box::leak(Box::new([*e])), corners: Box::leak(Box::new([*c])), eo: false })).collect() } else { vec![] };
-    Solver { tracked, groups, options, k: s.pairs }
+    let groups = goal.iter().map(&mut group).collect();
+    let options = if pairs > 0 { PAIRS.iter().map(|(c, e, _)| group(&Pieces { edges: Box::leak(Box::new([*e])), corners: Box::leak(Box::new([*c])), eo: false })).collect() } else { vec![] };
+    Solver { tracked, groups, options, k: pairs }
 }
 
-fn coords(sv: &Solver, st: &State) -> Vec<u16> {
-    let mut c = vec![st.eo.iter().enumerate().fold(0u16, |m, (i, &o)| m | ((o as u16) << i))];
-    for &piece in &sv.tracked {
-        if piece < 12 {
+fn coords(sv: &Solver, st: &State) -> Coords {
+    let mut c = [0; 16];
+    c[0] = st.eo.iter().enumerate().fold(0u16, |m, (i, &o)| m | ((o as u16) << i));
+    for (i, &piece) in sv.tracked.iter().enumerate() {
+        c[i + 1] = if piece < 12 {
             let at = st.edges.iter().position(|&e| e == piece).unwrap();
-            c.push((at * 2 + st.eo[at] as usize) as u16);
+            at * 2 + st.eo[at] as usize
         } else {
             let at = st.corners.iter().position(|&x| x == piece - 12).unwrap();
-            c.push((at * 3 + st.co[at] as usize) as u16);
-        }
+            at * 3 + st.co[at] as usize
+        } as u16;
     }
     c
 }
 
-fn turn(sv: &Solver, c: &[u16], m: usize) -> Vec<u16> {
-    let mut n = Vec::with_capacity(c.len());
-    n.push(tables().flip[m][c[0] as usize]);
+/// The edges' flips, then each tracked piece's place: at most the cross and three pairs, or a step's pieces.
+type Coords = [u16; 16];
+
+fn turn(sv: &Solver, c: &Coords, m: usize) -> Coords {
+    let t = tables();
+    let mut n = [0; 16];
+    n[0] = t.flip[m][c[0] as usize];
     for (i, &p) in sv.tracked.iter().enumerate() {
-        n.push(piece_move(p, m, c[i + 1] as u8) as u16);
+        n[i + 1] = if p < 12 { t.edge[m][c[i + 1] as usize] } else { t.corner[m][c[i + 1] as usize] } as u16;
     }
     n
 }
 
 fn distance(g: &Group, c: &[u16]) -> u8 { g.table[g.at.iter().fold(if g.eo { c[0] as usize } else { 0 }, |k, &i| k * 24 + c[i] as usize)] }
 fn solved_options(sv: &Solver, c: &[u16]) -> Vec<usize> { sv.options.iter().enumerate().filter(|(_, g)| distance(g, c) == 0).map(|(i, _)| i).collect() }
-fn is_solved(sv: &Solver, c: &[u16]) -> bool { sv.groups.iter().all(|g| distance(g, c) == 0) && solved_options(sv, c).len() >= sv.k }
 
 fn bound(sv: &Solver, c: &[u16]) -> u8 {
     let most = sv.groups.iter().map(|g| distance(g, c)).max().unwrap_or(0);
@@ -261,9 +267,12 @@ fn bound(sv: &Solver, c: &[u16]) -> u8 {
     most.max(d[sv.k - 1])
 }
 
-fn search(sv: &Solver, c: &[u16], depth: u8, visit: &mut dyn FnMut(&[usize], &[u16]) -> bool, path: &mut Vec<usize>, previous: Option<usize>) -> bool {
-    if depth == 0 { return is_solved(sv, c) && visit(path, c) }
-    if bound(sv, c) > depth { return false }
+/// Whether `bound` is at most `depth`, told at the first part too far.
+fn within(sv: &Solver, c: &[u16], depth: u8) -> bool { sv.groups.iter().all(|g| distance(g, c) <= depth) && (sv.k == 0 || sv.options.iter().filter(|g| distance(g, c) <= depth).count() >= sv.k) }
+
+fn search(sv: &Solver, c: &Coords, depth: u8, visit: &mut dyn FnMut(&[usize], &[u16]) -> bool, path: &mut Vec<usize>, previous: Option<usize>) -> bool {
+    if !within(sv, c, depth) { return false }
+    if depth == 0 { return visit(path, c) }
     for m in 0..18 {
         let face = moves()[m].face;
         if redundant(face, previous) { continue }
@@ -408,6 +417,57 @@ pub fn solutions(scramble: &str, s: &Spec, limit: usize) -> Vec<(String, String)
     first.into_iter().chain(rest).take(limit).collect()
 }
 
+/// A way to the cross and some pairs: its moves as held (white on the bottom), the pairs' slots.
+pub type Way = (String, String);
+
+/// What to solve for the cross and one, two or three pairs: every set of pairs, with its slots' names. Beside the cross,
+/// the pairs are looked up two by two, then each with two of the cross's edges and with the other two: far fewer turns
+/// are tried than with each part alone.
+fn cross_solvers() -> &'static [Vec<(Solver, String)>; 3] {
+    static S: OnceLock<[Vec<(Solver, String)>; 3]> = OnceLock::new();
+    S.get_or_init(|| {
+        let sets = |count: u32| (1u8..16).filter(|set| set.count_ones() == count).map(|set| {
+            let pairs: Vec<(u8, u8, &str)> = PAIRS.into_iter().enumerate().filter(|(i, _)| set >> i & 1 == 1).map(|(_, p)| p).collect();
+            let pieces = |edges: Vec<u8>, corners: Vec<u8>| p(edges.leak(), corners.leak());
+            let mut goal = vec![];
+            for (i, a) in pairs.iter().enumerate() {
+                for b in &pairs[i + 1..] { goal.push(pieces(vec![a.1, b.1], vec![a.0, b.0])) }
+            }
+            for (c, e, _) in &pairs { goal.extend([pieces(vec![0, 1, *e], vec![*c]), pieces(vec![2, 3, *e], vec![*c])]) }
+            goal.push(CROSS);
+            (solver_of(&goal, 0), pairs.iter().map(|p| p.2).collect::<Vec<_>>().join(" + "))
+        }).collect();
+        [sets(1), sets(2), sets(3)]
+    })
+}
+
+/// The shortest ways to a scramble's cross and `pairs` pairs, the shortest first: one for each of the four pairs, the
+/// three couples the soonest solved, or the one set of three. Among the ways as short to one or two pairs, the one with
+/// the fewest turns of the front and the back. Empty for a scramble of anything but face turns.
+pub fn crosses(scramble: &str, pairs: usize) -> Vec<Way> {
+    let Some(st) = after(scramble) else { return vec![] };
+    let (solvers, limit) = (&cross_solvers()[pairs - 1], [4, 3, 1][pairs - 1]);
+    let cost = |path: &[usize]| path.iter().map(|&m| [0, 0, 0, 0, 1, 2][moves()[m].face]).sum::<u32>();
+    let mut found: Vec<Option<(usize, u32, Vec<usize>)>> = vec![None; solvers.len()];
+    let mut depth = 0;
+    while found.iter().flatten().count() < limit {
+        // Each set of pairs on a thread of its own: the last depths of three pairs take seconds one after the other.
+        std::thread::scope(|threads| for ((sv, _), best) in solvers.iter().zip(&mut found).filter(|(_, best)| best.is_none()) {
+            threads.spawn(|| search(sv, &coords(sv, &st), depth, &mut |path, _| {
+                if best.as_ref().is_none_or(|b| cost(path) < b.1) { *best = Some((path.len(), cost(path), path.to_vec())) }
+                pairs == 3
+            }, &mut vec![], None));
+        });
+        depth += 1;
+    }
+    let mut ways: Vec<_> = found.into_iter().zip(solvers).filter_map(|(f, (_, slots))| f.map(|f| (f, slots))).collect();
+    ways.sort();
+    ways.into_iter().take(limit).map(|((_, _, path), slots)| (held(&path.iter().map(|&m| move_name(m)).collect::<Vec<_>>().join(" ")), slots.clone())).collect()
+}
+
+/// Whether a solve's scramble leaves a cross and a pair to find: a 3×3 solved layer by layer, scrambled whole.
+pub fn crossable(c: &crate::puzzles::Context, scramble: &str) -> bool { c.puzzle == "333" && matches!(c.solve_mode.as_str(), "standard" | "one-handed") && !matches!(c.scramble_type.as_str(), "corners-only" | "last-layer" | "oll" | "pll" | "f2l" | "case") && !scramble.is_empty() && after(scramble).is_some() }
+
 /// Face turns seen with the cube turned over with z2: U and D swap, R and L swap.
 pub fn held(moves: &str) -> String { moves.chars().map(|c| match c { 'U' => 'D', 'D' => 'U', 'R' => 'L', 'L' => 'R', c => c }).collect() }
 
@@ -428,5 +488,30 @@ mod tests {
         }
         let (s, _) = of_type("zbll").unwrap();
         assert!(!scramble(s, 0, &mut rng).is_empty());
+    }
+
+    #[test]
+    fn crosses_solve_their_pairs() {
+        for seed in 0..5 {
+            let scr = crate::scramble("333", seed);
+            let found = [1, 2, 3].map(|pairs| crosses(&scr, pairs));
+            assert_eq!(found.each_ref().map(Vec::len), [4, 3, 1]);
+            for ways in &found {
+                assert!(ways.is_sorted_by_key(|w| w.0.split_whitespace().count()));
+                for (moves, slots) in ways {
+                    // Held back as the scramble is, the solution leaves the cross and the pairs of its slots in place.
+                    let st = after(&format!("{scr} {}", held(moves))).unwrap();
+                    assert!((0..4).all(|e| st.edges[e] == e as u8 && st.eo[e] == 0), "{scr}: {moves}");
+                    for slot in slots.split(" + ") {
+                        let &(c, e, _) = PAIRS.iter().find(|p| p.2 == slot).unwrap();
+                        let (ci, ei) = (c as usize, e as usize);
+                        assert!(st.edges[ei] == e && st.eo[ei] == 0 && st.corners[ci] == c && st.co[ci] == 0, "{scr}: {moves}");
+                    }
+                }
+            }
+            // As short as the shortest the training finds.
+            assert_eq!(found[0][0].0.split_whitespace().count(), solutions(&scr, spec("xcross").unwrap(), 1)[0].0.split_whitespace().count());
+        }
+        assert!(crosses("Rw U", 1).is_empty());
     }
 }
