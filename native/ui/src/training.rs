@@ -1185,6 +1185,7 @@ impl Page {
         let drawn = (told || !Self::setup_shown(ctx)) && !self.scramble.is_empty();
         let (shown, size) = (Self::shown(ctx), if ctx.phone { ctx.width - 40.0 } else { 360.0_f32 });
         let picture: Option<Picture> = drawn.then(|| Box::new(move |ui: &mut Ui, room: f32| { diagram::scrambled(ui, c, &self.scramble, size.min(room), shown); }) as Picture);
+        if !alone { self.live_options(ui, ctx, c, true, out) }
         self.stage(
             ui,
             ctx,
@@ -1780,48 +1781,53 @@ impl Page {
         let Some(c) = self.current.as_deref().and_then(|id| catalog().case(id)) else { return };
         let seconds = Self::seconds(ctx);
         let elapsed = (self.now - self.shown_at).as_secs_f32();
-        let (solid, shown) = (Self::solid(ctx), Self::shown(ctx));
+        let shown = Self::shown(ctx);
         // With a smart cube, the case is first set up on it: its time runs once it stands there, until it is solved.
         let smart = seconds == 0 && ctx.smart.cube.is_some();
-        let view = std::cell::Cell::new(None);
-        self.focus(
-            ui,
-            ctx,
-            out,
-            |ui| {
-                ui.add_space(8.0);
-                kit::centre_row(ui, "recog-view", 8.0, |ui| {
-                    if crate::cube3d::top_view(&c.stage) && let Some(m) = Self::view_choice(ui, solid, false) { view.set(Some(m)) }
-                    if solid && press(Look::Chip { on: shown.hints }, vec![Bit::Text(t("Hidden stickers"), 13.0, 500, if shown.hints { ink() } else { ink2() })]).height(36.0).radius(10.0).padding(12.0, 0.0).show(ui).clicked() { view.set(Some(Self::hints_toggle(shown.hints))) }
-                });
-            },
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 18.0;
-                diagram::case_in(ui, c, if ctx.phone { 240.0 } else { 300.0 }, shown);
-                if self.revealed {
-                    tx(ui, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 22.0, 600, ink());
-                    Self::centred_text(ui, Self::alg_of(ctx, c), 17.0, 600, ink());
-                    if seconds == 0 && let Some(&ms) = self.times.last() { tx(ui, fmt_solve(ms, Default::default()), 34.0, 600, acc_ink()); }
-                } else if seconds > 0 {
-                    let gone = (elapsed / seconds as f32).clamp(0.0, 1.0);
-                    kit::short_bar(ui, 240.0, 1.0 - gone, acc());
-                    kit::small(ui, tf("{0} s left for this case", &[&format!("{:.1}", seconds as f32 * (1.0 - gone))]));
-                } else if smart && !self.armed {
-                    kit::small(ui, t("Set the case up on your cube"));
-                    Self::centred_text(ui, self.scramble.clone(), 17.0, 600, ink());
-                } else {
-                    tx(ui, format!("{:.1}", elapsed), 34.0, 600, ink2());
-                    kit::small(ui, if smart { t("Solve it: the cube stops the time") } else if ctx.phone { t("Tap Done once it is solved") } else { t("Space once it is solved") });
-                }
-            },
-            |ui, out| {
-                let (name, m) = if self.revealed { (t("Next case"), Msg::Next) } else if seconds > 0 { (t("Reveal"), Msg::Recognised) } else { (t("Done"), Msg::Recognised) };
-                // With a time per case, the next comes of itself: nothing needs pressing.
-                let look = if seconds > 0 { Look::Soft } else { Look::Primary };
-                if kit::button(look, None, name, false).width(W::Fill).height(56.0).show(ui).clicked() { out.push(m) }
-            },
-        );
-        if let Some(v) = view.take() { out.push(v) }
+        self.live_options(ui, ctx, c, false, out);
+        // The whole window under them is what is pressed: done, then the next case.
+        if ui.interact(ui.available_rect_before_wrap(), egui::Id::unique("recog-pad"), egui::Sense::click()).clicked() { out.push(if self.revealed { Msg::Next } else { Msg::Recognised }) }
+        kit::middle(ui, "focus-middle", |ui| {
+            ui.spacing_mut().item_spacing.y = 18.0;
+            diagram::case_in(ui, c, if ctx.phone { 240.0 } else { 300.0 }, shown);
+            if self.revealed {
+                tx(ui, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 22.0, 600, ink());
+                Self::centred_text(ui, Self::alg_of(ctx, c), 17.0, 600, ink());
+                if seconds == 0 && let Some(&ms) = self.times.last() { tx(ui, fmt_solve(ms, Default::default()), 34.0, 600, acc_ink()); }
+                tx(ui, if ctx.phone { t("Tap for the next one") } else { t("Press Space for the next one") }, 13.0, 600, acc_ink());
+            } else if seconds > 0 {
+                let gone = (elapsed / seconds as f32).clamp(0.0, 1.0);
+                kit::short_bar(ui, 240.0, 1.0 - gone, acc());
+                kit::small(ui, tf("{0} s left for this case", &[&format!("{:.1}", seconds as f32 * (1.0 - gone))]));
+            } else if smart && !self.armed {
+                kit::small(ui, t("Set the case up on your cube"));
+                Self::centred_text(ui, self.scramble.clone(), 17.0, 600, ink());
+            } else {
+                tx(ui, format!("{:.1}", elapsed), 34.0, 600, ink2());
+                kit::small(ui, if smart { t("Solve it: the cube stops the time") } else if ctx.phone { t("Tap once it is solved") } else { t("Space once it is solved") });
+            }
+        });
+    }
+
+    /// What a running training lets change without leaving it: how its cases are drawn and, where they are solved,
+    /// whether their setup and their solution show. One row, each press as tall as the others, from the left on a
+    /// phone as the scramble is; gone with the rest while a time runs.
+    fn live_options(&self, ui: &mut Ui, ctx: &Ctx, c: &Case, solved: bool, out: &mut Vec<Msg>) {
+        let shown = Self::shown(ctx);
+        let h = if ctx.phone { 44.0 } else { 40.0 };
+        let chip = |ui: &mut Ui, name: String, on: bool| press(Look::Chip { on }, vec![Bit::Text(name, 14.0, 500, if on { ink() } else { ink2() })]).height(h).radius(12.0).padding(14.0, 0.0).show(ui).clicked();
+        let row = |ui: &mut Ui| {
+            ui.multiply_opacity(self.chrome());
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            if crate::cube3d::top_view(&c.stage) && let Some(m) = Self::view_choice(ui, shown.solid, false) { out.push(m) }
+            if shown.solid && chip(ui, t("Hidden stickers"), shown.hints) { out.push(Self::hints_toggle(shown.hints)) }
+            if !solved { return }
+            let (setup, solution) = (Self::setup_shown(ctx), Self::solution_shown(ctx));
+            if chip(ui, t("Setup"), setup) { out.push(Msg::Set("training.setup", if setup { "off" } else { "on" }.into())) }
+            if chip(ui, t("Solution"), solution) { out.push(Msg::Set("training.solution", if solution { "off" } else { "on" }.into())) }
+        };
+        ui.add_space(8.0);
+        if ctx.phone { ui.horizontal_wrapped(row); } else { kit::centre_row(ui, "live-options", 8.0, row) }
     }
 
     /// Whether the last layer's cases show in 3D rather than from above.
