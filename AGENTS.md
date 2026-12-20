@@ -13,10 +13,12 @@ sous `~/.cache/cubix-deploy`, puis y lance `bun run deploy` (`scripts/deploy.ts`
 avec `--no-push`) détaché : l’app native est construite ici (`dist/deploy/download`)
 et envoyée dans le repo du Pi (hors git), où `dist/web` pointe vers elle (l’app web
 n’est plus construite ni déployée : celle du serveur reste telle quelle), puis
-`ssh vitrix@82.67.236.74 pihost update cubix` reconstruit l'API, dont le conteneur
-monte `dist/web`, et le script attend que le serveur réponde avec ce commit et
-serve le site. Un `pihost update` lancé à la main reprend le dernier
-site envoyé. On peut continuer à modifier, commiter ou pousser
+quand l'API a changé, son image arm64 est construite ici aussi (Docker, jamais sur le
+Pi : un build sature ses 4 Go et fait tomber tous les sites), chargée sur le Pi, et
+`ssh vitrix@82.67.236.74 pihost update cubix` relance le conteneur, qui
+monte `dist/web`. Le script attend que le serveur réponde avec ce commit et
+serve le site. Un `pihost update` lancé à la main reprend la dernière image et le
+dernier site envoyés. On peut continuer à modifier, commiter ou pousser
 pendant ce temps. Le log est dans
 `~/.cache/cubix-deploy/logs/` et une notification bureau dit comment il s'est
 terminé. Lire le log à la fin, vérifier que le déploiement a réussi et signaler

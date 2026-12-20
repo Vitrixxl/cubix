@@ -11,9 +11,6 @@ COPY data /app/data
 COPY go-api ./
 # compose.dev.yaml adds `seed` (development data); production builds keep none.
 ARG GO_TAGS=""
-# One package at a time, on one thread: the 4 GiB Pi keeps room for the applications it runs (two jobs took it down).
-ARG GO_BUILD_JOBS=1
-ENV GOFLAGS=-p=$GO_BUILD_JOBS GOMAXPROCS=1
 RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked --mount=type=cache,target=/root/.cache/go-build,sharing=locked \
     CGO_ENABLED=1 ./build.sh -tags "sqlite_omit_load_extension $GO_TAGS" -trimpath -ldflags '-s -w -extldflags "-static"' \
     && cp cubix-api /cubix-api
@@ -29,7 +26,7 @@ ENV CUBIX_HOST=0.0.0.0 PORT=3000 CUBIX_DB=/var/lib/cubix/cubix.db CUBIX_WEB_DIR=
 ENV GOMEMLIMIT=256MiB
 COPY --from=backend /cubix-api /usr/local/bin/cubix-api
 # The build number identifies the commit: scripts/deploy.ts passes it with the commit
-# (compose.yaml's build arguments), rather than the image reading a copy of the repository's history. The server
+# (build arguments), rather than the image reading a copy of the repository's history. The server
 # loads /app/.env at start-up; written last, a new number recompiles nothing.
 ARG CUBIX_BUILD_NUMBER=0
 ARG CUBIX_COMMIT=

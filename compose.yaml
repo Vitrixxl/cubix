@@ -1,11 +1,9 @@
 services:
   api:
-    build:
-      context: .
-      # scripts/deploy.ts sets them for `pihost update` (the image reads no git history).
-      args:
-        CUBIX_BUILD_NUMBER: "${CUBIX_BUILD_NUMBER:-0}"
-        CUBIX_COMMIT: "${CUBIX_COMMIT:-}"
+    # Never built on the Raspberry Pi, whose 4 GiB a build fills: scripts/deploy.ts builds it on the developer's machine
+    # and loads it there. Elsewhere, compose.override.yaml builds it.
+    image: cubix-api:local
+    pull_policy: never
     ports:
       - "${CUBIX_PORT:-3000}:3000"
     environment:

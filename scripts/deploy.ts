@@ -1,7 +1,7 @@
 /**
  * Deploy the current `main` commit: push, build the native app on this machine and send it to the server's
- * repository, outside git; when the API changed since the commit the server runs, rebuild it on the Raspberry Pi
- * through pihost meanwhile and wait until it answers with this commit; then point dist/web, which its container reads
+ * repository, outside git; when the API changed since the commit the server runs, build its image here too, load it on
+ * the Raspberry Pi and wait until it answers with this commit; then point dist/web, which its container reads
  * at every request (compose.yaml), at the new build, and check the server gives it. The web app is no longer built:
  * the one the server has stays as it is, only its download/ directory changes.
  *
@@ -11,7 +11,7 @@
  * `CUBIX_PI` (ssh target) and `CUBIX_ORIGIN` (public API) override the defaults.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 
@@ -43,21 +43,23 @@ async function release(): Promise<Record<string, unknown> | null> {
 }
 
 if (!noPush) run("git", ["push"]);
-// The server is rebuilt and restarted only when what its image is made of changed since the commit it runs; otherwise
+// The server gets a new image and restarts only when what its image is made of changed since the commit it runs; otherwise
 // only the web app goes, which the server reads at every request.
 const running = String((await release())?.commit ?? "");
 const known = running !== "" && spawnSync("git", ["cat-file", "-e", `${running}^{commit}`], { cwd: root }).status === 0;
 const api = !known || spawnSync("git", ["diff", "--quiet", running, "HEAD", "--", "go-api", "data", "Dockerfile", "compose.yaml", ".dockerignore"], { cwd: root }).status !== 0;
-console.log(api ? "The API changed: the server is rebuilt." : `The API is unchanged since ${running.slice(0, 7)}: only the app to download is deployed.`);
-// The API's image builds on the Pi meanwhile, as pihost builds it (same project, files and build arguments): pihost
-// then finds it in its cache. Its output goes to a log, so it does not interleave with the app's build.
+console.log(api ? "The API changed: its image is built here and loaded on the server." : `The API is unchanged since ${running.slice(0, 7)}: only the app to download is deployed.`);
+// The API's image, for the Pi's architecture, is built here from the commit while the app is: never on the Pi, whose
+// memory a build fills. Its output goes to a log, so it does not interleave with the app's build.
 const pi = `/srv/pihost/apps/${APP}`;
-const PREBUILD_LOG = resolve(root, "dist/prebuild.log");
+const IMAGE = "cubix-api:local"; // compose.yaml's
+const IMAGE_LOG = resolve(root, "dist/image.log");
 mkdirSync(resolve(root, "dist"), { recursive: true });
-const prebuild = api && new Promise<number>((done) => {
-  const log = openSync(PREBUILD_LOG, "w");
-  spawn("ssh", [PI, `set -e; git -C ${pi}/repo pull --ff-only -q; CUBIX_BUILD_NUMBER=${build} CUBIX_COMMIT=${head} docker compose --project-name pihost-${APP} --project-directory ${pi}/repo -f ${pi}/repo/compose.yaml -f ${pi}/override.yaml build --quiet`], { stdio: ["ignore", log, log] })
-    .on("exit", (code) => done(code ?? 1));
+const image = api && new Promise<number>((done) => {
+  const log = openSync(IMAGE_LOG, "w");
+  // The build number and the commit go to the image as build arguments: it reads no git history.
+  spawn("bash", ["-o", "pipefail", "-c", `git archive ${head} Dockerfile go-api data | docker build --platform linux/arm64 --build-arg CUBIX_BUILD_NUMBER=${build} --build-arg CUBIX_COMMIT=${head} -t ${IMAGE} -`], { cwd: root, stdio: ["ignore", log, log] })
+    .on("exit", (code) => { closeSync(log); done(code ?? 1); });
 });
 // Away from dist/web, which the development server serves.
 const WEB = resolve(root, "dist/deploy");
@@ -83,11 +85,14 @@ writeFileSync(resolve(root, "dist/deploy.list"), [".files", ...changed].join("\n
 console.log(`Sending ${changed.length} of ${sums.size} files.`);
 // tar replaces a file it extracts over by a new one: a hard-linked file of the build served stays as it is.
 run("bash", ["-o", "pipefail", "-c", `tar -C "${WEB}" -cf - --verbatim-files-from -T "${resolve(root, "dist/deploy.list")}" | zstd -3 -T0 -q | ssh ${PI} 'set -e; mkdir -p ${dist}/files; cd ${dist}; rm -rf next; ${served.size ? "cp -al web/. next" : "mkdir next"}; zstd -dcq | tar -xf - -C next; cd next; name=web-$(date +%s); mv .files ../files/$name; cd ..; mv next $name'`]);
-if (prebuild) {
-  // pihost builds it again if that failed, and shows why.
-  if ((await prebuild) !== 0) console.warn(`Building the API ahead on the Pi failed: ${PREBUILD_LOG}\n${readFileSync(PREBUILD_LOG, "utf8").slice(-2000)}`);
-  // The build number and the commit go to the image as build arguments (compose.yaml): it reads no git history.
-  run("ssh", [PI, `CUBIX_BUILD_NUMBER=${build}`, `CUBIX_COMMIT=${head}`, "pihost", "update", APP]);
+if (image) {
+  if ((await image) !== 0) {
+    console.error(`Building the API's image failed: ${IMAGE_LOG}\n${readFileSync(IMAGE_LOG, "utf8").slice(-2000)}`);
+    console.error("On an \"exec format error\", arm64 emulation is off (a restart loses it): docker run --privileged --rm tonistiigi/binfmt --install arm64");
+    process.exit(1);
+  }
+  run("bash", ["-o", "pipefail", "-c", `docker save ${IMAGE} | zstd -3 -T0 -q | ssh ${PI} 'set -o pipefail; zstd -dcq | docker load'`]);
+  run("ssh", [PI, "pihost", "update", APP]);
 }
 // dist/web then links to the new build, renamed over the old link at once; the previous build stays for the pages
 // still open on it, older ones go.

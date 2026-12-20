@@ -66,8 +66,8 @@ bundles nommés par leur contenu et mis en cache définitivement, page toujours 
 Hors Docker, l'API sert `dist/web` quand il a été construit, sinon l'API seule.
 Les comptes, temps, sessions et marques d'apprentissage restent dans le volume `cubix-data`.
 `docker compose down` conserve ce volume. `CUBIX_PORT=8080` change le port publié.
-Sur la Raspberry Pi de 4 Go, le serveur Go est compilé en binaire statique ; les caches de modules
-et de compilation survivent à l'image. Le build Android se fait en local.
+Le serveur Go est un binaire statique ; les caches de modules et de compilation survivent à l'image.
+Rien ne se compile sur la Raspberry Pi de 4 Go : son image et le build Android se font en local.
 
 Les applications utilisent `https://cubix.vitrixxl.fr` par défaut. Pour travailler
 avec une API locale :

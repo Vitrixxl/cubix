@@ -1,0 +1,4 @@
+# Read beside compose.yaml by a plain `docker compose up --build`; pihost, which names its files, leaves it aside.
+services:
+  api:
+    build: .
