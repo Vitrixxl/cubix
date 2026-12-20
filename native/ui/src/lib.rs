@@ -966,27 +966,11 @@ impl App {
         }
         // A deletion's question over the page, and over what it shows over itself.
         if self.asking.value > 0.002 {
-            let (m, said, under) = (self.asking.value, self.said.clone(), view.overlay.take());
+            let (m, said, under, phone) = (self.asking.value, self.said.clone(), view.overlay.take(), self.ctx.phone);
             view.overlay = Some(page::piece(move |ui: &mut Ui, out: &mut Vec<Message>| {
                 if let Some(under) = under { under(ui, out) }
-                // The question, what it does, then the answers at the bottom right, under a hairline across the dialog.
                 let [question, detail, action] = said;
-                shell::dialog(
-                    ui,
-                    m,
-                    Message::Confirm(false),
-                    440.0,
-                    out,
-                    |ui, _| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        kit::tx(ui, question, 19.0, 700, theme::ink());
-                        kit::tx(ui, detail, 14.0, 400, theme::ink2());
-                    },
-                    |ui, out| {
-                        if kit::button(press::Look::Alarm, None, action, false).height(36.0).radius(9.0).show(ui).clicked() { out.push(Message::Confirm(true)) }
-                        if kit::button(press::Look::Outline, None, qbix_core::t("Cancel"), false).height(36.0).radius(9.0).show(ui).clicked() { out.push(Message::Confirm(false)) }
-                    },
-                );
+                shell::confirm(ui, phone, m, question, detail, action, Message::Confirm(true), Message::Confirm(false), out);
             }));
         }
         // The page left: another section, or the same one as its prefs had it (another of its pages).

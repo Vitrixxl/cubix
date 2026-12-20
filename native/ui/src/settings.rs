@@ -168,21 +168,16 @@ impl Page {
         if self.confirm.value > 0.002 {
             let m = self.confirm.value;
             view.overlay = Some(piece(move |ui, out| {
-                shell::dialog(
+                shell::confirm(
                     ui,
+                    ctx.phone,
                     m,
+                    t("Delete your account?"),
+                    t("Every solve, learned case and message goes, on every device. This cannot be undone."),
+                    t("Delete for good"),
+                    Msg::Delete,
                     Msg::AskDelete(false),
-                    460.0,
                     out,
-                    |ui, _| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        kit::tx(ui, t("Delete your account?"), 19.0, 700, ink());
-                        kit::tx(ui, t("Every solve, learned case and message goes, on every device. This cannot be undone."), 14.0, 400, ink2());
-                    },
-                    |ui, out| {
-                        if kit::button(Look::Alarm, None, t("Delete for good"), false).height(36.0).radius(9.0).show(ui).clicked() { out.push(Msg::Delete) }
-                        if kit::button(Look::Outline, None, t("Cancel"), false).height(36.0).radius(9.0).show(ui).clicked() { out.push(Msg::AskDelete(false)) }
-                    },
                 )
             }));
         }

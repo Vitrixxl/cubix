@@ -432,12 +432,15 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
     let o = open.clamp(0.0, 1.2);
     if o <= 0.002 { return }
     let c = content.clamp(0.0, 1.0);
-    if scrim(ui, window, 0.45 * o.min(1.0), "sheet-scrim") { out.push(d.close.clone()) }
     // Across the whole screen and against its bottom: only its top corners show, its foot hangs under the screen.
     let top = window.top() + window.height() / 8.0 + FOOT + window.height() * 0.9 * (1.0 - o);
     let pane = Rect::from_min_max(pos2(window.left(), top), pos2(window.right(), window.bottom() + FOOT));
+    let veil = ui.interact(window, egui::Id::unique("sheet-scrim"), Sense::click()).clicked();
+    let (by, shut) = pull(ui, egui::Id::unique("sheet-pane"), pane, o);
+    if veil || shut { out.push(d.close.clone()) }
+    fill(ui.painter(), window, 0.0, fade(Color::BLACK, 0.45 * o.min(1.0) * (1.0 - by / pane.height()).max(0.0)));
+    let pane = pane.translate(vec2(0.0, by));
     draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
-    ui.interact(pane, egui::Id::unique("sheet-pane"), Sense::click());
     let inner = Rect::from_min_max(pane.min + vec2(20.0, 12.0), pane.max - vec2(20.0, 28.0 + 2.0 * FOOT));
     let ctx = ui.ctx().clone();
     kit::modal(&ctx, || {
@@ -448,6 +451,36 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
             (d.body)(ui, out);
         })
     });
+}
+
+/// How far a phone's sheet at `pane` is pulled down by the finger (it goes back up when let go short), and whether
+/// it was let go far or fast enough to close it. What scrolls in it keeps its own drags; the rest pulls it.
+fn pull(ui: &Ui, id: egui::Id, pane: Rect, open: f32) -> (f32, bool) {
+    let key = id.with("pull");
+    if open <= 0.002 {
+        ui.data_mut(|d| d.remove::<crate::spring::Spring>(key));
+        return (0.0, false);
+    }
+    let by = ui.data(|d| d.get_temp::<crate::spring::Spring>(key)).map_or(0.0, |s| s.value);
+    let r = ui.interact(pane.translate(vec2(0.0, by)), id, Sense::click_and_drag());
+    let (dt, speed) = ui.input(|i| (i.stable_dt, i.pointer.velocity().y));
+    // Read before the data is held: the response asks the context, which the data's lock would block.
+    let (dragged, stopped, delta) = (r.dragged(), r.drag_stopped(), r.drag_delta().y);
+    // The speed the finger had as it was lifted: the frame that lifts it has none.
+    let fling = key.with("fling");
+    if dragged { ui.data_mut(|d| d.insert_temp(fling, speed)); }
+    let shut = stopped && (by > pane.height().min(600.0) * 0.25 || ui.data(|d| d.get_temp::<f32>(fling)).unwrap_or(0.0) > 900.0);
+    let (by, moving) = ui.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(key, || crate::spring::Spring::dialog(0.0));
+        if dragged {
+            s.set((s.value + delta).max(0.0));
+        } else if stopped && !shut {
+            s.to(0.0);
+        }
+        (s.value, s.step(dt))
+    });
+    if moving { ui.ctx().request_repaint() }
+    (by, shut)
 }
 
 /// The small bar a sheet is grabbed by.
@@ -489,26 +522,31 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
     let m = m.clamp(0.0, 1.0);
     let window = ui.max_rect();
     if phone {
-        if scrim(ui, window, 0.45 * m, "menu-scrim") { out.push(close) }
+        let veil = ui.interact(window, egui::Id::unique("menu-scrim"), Sense::click()).clicked();
         let foot = if cfg!(target_os = "android") { 30.0 } else { 16.0 } + FOOT;
         // Measured first: it rises from under the screen, whole, and leaves the same way.
         let id = egui::Id::unique("menu-height");
-        let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(window.height() * 0.5).min(window.height() * 0.875 + FOOT);
+        let (measured, most) = (ui.data(|d| d.get_temp::<f32>(id)), window.height() * 0.875 + FOOT);
+        let h = measured.unwrap_or(window.height() * 0.5).min(most);
         let y = window.bottom() + FOOT - h + window.height() * 0.6 * (1.0 - m);
-        let pane = Rect::from_min_max(pos2(window.left(), y), pos2(window.right(), y + h));
+        let (by, shut) = pull(ui, egui::Id::unique("menu-pane"), Rect::from_min_max(pos2(window.left(), y), pos2(window.right(), y + h)), m);
+        if veil || shut { out.push(close) }
+        fill(ui.painter(), window, 0.0, fade(Color::BLACK, 0.45 * m * (1.0 - by / h).max(0.0)));
+        let pane = Rect::from_min_max(pos2(window.left(), y + by), pos2(window.right(), y + by + h));
         draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
-        ui.interact(pane, egui::Id::unique("menu-pane"), Sense::click());
         let inner = Rect::from_min_max(pane.min + vec2(12.0, 12.0), pos2(pane.right() - 12.0, pane.bottom() - foot));
         let ctx = ui.ctx().clone();
         let used = kit::modal(&ctx, || {
             area(ui, inner, window, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 grab(ui);
-                kit::scroll(ui, "menu-content", |ui| {
+                let rows = |ui: &mut Ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     content(ui, out);
                     ui.min_rect().height()
-                })
+                };
+                // What fits is not in a scroll, which would keep the finger's drags: anywhere, they pull the sheet.
+                if measured.is_some_and(|v| v <= most) { ui.scope(rows).inner } else { kit::scroll(ui, "menu-content", rows) }
             })
         });
         // The room over it, its bar and the gap under that.
@@ -656,6 +694,36 @@ pub fn dialog_at<M>(ui: &mut Ui, m: f32, close: M, width: f32, top: Option<f32>,
         ui.data_mut(|d| d.insert_temp(id, used));
         ui.ctx().request_repaint();
     }
+}
+
+/// A deletion's question: what is asked, what it does, the answer that does it in the alarm's colour and the way out.
+/// A dialog on the desktop; on a phone a sheet under the thumb, pulled down to leave, its answers across it.
+#[allow(clippy::too_many_arguments)]
+pub fn confirm<M: Clone>(ui: &mut Ui, phone: bool, m: f32, question: String, detail: String, action: String, yes: M, no: M, out: &mut Vec<M>) {
+    let said = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        kit::tx(ui, question, 19.0, 700, ink());
+        kit::tx(ui, detail, 14.0, 400, ink2());
+    };
+    let answer = |look, name, phone| {
+        let b = kit::button(look, None, name, false);
+        if phone { b.width(W::Fill).height(50.0).radius(14.0) } else { b.height(36.0).radius(9.0) }
+    };
+    if phone {
+        return popover(ui, true, m, no.clone(), 0.0, 0.0, out, |ui, out| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 8, top: 8, bottom: 0 }).show(ui, |ui| {
+                said(ui);
+                ui.add_space(18.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if answer(Look::Alarm, action, true).show(ui).clicked() { out.push(yes) }
+                if answer(Look::Outline, t("Cancel"), true).show(ui).clicked() { out.push(no) }
+            });
+        });
+    }
+    dialog(ui, m, no.clone(), 440.0, out, |ui, _| said(ui), |ui, out| {
+        if answer(Look::Alarm, action, false).show(ui).clicked() { out.push(yes) }
+        if answer(Look::Outline, t("Cancel"), false).show(ui).clicked() { out.push(no) }
+    });
 }
 
 /// The sync's state for the rail: an icon and what it means.
