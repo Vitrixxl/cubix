@@ -725,6 +725,36 @@ pub fn rest(ui: &mut Ui) -> Rect {
     room
 }
 
+/// A value slid along `range` by `step`s, `text` saying it at the right of its title: dragged, pressed anywhere on its
+/// line, or moved by the arrows; the new value when it changes.
+pub fn slider(ui: &mut Ui, title: String, text: String, value: f32, range: std::ops::RangeInclusive<f32>, step: f32) -> Option<f32> {
+    let (lo, hi) = (*range.start(), *range.end());
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let name = title.clone();
+        egui::Sides::new().show(ui, |ui| tx1(ui, title, 13.0, 600, ink3()), |ui| tx1(ui, text, 15.0, 600, ink()));
+        // As tall as a finger, the line thin in its middle.
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click_and_drag());
+        r.widget_info(|| egui::WidgetInfo::slider(true, value as f64, &name));
+        let (left, width, y) = (rect.left() + 12.0, rect.width() - 24.0, rect.center().y);
+        let mut next = value;
+        if let Some(at) = r.interact_pointer_pos().filter(|_| r.dragged() || r.clicked()) { next = lo + (at.x - left) / width * (hi - lo) }
+        if r.has_focus() {
+            let by = ui.input(|i| i.key_pressed(egui::Key::ArrowRight) as i32 - i.key_pressed(egui::Key::ArrowLeft) as i32);
+            next += by as f32 * step;
+        }
+        let next = (((next - lo) / step).round() * step + lo).clamp(lo, hi);
+        let x = left + width * ((next - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let line = |to: f32| Rect::from_min_max(egui::pos2(left - 3.0, y - 3.0), egui::pos2(to, y + 3.0));
+        fill_rect(ui.painter(), line(left + width + 3.0), 3.0, track());
+        fill_rect(ui.painter(), line(x), 3.0, acc());
+        let knob = if r.dragged() || r.has_focus() { 12.0 } else { 10.0 };
+        ui.painter().circle_filled(egui::pos2(x, y), knob, ink());
+        r.on_hover_cursor(egui::CursorIcon::PointingHand);
+        ((next - value).abs() > step / 4.0).then_some(next)
+    }).inner
+}
+
 /// A row of cells sharing the width by `portions` (as many as there are cells), `height` tall; each is drawn by
 /// `cell(i, ui)`, its content centred down the row.
 pub fn cells(ui: &mut Ui, height: f32, portions: &[f32], mut cell: impl FnMut(usize, &mut Ui)) -> Rect {

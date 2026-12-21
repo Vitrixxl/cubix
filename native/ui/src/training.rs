@@ -479,10 +479,15 @@ impl Page {
         // the time runs until it is stopped, by a smart cube solved when one is connected.
         if self.acts(ctx) == Kind::Recognition && self.current.is_some() && (self.zen || self.module.is_some()) {
             let seconds = Self::seconds(ctx);
+            // Out of sight a while (the app left, its window hidden), the time stands still.
+            if dt > 1.0 {
+                let away = Duration::from_secs_f32(dt);
+                (self.shown_at, self.answered_at) = (self.shown_at + away, self.answered_at + away);
+            }
             // Frames keep coming through a change of case too: without them its time would only move with the pointer.
             moving |= !self.revealed || seconds > 0;
             if self.revealed {
-                if seconds > 0 && now - self.answered_at >= Duration::from_millis(1500) { task = self.recog_next(ctx) }
+                if seconds > 0 && now - self.answered_at >= Self::pause(ctx) { task = self.recog_next(ctx) }
             } else if seconds > 0 && now - self.shown_at >= Duration::from_secs(seconds as u64) {
                 task = self.recognised(now, true, ctx);
             } else if let Some(cube) = ctx.smart.cube.as_ref().filter(|_| seconds == 0) {
@@ -499,6 +504,9 @@ impl Page {
 
     /// The time a recognition case shows for; none (0): until it is stopped.
     fn seconds(ctx: &Ctx) -> u32 { ctx.store.settings.pref("training.seconds").and_then(|s| s.parse().ok()).unwrap_or(0) }
+
+    /// With a time per case, how long its answer stays before the next one comes.
+    fn pause(ctx: &Ctx) -> Duration { Duration::from_secs_f32(ctx.store.settings.pref("training.pause").and_then(|s| s.parse().ok()).filter(|s| (0.0..=60.0).contains(s)).unwrap_or(1.5)) }
 
     /// The cube once a case is set up on a solved one.
     fn case_state(scramble: &str) -> qbix_core::cube::Cube {
@@ -571,6 +579,8 @@ impl Page {
             Msg::Release => {
                 if let Some(stop) = self.timer.release(now) { task = self.stopped(stop, ctx) }
             }
+            // A press meant for the case whose time just ran out does not skip its answer.
+            Msg::Next if self.acts(ctx) == Kind::Recognition && self.tries.last().is_some_and(|x| x.2) && now - self.answered_at < Duration::from_millis(400) => {}
             Msg::Next if self.acts(ctx) == Kind::Recognition => task = self.recog_next(ctx),
             Msg::Next => task = self.next(ctx),
             // No state drawn yet: its solutions would be those of a solved cube.
@@ -662,7 +672,8 @@ impl Page {
                     self.timer.reset();
                     // What was still being worked out for the case left comes too late for this one.
                     self.asked += 1;
-                    (self.shown_at, self.armed) = (now, false);
+                    // Its answer stays as long as the first time.
+                    (self.shown_at, self.answered_at, self.armed) = (now, now, false);
                     self.swap.set(0.0);
                     self.swap.to(1.0);
                 }
@@ -889,6 +900,8 @@ impl Page {
                 }
                 None if zen => {
                     let count = match acts {
+                        // A phone's line has no room for the mean beside a long name.
+                        Kind::Recognition if ctx.phone => qbix_core::i18n::plural(self.tries.len(), "{0} case", "{0} cases"),
                         Kind::Recognition => Self::recog_count(&self.tries),
                         Kind::Review => qbix_core::i18n::plural(self.round(ctx).len(), "{0} case", "{0} cases"),
                         _ => qbix_core::i18n::plural(self.session.map_or(0, |s| ctx.store.solves_of(s).count()), "{0} try", "{0} tries"),
@@ -1130,10 +1143,13 @@ impl Page {
         let start = if pool.is_empty() { (t("Choose cases first"), false, Msg::Begin) } else { (t("Start"), true, Msg::Begin) };
         Self::config(ui, "recognition", out, start, |ui, out| {
             let seconds = Self::seconds(ctx);
-            kit::sec(ui, t("Time per case"), None, |ui| {
-                let choices = [0u32, 2, 4, 8];
-                let items: Vec<(String, bool)> = choices.iter().map(|&s| (if s == 0 { t("No limit") } else { format!("{s} s") }, s == seconds)).collect();
-                if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Seconds(choices[i])) }
+            kit::column(ui, 16.0, |ui| {
+                let text = if seconds == 0 { t("No limit") } else { format!("{seconds} s") };
+                if let Some(s) = kit::slider(ui, t("Time per case"), text, seconds as f32, 0.0..=20.0, 1.0) { out.push(Msg::Seconds(s as u32)) }
+                // Without a limit, the next case waits to be asked for.
+                if seconds == 0 { return }
+                let pause = Self::pause(ctx).as_secs_f32();
+                if let Some(s) = kit::slider(ui, t("Time between cases"), format!("{pause:.1} s"), pause, 0.0..=10.0, 0.5) { out.push(Msg::Set("training.pause", s.to_string())) }
             });
             Self::view_settings(ui, ctx, out);
             if kit::pick(ui, t("Cases"), qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")) { out.push(Msg::Drawer(Some(Pane::Choose))) }
@@ -1922,6 +1938,10 @@ impl Page {
                 tx(ui, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 22.0, 600, ink());
                 Self::centred_text(ui, Self::alg_of(ctx, c), 17.0, 600, ink());
                 if let Some(&(_, ms, false)) = self.tries.last() { tx(ui, fmt_solve(ms, Default::default()), 34.0, 600, acc_ink()); }
+                if seconds > 0 {
+                    let left = 1.0 - (self.now - self.answered_at).as_secs_f32() / Self::pause(ctx).as_secs_f32().max(0.01);
+                    kit::short_bar(ui, 240.0, left.clamp(0.0, 1.0), ink3());
+                }
                 tx(ui, if ctx.phone { t("Tap for the next one") } else { t("Press Space for the next one") }, 13.0, 600, acc_ink());
             } else if seconds > 0 {
                 let gone = (elapsed / seconds as f32).clamp(0.0, 1.0);
@@ -2023,4 +2043,42 @@ impl Page {
         );
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A recognition with a time per case goes on by itself, frame after frame, its answers shown as long as asked.
+    #[test]
+    fn a_timed_recognition_goes_on_by_itself() {
+        let mut store = qbix_core::store::Store::memory();
+        store.settings.training_cases.insert("picked".into(), vec!["OLL 21".into(), "OLL 22".into()]);
+        for id in ["OLL 21", "OLL 22"] { store.set_learned(id, true, vec![]) }
+        for (k, v) in [("training.kind", "recognition"), ("training.seconds", "2"), ("training.pause", "3")] { store.settings.set_pref(k, v) }
+        let mut ctx = Ctx::new(store);
+        let mut page = Page::new(&ctx);
+        let ago = |s| Instant::now() - Duration::from_secs(s);
+        let frame = |page: &mut Page, ctx: &mut Ctx, dt: f32| page.step(dt, Instant::now(), ctx).0;
+        let _ = page.update(Msg::Begin, &mut ctx);
+        let first = page.current.clone();
+        assert!(first.is_some() && frame(&mut page, &mut ctx, 0.01) && !page.revealed);
+        // Its seconds gone: the answer, counted for those seconds; a press come just too late does not skip it.
+        page.shown_at = ago(5);
+        assert!(frame(&mut page, &mut ctx, 0.01) && page.revealed);
+        assert_eq!((page.tries.len(), page.tries[0].1, page.tries[0].2), (1, 2000, true));
+        let _ = page.update(Msg::Next, &mut ctx);
+        assert!(page.revealed && page.current == first);
+        // Then the pause asked for, no less, and the next case, its time started.
+        page.answered_at = ago(2);
+        assert!(frame(&mut page, &mut ctx, 0.01) && page.revealed);
+        page.answered_at = ago(4);
+        assert!(frame(&mut page, &mut ctx, 0.01) && !page.revealed && page.current != first);
+        assert!(frame(&mut page, &mut ctx, 0.01) && page.shown_at.elapsed() < Duration::from_secs(1));
+        // Back to the one before: it stays. Away for a while: the time stood still.
+        let _ = page.update(Msg::Back, &mut ctx);
+        assert!(frame(&mut page, &mut ctx, 0.01) && page.revealed && page.current == first);
+        page.answered_at = ago(60);
+        assert!(frame(&mut page, &mut ctx, 59.0) && page.revealed && page.current == first);
+    }
 }
