@@ -14,6 +14,7 @@ pub mod i18n;
 pub mod import;
 pub mod live;
 pub mod methods;
+pub mod modules;
 pub mod puzzles;
 pub mod routine;
 pub mod scramble;

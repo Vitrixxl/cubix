@@ -140,14 +140,33 @@ pub struct Settings {
     pub onboarded: bool,
     /// Where each page was left (the method shown, the set chosen…), by key.
     pub prefs: BTreeMap<String, String>,
+    /// The training modules made here.
+    pub modules: Vec<crate::modules::Module>,
+    /// The module running, or being edited: its settings stand over the training's own.
+    #[serde(skip)]
+    pub module: Option<crate::modules::Module>,
     /// The prefs as they were before the last change of page, for the page left to be drawn on its way out.
     #[serde(skip)]
     pub past: Option<BTreeMap<String, String>>,
 }
 
 impl Settings {
-    pub fn pref(&self, key: &str) -> Option<&str> { self.past.as_ref().filter(|_| PAST.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(&self.prefs).get(key).map(String::as_str) }
-    pub fn set_pref(&mut self, key: &str, value: impl Into<String>) { self.prefs.insert(key.into(), value.into()); }
+    pub fn pref(&self, key: &str) -> Option<&str> {
+        if let Some(m) = self.module.as_ref().filter(|_| crate::modules::owns(key)) { return m.prefs.get(key).map(String::as_str) }
+        self.past.as_ref().filter(|_| PAST.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(&self.prefs).get(key).map(String::as_str)
+    }
+    pub fn set_pref(&mut self, key: &str, value: impl Into<String>) {
+        let prefs = match &mut self.module { Some(m) if crate::modules::owns(key) => &mut m.prefs, _ => &mut self.prefs };
+        prefs.insert(key.into(), value.into());
+    }
+
+    /// How the training's cases come.
+    pub fn order(&self) -> &str { if self.module.is_some() { self.pref("training.order").unwrap_or("random") } else { &self.training_order } }
+    pub fn set_order(&mut self, order: impl Into<String>) { if self.module.is_some() { self.set_pref("training.order", order) } else { self.training_order = order.into() } }
+
+    /// The cases chosen to train, learned or not.
+    pub fn picked(&self) -> &[String] { self.module.as_ref().map(|m| &m.cases).or_else(|| self.training_cases.get("picked")).map_or(&[], Vec::as_slice) }
+    pub fn set_picked(&mut self, cases: Vec<String>) { match &mut self.module { Some(m) => m.cases = cases, None => { self.training_cases.insert("picked".into(), cases); } } }
 }
 
 static PAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -171,6 +190,8 @@ impl Default for Settings {
             reminders: false,
             onboarded: false,
             prefs: BTreeMap::new(),
+            modules: Vec::new(),
+            module: None,
             past: None,
         }
     }

@@ -418,9 +418,10 @@ impl App {
     /// What a section asks for as it is entered (its figures read again, what it shows loaded).
     fn enter_section(&mut self) -> Task<Message> {
         match self.section {
-            // QBIX_MODULE starts a module of the daily training, for the captures.
-            Section::Training => match std::env::var("QBIX_MODULE").ok().and_then(|m| qbix_core::routine::MODULES.iter().find(|x| x.0 == m)) {
-                Some(m) if self.entered => self.training.update(training::Msg::Start(Some(m.0)), &mut self.ctx).map(Message::Training),
+            // QBIX_MODULE starts a module (of the daily training, or by its id), QBIX_EDIT opens one's settings, for the captures.
+            Section::Training => match std::env::var("QBIX_MODULE").ok() {
+                Some(m) if self.entered => self.training.update(training::Msg::Start(Some(m)), &mut self.ctx).map(Message::Training),
+                None if self.entered && let Ok(id) = std::env::var("QBIX_EDIT") => self.training.update(training::Msg::ModuleEdit(Some(id)), &mut self.ctx).map(Message::Training),
                 // QBIX_ZEN starts the tab's training, for the captures.
                 None if self.entered && std::env::var_os("QBIX_ZEN").is_some() => self.training.update(training::Msg::Begin, &mut self.ctx).map(Message::Training),
                 // QBIX_PANE=daily|choose|cases|set:<set> opens the daily training's settings, the cases' choice, their figures or a set's cases, for the captures.
@@ -680,6 +681,7 @@ impl App {
             Message::Profile(m) => self.profile.update(m, &mut self.ctx).map(Message::Profile),
             Message::Challenges(m) => self.challenges.update(m, &mut self.ctx).map(Message::Challenges),
             Message::Algs(algs::Msg::Train(ids)) => {
+                self.training.leave(&mut self.ctx);
                 self.ctx.store.settings.set_pref("training.kind", "cases");
                 // A set sent before any of its cases is learned is trained whole.
                 if ids.iter().any(|id| !self.ctx.store.is_learned(id)) { self.ctx.store.settings.set_pref("training.pick", "all") }
@@ -687,6 +689,7 @@ impl App {
                 Task::batch([task, self.update(Message::Go(Section::Training))])
             }
             Message::Algs(algs::Msg::TrainSteps(kind)) => {
+                self.training.leave(&mut self.ctx);
                 self.ctx.store.settings.set_pref("training.steps", kind);
                 self.ctx.store.settings.set_pref("training.kind", "steps");
                 self.update(Message::Go(Section::Training))
@@ -1032,6 +1035,7 @@ fn deletion(m: &Message) -> Option<[&'static str; 3]> {
         Message::Timer(timer::Msg::Delete(_)) => ["Delete this solve?", "It leaves its session and your statistics, on every device.", "Delete"],
         Message::Timer(timer::Msg::DeleteSession(_)) => ["Delete this session and its solves?", "Its solves leave your statistics, on every device.", "Delete"],
         Message::Training(training::Msg::Delete | training::Msg::AvgDelete) => ["Delete the last try?", "It leaves the training's figures.", "Delete"],
+        Message::Training(training::Msg::ModuleDelete(_)) => ["Delete this module?", "What you trained with it stays in your figures.", "Delete"],
         Message::Social(social::Msg::Unfriend(_)) => ["Remove this friend?", "You will no longer see each other's times. You can ask again later.", "Remove"],
         _ => return None,
     })

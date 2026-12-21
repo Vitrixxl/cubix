@@ -34,6 +34,8 @@ pub struct Day {
     pub tried: u32,
     pub cross_goal: u32,
     pub cross_moves: u32,
+    /// The other modules (modules.rs): the tries done of each, or the seconds spent on it.
+    pub modules: std::collections::BTreeMap<String, u32>,
     /// Every module chosen that day was done.
     pub full: bool,
 }
@@ -45,15 +47,27 @@ impl Day {
 
 fn number(store: &Store, key: &str, or: u32) -> u32 { store.settings.pref(key).and_then(|v| v.parse().ok()).unwrap_or(or) }
 
-/// The modules chosen.
-pub fn chosen(store: &Store) -> Vec<&'static str> {
-    let list = store.settings.pref("daily.modules").unwrap_or("");
-    MODULES.iter().map(|m| m.0).filter(|m| list.split(',').any(|x| x == *m)).collect()
+/// The modules chosen: the four of the day first, in the order they are done, then the others as they were added.
+pub fn chosen(store: &Store) -> Vec<String> {
+    let list: Vec<&str> = store.settings.pref("daily.modules").unwrap_or("").split(',').collect();
+    MODULES.iter().map(|m| m.0).filter(|m| list.contains(m)).chain(list.iter().copied().filter(|m| crate::modules::exists(store, m))).map(String::from).collect()
+}
+
+/// Whether a module is in the daily training.
+pub fn in_daily(store: &Store, module: &str) -> bool { store.settings.pref("daily.modules").unwrap_or("").split(',').any(|m| m == module) }
+
+/// A module's name.
+pub fn name(store: &Store, module: &str) -> String { MODULES.iter().find(|m| m.0 == module).map(|m| crate::i18n::t(m.1)).or_else(|| crate::modules::find(store, module).map(|m| m.title())).unwrap_or_default() }
+
+/// So much more of a module done today.
+pub fn add(store: &mut Store, module: &str, by: u32) {
+    *today_mut(store).modules.entry(module.into()).or_default() += by;
+    settle(store);
 }
 
 pub fn toggle(store: &mut Store, module: &str) {
-    let mut list: Vec<&str> = chosen(store);
-    if list.contains(&module) { list.retain(|m| *m != module) } else { list.push(MODULES.iter().find(|m| m.0 == module).map_or("", |m| m.0)) }
+    let mut list: Vec<String> = store.settings.pref("daily.modules").unwrap_or("").split(',').filter(|m| !m.is_empty()).map(String::from).collect();
+    if list.iter().any(|m| m == module) { list.retain(|m| m != module) } else { list.push(module.into()) }
     store.settings.set_pref("daily.modules", list.join(","));
     settle(store);
 }
@@ -84,14 +98,15 @@ pub fn progress(store: &Store, module: &str) -> (u32, u32) {
             (false, n) => (d.recog, n),
         },
         "avg" => (d.avg.len() as u32, avg_n(store)),
-        _ => (d.tried, cross_count(store)),
+        "cross" => (d.tried, cross_count(store)),
+        _ => (d.modules.get(module).copied().unwrap_or(0), crate::modules::find(store, module).map_or(1, |m| m.amount())),
     }
 }
 
 pub fn done(store: &Store, module: &str) -> bool { let (n, of) = progress(store, module); n >= of }
 
 /// The first module chosen that is not done today.
-pub fn next(store: &Store) -> Option<&'static str> { chosen(store).into_iter().find(|m| !done(store, m)) }
+pub fn next(store: &Store) -> Option<String> { chosen(store).into_iter().find(|m| !done(store, m)) }
 
 /// Says whether today is complete, after anything changed.
 pub fn settle(store: &mut Store) {
@@ -200,7 +215,7 @@ mod tests {
         toggle(&mut s, "cross");
         toggle(&mut s, "avg");
         assert_eq!(chosen(&s), ["avg", "cross"]);
-        assert_eq!(next(&s), Some("avg"));
+        assert_eq!(next(&s).as_deref(), Some("avg"));
         // Two perfect days before today, at five moves.
         for back in [2, 1] {
             s.routine.insert(now - back, Day { found: 5, tried: 5, cross_goal: 5, cross_moves: 5, avg: vec![(10_000, Penalty::None); 5], full: true, ..Day::default() });
@@ -209,7 +224,7 @@ mod tests {
             assert_eq!(cross_answered(&mut s, true), (i == 4).then_some(6));
         }
         assert_eq!(cross_moves(&s), 6);
-        assert_eq!(next(&s), Some("avg"));
+        assert_eq!(next(&s).as_deref(), Some("avg"));
         for ms in [9000, 9000, 9000, 9000, 20_000] { today_mut(&mut s).avg.push((ms, Penalty::None)) }
         settle(&mut s);
         assert_eq!(today(&s).average(), Some(9000.0));

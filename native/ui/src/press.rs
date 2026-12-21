@@ -111,6 +111,15 @@ pub struct RowLayout {
 
 impl RowLayout {
     pub fn new(ui: &Ui, bits: Vec<Bit>, spacing: f32, wrap: f32) -> Self {
+        // Lines have what the rest of the row leaves: the bits beside them are measured first.
+        let count = bits.iter().filter(|b| !matches!(b, Bit::Fill)).count();
+        let beside: f32 = bits.iter().map(|b| match b {
+            Bit::Text(s, size, w, c) => galley(ui, s.clone(), *size, *w, *c, f32::INFINITY).size().x,
+            Bit::Icon(g, size, c) => icon_galley(ui, *g, *size, *c).size().x,
+            Bit::Paint(size, _) => size.x,
+            _ => 0.0,
+        }).sum::<f32>() + spacing * count.saturating_sub(1) as f32;
+        let wrap = (wrap - beside).max(10.0);
         let bits = bits.into_iter().map(|b| match b {
             Bit::Text(s, size, w, c) => Sized::Galley(galley(ui, s, size, w, c, f32::INFINITY)),
             Bit::Icon(g, size, c) => Sized::Icon(icon_galley(ui, g, size, c)),
