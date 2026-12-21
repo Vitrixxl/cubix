@@ -41,12 +41,25 @@ pub struct Shown {
     pub room: bool,
 }
 
-/// A case's picture at `size`.
-pub fn case(ui: &mut Ui, c: &Case, size: f32) -> egui::Response { case_in(ui, c, size, Shown::default()) }
+/// The square of a picture that reaches `reach` of it, as large as `room` lets that reach be; only the reach is taken.
+fn fit(ui: &mut Ui, room: egui::Vec2, reach: egui::Vec2, sense: Sense) -> (Rect, egui::Response) {
+    let size = (room / reach).min_elem();
+    let (slot, response) = ui.allocate_exact_size(reach * size, sense);
+    (Rect::from_center_size(slot.center(), vec2(size, size)), response)
+}
 
-/// A case's picture at `size`, drawn as `shown`.
-pub fn case_in(ui: &mut Ui, c: &Case, size: f32, shown: Shown) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+/// What a case's picture reaches of its square: all of it, but for a cube in 3D keeping the hidden stickers' room.
+fn reach(c: &Case, shown: Shown) -> egui::Vec2 {
+    let solid = c.size().is_some() && (shown.solid || !cube3d::top_view(&c.stage));
+    if solid && shown.room { cube3d::REACH_ROOM } else { vec2(1.0, 1.0) }
+}
+
+/// A case's picture at `size`.
+pub fn case(ui: &mut Ui, c: &Case, size: f32) -> egui::Response { case_in(ui, c, vec2(size, size), Shown::default()) }
+
+/// A case's picture as large as `room` lets it be, drawn as `shown`.
+pub fn case_in(ui: &mut Ui, c: &Case, room: egui::Vec2, shown: Shown) -> egui::Response {
+    let (rect, response) = fit(ui, room, reach(c, shown), Sense::hover());
     draw_case_in(ui, rect, c, shown);
     response
 }
@@ -80,9 +93,10 @@ pub fn draw_case_in(ui: &Ui, rect: Rect, c: &Case, shown: Shown) {
     }
 }
 
-/// A case after other moves than its setup (a turn of the top before it), with its mask, drawn as `shown`.
-pub fn scrambled(ui: &mut Ui, c: &Case, moves: &str, size: f32, shown: Shown) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+/// A case after other moves than its setup (a turn of the top before it), with its mask, drawn as `shown`, as large as
+/// `room` lets it be.
+pub fn scrambled(ui: &mut Ui, c: &Case, moves: &str, room: egui::Vec2, shown: Shown) -> egui::Response {
+    let (rect, response) = fit(ui, room, reach(c, shown), Sense::hover());
     if c.size().is_none() { draw_case_in(ui, rect, c, shown) } else if ui.is_rect_visible(rect) { scrambled_in(ui, rect, c, moves, shown) }
     response
 }
@@ -125,9 +139,9 @@ pub fn moves(ui: &mut Ui, setup: &str, n: usize, mask: Mask, top: bool, size: f3
 }
 
 /// A 3×3 in the WCA colours after `setup`, turned whole by a drag to see its other sides; a new setup brings it back
-/// to the usual angle.
-pub fn turnable(ui: &mut Ui, setup: &str, size: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::drag());
+/// to the usual angle. As large as `room` lets it be.
+pub fn turnable(ui: &mut Ui, setup: &str, room: egui::Vec2) -> egui::Response {
+    let (rect, response) = fit(ui, room, cube3d::REACH, Sense::drag());
     let id = response.id.with("angle");
     let (mut yaw, mut pitch) = ui.data(|d| d.get_temp::<(f32, f32, String)>(id)).filter(|a| a.2 == setup).map_or((View3::default().yaw, View3::default().pitch), |a| (a.0, a.1));
     let d = response.drag_delta();

@@ -118,6 +118,11 @@ impl View3 {
 /// How large the cube is drawn where the far sides' stickers may float beside it.
 const ROOM: f32 = 0.74;
 
+/// What a cube reaches of the square it is drawn in, across and down: turned any way across and at the usual angle
+/// down, and, with the room of the far sides' stickers kept, those stickers with it.
+pub const REACH: egui::Vec2 = egui::vec2(0.9, 0.84);
+pub const REACH_ROOM: egui::Vec2 = egui::vec2(0.88, 0.67);
+
 fn rotate(v: [f32; 3], axis: usize, a: f32) -> [f32; 3] {
     let (s, c) = a.sin_cos();
     let [x, y, z] = v;
@@ -363,6 +368,21 @@ mod tests {
                         for v in &mesh.vertices { assert!(around.contains(v.pos), "yaw {yaw}+{off} pitch {pitch}: {:?} out of {around:?}", v.pos) }
                     }
                 }
+            }
+        }
+    }
+
+    /// What `diagram` counts on to draw a case larger than its room: nothing drawn leaves `REACH_ROOM`.
+    #[test]
+    fn a_case_keeps_to_its_reach() {
+        let rect = Rect::from_center_size(Point::ZERO, egui::vec2(1000.0, 1000.0));
+        let within = Rect::from_center_size(Point::ZERO, REACH_ROOM * 1000.0);
+        for c in qbix_core::catalog::catalog().cases.iter().filter(|c| c.size().is_some_and(|n| n <= 3)) {
+            let mut cube = Cube::solved(c.size().unwrap());
+            cube.apply(&qbix_core::alg::expand(&c.setup));
+            for s in shapes(rect, &cube.facing_front(), &CASE, Mask::for_stage(&c.stage), &View3::hinted(true, true)) {
+                let b = s.visual_bounding_rect();
+                assert!(!b.is_positive() || within.contains_rect(b), "{}: {b:?}", c.id);
             }
         }
     }

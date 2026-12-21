@@ -194,7 +194,7 @@ impl Setup {
 }
 
 /// A case drawn over the time, as large as the room it is given.
-type Picture<'a> = Box<dyn FnOnce(&mut Ui, f32) + 'a>;
+type Picture<'a> = Box<dyn FnOnce(&mut Ui, egui::Vec2) + 'a>;
 
 fn seed(n: u64) -> u64 { qbix_core::store::now_ms().rotate_left(13) ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15) }
 
@@ -572,6 +572,8 @@ impl Page {
             }
             Msg::Next if self.acts(ctx) == Kind::Recognition => task = self.recog_next(ctx),
             Msg::Next => task = self.next(ctx),
+            // No state drawn yet: its solutions would be those of a solved cube.
+            Msg::Reveal if self.acts(ctx) == Kind::Steps && self.scramble.is_empty() => {}
             Msg::Reveal => {
                 self.revealed = !self.revealed;
                 if self.acts(ctx) == Kind::Steps && self.solutions.is_none() {
@@ -1183,8 +1185,8 @@ impl Page {
         // The case itself, turned by the random AUF as its moves would have: always without its setup, else once shown.
         let told = self.revealed || alone || Self::solution_shown(ctx);
         let drawn = (told || !Self::setup_shown(ctx)) && !self.scramble.is_empty();
-        let (shown, size) = (Self::shown(ctx), if ctx.phone { ctx.width - 40.0 } else { 360.0_f32 });
-        let picture: Option<Picture> = drawn.then(|| Box::new(move |ui: &mut Ui, room: f32| { diagram::scrambled(ui, c, &self.scramble, size.min(room), shown); }) as Picture);
+        let shown = Self::shown(ctx);
+        let picture: Option<Picture> = drawn.then(|| Box::new(move |ui: &mut Ui, room: egui::Vec2| { diagram::scrambled(ui, c, &self.scramble, room, shown); }) as Picture);
         if !alone { self.live_options(ui, ctx, c, true, out) }
         self.stage(
             ui,
@@ -1223,8 +1225,8 @@ impl Page {
         let (spec, _) = self.target(ctx);
         let last = self.last.and_then(|id| ctx.store.get(id)).map(|s| fmt_solve(s.time_ms, s.penalty));
         // The state to solve over the time, as large as the room lets it be, as a case is: turned by a drag.
-        let size = if ctx.phone { ctx.width - 40.0 } else { 360.0_f32 };
-        let picture: Option<Picture> = (!self.scramble.is_empty()).then(|| Box::new(move |ui: &mut Ui, room: f32| { diagram::turnable(ui, &self.scramble, size.min(room)); }) as Picture);
+        let beside = Self::beside(ui);
+        let picture: Option<Picture> = (!self.scramble.is_empty()).then(|| Box::new(move |ui: &mut Ui, room: egui::Vec2| self.state_cube(ui, room, beside)) as Picture);
         self.stage(
             ui,
             ctx,
@@ -1232,16 +1234,7 @@ impl Page {
             out,
             picture,
             |ui| {
-                if self.revealed {
-                    match &self.solutions {
-                        Some(list) => {
-                            ui.allocate_ui(vec2(ui.available_width().min(420.0), 0.0), |ui| kit::rows(ui, |ui| for (m, slot) in list { kit::alg_line(steps::held(m)).value(slot.clone()).show(ui); }));
-                        }
-                        None => {
-                            kit::small(ui, t("Searching the shortest solutions…"));
-                        }
-                    }
-                }
+                if self.revealed && !beside { self.solutions_list(ui) }
             },
             |ui, out| {
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -1252,6 +1245,32 @@ impl Page {
                 self.fixes(ui, ctx, out);
             },
         );
+    }
+
+    /// Whether the window is wide enough for the solutions to stand beside the cube, which then keeps its size.
+    fn beside(ui: &Ui) -> bool {
+        // The cube is about as wide as it is tall, and the words and buttons take some 200 of the height.
+        let room = ui.available_size_before_wrap();
+        room.x - (room.y - 200.0) > 640.0
+    }
+
+    /// A state on a cube, as large as `room` lets it be; its solutions, once asked, on its right when `beside`.
+    fn state_cube(&self, ui: &mut Ui, room: egui::Vec2, beside: bool) {
+        let right = ui.max_rect().right();
+        let cube = diagram::turnable(ui, &self.scramble, room).rect;
+        if !self.revealed || !beside { return }
+        let slot = Rect::from_min_max(pos2(cube.right() + 24.0, cube.top()), pos2(right.min(cube.right() + 384.0), cube.bottom()));
+        // Its own layer of the layout: what stands beside the cube does not count in the room under it.
+        let mut side = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::top_down(Align::Center)));
+        kit::middle(&mut side, "solutions", |ui| self.solutions_list(ui));
+    }
+
+    /// The shortest solutions of the state, or that they are searched.
+    fn solutions_list(&self, ui: &mut Ui) {
+        match &self.solutions {
+            Some(list) => { ui.allocate_ui(vec2(ui.available_width().min(420.0), 0.0), |ui| kit::rows(ui, |ui| for (m, slot) in list { kit::alg_line(steps::held(m)).value(slot.clone()).show(ui); })); }
+            None => { kit::small(ui, t("Searching the shortest solutions…")); }
+        }
     }
 
     /// A scramble to memorise: the cube in the middle, its memo once asked, the next one under the thumb.
@@ -1265,14 +1284,16 @@ impl Page {
                 let text = if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.replace(' ', "\u{2004}") };
                 ui.with_layout(egui::Layout::top_down(if ctx.phone { Align::Min } else { Align::Center }), |ui| tx(ui, text, if ctx.phone { 20.0 } else { 27.0 }, 600, fade(ink(), self.swap.value.clamp(0.0, 1.0))));
             },
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 18.0;
+            |ui, room| {
                 if !self.scramble.is_empty() {
                     let mut cube = qbix_core::cube::Cube::solved(3);
                     cube.apply(&self.scramble);
                     let setup = format!("{} {}", self.scramble, qbix_core::alg::upright(&cube).unwrap_or_default());
-                    diagram::turnable(ui, &setup, if ctx.phone { 220.0 } else { 260.0 });
+                    diagram::turnable(ui, &setup, room);
                 }
+            },
+            |ui| {
+                ui.spacing_mut().item_spacing.y = if ctx.phone { 10.0 } else { 14.0 };
                 if self.revealed && !self.scramble.is_empty() {
                     let m = qbix_core::bld::memo(&self.scramble);
                     let turned = |p: &qbix_core::bld::Part| if p.turned.is_empty() { t("None") } else { p.turned.iter().collect::<String>() };
@@ -1675,7 +1696,7 @@ impl Page {
         let a = self.chrome();
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
         let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { last.unwrap_or_else(|| "0.00".into()) };
-        let size = if ctx.phone { 112.0 } else { 200.0 } * if digits.len() > 5 { 0.8 } else { 1.0 };
+        let size = if ctx.phone { 112.0 } else { 200.0 };
         ui.add_space(8.0);
         // The case drawn in place of the moves that make it, when its setup is not shown.
         // A step's state comes with its moves: they are what scrambles the cube.
@@ -1697,30 +1718,25 @@ impl Page {
         let room = kit::rest(ui);
         let foot_h = 84.0;
         let middle = Rect::from_min_max(room.min, pos2(room.right(), room.bottom() - foot_h - 10.0));
-        // The case drawn, when it is, stands over the time, the two together in the middle; the time as large as the
-        // room left lets it be.
+        // Under a case drawn the time gives way: the case takes all that the time and the words leave.
         let h = middle.height();
-        let (picture_h, words) = match &picture {
-            None => (0.0, 70.0),
-            // A phone, read from further with the cube in the hands, gives it all that the time and the words leave.
-            Some(_) if ctx.phone && self.acts(ctx) != Kind::Steps => ((h - size - 130.0).clamp(h * 0.45, h * 0.5), 130.0),
-            Some(_) => (h * 0.42, 70.0),
-        };
-        let picture_h = picture_h.min(middle.width());
-        let size = size.min((h - picture_h - words) * 0.8).max(40.0);
+        let size = if picture.is_some() { size.min(h * 0.14) } else { size.min((h - 70.0) * 0.8) }.max(40.0);
+        // A long time in smaller digits, in the same room: nothing moves as a minute passes.
+        let font = size * if digits.len() > 5 { 0.8 } else { 1.0 };
         let (began, ended) = kit::hold(ui, middle, "module-pad");
         if began { out.push(Msg::Press) }
         if ended { out.push(Msg::Release) }
-        kit::place(ui, middle, Align::Center, |ui| {
-            kit::middle(ui, "module-time", |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
-                if let Some(picture) = picture { picture(ui, picture_h) }
-                let g = ui.fonts_mut(|f| f.layout_no_wrap(digits, egui::FontId::new(size, display(600)), mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value).into()));
-                let (r, _) = ui.allocate_exact_size(vec2(g.size().x, size), egui::Sense::hover());
-                ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, egui::Color32::WHITE);
-                under(ui);
-                tx(ui, self.pad_hint(ctx), 13.0, if self.goes_on() { 600 } else { 400 }, if self.goes_on() { acc_ink() } else { ink3() });
-            })
+        let words = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(digits, egui::FontId::new(font, display(600)), mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value).into()));
+            let (r, _) = ui.allocate_exact_size(vec2(g.size().x, size), egui::Sense::hover());
+            ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, egui::Color32::WHITE);
+            under(ui);
+            tx(ui, self.pad_hint(ctx), 13.0, if self.goes_on() { 600 } else { 400 }, if self.goes_on() { acc_ink() } else { ink3() });
+        };
+        kit::place(ui, middle, Align::Center, |ui| match picture {
+            Some(picture) => kit::pictured(ui, "module-time", 10.0, picture, words),
+            None => kit::middle(ui, "module-time", words),
         });
         if a > 0.5 { kit::place(ui, Rect::from_min_max(pos2(room.left(), room.bottom() - foot_h), room.max), Align::Center, |ui| foot(ui, out)); }
     }
@@ -1743,8 +1759,10 @@ impl Page {
         });
     }
 
-    /// What a module without a timer fills the window with: what to look at in the middle, the answers under the thumb.
-    fn focus(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>, top: impl FnOnce(&mut Ui), middle: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
+    /// What a module without a timer fills the window with: what to look at, as large as the room lets it be, a few
+    /// words under it, the answers under the thumb.
+    #[allow(clippy::too_many_arguments)]
+    fn focus(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>, top: impl FnOnce(&mut Ui), picture: impl FnOnce(&mut Ui, egui::Vec2), under: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
         top(ui);
         let phone = ctx.phone;
         kit::with_foot(ui, "focus-foot", 16.0, out, |ui, out| {
@@ -1755,7 +1773,7 @@ impl Page {
                     foot(ui, out)
                 });
             });
-        }, |ui, _| kit::middle(ui, "focus-middle", middle));
+        }, |ui, _| kit::pictured(ui, "focus-middle", 14.0, picture, under));
     }
 
     /// Two answers side by side, each as wide as the other.
@@ -1787,9 +1805,8 @@ impl Page {
         self.live_options(ui, ctx, c, false, out);
         // The whole window under them is what is pressed: done, then the next case.
         if ui.interact(ui.available_rect_before_wrap(), egui::Id::unique("recog-pad"), egui::Sense::click()).clicked() { out.push(if self.revealed { Msg::Next } else { Msg::Recognised }) }
-        kit::middle(ui, "focus-middle", |ui| {
+        kit::pictured(ui, "focus-middle", 18.0, |ui, room| { diagram::case_in(ui, c, room, shown); }, |ui| {
             ui.spacing_mut().item_spacing.y = 18.0;
-            diagram::case_in(ui, c, if ctx.phone { 240.0 } else { 300.0 }, shown);
             if self.revealed {
                 tx(ui, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 22.0, 600, ink());
                 Self::centred_text(ui, Self::alg_of(ctx, c), 17.0, 600, ink());
@@ -1864,7 +1881,7 @@ impl Page {
     /// shortest solutions on demand.
     fn cross_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let n = routine::cross_moves(&ctx.store);
-        let side = if ctx.phone { 230.0 } else { 280.0 };
+        let beside = Self::beside(ui);
         self.focus(
             ui,
             ctx,
@@ -1878,20 +1895,11 @@ impl Page {
                 for section in &mut job.sections { section.format.line_height = Some(size * 1.5) }
                 ui.with_layout(egui::Layout::top_down(if ctx.phone { Align::Min } else { Align::Center }), |ui| ui.add(egui::Label::new(job).selectable(false)));
             },
+            |ui, room| if self.scramble.is_empty() { ui.add_space(room.y) } else { self.state_cube(ui, room, beside) },
             |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
-                if self.scramble.is_empty() { ui.add_space(side) } else { diagram::turnable(ui, &self.scramble, side); }
                 tx(ui, tf("Cross + 1 in {0} moves", &[&n]), 17.0, 600, ink());
-                if self.revealed {
-                    match &self.solutions {
-                        Some(list) => {
-                            ui.allocate_ui(vec2(ui.available_width().min(420.0), 0.0), |ui| kit::rows(ui, |ui| for (m, slot) in list { kit::alg_line(steps::held(m)).value(slot.clone()).show(ui); }));
-                        }
-                        None => {
-                            kit::small(ui, t("Searching the shortest solutions…"));
-                        }
-                    }
-                }
+                if self.revealed && !beside { self.solutions_list(ui) }
             },
             |ui, out| {
                 ui.vertical_centered(|ui| {

@@ -686,6 +686,23 @@ pub fn middle<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, f: imp
     r
 }
 
+/// Draws `picture` as large as the room left lets it be (half the window's height at most) once `under`, `gap` below it, has its own height: the two
+/// together in the middle of that room, all of it taken. `picture` is handed the room it may fill.
+pub fn pictured(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, gap: f32, picture: impl FnOnce(&mut Ui, Vec2), under: impl FnOnce(&mut Ui)) {
+    let room = ui.available_size_before_wrap();
+    let key = egui::Id::unique(&id).with("under");
+    let h = remembered(ui, key, None).y;
+    middle(ui, id, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        // Never so small that it cannot be read, whatever is under it, nor over half the window's height: air around it.
+        let most = ui.ctx().content_rect().height() * 0.5;
+        picture(ui, vec2(room.x, (room.y - h - gap).max(room.y * 0.3).min(most)));
+        ui.add_space(gap);
+        let used = ui.scope_builder(egui::UiBuilder::new().layout(Layout::top_down(Align::Center)), under).response.rect.height();
+        remembered(ui, key, Some(vec2(0.0, used)));
+    });
+}
+
 /// Draws `foot` against the bottom of the room left and `rest` in the room over it, `gap` between them; takes all
 /// of the room. Both are handed `state` (where they push what was pressed).
 pub fn with_foot<S: ?Sized, R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, gap: f32, state: &mut S, foot: impl FnOnce(&mut Ui, &mut S), rest: impl FnOnce(&mut Ui, &mut S) -> R) -> R {
