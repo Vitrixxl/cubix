@@ -39,6 +39,7 @@
         "cross-4",
         "cross-5",
         "cross-6",
+        "xcross-4",
         "xcross-5",
         "xcross-6",
         "xcross-7",
@@ -288,6 +289,10 @@
     {
       "id": "cross-6",
       "label": "Cross · 6 moves"
+    },
+    {
+      "id": "xcross-4",
+      "label": "XCross · 4 moves"
     },
     {
       "id": "xcross-5",

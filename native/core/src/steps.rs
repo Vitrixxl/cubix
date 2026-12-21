@@ -475,6 +475,16 @@ pub fn held(moves: &str) -> String { moves.chars().map(|c| match c { 'U' => 'D',
 mod tests {
     use super::*;
 
+    /// The server takes a session's scramble type from the same list.
+    #[test]
+    fn every_step_is_a_type_of_the_puzzle() {
+        let known = &crate::puzzles::puzzle("333").scrambles;
+        for s in specs() {
+            let types = if s.moves.is_empty() { vec![s.id.to_string()] } else { s.moves.iter().map(|m| format!("{}-{m}", s.id)).collect() };
+            for t in types { assert!(known.contains(&t), "{t} is not in data/puzzles.json") }
+        }
+    }
+
     #[test]
     fn crosses_come_at_their_count() {
         let mut rng = Rng::new(5);

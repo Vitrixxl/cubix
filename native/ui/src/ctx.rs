@@ -82,7 +82,8 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub fn new(store: Store) -> Self {
+    pub fn new(mut store: Store) -> Self {
+        qbix_core::sync::retry(&mut store);
         let sync = if store.signed_in() { SyncState::Offline } else { SyncState::Local };
         Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: false, pull: false, live: None, ble: None, smart: Smart::default() }
     }

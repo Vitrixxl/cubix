@@ -30,14 +30,13 @@ pub fn next_push(store: &mut Store, single: bool) -> Option<Push> {
                 ids.push(op.id.clone());
                 ops.push(json!({ "id": op.id, "method": method, "path": path, "body": body, "createdAt": op.created_at }));
             }
-            // Its row goes up in this batch: the next one sends it.
-            Resolved::Later => break,
+            // Its row goes up in this batch, or was refused: it waits, and holds nothing else back.
+            Resolved::Later => {}
             Resolved::Never => orphans.push(op.id.clone()),
         }
     }
-    for op in store.outbox.iter_mut().filter(|o| orphans.contains(&o.id)) {
-        op.error = Some("Its session or solve is gone".into());
-    }
+    // Changes to a row neither here nor on the server: nothing to send.
+    store.outbox.retain(|o| !orphans.contains(&o.id));
     (!ops.is_empty()).then(|| Push { ids, body: json!({ "operations": ops }) })
 }
 
@@ -116,6 +115,9 @@ pub fn pushed(store: &mut Store, result: PushResult) {
         }
     }
 }
+
+/// What was refused is tried again: the server may take it since (once a run of the app).
+pub fn retry(store: &mut Store) { for op in &mut store.outbox { op.error = None } }
 
 /// The batch of one operation was refused: it is marked, and the others go on.
 pub fn refused(store: &mut Store, ids: &[String], message: String) {
@@ -239,5 +241,34 @@ mod tests {
         assert_eq!(s.get(901).unwrap().session_id, Some(session));
         assert!(s.is_learned("OLL 27"));
         assert_eq!(s.cursor, 5);
+    }
+
+    #[test]
+    fn a_refused_session_holds_nothing_else_back() {
+        let mut s = Store::memory();
+        s.sign_in(User { id: "u".into(), username: "dev".into(), is_guest: false, created_at: String::new(), wca_id: None }, "t".into());
+        let (odd, usual) = (Context::new("333", "standard", "xcross-4"), Context::default());
+        let (a, b) = (s.session(&odd), s.session(&usual));
+        s.add(Some(a), &odd, NewSolve { time_ms: 1_000, ..Default::default() });
+        let kept = s.add(Some(b), &usual, NewSolve { time_ms: 9_000, ..Default::default() });
+        // The first session is refused, alone; the second goes up, then its solve.
+        let push = next_push(&mut s, true).unwrap();
+        refused(&mut s, &push.ids, "no".into());
+        let push = next_push(&mut s, false).unwrap();
+        assert_eq!(push.ids.len(), 1);
+        pushed(&mut s, PushResult { results: vec![PushValue { id: push.ids[0].clone(), value: json!({ "id": 40 }) }] });
+        let push = next_push(&mut s, false).unwrap();
+        assert_eq!((push.ids.len(), &push.body["operations"][0]["body"]["sessionId"]), (1, &json!(40)));
+        pushed(&mut s, PushResult { results: vec![PushValue { id: push.ids[0].clone(), value: json!({ "id": 900 }) }] });
+        assert_eq!(s.server_solve(kept), Some(900));
+        // Its own solve waits for it, unlost, until the session is tried again and taken.
+        assert!(next_push(&mut s, false).is_none());
+        assert_eq!(s.outbox.len(), 2);
+        retry(&mut s);
+        assert_eq!(next_push(&mut s, false).unwrap().body["operations"][0]["path"], "sessions");
+        // A change to a row that is nowhere leaves.
+        s.outbox.clear();
+        s.outbox.push(crate::store::Op { id: "x".into(), kind: "delete".into(), local: -99, body: Value::Null, created_at: String::new(), error: None });
+        assert!(next_push(&mut s, false).is_none() && s.outbox.is_empty());
     }
 }
