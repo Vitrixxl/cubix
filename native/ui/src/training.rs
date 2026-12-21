@@ -127,8 +127,9 @@ pub struct Page {
     asked: u64,
     solutions: Option<Vec<(String, String)>>,
     shown_at: Instant,
-    /// Recognition: how long each case took to be recognised and done, this session (ms), and when the last answer showed.
-    times: Vec<u64>,
+    /// Recognition: each case of this session, how long it took to be recognised and done (ms) and whether its seconds
+    /// ran out before; and when the last answer showed.
+    tries: Vec<(String, u64, bool)>,
     answered_at: Instant,
     /// Recognition with a smart cube: whether the case stands on the cube yet (its time runs from then).
     armed: bool,
@@ -215,7 +216,7 @@ impl Page {
             asked: 0,
             solutions: None,
             shown_at: Instant::now(),
-            times: Vec::new(),
+            tries: Vec::new(),
             answered_at: Instant::now(),
             armed: false,
             known: 0,
@@ -445,9 +446,9 @@ impl Page {
             return Task::none();
         }
         self.module = Some(module);
-        self.open = false;
+        (self.open, self.recap) = (false, false);
         (self.known, self.missed) = (0, 0);
-        self.times.clear();
+        self.tries.clear();
         self.current = None;
         self.scramble.clear();
         self.past.clear();
@@ -476,22 +477,19 @@ impl Page {
         // Recognition: the card turns over once its seconds are gone.
         // Recognition: with a time per case, the answer shows once it is gone, then the next case comes; without,
         // the time runs until it is stopped, by a smart cube solved when one is connected.
-        if self.acts(ctx) == Kind::Recognition && self.current.is_some() {
+        if self.acts(ctx) == Kind::Recognition && self.current.is_some() && (self.zen || self.module.is_some()) {
             let seconds = Self::seconds(ctx);
+            // Frames keep coming through a change of case too: without them its time would only move with the pointer.
+            moving |= !self.revealed || seconds > 0;
             if self.revealed {
-                if seconds > 0 {
-                    if now - self.answered_at >= Duration::from_millis(1500) { task = self.recog_next(ctx) } else { moving = true }
-                }
+                if seconds > 0 && now - self.answered_at >= Duration::from_millis(1500) { task = self.recog_next(ctx) }
             } else if seconds > 0 && now - self.shown_at >= Duration::from_secs(seconds as u64) {
-                task = self.recognised(now, ctx);
-            } else {
-                moving = true;
-                if let Some(cube) = ctx.smart.cube.as_ref().filter(|_| seconds == 0) {
-                    if !self.armed && cube.same_up_to_turning(&Self::case_state(&self.scramble)) {
-                        (self.armed, self.shown_at) = (true, now);
-                    } else if self.armed && cube.is_solved() {
-                        task = self.recognised(now, ctx);
-                    }
+                task = self.recognised(now, true, ctx);
+            } else if let Some(cube) = ctx.smart.cube.as_ref().filter(|_| seconds == 0) {
+                if !self.armed && cube.same_up_to_turning(&Self::case_state(&self.scramble)) {
+                    (self.armed, self.shown_at) = (true, now);
+                } else if self.armed && cube.is_solved() {
+                    task = self.recognised(now, false, ctx);
                 }
             }
         }
@@ -509,12 +507,12 @@ impl Page {
         cube
     }
 
-    /// A recognition case stopped, or its seconds gone: its answer shows, its time counted.
-    fn recognised(&mut self, now: Instant, ctx: &mut Ctx) -> Task<Msg> {
-        if self.revealed || self.current.is_none() { return Task::none() }
-        let ms = (now - self.shown_at).as_millis() as u64;
+    /// A recognition case stopped, or its seconds gone (`out`): its answer shows, its time counted.
+    fn recognised(&mut self, now: Instant, out: bool, ctx: &mut Ctx) -> Task<Msg> {
+        let Some(case) = self.current.clone().filter(|_| !self.revealed) else { return Task::none() };
+        let ms = if out { Self::seconds(ctx) as u64 * 1000 } else { (now - self.shown_at).as_millis() as u64 };
         (self.revealed, self.answered_at) = (true, now);
-        if Self::seconds(ctx) == 0 { self.times.push(ms) }
+        self.tries.push((case, ms, out));
         if self.module == Some("recog") {
             let d = routine::today_mut(&mut ctx.store);
             d.recog += 1;
@@ -674,7 +672,7 @@ impl Page {
                 }
             }
             Msg::Solutions(asked, r) => if asked == self.asked { self.solutions = Some(r) },
-            Msg::Recognised => task = self.recognised(now, ctx),
+            Msg::Recognised => task = self.recognised(now, false, ctx),
             Msg::Module(m) => {
                 routine::toggle(&mut ctx.store, m);
                 ctx.changed();
@@ -684,14 +682,16 @@ impl Page {
             }
             Msg::Begin => {
                 self.zen = true;
-                self.open = false;
+                (self.open, self.recap) = (false, false);
                 (self.known, self.missed) = (0, 0);
-                self.times.clear();
+                self.tries.clear();
                 task = self.next(ctx);
                 self.past.clear();
             }
             Msg::Stop => {
-                (self.module, self.recap, self.zen) = (None, false, false);
+                // A recognition left with cases done ends on its figures.
+                let figures = (self.zen || self.module.is_some()) && self.acts(ctx) == Kind::Recognition && !self.tries.is_empty();
+                (self.module, self.recap, self.zen) = (None, figures, false);
                 self.past.clear();
                 self.timer.reset();
                 self.current = None;
@@ -794,7 +794,7 @@ impl Page {
             keyboard::Event::KeyPressed { repeat: true, .. } => {}
             keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. } => {
                 if self.menu_open { return self.update(Msg::Menu(false), ctx) }
-                if self.timer.phase == Phase::Running { if let Some(stop) = self.timer.press(now) { task = self.stopped(stop, ctx) } } else if matches!(self.timer.phase, Phase::Holding | Phase::Ready) { self.timer.cancel() } else if self.open || !(self.zen || self.module.is_some()) { self.open = false } else { return self.update(Msg::Stop, ctx) }
+                if self.timer.phase == Phase::Running { if let Some(stop) = self.timer.press(now) { task = self.stopped(stop, ctx) } } else if matches!(self.timer.phase, Phase::Holding | Phase::Ready) { self.timer.cancel() } else if self.open || !(self.zen || self.recap || self.module.is_some()) { self.open = false } else { return self.update(Msg::Stop, ctx) }
             }
             // Out of a training, its keys do nothing.
             keyboard::Event::KeyPressed { .. } if !self.zen && self.module.is_none() => {}
@@ -856,6 +856,7 @@ impl Page {
         let body = move |ui: &mut Ui, out: &mut Vec<Msg>| match (acts, self.module) {
             _ if setting_up => self.setup_view(ui, ctx, out),
             (Kind::Daily, _) if self.recap => self.recap_view(ui, ctx, out),
+            (Kind::Recognition, None) if self.recap => self.recog_recap(ui, ctx, out),
             (Kind::Daily, _) => self.daily_view(ui, ctx, out),
             (Kind::Average, _) => self.average_view(ui, ctx, out),
             (_, Some("cross")) => self.cross_view(ui, ctx, out),
@@ -885,7 +886,7 @@ impl Page {
                 }
                 None if zen => {
                     let count = match acts {
-                        Kind::Recognition => Self::recog_count(&self.times),
+                        Kind::Recognition => Self::recog_count(&self.tries),
                         Kind::Review => qbix_core::i18n::plural(self.round(ctx).len(), "{0} case", "{0} cases"),
                         _ => qbix_core::i18n::plural(self.session.map_or(0, |s| ctx.store.solves_of(s).count()), "{0} try", "{0} tries"),
                     };
@@ -913,7 +914,7 @@ impl Page {
             body(ui, out)
         });
         view.chrome = a;
-        if self.module.is_some() || zen || (self.recap && kind == Kind::Daily) {
+        if self.module.is_some() || zen || (self.recap && matches!(kind, Kind::Daily | Kind::Recognition)) {
             view.solo = true;
             return view;
         }
@@ -1621,41 +1622,100 @@ impl Page {
         });
     }
 
+    /// The end of a training: what it tells, then its buttons (a name, its look and what it does each), always in sight.
+    /// In the middle of a desktop's window, the buttons under the thumb on a phone; what does not fit scrolls.
+    fn ending(ui: &mut Ui, id: &str, width: f32, buttons: Vec<(String, Look, Msg)>, out: &mut Vec<Msg>, tells: impl FnOnce(&mut Ui)) {
+        // As wide as what it stands under, which leaves the scroll bar its room.
+        let foot = |ui: &mut Ui, out: &mut Vec<Msg>| {
+            egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| kit::row(ui, 8.0, |ui| {
+                let w = (ui.available_width() - 8.0 * (buttons.len() - 1) as f32) / buttons.len() as f32;
+                for (name, look, m) in buttons {
+                    if kit::button(look, None, name, false).width(W::Fixed(w)).height(50.0).show(ui).clicked() { out.push(m) }
+                }
+            }));
+        };
+        let tells = |ui: &mut Ui| egui::Frame::new().inner_margin(Margin { right: 10, bottom: 8, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, tells));
+        let room = kit::rest(ui);
+        let w = room.width().min(width);
+        kit::place(ui, Rect::from_center_size(room.center(), vec2(w, room.height())), Align::Min, |ui| {
+            if kit::phone() { return kit::with_foot(ui, (id, "foot"), 16.0, out, foot, |ui, _| { kit::scroll(ui, id, tells); }) }
+            kit::middle(ui, (id, "middle"), |ui| {
+                ui.spacing_mut().item_spacing.y = 24.0;
+                kit::scroll_upto(ui, id, (room.height() - 90.0).max(160.0), tells);
+                foot(ui, out);
+            });
+        });
+    }
+
+    /// The end of a recognition: its figures, then done or again.
+    fn recog_recap(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        let buttons = vec![(t("Done"), Look::Soft, Msg::Stop), (t("Start again"), Look::Primary, Msg::Begin)];
+        Self::ending(ui, "recog-recap", 960.0, buttons, out, |ui| {
+            kit::h2(ui, t("Recognition"));
+            self.recog_figures(ui, !ctx.phone);
+        });
+    }
+
+    /// What the recognition just done tells: its times, the groups from the fastest to the slowest, the cases slower
+    /// than its mean; the last two side by side when `wide`.
+    fn recog_figures(&self, ui: &mut Ui, wide: bool) {
+        let Some(r) = training::recognition(&self.tries) else { return };
+        let time = |ms: f64| fmt_time(Some(ms));
+        let last = if r.out > 0 { (t("Time ran out"), r.out.to_string()) } else { (t("Standard deviation"), time(r.deviation)) };
+        kit::stats(ui, vec![(t("Cases"), r.count.to_string()), (t("Mean"), time(r.mean)), (t("Median"), time(r.median)), (t("Best"), time(r.best)), (t("Worst"), time(r.worst)), last]);
+        let tries = |n: usize| qbix_core::i18n::plural(n, "{0} try", "{0} tries");
+        let one_set = r.groups.iter().all(|g| g.0 == r.groups[0].0);
+        let longest = r.groups.last().map_or(1.0, |g| g.2.max(1.0));
+        let groups = |ui: &mut Ui| {
+            kit::sec(ui, t("Groups, fastest first"), None, |ui| kit::rows(ui, |ui| for &(set, group, mean, n) in &r.groups {
+                let name = if one_set { t(group) } else { format!("{} · {}", catalog().set(set).map_or_else(String::new, |s| t(&s.label)), t(group)) };
+                kit::line(name).sub(tries(n)).right(move |ui| {
+                    kit::short_bar(ui, 72.0, (mean / longest) as f32, acc());
+                    tx1(ui, fmt_time(Some(mean)), 15.0, 600, ink());
+                }).show(ui);
+            }));
+        };
+        let slow = |ui: &mut Ui| {
+            kit::sec(ui, t("Cases to improve"), None, |ui| kit::rows(ui, |ui| for &(c, mean, n) in r.slow.iter().take(8) {
+                kit::line(c.title().to_string()).lead(move |ui| { diagram::case(ui, c, 44.0); }).sub(format!("{} · {}", tries(n), tf("{0} s over the mean", &[&time(mean - r.mean)]))).right(move |ui| { tx1(ui, fmt_time(Some(mean)), 15.0, 600, ink()); }).show(ui);
+            }));
+        };
+        if !wide || r.slow.is_empty() {
+            groups(ui);
+            if !r.slow.is_empty() { slow(ui) }
+            return;
+        }
+        ui.spacing_mut().item_spacing.x = 24.0;
+        ui.columns(2, |cols| {
+            groups(&mut cols[0]);
+            slow(&mut cols[1]);
+        });
+    }
+
     fn recap_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let d = routine::today(&ctx.store);
         let title = if routine::next(&ctx.store).is_none() && !routine::chosen(&ctx.store).is_empty() { t("Done for today") } else { t("Training") };
-        kit::scroll(ui, "recap", |ui| {
-            let w = ui.available_width().min(560.0);
-            ui.vertical_centered(|ui| {
-                ui.add_space(24.0);
-                ui.allocate_ui(vec2(w, 0.0), |ui| {
-                    ui.set_width(w);
-                    ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing.y = 32.0;
-                        kit::h2(ui, title);
-                        if d.learn > 0 || d.recog > 0 || d.tried > 0 {
-                            kit::rows(ui, |ui| {
-                                if d.learn > 0 {
-                                    let cases = d.learn_cases.iter().filter_map(|c| catalog().case(c)).map(|c| c.title().to_string()).collect::<Vec<_>>().join(", ");
-                                    kit::line(t("Learn new cases")).sub(cases).value(if d.learn >= routine::LEARN_TRIES { t("Learned") } else { format!("{} / {}", d.learn, routine::LEARN_TRIES) }).show(ui);
-                                }
-                                if d.recog > 0 { kit::line(t("Recognition")).sub(qbix_core::i18n::plural(d.recog as usize, "{0} case", "{0} cases")).value(tf("mean {0}", &[&fmt_solve(d.recog_ms / d.recog as u64, Default::default())])).show(ui); }
-                                if d.tried > 0 { kit::line(t("Cross + 1")).sub(tf("{0} moves", &[&d.cross_moves])).value(tf("{0} found of {1}", &[&d.found, &d.tried])).show(ui); }
-                            });
-                        }
-                        self.figures(ui, ctx);
-                        // What follows today, started only when asked.
-                        match routine::next(&ctx.store).and_then(|m| routine::MODULES.iter().find(|x| x.0 == m)) {
-                            Some(&(m, name)) => kit::row(ui, 8.0, |ui| {
-                                let w = (ui.available_width() - 8.0) / 2.0;
-                                if kit::button(Look::Soft, None, t("Done"), false).width(W::Fixed(w)).height(50.0).show(ui).clicked() { out.push(Msg::Stop) }
-                                if kit::button(Look::Primary, None, tf("Next: {0}", &[&t(name)]), false).width(W::Fixed(w)).height(50.0).show(ui).clicked() { out.push(Msg::Start(Some(m))) }
-                            }),
-                            None => if kit::button(Look::Primary, None, t("Done"), false).width(W::Fill).height(50.0).show(ui).clicked() { out.push(Msg::Stop) },
-                        }
-                    });
+        // What follows today, started only when asked.
+        let buttons = match routine::next(&ctx.store).and_then(|m| routine::MODULES.iter().find(|x| x.0 == m)) {
+            Some(&(m, name)) => vec![(t("Done"), Look::Soft, Msg::Stop), (tf("Next: {0}", &[&t(name)]), Look::Primary, Msg::Start(Some(m)))],
+            None => vec![(t("Done"), Look::Primary, Msg::Stop)],
+        };
+        // A recognition's figures take two columns.
+        let wide = !ctx.phone && !self.tries.is_empty();
+        Self::ending(ui, "recap", if wide { 960.0 } else { 560.0 }, buttons, out, |ui| {
+            kit::h2(ui, title);
+            if d.learn > 0 || d.recog > 0 || d.tried > 0 {
+                kit::rows(ui, |ui| {
+                    if d.learn > 0 {
+                        let cases = d.learn_cases.iter().filter_map(|c| catalog().case(c)).map(|c| c.title().to_string()).collect::<Vec<_>>().join(", ");
+                        kit::line(t("Learn new cases")).sub(cases).value(if d.learn >= routine::LEARN_TRIES { t("Learned") } else { format!("{} / {}", d.learn, routine::LEARN_TRIES) }).show(ui);
+                    }
+                    if d.recog > 0 { kit::line(t("Recognition")).sub(qbix_core::i18n::plural(d.recog as usize, "{0} case", "{0} cases")).value(tf("mean {0}", &[&fmt_solve(d.recog_ms / d.recog as u64, Default::default())])).show(ui); }
+                    if d.tried > 0 { kit::line(t("Cross + 1")).sub(tf("{0} moves", &[&d.cross_moves])).value(tf("{0} found of {1}", &[&d.found, &d.tried])).show(ui); }
                 });
-            });
+            }
+            self.recog_figures(ui, wide);
+            self.figures(ui, ctx);
         });
     }
 
@@ -1787,10 +1847,10 @@ impl Page {
     }
 
     /// What a recognition session counts: its cases, and their mean once one was timed.
-    fn recog_count(times: &[u64]) -> String {
-        let cases = qbix_core::i18n::plural(times.len(), "{0} case", "{0} cases");
-        if times.is_empty() { return cases }
-        format!("{cases} · {}", tf("mean {0}", &[&fmt_solve(times.iter().sum::<u64>() / times.len() as u64, Default::default())]))
+    fn recog_count(tries: &[(String, u64, bool)]) -> String {
+        let cases = qbix_core::i18n::plural(tries.len(), "{0} case", "{0} cases");
+        let Some(r) = training::recognition(tries) else { return cases };
+        format!("{cases} · {}", tf("mean {0}", &[&fmt_time(Some(r.mean))]))
     }
 
     /// Recognition: the case large in the middle, its time running from when it shows (or its seconds running out),
@@ -1802,6 +1862,7 @@ impl Page {
         let shown = Self::shown(ctx);
         // With a smart cube, the case is first set up on it: its time runs once it stands there, until it is solved.
         let smart = seconds == 0 && ctx.smart.cube.is_some();
+        let done = if ctx.phone { t("Tap once it is solved") } else { t("Space once it is solved") };
         self.live_options(ui, ctx, c, false, out);
         // The whole window under them is what is pressed: done, then the next case.
         if ui.interact(ui.available_rect_before_wrap(), egui::Id::unique("recog-pad"), egui::Sense::click()).clicked() { out.push(if self.revealed { Msg::Next } else { Msg::Recognised }) }
@@ -1810,18 +1871,19 @@ impl Page {
             if self.revealed {
                 tx(ui, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 22.0, 600, ink());
                 Self::centred_text(ui, Self::alg_of(ctx, c), 17.0, 600, ink());
-                if seconds == 0 && let Some(&ms) = self.times.last() { tx(ui, fmt_solve(ms, Default::default()), 34.0, 600, acc_ink()); }
+                if let Some(&(_, ms, false)) = self.tries.last() { tx(ui, fmt_solve(ms, Default::default()), 34.0, 600, acc_ink()); }
                 tx(ui, if ctx.phone { t("Tap for the next one") } else { t("Press Space for the next one") }, 13.0, 600, acc_ink());
             } else if seconds > 0 {
                 let gone = (elapsed / seconds as f32).clamp(0.0, 1.0);
                 kit::short_bar(ui, 240.0, 1.0 - gone, acc());
                 kit::small(ui, tf("{0} s left for this case", &[&format!("{:.1}", seconds as f32 * (1.0 - gone))]));
+                kit::small(ui, done);
             } else if smart && !self.armed {
                 kit::small(ui, t("Set the case up on your cube"));
                 Self::centred_text(ui, self.scramble.clone(), 17.0, 600, ink());
             } else {
                 tx(ui, format!("{:.1}", elapsed), 34.0, 600, ink2());
-                kit::small(ui, if smart { t("Solve it: the cube stops the time") } else if ctx.phone { t("Tap once it is solved") } else { t("Space once it is solved") });
+                kit::small(ui, if smart { t("Solve it: the cube stops the time") } else { done });
             }
         });
     }

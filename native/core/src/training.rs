@@ -102,6 +102,54 @@ pub fn recommend(store: &Store, stats: &HashMap<String, CaseStats>, limit: usize
     out
 }
 
+/// A recognition session's figures. A case whose seconds ran out counts for those seconds.
+pub struct Recognition {
+    pub count: usize,
+    /// How many ran out of time.
+    pub out: usize,
+    pub mean: f64,
+    pub median: f64,
+    pub best: f64,
+    pub worst: f64,
+    pub deviation: f64,
+    /// The groups seen (set, group), their mean and number of tries, the fastest first.
+    pub groups: Vec<(&'static str, &'static str, f64, usize)>,
+    /// The cases slower than the session's mean, their own and number of tries, the slowest first.
+    pub slow: Vec<(&'static crate::catalog::Case, f64, usize)>,
+}
+
+/// The figures of a recognition session's tries: (case, ms, whether its seconds ran out). None without a try.
+pub fn recognition(tries: &[(String, u64, bool)]) -> Option<Recognition> {
+    if tries.is_empty() { return None }
+    let mut times: Vec<f64> = tries.iter().map(|x| x.1 as f64).collect();
+    times.sort_by(f64::total_cmp);
+    let n = times.len();
+    let mean_of = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+    let mean = mean_of(&times);
+    let mut groups: Vec<(&str, &str, Vec<f64>)> = vec![];
+    let mut cases: Vec<(&crate::catalog::Case, Vec<f64>)> = vec![];
+    for (id, ms, _) in tries {
+        let Some(c) = crate::catalog::catalog().case(id) else { continue };
+        match groups.iter_mut().find(|g| g.0 == c.set && g.1 == c.group) { Some(g) => g.2.push(*ms as f64), None => groups.push((&c.set, &c.group, vec![*ms as f64])) }
+        match cases.iter_mut().find(|k| k.0.id == c.id) { Some(k) => k.1.push(*ms as f64), None => cases.push((c, vec![*ms as f64])) }
+    }
+    let mut groups: Vec<_> = groups.into_iter().map(|(set, group, v)| (set, group, mean_of(&v), v.len())).collect();
+    groups.sort_by(|a, b| a.2.total_cmp(&b.2));
+    let mut slow: Vec<_> = cases.into_iter().map(|(c, v)| (c, mean_of(&v), v.len())).filter(|k| k.1 > mean).collect();
+    slow.sort_by(|a, b| b.1.total_cmp(&a.1));
+    Some(Recognition {
+        count: n,
+        out: tries.iter().filter(|x| x.2).count(),
+        mean,
+        median: (times[(n - 1) / 2] + times[n / 2]) / 2.0,
+        best: times[0],
+        worst: times[n - 1],
+        deviation: (times.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n as f64).sqrt(),
+        groups,
+        slow,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -128,5 +176,15 @@ mod tests {
         let mut stats = std::collections::HashMap::new();
         stats.insert("OLL 21".to_string(), super::CaseStats { due: i64::MAX, ..Default::default() });
         assert_eq!(super::due_cases(&store, &stats, 1), ["OLL 9", "OLL 10", "PLL T"]);
+    }
+
+    #[test]
+    fn sums_up_a_recognition_session() {
+        assert!(super::recognition(&[]).is_none());
+        let of = |id: &str, ms, out| (id.to_string(), ms, out);
+        let r = super::recognition(&[of("PLL T", 1000, false), of("OLL 21", 2000, false), of("PLL T", 3000, false), of("OLL 21", 8000, true)]).unwrap();
+        assert_eq!((r.count, r.out, r.mean, r.median, r.best, r.worst), (4, 1, 3500.0, 2500.0, 1000.0, 8000.0));
+        assert_eq!(r.groups.iter().map(|g| (g.2, g.3)).collect::<Vec<_>>(), [(2000.0, 2), (5000.0, 2)]);
+        assert_eq!(r.slow.iter().map(|k| (k.0.id.as_str(), k.1)).collect::<Vec<_>>(), [("OLL 21", 5000.0)]);
     }
 }
