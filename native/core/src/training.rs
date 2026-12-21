@@ -2,6 +2,7 @@
 //! (spaced repetition), and the learned cases slower than their set's usual.
 use crate::store::Store;
 use crate::time::{best, last_average, mean};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default)]
@@ -102,6 +103,56 @@ pub fn recommend(store: &Store, stats: &HashMap<String, CaseStats>, limit: usize
     out
 }
 
+/// A recognition try: the case, how long it took (ms), whether its seconds ran out.
+pub type RecogTry = (String, u64, bool);
+
+/// A recognition session, kept once a case of it is done.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecogSession {
+    /// When it began (ms since 1970).
+    pub at: i64,
+    pub tries: Vec<RecogTry>,
+}
+
+/// How many of a case's last tries say how fast it usually goes.
+const USUAL: usize = 5;
+
+/// Each case's last tries over `sessions`, the newest first.
+fn recent(sessions: &[RecogSession]) -> HashMap<&str, Vec<&RecogTry>> {
+    let mut by: HashMap<&str, Vec<&RecogTry>> = HashMap::new();
+    for x in sessions.iter().rev().flat_map(|s| s.tries.iter().rev()) {
+        let kept = by.entry(&x.0).or_default();
+        if kept.len() < USUAL { kept.push(x) }
+    }
+    by
+}
+
+/// How a puzzle's cases go now: each one's last tries.
+pub fn recog_now(sessions: &[RecogSession], puzzle: &str) -> Vec<RecogTry> {
+    let mut by: Vec<_> = recent(sessions).into_iter().filter(|(id, _)| crate::catalog::catalog().case(id).is_some_and(|c| c.puzzle() == puzzle)).collect();
+    by.sort_unstable_by_key(|k| k.0);
+    by.into_iter().flat_map(|(_, tries)| tries.into_iter().cloned()).collect()
+}
+
+/// The mean of each of the last sessions over the cases kept by `of`, oldest first; those with less than three of
+/// them say too little and are left out.
+pub fn recog_curve(sessions: &[RecogSession], of: impl Fn(&crate::catalog::Case) -> bool) -> Vec<Option<f64>> {
+    let mut out: Vec<Option<f64>> = sessions.iter().rev().filter_map(|s| {
+        let times: Vec<Option<f64>> = s.tries.iter().filter(|x| crate::catalog::catalog().case(&x.0).is_some_and(&of)).map(|x| Some(x.1 as f64)).collect();
+        (times.len() >= 3).then(|| mean(&times))
+    }).take(30).collect();
+    out.reverse();
+    out
+}
+
+/// What each try gained (negative) or lost (ms) against how fast its case usually went before: the cases met for the
+/// first time say nothing.
+pub fn recog_changes<'a>(before: &[RecogSession], tries: &'a [RecogTry]) -> Vec<(&'a str, f64)> {
+    let usual = recent(before);
+    tries.iter().filter_map(|x| usual.get(x.0.as_str()).map(|v| (x.0.as_str(), x.1 as f64 - v.iter().map(|k| k.1 as f64).sum::<f64>() / v.len() as f64))).collect()
+}
+
 /// A recognition session's figures. A case whose seconds ran out counts for those seconds.
 pub struct Recognition {
     pub count: usize,
@@ -118,8 +169,8 @@ pub struct Recognition {
     pub slow: Vec<(&'static crate::catalog::Case, f64, usize)>,
 }
 
-/// The figures of a recognition session's tries: (case, ms, whether its seconds ran out). None without a try.
-pub fn recognition(tries: &[(String, u64, bool)]) -> Option<Recognition> {
+/// The figures of a recognition session's tries. None without a try.
+pub fn recognition(tries: &[RecogTry]) -> Option<Recognition> {
     if tries.is_empty() { return None }
     let mut times: Vec<f64> = tries.iter().map(|x| x.1 as f64).collect();
     times.sort_by(f64::total_cmp);
@@ -176,6 +227,21 @@ mod tests {
         let mut stats = std::collections::HashMap::new();
         stats.insert("OLL 21".to_string(), super::CaseStats { due: i64::MAX, ..Default::default() });
         assert_eq!(super::due_cases(&store, &stats, 1), ["OLL 9", "OLL 10", "PLL T"]);
+    }
+
+    #[test]
+    fn follows_recognition_from_session_to_session() {
+        use super::{RecogSession, recog_changes, recog_curve, recog_now};
+        let session = |list: &[(&str, u64)]| RecogSession { at: 0, tries: list.iter().map(|x| (x.0.to_string(), x.1, false)).collect() };
+        // Seven old tries of a case: only its last five say how fast it goes.
+        let past = [session(&[("PLL T", 90_000), ("PLL T", 90_000)]), session(&[("PLL T", 4000), ("PLL T", 4000), ("PLL T", 4000)]), session(&[("PLL T", 4000), ("PLL T", 4000), ("OLL 21", 1000)])];
+        let now = session(&[("PLL T", 3000), ("OLL 21", 1500), ("OLL 22", 9000)]);
+        assert_eq!(recog_changes(&past, &now.tries), [("PLL T", -1000.0), ("OLL 21", 500.0)]);
+        assert_eq!(recog_now(&past, "333").len(), 6);
+        assert!(recog_now(&past, "222").is_empty());
+        // The first has too few tries; the last too few of the set asked for.
+        assert_eq!(recog_curve(&past, |c| c.stage == "PLL"), [Some(4000.0)]);
+        assert_eq!(recog_curve(&past, |_| true), [Some(4000.0), Some(3000.0)]);
     }
 
     #[test]

@@ -129,7 +129,7 @@ pub struct Page {
     shown_at: Instant,
     /// Recognition: each case of this session, how long it took to be recognised and done (ms) and whether its seconds
     /// ran out before; and when the last answer showed.
-    tries: Vec<(String, u64, bool)>,
+    tries: Vec<training::RecogTry>,
     answered_at: Instant,
     /// Recognition with a smart cube: whether the case stands on the cube yet (its time runs from then).
     armed: bool,
@@ -512,7 +512,10 @@ impl Page {
         let Some(case) = self.current.clone().filter(|_| !self.revealed) else { return Task::none() };
         let ms = if out { Self::seconds(ctx) as u64 * 1000 } else { (now - self.shown_at).as_millis() as u64 };
         (self.revealed, self.answered_at) = (true, now);
+        // Kept with those before from its first case on: a session cut short is not lost.
+        if self.tries.is_empty() { ctx.store.recognition.push(training::RecogSession { at: qbix_core::store::now_ms() as i64, tries: vec![] }) }
         self.tries.push((case, ms, out));
+        if let Some(s) = ctx.store.recognition.last_mut() { s.tries.clone_from(&self.tries) }
         if self.module == Some("recog") {
             let d = routine::today_mut(&mut ctx.store);
             d.recog += 1;
@@ -520,8 +523,8 @@ impl Page {
             // A case left open does not count for more than half a minute.
             d.recog_ms += ms.min(30_000);
             routine::settle(&mut ctx.store);
-            ctx.changed();
         }
+        ctx.changed();
         Task::none()
     }
 
@@ -935,7 +938,7 @@ impl Page {
             let open = self.open && self.pane == Pane::ByCase;
             view.tools.push(piece(move |ui, out| {
                 let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::CHART, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).radius(10.0).padding(0.0, 0.0).opacity(a).show(ui);
-                if kit::hint(r, t("By case")).clicked() { out.push(Msg::Drawer(Some(Pane::ByCase))) }
+                if kit::hint(r, t(if acts == Kind::Recognition { "Progress" } else { "By case" })).clicked() { out.push(Msg::Drawer(Some(Pane::ByCase))) }
             }));
         }
         if !setting_up && !matches!(acts, Kind::Steps | Kind::Blind | Kind::Average) { view.drawer = Some(self.drawer(ctx)) }
@@ -1356,6 +1359,7 @@ impl Page {
         let pane = self.pane;
         let title = match pane {
             Pane::Choose => t("Choose cases"),
+            Pane::ByCase if self.acts(ctx) == Kind::Recognition => t("Progress"),
             Pane::ByCase => t("By case"),
             Pane::Set(id) => catalog().sets.iter().find(|s| s.id == id).map_or_else(String::new, |s| t(&s.label)),
             Pane::Sets(module) => t(if module == "learn" { "Set to learn" } else { "Sets to recognise" }),
@@ -1364,6 +1368,7 @@ impl Page {
         let sub = (!matches!(pane, Pane::Sets(_) | Pane::Daily)).then(|| qbix_core::i18n::plural(Self::pool(ctx).len(), "{0} case chosen", "{0} cases chosen"));
         let body = piece(move |ui: &mut Ui, out: &mut Vec<Msg>| match pane {
             Pane::Choose => self.choose_view(ui, ctx, out),
+            Pane::ByCase if self.acts(ctx) == Kind::Recognition => self.recog_progress(ui, ctx),
             Pane::ByCase => self.by_case_view(ui, ctx),
             Pane::Set(id) => self.set_view(ui, ctx, id, out),
             Pane::Daily => self.daily_settings(ui, ctx, out),
@@ -1652,32 +1657,77 @@ impl Page {
         let buttons = vec![(t("Done"), Look::Soft, Msg::Stop), (t("Start again"), Look::Primary, Msg::Begin)];
         Self::ending(ui, "recog-recap", 960.0, buttons, out, |ui| {
             kit::h2(ui, t("Recognition"));
-            self.recog_figures(ui, !ctx.phone);
+            self.recog_figures(ui, ctx, !ctx.phone);
         });
     }
 
-    /// What the recognition just done tells: its times, the groups from the fastest to the slowest, the cases slower
-    /// than its mean; the last two side by side when `wide`.
-    fn recog_figures(&self, ui: &mut Ui, wide: bool) {
+    /// What the recognition just done tells: its times, how it goes against the sessions before, its groups and the
+    /// cases to improve; the last two side by side when `wide`.
+    fn recog_figures(&self, ui: &mut Ui, ctx: &Ctx, wide: bool) {
         let Some(r) = training::recognition(&self.tries) else { return };
         let time = |ms: f64| fmt_time(Some(ms));
         let last = if r.out > 0 { (t("Time ran out"), r.out.to_string()) } else { (t("Standard deviation"), time(r.deviation)) };
         kit::stats(ui, vec![(t("Cases"), r.count.to_string()), (t("Mean"), time(r.mean)), (t("Median"), time(r.median)), (t("Best"), time(r.best)), (t("Worst"), time(r.worst)), last]);
+        // This session is the last one kept.
+        let all = &ctx.store.recognition;
+        let changes = training::recog_changes(all.split_last().map_or(&[], |x| x.1), &self.tries);
+        // The sessions beside this one, over the sets it was on.
+        Self::recog_curve(ui, &training::recog_curve(all, |c| r.groups.iter().any(|g| g.0 == c.set)), &changes);
+        Self::recog_lists(ui, &r, &changes, wide);
+    }
+
+    /// Recognition as it goes over the sessions, whenever it is asked: the mean of each, then the groups and the cases
+    /// to improve by their last tries.
+    fn recog_progress(&self, ui: &mut Ui, ctx: &Ctx) {
+        let puzzle = Self::puzzle(ctx);
+        let Some(r) = training::recognition(&training::recog_now(&ctx.store.recognition, &puzzle)) else {
+            return kit::middle(ui, "recog-progress", |ui| kit::empty(ui, t("No attempt yet"), t("Each case's figures show here once trained.")));
+        };
+        kit::scroll(ui, "recog-progress", |ui| {
+            egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, |ui| {
+                kit::stats(ui, vec![(t("Mean"), fmt_time(Some(r.mean))), (t("Median"), fmt_time(Some(r.median))), (t("Best"), fmt_time(Some(r.best)))]);
+                Self::recog_curve(ui, &training::recog_curve(&ctx.store.recognition, |c| c.puzzle() == puzzle), &[]);
+                Self::recog_lists(ui, &r, &[], false);
+            }));
+        });
+    }
+
+    /// The mean of these changes (ms) in words, and whether it is for the better; none without one.
+    fn change(list: impl Iterator<Item = f64>) -> Option<(String, bool)> {
+        let d = qbix_core::time::mean(&list.map(Some).collect::<Vec<_>>())?;
+        Some((tf(if d <= 0.0 { "{0} s faster than before" } else { "{0} s slower than before" }, &[&fmt_time(Some(d.abs()))]), d <= 0.0))
+    }
+
+    /// The sessions' means one after the other, and how this one goes against those before; nothing at a first one.
+    fn recog_curve(ui: &mut Ui, means: &[Option<f64>], changes: &[(&str, f64)]) {
+        let change = Self::change(changes.iter().map(|x| x.1));
+        if means.len() < 2 && change.is_none() { return }
+        let mut aside = |ui: &mut Ui| if let Some((text, better)) = &change { tx1(ui, text.clone(), 13.0, 600, if *better { ok() } else { bad() }); };
+        kit::sec(ui, t("Progress"), Some(&mut aside), |ui| if means.len() > 1 { crate::charts::trend(ui, means, means, true, 120.0) });
+    }
+
+    /// Recognition's groups from the fastest to the slowest, and the cases slower than the mean, side by side when
+    /// `wide`; under each, what it gained or lost where `changes` knows.
+    fn recog_lists(ui: &mut Ui, r: &training::Recognition, changes: &[(&str, f64)], wide: bool) {
+        let time = |ms: f64| fmt_time(Some(ms));
         let tries = |n: usize| qbix_core::i18n::plural(n, "{0} try", "{0} tries");
         let one_set = r.groups.iter().all(|g| g.0 == r.groups[0].0);
         let longest = r.groups.last().map_or(1.0, |g| g.2.max(1.0));
         let groups = |ui: &mut Ui| {
             kit::sec(ui, t("Groups, fastest first"), None, |ui| kit::rows(ui, |ui| for &(set, group, mean, n) in &r.groups {
                 let name = if one_set { t(group) } else { format!("{} · {}", catalog().set(set).map_or_else(String::new, |s| t(&s.label)), t(group)) };
-                kit::line(name).sub(tries(n)).right(move |ui| {
+                let change = Self::change(changes.iter().filter(|x| catalog().case(x.0).is_some_and(|c| c.set == set && c.group == group)).map(|x| x.1));
+                kit::line(name).sub(change.map_or_else(|| tries(n), |c| format!("{} · {}", tries(n), c.0))).right(move |ui| {
                     kit::short_bar(ui, 72.0, (mean / longest) as f32, acc());
-                    tx1(ui, fmt_time(Some(mean)), 15.0, 600, ink());
+                    tx1(ui, time(mean), 15.0, 600, ink());
                 }).show(ui);
             }));
         };
         let slow = |ui: &mut Ui| {
             kit::sec(ui, t("Cases to improve"), None, |ui| kit::rows(ui, |ui| for &(c, mean, n) in r.slow.iter().take(8) {
-                kit::line(c.title().to_string()).lead(move |ui| { diagram::case(ui, c, 44.0); }).sub(format!("{} · {}", tries(n), tf("{0} s over the mean", &[&time(mean - r.mean)]))).right(move |ui| { tx1(ui, fmt_time(Some(mean)), 15.0, 600, ink()); }).show(ui);
+                let change = Self::change(changes.iter().filter(|x| x.0 == c.id).map(|x| x.1));
+                let sub = change.map_or_else(|| tf("{0} s over the mean", &[&time(mean - r.mean)]), |c| c.0);
+                kit::line(c.title().to_string()).lead(move |ui| { diagram::case(ui, c, 44.0); }).sub(format!("{} · {sub}", tries(n))).right(move |ui| { tx1(ui, time(mean), 15.0, 600, ink()); }).show(ui);
             }));
         };
         if !wide || r.slow.is_empty() {
@@ -1714,7 +1764,7 @@ impl Page {
                     if d.tried > 0 { kit::line(t("Cross + 1")).sub(tf("{0} moves", &[&d.cross_moves])).value(tf("{0} found of {1}", &[&d.found, &d.tried])).show(ui); }
                 });
             }
-            self.recog_figures(ui, wide);
+            self.recog_figures(ui, ctx, wide);
             self.figures(ui, ctx);
         });
     }
@@ -1847,7 +1897,7 @@ impl Page {
     }
 
     /// What a recognition session counts: its cases, and their mean once one was timed.
-    fn recog_count(tries: &[(String, u64, bool)]) -> String {
+    fn recog_count(tries: &[training::RecogTry]) -> String {
         let cases = qbix_core::i18n::plural(tries.len(), "{0} case", "{0} cases");
         let Some(r) = training::recognition(tries) else { return cases };
         format!("{cases} · {}", tf("mean {0}", &[&fmt_time(Some(r.mean))]))

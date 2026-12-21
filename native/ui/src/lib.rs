@@ -423,9 +423,10 @@ impl App {
                 Some(m) if self.entered => self.training.update(training::Msg::Start(Some(m.0)), &mut self.ctx).map(Message::Training),
                 // QBIX_ZEN starts the tab's training, for the captures.
                 None if self.entered && std::env::var_os("QBIX_ZEN").is_some() => self.training.update(training::Msg::Begin, &mut self.ctx).map(Message::Training),
-                // QBIX_PANE=daily|choose|set:<set> opens the daily training's settings, the cases' choice or a set's cases, for the captures.
+                // QBIX_PANE=daily|choose|cases|set:<set> opens the daily training's settings, the cases' choice, their figures or a set's cases, for the captures.
                 None if self.entered && let Ok(pane) = std::env::var("QBIX_PANE") => self.training.update(training::Msg::Drawer(Some(match pane.as_str() {
                     "choose" => training::Pane::Choose,
+                    "cases" => training::Pane::ByCase,
                     p if let Some(set) = p.strip_prefix("set:").and_then(|id| qbix_core::catalog::catalog().sets.iter().find(|s| s.id == id)) => training::Pane::Set(set.id.as_str()),
                     _ => training::Pane::Daily,
                 })), &mut self.ctx).map(Message::Training),

@@ -190,6 +190,8 @@ pub struct Store {
     pub learned: BTreeMap<String, Vec<String>>,
     /// The daily training, by local day (kept on this device).
     pub routine: BTreeMap<i64, crate::routine::Day>,
+    /// The recognition sessions, oldest first (kept on this device, as the daily training).
+    pub recognition: Vec<crate::training::RecogSession>,
     /// The order of the learning groups of each track (F2L, OLL, PLL).
     pub group_order: BTreeMap<String, Vec<String>>,
     /// The account's personal entries (the onboarding's answers, goals…), by key.
@@ -497,6 +499,7 @@ impl Store {
         self.solves.clear();
         self.learned.clear();
         self.routine.clear();
+        self.recognition.clear();
         self.group_order.clear();
         self.journey.clear();
         self.outbox.clear();
