@@ -91,7 +91,7 @@ pub fn area<R>(ui: &mut Ui, rect: Rect, clip: Rect, f: impl FnOnce(&mut Ui) -> R
 /// nothing is pressed: Android's, the iPhone's as it says (its notch, its home line), a phone-sized window's margins.
 fn bars(ui: &Ui, phone: bool) -> (f32, f32) {
     if !phone { return (0.0, 0.0) }
-    if cfg!(target_os = "android") { return (40.0, 30.0) }
+    if cfg!(target_os = "android") { return (40.0, 12.0) }
     let (whole, safe) = (ui.ctx().viewport_rect(), ui.ctx().content_rect());
     ((safe.top() - whole.top()).max(0.0) + 12.0, (whole.bottom() - safe.bottom()).max(0.0) + 16.0)
 }
@@ -436,7 +436,7 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
     let top = window.top() + window.height() / 8.0 + FOOT + window.height() * 0.9 * (1.0 - o);
     let pane = Rect::from_min_max(pos2(window.left(), top), pos2(window.right(), window.bottom() + FOOT));
     let veil = ui.interact(window, egui::Id::unique("sheet-scrim"), Sense::click()).clicked();
-    let (by, shut) = pull(ui, egui::Id::unique("sheet-pane"), pane, o);
+    let (by, shut) = pull(ui, egui::Id::unique("sheet-pane"), pane);
     if veil || shut { out.push(d.close.clone()) }
     fill(ui.painter(), window, 0.0, fade(Color::BLACK, 0.45 * o.min(1.0) * (1.0 - by / pane.height()).max(0.0)));
     let pane = pane.translate(vec2(0.0, by));
@@ -453,17 +453,13 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
     });
 }
 
-/// How far a phone's sheet at `pane` is pulled down by the finger (it goes back up when let go short), and whether
-/// it was let go far or fast enough to close it. What scrolls in it keeps its own drags; the rest pulls it.
-fn pull(ui: &Ui, id: egui::Id, pane: Rect, open: f32) -> (f32, bool) {
+/// How far a phone's sheet at `pane` is pulled down by the finger, and whether it was let go far or fast enough to
+/// close it. Out of the finger's hold it always goes back to its place, as it closes too: the next opening is whole. What scrolls in it keeps its own drags; the rest pulls it.
+fn pull(ui: &Ui, id: egui::Id, pane: Rect) -> (f32, bool) {
     let key = id.with("pull");
-    if open <= 0.002 {
-        ui.data_mut(|d| d.remove::<crate::spring::Spring>(key));
-        return (0.0, false);
-    }
     let by = ui.data(|d| d.get_temp::<crate::spring::Spring>(key)).map_or(0.0, |s| s.value);
     let r = ui.interact(pane.translate(vec2(0.0, by)), id, Sense::click_and_drag());
-    let (dt, speed) = ui.input(|i| (i.stable_dt, i.pointer.velocity().y));
+    let (dt, speed, touched) = ui.input(|i| (i.stable_dt, i.pointer.velocity().y, i.pointer.latest_pos().is_some()));
     // Read before the data is held: the response asks the context, which the data's lock would block.
     let (dragged, stopped, delta) = (r.dragged(), r.drag_stopped(), r.drag_delta().y);
     // The speed the finger had as it was lifted: the frame that lifts it has none.
@@ -472,11 +468,8 @@ fn pull(ui: &Ui, id: egui::Id, pane: Rect, open: f32) -> (f32, bool) {
     let shut = stopped && (by > pane.height().min(600.0) * 0.25 || ui.data(|d| d.get_temp::<f32>(fling)).unwrap_or(0.0) > 900.0);
     let (by, moving) = ui.data_mut(|d| {
         let s = d.get_temp_mut_or_insert_with(key, || crate::spring::Spring::dialog(0.0));
-        if dragged {
-            s.set((s.value + delta).max(0.0));
-        } else if stopped && !shut {
-            s.to(0.0);
-        }
+        // A touch the system takes back (its own gestures, a capture of the screen) ends without being let go.
+        if dragged && touched { s.set((s.value + delta).max(0.0)) } else { s.to(0.0) }
         (s.value, s.step(dt))
     });
     if moving { ui.ctx().request_repaint() }
@@ -529,7 +522,7 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
         let (measured, most) = (ui.data(|d| d.get_temp::<f32>(id)), window.height() * 0.875 + FOOT);
         let h = measured.unwrap_or(window.height() * 0.5).min(most);
         let y = window.bottom() + FOOT - h + window.height() * 0.6 * (1.0 - m);
-        let (by, shut) = pull(ui, egui::Id::unique("menu-pane"), Rect::from_min_max(pos2(window.left(), y), pos2(window.right(), y + h)), m);
+        let (by, shut) = pull(ui, egui::Id::unique("menu-pane"), Rect::from_min_max(pos2(window.left(), y), pos2(window.right(), y + h)));
         if veil || shut { out.push(close) }
         fill(ui.painter(), window, 0.0, fade(Color::BLACK, 0.45 * m * (1.0 - by / h).max(0.0)));
         let pane = Rect::from_min_max(pos2(window.left(), y + by), pos2(window.right(), y + by + h));
@@ -733,7 +726,8 @@ pub fn sync_badge(state: &crate::ctx::SyncState, pending: usize) -> Option<(char
         Local => return None,
         Syncing => (icon::REFRESH, t("Synchronizing…")),
         Synced if pending == 0 => (icon::CLOUD, t("Synchronized")),
-        Synced | Offline => (icon::CLOUD_OFF, qbix_core::tf("Offline · {0} changes waiting", &[&pending])),
+        Synced => (icon::CLOUD_OFF, qbix_core::tf("{0} changes waiting", &[&pending])),
+        Offline => (icon::CLOUD_OFF, qbix_core::tf("Offline · {0} changes waiting", &[&pending])),
         SignIn => (icon::ALERT, t("Sign in again to synchronize")),
         Error(e) => (icon::ALERT, e.clone()),
     })
