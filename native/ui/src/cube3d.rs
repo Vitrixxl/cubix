@@ -194,6 +194,12 @@ fn blunt(mut points: Vec<Point>) -> Vec<Point> {
     out
 }
 
+/// How far from the cube's own corner a face leaves the edge it has there (in cubies' halves), `across` being how much
+/// the face on the other side of that edge is seen (0 to 1) and `other` the third one. All three seen, they meet at the
+/// corner itself; the third turned away, the two others meet a hair before it and the outline goes round; alone, the
+/// face is round.
+fn short_of(across: f32, other: f32) -> f32 { 0.24 * (1.0 - across) + 0.05 * across * (1.0 - other) }
+
 /// Draws `cube` in 3D, filling `size`, as the web app paints it (src/shared/cubeScene.ts): flat colours on a dark
 /// body, the stickers reaching the cube's edges and a hairline apart from their neighbours, their free corners
 /// rounded, the cube's own corners softened, seen from five cube widths away.
@@ -217,11 +223,20 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
         _ => p,
     };
     // Whether the eye, 10 away, is in front of a face: near the cube's sides, perspective hides one a little before
-    // it is square to the screen.
-    let faces_eye = |normal: [f32; 3], centre: [f32; 3], cubie: [i32; 3]| {
+    // it is square to the screen. How much it is: some 10 squarely, 0 edge on.
+    let facing = |normal: [f32; 3], centre: [f32; 3], cubie: [i32; 3]| {
         let (n, c) = (eye(turn(normal, cubie)), eye(turn(centre, cubie)));
-        n[2] * 10.0 - (n[0] * c[0] + n[1] * c[1] + n[2] * c[2]) > 0.01
+        n[2] * 10.0 - (n[0] * c[0] + n[1] * c[1] + n[2] * c[2])
     };
+    let faces_eye = |normal: [f32; 3], centre: [f32; 3], cubie: [i32; 3]| facing(normal, centre, cubie) > 0.01;
+    // How much the faces beside a cubie's one are seen (+u, -u, +v, -v): all of it but for those almost edge on, which
+    // come in little by little as the cube turns.
+    let beside = |cubie: [i32; 3], u: usize, v: usize| [(u, 1.0), (u, -1.0), (v, 1.0), (v, -1.0)].map(|(k, sign)| {
+        let (mut normal, mut centre) = ([0.0; 3], cubie.map(|c| c as f32 * unit));
+        normal[k] = sign;
+        centre[k] += sign * unit;
+        (facing(normal, centre, cubie) / 1.5).clamp(0.0, 1.0)
+    });
     struct Face {
         depth: f32,
         points: Vec<Point>,
@@ -229,6 +244,8 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
         line: bool,
     }
     let mut shapes: Vec<Face> = vec![];
+    /// How round a corner of the cube itself is: as the faces around it are seen.
+    const OWN: f32 = -1.0;
     const CORNERS: [(f32, f32); 4] = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
     // A point of a face's plane, on the screen.
     let at = |cubie: [i32; 3], centre: [f32; 3], u: usize, v: usize, du: f32, dv: f32| {
@@ -237,11 +254,26 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
         p[v] += dv;
         project(eye(turn(p, cubie)))
     };
-    // A face's outline: how far it reaches on each side of its two axes (+u, -u, +v, -v) and how round each corner is.
+    // A face's outline: how far it reaches on each side of its two axes (+u, -u, +v, -v) and how round each corner is;
+    // the cube's own are `short_of` it.
     let outline = |cubie: [i32; 3], centre: [f32; 3], u: usize, v: usize, reach: [f32; 4], round: [f32; 4]| -> Vec<Point> {
         let mut pts = vec![];
         for (i, (cu, cv)) in CORNERS.iter().enumerate() {
             let (hu, hv, r) = (reach[if *cu > 0.0 { 0 } else { 1 }], reach[if *cv > 0.0 { 2 } else { 3 }], round[i]);
+            if r == OWN {
+                let seen = beside(cubie, u, v);
+                let (a, b) = (seen[if *cu > 0.0 { 0 } else { 1 }], seen[if *cv > 0.0 { 2 } else { 3 }]);
+                // Along each axis: where the outline leaves its edge, and what bends it.
+                let (du, dv) = (short_of(b, a) * unit, short_of(a, b) * unit);
+                let (bu, bv) = (0.06 * a * (1.0 - b) * unit, 0.06 * b * (1.0 - a) * unit);
+                let bend = |t: f32| {
+                    // From the edge along v to the one along u.
+                    let (p, q, r) = ((1.0 - t).powi(2), 2.0 * t * (1.0 - t), t * t);
+                    at(cubie, centre, u, v, cu * (hu - q * bu - r * du), cv * (hv - q * bv - p * dv))
+                };
+                if du + dv < 1e-4 { pts.push(bend(0.0)) } else { pts.extend((0..=6).map(|k| bend(if i % 2 == 0 { k as f32 / 6.0 } else { 1.0 - k as f32 / 6.0 }))) }
+                continue;
+            }
             if r <= 0.0 {
                 pts.push(at(cubie, centre, u, v, cu * hu, cv * hv));
                 continue;
@@ -271,7 +303,7 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
                         if !faces_eye(normal, centre, c) { continue }
                         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
                         let tip = c[axis] == sign * edge;
-                        let round = CORNERS.map(|(cu, cv)| if tip && c[u] == cu as i32 * edge && c[v] == cv as i32 * edge { unit * 0.24 } else { 0.0 });
+                        let round = CORNERS.map(|(cu, cv)| if tip && c[u] == cu as i32 * edge && c[v] == cv as i32 * edge { OWN } else { 0.0 });
                         shapes.push(Face { depth: eye(turn(centre, c))[2], points: outline(c, centre, u, v, [unit; 4], round), fill: body(), line: false });
                     }
                 }
@@ -298,25 +330,30 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
             shapes.push(Face { depth: eye(centre)[2], points: outline(far, centre, u, v, [unit * 0.86 * SHRINK; 4], [unit * 0.2; 4]), fill, line: false });
             continue;
         }
-        let mut centre = pos.map(|v| v as f32 * unit);
-        centre[axis] += normal[axis] as f32 * 0.004;
+        let centre = pos.map(|v| v as f32 * unit);
         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-        let depth = eye(turn(centre, cubie))[2] + 0.001;
+        let depth = eye(turn(centre, cubie))[2] + 0.004;
         // A side on the cube's edge reaches it; the others stop short of the neighbour.
         let out = [pos[u] == edge, pos[u] == -edge, pos[v] == edge, pos[v] == -edge];
         let reach = out.map(|o| if o { unit } else { unit * 0.9 });
         let corner_piece = (out[0] || out[1]) && (out[2] || out[3]);
         let round = CORNERS.map(|(cu, cv)| match (out[if cu > 0.0 { 0 } else { 1 }], out[if cv > 0.0 { 2 } else { 3 }]) {
-            (true, true) => unit * 0.24,
+            (true, true) => OWN,
             (false, false) => unit * if corner_piece { 0.24 } else { 0.52 },
             _ => 0.0,
         });
         shapes.push(Face { depth, points: outline(cubie, centre, u, v, reach, round), fill: colour(scheme, shows(mask, kinds.get(&cubie).copied().unwrap_or_default(), colour_of), colour_of), line: false });
         // A hairline of the body along the cube's edges, where two faces' stickers meet.
+        let seen = beside(cubie, u, v);
         for (side, &on) in out.iter().enumerate() {
             if !on { continue }
             let s = if side % 2 == 0 { unit } else { -unit };
-            let ends = if side < 2 { [at(cubie, centre, u, v, s, -unit), at(cubie, centre, u, v, s, unit)] } else { [at(cubie, centre, u, v, -unit, s), at(cubie, centre, u, v, unit, s)] };
+            // As far as the sticker goes along it.
+            let ends = [1, 0].map(|back| {
+                let other = if side < 2 { 2 } else { 0 } + back;
+                let e = (unit - if out[other] { short_of(seen[side], seen[other]) * unit } else { 0.0 }) * if back == 1 { -1.0 } else { 1.0 };
+                if side < 2 { at(cubie, centre, u, v, s, e) } else { at(cubie, centre, u, v, e, s) }
+            });
             shapes.push(Face { depth: depth + 0.001, points: ends.to_vec(), fill: body(), line: true });
         }
     }
@@ -401,6 +438,18 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The three stickers of the corner in front meet at one point, on whichever cube: no hole of the body between them.
+    #[test]
+    fn a_corner_s_stickers_meet() {
+        for n in 2..=5 {
+            let shapes = shapes(Rect::from_min_size(Point::ZERO, egui::vec2(600.0, 600.0)), &Cube::solved(n), &CASE, Mask::Full, &View3::default());
+            let of = |c: Color| shapes.iter().filter_map(|s| if let Shape::Path(p) = s && p.fill == c.into() { Some(p.points.clone()) } else { None }).flatten().collect::<Vec<_>>();
+            let near = |a: &[Point], p: Point| a.iter().any(|q| q.distance(p) < 0.1);
+            let (top, front, right) = (of(CASE[0]), of(CASE[2]), of(CASE[4]));
+            assert!(top.iter().any(|p| near(&front, *p) && near(&right, *p)), "{n}x{n}");
         }
     }
 

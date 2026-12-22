@@ -108,7 +108,9 @@ export function CaseCube({ setup, canvas, className }: { setup: string; canvas?:
             const a = slot.p[u]!, b = slot.p[v]!;
             // To the cube's edge on its outside, a hairline short of the next sticker elsewhere.
             const reach = (x: number, side: number) => x + side * (x === side ? 0.475 : 0.45);
-            const round = AROUND.map(([i, j]) => (a === i && b === j ? 0.13 : a !== i && b !== j ? (a && b ? 0.13 : 0.27) : 0.04));
+            // The cube's own corner: sharp where the three faces meet, softer as fewer of them are in sight around it.
+            const own = (i: number, j: number) => [0.13, 0.04, 0][Number(i > 0) + Number(j > 0)]!;
+            const round = AROUND.map(([i, j]) => (a === i && b === j ? own(i, j) : a !== i && b !== j ? (a && b ? 0.13 : 0.27) : 0.04));
             return <path key={i} d={path(AROUND.map(([i, j]) => at(axis, u, v, reach(a, i), reach(b, j))), round)} fill={fill(state[i]!)} />;
           })}
         </g>
