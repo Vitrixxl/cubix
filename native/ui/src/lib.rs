@@ -6,6 +6,7 @@
 //! (`Task`) comes back as messages too.
 mod algs;
 mod ble;
+mod block;
 mod challenges;
 mod charts;
 mod ctx;
@@ -116,6 +117,8 @@ pub struct App {
     /// The radio runs once the smart cubes were asked for.
     radio: bool,
     // The shell's motion.
+    /// The colour under every page, as it stands.
+    stand: block::Standing,
     drawer: Spring,
     menu: Spring,
     content: Spring,
@@ -219,6 +222,7 @@ impl App {
             social: social::Page::new(),
             training,
             radio: section == Section::Devices,
+            stand: block::Standing::new(),
             drawer: Spring::dialog(0.0),
             menu: Spring::dialog(if std::env::var_os("QBIX_MENU").is_some() { 1.0 } else { 0.0 }),
             content: Spring::smooth(1.0),
@@ -301,7 +305,7 @@ impl App {
         ctx.set_fonts(theme::fonts());
         ctx.all_styles_mut(|style| {
             style.visuals = if theme::is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
-            style.visuals.panel_fill = theme::ground()[0].into();
+            style.visuals.panel_fill = theme::ground().into();
             style.visuals.selection.bg_fill = theme::fade(theme::acc(), 0.3).into();
             style.visuals.text_cursor.stroke = egui::Stroke::new(2.0, theme::acc());
             style.interaction.selectable_labels = false;
@@ -367,6 +371,8 @@ impl App {
 
         let mut out = Vec::new();
         self.draw(ui, &mut out);
+        // The page may have asked its colour elsewhere: it goes there.
+        self.moving |= self.stand.restless();
         self.queue.extend(out);
         self.drain();
         if self.moving {
@@ -537,7 +543,7 @@ impl App {
                     moving |= s.step(dt);
                 }
                 let (page_moving, task) = self.timer.step(dt, at, &mut self.ctx);
-                moving |= page_moving;
+                moving |= page_moving | self.stand.step(dt);
                 moving |= self.settings.step_motion(dt);
                 moving |= self.profile.step_motion(dt);
                 moving |= self.algs.step_motion(dt);
@@ -845,8 +851,8 @@ impl App {
         Task::none()
     }
 
-    /// The page's drawer (whether it is open, and what it shows) and which of the section's pages is shown.
-    fn page_drawer(&self) -> (bool, String, usize) {
+    /// The page's drawer (whether it is open, and what it shows), which of the section's pages is shown.
+    fn page_state(&self) -> (bool, String, usize) {
         let v = self.page(self.section);
         let tab = v.tabs.iter().position(|t| t.2).unwrap_or(0);
         let (open, key) = v.drawer.map_or((false, String::new()), |d| (d.open, d.key));
@@ -860,7 +866,7 @@ impl App {
             Section::Training => self.training.refresh_stats(&self.ctx),
             _ => {}
         }
-        let (open, key, tab) = self.page_drawer();
+        let (open, key, tab) = self.page_state();
         // Another page of the same section slides in from its side.
         if tab != self.tab {
             if !self.entered {
@@ -888,7 +894,7 @@ impl App {
             self.toast_until = Some(Instant::now() + Duration::from_secs(5));
         }
         let shell_moving = [&self.drawer, &self.content, &self.enter, &self.toast, &self.menu].iter().any(|s| !s.settled());
-        self.moving |= shell_moving || self.toast_until.is_some() || self.timer.busy() || self.training.busy() || self.challenges.busy() || self.challenges.tournaments.busy();
+        self.moving |= shell_moving || self.stand.restless() || self.toast_until.is_some() || self.timer.busy() || self.training.busy() || self.challenges.busy() || self.challenges.tournaments.busy();
         if !self.moving { self.last_frame = None }
     }
 
@@ -998,7 +1004,7 @@ impl App {
             flip: self.flip,
             motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, slide: self.slide },
             phone: self.ctx.phone,
-            height: self.ctx.height,
+            stand: &self.stand,
             toast: self.toast_text.clone().map(|(text, action)| (text, action.map(|a| (qbix_core::t(if a == ToastAction::Update { "Update" } else { "Undo" }), Message::Toast(a))))),
             go: Message::Go,
             sync: shell::sync_badge(&self.ctx.sync, pending),
@@ -1006,6 +1012,8 @@ impl App {
             user: self.ctx.username(),
             signed_in: self.ctx.store.signed_in(),
             on_menu: Message::SubMenu,
+            mix: self.ctx.store.settings.pref("theme.pair").unwrap_or(""),
+            on_mix: |id| Message::Settings(settings::Msg::Pair(id)),
             pick: |m| Message::Pick(Box::new(m)),
         };
         shell::frame(ui, frame, out);

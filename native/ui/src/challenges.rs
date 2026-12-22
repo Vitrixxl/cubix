@@ -4,6 +4,7 @@ use crate::ctx::{Ctx, spawn};
 use crate::icon;
 use crate::kit::{self, tx, tx1};
 use crate::page::{View, piece};
+use crate::block::{self, Block};
 use crate::press::{Bit, Look, W, press};
 use crate::shell;
 use crate::spring::Spring;
@@ -436,6 +437,24 @@ impl Page {
         view.chrome = a;
         view.tabs = self.tabs(tab);
         let event = Self::event(ctx);
+        match (tab, &self.duel) {
+            // The lobby: one's own side, on a slope that leans one way then the other while an opponent is looked for.
+            (Tab::Duel, Duel::Lobby | Duel::Searching { .. }) => {
+                view.title = t("Duel");
+                let tilt = if let Duel::Searching { since, .. } = &self.duel { ((self.now - *since).as_secs_f32() * 1.9).cos() * 34.0 } else { 34.0 };
+                view.block = Block { start: true, tilt: if ctx.phone { tilt } else { tilt * 2.6 }, ..Block::tall(Self::side(ctx)) };
+            }
+            // A duel being played has its score in its own two halves.
+            (Tab::Duel, Duel::Racing(r)) => {
+                view.title = if r.over() { t("Finished") } else { tf("Solve {0} of 5", &[&(r.round() + 1).min(5)]) };
+                view.block = Block::none();
+            }
+            (Tab::Daily, _) => {
+                if ctx.phone { view.title = String::new() }
+                view.block = self.daily_block(ctx);
+            }
+            _ => {}
+        }
         let can_pick = (!matches!(self.duel, Duel::Racing(_) | Duel::Searching { .. }) || tab != Tab::Duel) && (tab != Tab::Wca || ctx.store.settings.pref("wca.tab").is_none_or(|t| t == "rankings"));
         if can_pick {
             let label = if tab == Tab::Daily { label_of(&Self::daily_event(ctx)) } else { label_of(&event) };
@@ -511,31 +530,25 @@ impl Page {
             Duel::Lobby | Duel::Searching { .. } => {
                 let records = Self::records(ctx);
                 let (w, l) = (records.iter().filter(|r| r.result == "win").count(), records.iter().filter(|r| r.result == "loss").count());
-                let about = format!("{} · {}", label_of(&Self::event(ctx)), Self::level(ctx).map_or_else(|| t("no level yet"), |l| tf("your level: Ao5 around {0}", &[&fmt_time(Some(l))])));
                 let phone = ctx.phone;
-                let card = |ui: &mut Ui, out: &mut Vec<Msg>| {
-                    egui::Frame::new().fill(sunken().into()).corner_radius(14).stroke(egui::Stroke::new(1.0, line())).inner_margin(if phone { Margin::symmetric(14, 16) } else { Margin::symmetric(16, 28) }).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.vertical_centered(|ui| {
-                            ui.spacing_mut().item_spacing.y = 14.0;
-                            kit::small(ui, about.clone());
-                            if let Duel::Searching { since, searching } = &self.duel {
-                                let gone = (self.now - *since).as_secs();
-                                tx(ui, t("Looking for an opponent…"), 17.0, 600, ink());
-                                kit::small(ui, format!("{}:{:02} · {}", gone / 60, gone % 60, qbix_core::i18n::plural(*searching as usize, "{0} other cuber searching", "{0} other cubers searching")));
-                                if kit::button(Look::Soft, None, t("Cancel"), false).show(ui).clicked() { out.push(Msg::Leave) }
-                            } else {
-                                ui.scope(|ui| {
-                                    ui.set_max_width(340.0);
-                                    ui.add(egui::Label::new(kit::rich(t("A live match against a cuber of your level. Both of you get the same 5 scrambles. The best Ao5 wins."), 15.0, 400, ink())).wrap().halign(Align::Center).selectable(false));
-                                });
-                                let find = kit::button(Look::Primary, None, t("Find an opponent"), false);
-                                let find = if phone { find.width(W::Fill).height(50.0) } else { find };
-                                if find.show(ui).clicked() { out.push(Msg::FaceOff) }
-                                kit::small(ui, if ctx.live.is_none() { t("Connecting…") } else if self.lobby_count > 0 { qbix_core::i18n::plural(self.lobby_count as usize, "{0} cuber searching", "{0} cubers searching") } else { t("finds an opponent in a few seconds") });
-                            }
-                        });
-                    });
+                // What a duel is, or how the search goes; on a phone its button lies on the page's colour.
+                let find = |ui: &mut Ui, out: &mut Vec<Msg>| {
+                    let (look, name, m) = if matches!(self.duel, Duel::Searching { .. }) { (Look::Soft, t("Cancel"), Msg::Leave) } else { (Look::Primary, t("Find an opponent"), Msg::FaceOff) };
+                    let b = kit::button(look, None, name, false);
+                    let b = b.width(if phone { W::Fill } else { W::Fixed(340.0) }).height(54.0).radius(12.0);
+                    if b.show(ui).clicked() { out.push(m) }
+                };
+                let card = |ui: &mut Ui| {
+                    ui.spacing_mut().item_spacing.y = 14.0;
+                    ui.set_max_width(ui.available_width().min(460.0));
+                    if let Duel::Searching { since, searching } = &self.duel {
+                        let gone = (self.now - *since).as_secs();
+                        tx(ui, t("Looking for an opponent…"), 20.0, 600, ink());
+                        kit::small(ui, format!("{}:{:02} · {}", gone / 60, gone % 60, qbix_core::i18n::plural(*searching as usize, "{0} other cuber searching", "{0} other cubers searching")));
+                    } else {
+                        tx(ui, t("A live match against a cuber of your level. Both of you get the same 5 scrambles. The best Ao5 wins."), if phone { 16.0 } else { 18.0 }, 500, ink2());
+                        kit::small(ui, if ctx.live.is_none() { t("Connecting…") } else if self.lobby_count > 0 { qbix_core::i18n::plural(self.lobby_count as usize, "{0} cuber searching", "{0} cubers searching") } else { t("finds an opponent in a few seconds") });
+                    }
                 };
                 let past = |ui: &mut Ui| {
                     let mut aside = |ui: &mut Ui| kit::aside(ui, format!("{w} {} · {l} {}", t("won"), t("lost")));
@@ -557,24 +570,28 @@ impl Page {
                         });
                     });
                 };
-                // Without a duel yet, the event's records and last solves fill the page over the card, which stays under the thumb.
+                let c = qbix_core::puzzles::event(&Self::event(ctx)).map_or_else(|| ctx.store.settings.context.clone(), |e| qbix_core::puzzles::Context::new(&e.puzzle, &e.solve_mode, "normal"));
+                let room = kit::rest(ui);
+                let edge = room.bottom() - Self::side(ctx);
+                self.my_side(ui, ctx, edge);
+                let over = Rect::from_min_max(room.min, pos2(room.right(), edge - 10.0));
+                // Without a duel yet, the event's records say what one comes with.
+                let bests = |ui: &mut Ui| crate::profile::records(ui, &c, *self.bests.get(ctx, c.clone(), || crate::profile::bests(ctx, &c)));
                 if phone {
-                    let c = qbix_core::puzzles::event(&Self::event(ctx)).map_or_else(|| ctx.store.settings.context.clone(), |e| qbix_core::puzzles::Context::new(&e.puzzle, &e.solve_mode, "normal"));
-                    let empty = records.is_empty();
-                    kit::with_foot(ui, "duel-card", if empty { 16.0 } else { 12.0 }, out, |ui, out| card(ui, out), |ui, _| {
-                        if empty {
-                            ui.spacing_mut().item_spacing.y = 16.0;
-                            // The last solves scroll in what is left, so they come last.
-                            crate::profile::records(ui, &c, *self.bests.get(ctx, c.clone(), || crate::profile::bests(ctx, &c)));
-                            past(ui);
-                            crate::profile::last_solves(ui, ctx, &c);
-                        } else {
-                            kit::scroll(ui, "duels", |ui| egui::Frame::new().inner_margin(Margin { right: 8, ..Margin::ZERO }).show(ui, |ui| past(ui)));
-                        }
-                    });
+                    kit::place(ui, over, Align::Min, |ui| kit::scroll(ui, "duels", |ui| {
+                        ui.spacing_mut().item_spacing.y = 22.0;
+                        kit::column(ui, 0.0, card);
+                        if records.is_empty() { bests(ui) } else { past(ui) }
+                    }));
                 } else {
-                    kit::cols(ui, false, "duel", out, |ui, out| card(ui, out), |ui, _| past(ui));
+                    // What a duel is, then what one comes with; the duels played beside them.
+                    kit::place(ui, over, Align::Min, |ui| kit::split(ui, false, "duel", 440.0, out, |ui, _| {
+                        ui.spacing_mut().item_spacing.y = 32.0;
+                        kit::column(ui, 0.0, card);
+                        ui.allocate_ui(vec2(ui.available_width().min(560.0), 0.0), bests);
+                    }, |ui, _| past(ui)));
                 }
+                block::start(ui, |ui| find(ui, out));
             }
             Duel::Racing(r) => {
                 let me = r.seat;
@@ -597,54 +614,16 @@ impl Page {
                     "race",
                     out,
                     |ui, out| {
-                        ui.spacing_mut().item_spacing.y = 24.0;
-                        kit::cells(ui, 100.0, &[1.0, 1.0, 1.0], |i, ui| {
-                            ui.vertical_centered(|ui| {
-                                ui.spacing_mut().item_spacing.y = 4.0;
-                                if i == 1 {
-                                    tx(ui, if over { t("Finished") } else { tf("Solve {0} of 5", &[&(round + 1).min(5)]) }, 13.0, 500, ink3());
-                                    return;
-                                }
-                                let seat = if i == 0 { me } else { 1 - me };
-                                let name = r.players.get(seat).cloned().unwrap_or_default();
-                                let state = if seat != me {
-                                    match r.other_phase.as_str() {
-                                        "running" => t("solving"),
-                                        "holding" | "ready" => t("about to start"),
-                                        _ => String::new(),
-                                    }
-                                } else {
-                                    String::new()
-                                };
-                                kit::avatar(ui, &name, 36.0);
-                                tx1(ui, (0..5).filter(|&k| won(seat, k)).count().to_string(), 44.0, 600, ink());
-                                tx1(ui, if state.is_empty() { name } else { format!("{name} · {state}") }, 14.0, 400, ink3());
-                            });
-                        });
-                        kit::column(ui, 0.0, |ui| {
-                            kit::rule(ui);
-                            kit::cells(ui, 34.0, &[0.12, 1.0, 1.0], |k, ui| {
-                                let label = match k {
-                                    0 => "#".to_string(),
-                                    1 => t("You"),
-                                    _ => r.players.get(1 - me).cloned().unwrap_or_default(),
-                                };
-                                tx1(ui, label, 12.0, 500, ink3());
-                            });
-                            kit::rule(ui);
-                            for i in 0..5 {
-                                kit::cells(ui, 42.0, &[0.12, 1.0, 1.0], |k, ui| {
-                                    if k == 0 {
-                                        tx1(ui, (i + 1).to_string(), 14.0, 400, ink3());
-                                        return;
-                                    }
-                                    let seat = if k == 1 { me } else { 1 - me };
-                                    let v = r.results[seat].get(i).copied().flatten();
-                                    tx1(ui, v.map_or("–".into(), |(ms, p)| fmt_solve(ms as u64, p)), 14.0, if seat == me { 600 } else { 400 }, if won(seat, i) { ok() } else if seat == me { ink() } else { ink3() });
-                                });
-                                kit::rule(ui);
-                            }
-                        });
+                        ui.spacing_mut().item_spacing.y = 20.0;
+                        let state = match r.other_phase.as_str() {
+                            "running" => t("solving"),
+                            "holding" | "ready" => t("about to start"),
+                            _ => String::new(),
+                        };
+                        score(ui, [me, 1 - me].map(|seat| {
+                            let name = if seat == me { t("You") } else { r.players.get(seat).cloned().unwrap_or_default() };
+                            (name, if seat == me { String::new() } else { state.clone() }, (0..5).filter(|&k| won(seat, k)).count(), (0..5).map(|i| (r.results[seat].get(i).copied().flatten().map_or("–".to_string(), |(ms, p)| fmt_solve(ms as u64, p)), won(seat, i))).collect())
+                        }));
                         if over {
                             let (x, y) = (average_of(&r.values(me)), average_of(&r.values(1 - me)));
                             let (verdict, colour) = match (x, y) {
@@ -672,7 +651,7 @@ impl Page {
                                 ui.add(egui::Label::new(kit::rich(scramble.replace(' ', "\u{2004}"), 16.0, 600, fade(ink(), a.max(0.3)))).wrap().halign(Align::Center).selectable(false));
                                 self.time_big(ui, ctx, last.map_or("0.00".into(), |(ms, p)| fmt_solve(ms as u64, p)));
                                 tx(ui, self.pad_hint(ctx), 13.0, 400, ink3());
-                                kit::row(ui, 8.0, |ui| {
+                                kit::centre_row(ui, "race-fixes", 8.0, |ui| {
                                     for (label, p) in [("+2", Penalty::Plus2), ("DNF", Penalty::Dnf)] {
                                         let on = last.is_some_and(|l| l.1 == p);
                                         if press(if on { Look::Tonal } else { Look::Soft }, vec![Bit::Text(label.into(), 13.0, 600, if on { acc_ink() } else { ink() })]).height(32.0).padding(12.0, 0.0).enabled(last.is_some()).show(ui).clicked() { fixed.push(Msg::DuelPenalty(p)) }
@@ -717,73 +696,173 @@ impl Page {
         }
     }
 
+    /// How high one's side of a duel stands over the controls.
+    fn side(ctx: &Ctx) -> f32 { Self::level_size(ctx) * 0.74 + if ctx.phone { 116.0 } else { 160.0 } }
+
+    /// How large one's level is written there.
+    fn level_size(ctx: &Ctx) -> f32 { if ctx.phone { (ctx.height * 0.125).clamp(70.0, 110.0) } else { (ctx.height * 0.2).clamp(100.0, 190.0) } }
+
+    /// One's own side in the lobby: one's level, large.
+    fn my_side(&self, ui: &Ui, ctx: &Ctx, edge: f32) {
+        let size = Self::level_size(ctx);
+        // The slope is steeper on the desktop.
+        let edge = if ctx.phone { edge } else { edge + 52.0 };
+        let (x, level) = (ui.max_rect().left(), Self::level(ctx));
+        let at = |y: f32, s: String, z: f32, w: u16, strong: bool| block::over(y + z, || { crate::press::label_at(ui.painter(), pos2(x, y), egui::Align2::LEFT_TOP, s, z, w, if strong { ink() } else { ink3() }); });
+        // Whoever the other will be, on the ground across the slope, where what is over it leaves room.
+        if edge - ui.max_rect().top() > 290.0 { crate::press::label_at(ui.painter(), pos2(ui.max_rect().right(), edge - 2.0), egui::Align2::RIGHT_BOTTOM, "?", size * 1.25, 600, shade_of(SHADES[1])); }
+        at(edge + 40.0, t("You"), 18.0, 600, true);
+        kit::digits(ui, pos2(x, edge + 74.0 + size * 0.37), &fmt_time(level), size, false, ink);
+        at(edge + 82.0 + size * 0.74, if level.is_some() { t("your level") } else { t("Five solves make your level.") }, 16.0, 500, false);
+    }
+
+    /// The day's own time, as large as the timer's.
+    fn daily_rest(ctx: &Ctx) -> (f32, f32) {
+        if !ctx.phone { let big = (ctx.height * 0.26).clamp(130.0, 260.0); return (big, big * 0.74 + 100.0) }
+        let big = (ctx.height * 0.16).clamp(84.0, 136.0);
+        (big, big * 0.74 + 206.0)
+    }
+
+    /// The colour under the daily: emptied by the hold, back once the solve is over.
+    fn daily_block(&self, ctx: &Ctx) -> Block {
+        let tall = Block::tall(Self::daily_rest(ctx).1);
+        let live = |share: f32| Block { live: Some(share), ..tall };
+        match self.timer.phase {
+            Phase::Idle | Phase::Stopped | Phase::Inspecting => tall,
+            Phase::Running => live(0.0),
+            _ => live(1.0 - self.timer.held(self.now)),
+        }
+    }
+
+    /// The daily, laid out as the timer: the day's scramble; its field as steps on the colour's edge, one's
+    /// own the full colour; one's time and place on it, then the days before.
     fn daily_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        let (day, phone) = (daily::today(), ctx.phone);
+        let scramble = daily::scramble(&day, &Self::daily_event(ctx));
         let a = self.chrome();
-        let event = Self::daily_event(ctx);
-        let day = daily::today();
-        let scramble = daily::scramble(&day, &event);
-        kit::cols(
-            ui,
-            ctx.phone,
-            "daily",
-            out,
-            |ui, out| {
-                ui.spacing_mut().item_spacing.y = 32.0;
-                self.pad(ui, "daily-pad", out, |ui| {
-                    kit::small(ui, tf("{0} · same scramble for everyone", &[&day]));
-                    ui.add(egui::Label::new(kit::rich(scramble.replace(' ', "\u{2004}"), 16.0, 600, fade(ink(), a.max(0.3)))).wrap().halign(Align::Center).selectable(false));
-                    self.time_big(ui, ctx, self.daily_last.map_or("0.00".into(), |s| fmt_solve(s.ms, s.penalty)));
-                    tx(ui, self.pad_hint(ctx), 13.0, 400, ink3());
-                    if let Some(Ok(b)) = &self.daily_board {
-                        match b.mine.as_ref().or(b.placed.as_ref()) {
-                            Some(p) => {
-                                ui.add_space(8.0);
-                                kit::stats(ui, vec![(if b.mine.is_some() { t("Your time") } else { t("This attempt") }, fmt_solve(p.time_ms as u64, p.penalty)), (t("Rank today"), format!("#{} / {}", p.rank, b.total.max(p.rank))), (t("Beaten"), p.beats.to_string())]);
-                            }
-                            None => {
-                                kit::small(ui, if ctx.store.signed_in() { t("Only your first try counts.") } else { t("Sign in to be ranked; your attempts are placed among the field.") });
-                            }
-                        }
-                    }
-                });
-                if !self.daily_history.is_empty() {
-                    kit::sec(ui, t("Previous days"), None, |ui| kit::rows(ui, |ui| for d in self.daily_history.iter().rev().take(7) { kit::line(d.day[5..].to_string()).value(format!("{} · #{}", fmt_solve(d.time_ms as u64, d.penalty), d.rank)).show(ui); }));
-                }
-            },
-            |ui, _| {
-                ui.spacing_mut().item_spacing.y = 32.0;
-                match &self.daily_board {
-                    None => {
-                        kit::small(ui, t("Loading the day's field…"));
-                    }
-                    Some(Err(e)) => {
-                        kit::small(ui, e.clone());
-                    }
-                    Some(Ok(b)) => {
-                        let place = b.mine.as_ref().or(b.placed.as_ref());
-                        let mut aside = |ui: &mut Ui| kit::aside(ui, qbix_core::i18n::plural(b.total as usize, "{0} cuber", "{0} cubers"));
-                        kit::sec(ui, t("Today's field"), Some(&mut aside), |ui| histogram(ui, b, place.and_then(|p| effective(p.time_ms as u64, p.penalty))));
-                    }
-                }
-            },
-        );
+        let room = kit::rest(ui);
+        let (began, ended) = kit::hold(ui, room, "daily-pad");
+        if began { out.push(Msg::Press) }
+        if ended { out.push(Msg::Release) }
+        let (big, high) = Self::daily_rest(ctx);
+        let edge = room.bottom() - high;
+        let ((), used) = kit::place(ui, Rect::from_min_max(room.min, pos2(room.right(), edge)), Align::Min, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.add_space(if phone { 14.0 } else { 6.0 });
+            tx(ui, tf("{0} · same scramble for everyone", &[&day]), 15.0, 500, fade(acc_ink(), a));
+            let size = match (phone, scramble.len() > 180) { (true, true) => 14.5, (true, false) => 20.0, (false, true) => 18.0, _ => 26.0 };
+            let mut job = egui::text::LayoutJob::simple(scramble.replace(' ', "\u{2002}"), egui::FontId::new(size, crate::theme::text(500)), fade(ink2(), a).into(), ui.available_width());
+            for section in &mut job.sections { section.format.line_height = Some(size * 1.5) }
+            ui.add(egui::Label::new(job).selectable(false));
+        });
+        let board = self.daily_board.as_ref();
+        let place = board.and_then(|b| b.as_ref().ok()).and_then(|b| Some((b.mine.as_ref().or(b.placed.as_ref())?, b)));
+        // The field, standing on the edge.
+        if a > 0.02 && let Some(Ok(b)) = board {
+            let steps = Rect::from_min_max(pos2(room.left(), room.top() + used.y + 24.0), pos2(room.right(), edge));
+            let mine = place.and_then(|(p, _)| effective(p.time_ms as u64, p.penalty));
+            if steps.height() > 70.0 { field_steps(ui, b, mine, steps.height(), a) }
+        }
+        let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
+        let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else if let Some((p, _)) = place { fmt_solve(p.time_ms as u64, p.penalty) } else { self.daily_last.map_or("0.00".into(), |s| fmt_solve(s.ms, s.penalty)) };
+        let size = big.min(100.0 * room.width() / kit::digits_width(ui, &digits, 100.0, running).max(1.0));
+        let y = edge + 26.0 + big * 0.37;
+        kit::digits(ui, pos2(room.left(), y), &digits, size, running, || mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value));
+        let said = match (board, place) {
+            _ if running => self.pad_hint(ctx),
+            (None, _) => t("Loading the day's field…"),
+            (Some(Err(e)), _) => e.clone(),
+            (_, Some((p, b))) => format!("#{} / {} · {}", p.rank, b.total.max(p.rank), tf("{0} beaten", &[&p.beats])),
+            _ if ctx.store.signed_in() => t("Only your first try counts."),
+            _ => t("Sign in to be ranked; your attempts are placed among the field."),
+        };
+        let y = y + big * 0.37 + 12.0;
+        block::over(y + 10.0, || {
+            let g = crate::press::galley(ui, said, if phone { 16.0 } else { 18.0 }, 500, if place.is_some() { ink() } else { ink3() }, room.width());
+            ui.painter().galley(pos2(room.left(), y), g, egui::Color32::WHITE);
+        });
+        if a < 0.02 { return }
+        // The days before: three under it on a phone, a line each beside it on the desktop.
+        let past = self.daily_history.iter().rev().map(|d| (format!("{} · #{}", &d.day[5..], d.rank), fmt_solve(d.time_ms as u64, d.penalty)));
+        if phone {
+            let foot = Rect::from_min_max(pos2(room.left(), room.bottom() - 92.0), room.max);
+            block::over(foot.center().y, || kit::place(ui, foot, Align::Min, |ui| {
+                ui.multiply_opacity(a);
+                let past: Vec<(String, String)> = past.take(3).collect();
+                if past.is_empty() { tx(ui, self.pad_hint(ctx), 15.0, 500, ink3()); } else { kit::stats(ui, past) }
+            }));
+            return;
+        }
+        let (w, h) = ((room.width() * 0.4).min(460.0), 40.0);
+        let past: Vec<(String, String)> = past.take((((high - 74.0) / h) as usize).min(7)).collect();
+        block::over(edge + 40.0, || {
+            let p = ui.painter();
+            let x = egui::Rangef::new(room.right() - w, room.right());
+            if past.is_empty() {
+                crate::press::label_at(p, pos2(x.max, edge + 34.0), egui::Align2::RIGHT_TOP, self.pad_hint(ctx), 16.0, 500, fade(ink3(), a));
+                return;
+            }
+            crate::press::label_at(p, pos2(x.min, edge + 24.0), egui::Align2::LEFT_TOP, t("Previous days"), 15.0, 600, fade(ink3(), a));
+            for (i, (day, time)) in past.into_iter().enumerate() {
+                let y = edge + 52.0 + h * i as f32;
+                p.hline(x, y, egui::Stroke::new(1.0, fade(line2(), a)));
+                crate::press::label_at(p, pos2(x.min, y + h / 2.0), egui::Align2::LEFT_CENTER, day, 17.0, 500, fade(ink3(), a));
+                crate::press::label_at(p, pos2(x.max, y + h / 2.0), egui::Align2::RIGHT_CENTER, time, 23.0, 600, fade(ink(), a));
+            }
+        });
     }
 }
 
-/// The day's finished times as bars, the bar of `mine` in the accent.
-fn histogram(ui: &mut Ui, b: &Board, mine: Option<f64>) {
-    let counts = &b.buckets.counts;
-    if counts.is_empty() {
-        kit::small(ui, t("No one yet: be the first."));
-        return;
+/// Two sides, each its name, the solves it won, its times (those won in full ink): one's own on the page's colour,
+/// which gains ground as one leads.
+pub fn score(ui: &mut Ui, sides: [(String, String, usize, Vec<(String, bool)>); 2]) {
+    let phone = kit::phone();
+    // A phone's reaches the sides of the window.
+    let bleed = if phone { kit::margin() } else { 0.0 };
+    let big = if phone { 116.0 } else { 150.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0 + big * 0.74 + 24.0 + 5.0 * 27.0 + 14.0), egui::Sense::hover());
+    let rect = Rect::from_min_max(pos2(ui.max_rect().left() - bleed, rect.top()), pos2(ui.max_rect().left() + rect.width() + bleed, rect.bottom()));
+    let lead = sides[0].2 as f32 - sides[1].2 as f32;
+    let share = (0.5 + 0.06 * lead).clamp(0.32, 0.68);
+    let share = kit::glide(ui.ctx(), egui::Id::unique("score-share"), share, Some(share), Spring::smooth);
+    let at = rect.left() + rect.width() * share;
+    let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect().expand2(vec2(bleed, 0.0))));
+    for (i, (name, state, won, times)) in sides.into_iter().enumerate() {
+        let side = if i == 0 { Rect::from_min_max(rect.min, pos2(at, rect.bottom())) } else { Rect::from_min_max(pos2(at, rect.top()), rect.max) };
+        let draw = || {
+            p.rect_filled(side, 0.0, if i == 0 { shade_of(1.0) } else if phone { ground() } else { sunken() });
+            let x = side.left() + 20.0;
+            let g = crate::press::galley1(ui, name, 17.0, 600, ink(), side.width() - 30.0);
+            p.galley(pos2(x, side.top() + 18.0), g, egui::Color32::WHITE);
+            crate::press::label_at(&p, pos2(x - big * 0.03, side.top() + 52.0 + big * 0.37), egui::Align2::LEFT_CENTER, won, big, 600, ink());
+            // What the other does now, where its next time will be.
+            let next = times.iter().position(|x| x.0 == "–");
+            for (k, (time, won)) in times.into_iter().enumerate() {
+                let time = if Some(k) == next && !state.is_empty() { state.clone() } else { time };
+                crate::press::label_at(&p, pos2(x, side.top() + 58.0 + big * 0.74 + 24.0 + 27.0 * k as f32), egui::Align2::LEFT_TOP, time, 20.0, 600, if won { ink() } else { fade(ink3(), 0.75) });
+            }
+        };
+        if i == 0 { on_tone(0, draw) } else { draw() }
     }
-    let most = *counts.iter().max().unwrap_or(&1) as f32;
+}
+
+/// The day's field as steps on the colour's edge, across the window: how many made each time, the one of `mine` of the
+/// full colour.
+fn field_steps(ui: &Ui, b: &Board, mine: Option<f64>, room: f32, a: f32) {
+    let counts = &b.buckets.counts;
+    let Some(most) = counts.iter().max().filter(|m| **m > 0) else { return };
     let at = mine.map(|m| (((m - b.buckets.from) / b.buckets.width.max(1.0)).floor().max(0.0) as usize).min(counts.len() - 1));
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 90.0), egui::Sense::hover());
-    let wide = (rect.width() - 3.0 * (counts.len() as f32 - 1.0)) / counts.len() as f32;
+    let window = ui.max_rect().expand2(vec2(kit::margin(), 0.0));
+    let (p, floor, wide) = (block::painter(ui), block::edge(), window.width() / counts.len() as f32);
     for (i, c) in counts.iter().enumerate() {
-        let h = 4.0 + 80.0 * *c as f32 / most.max(1.0);
-        let colour: Color = if Some(i) == at { acc() } else { mix(track(), ink(), 0.12) };
-        crate::surface::fill(ui.painter(), Rect::from_min_size(pos2(rect.left() + i as f32 * (wide + 3.0), rect.bottom() - h), vec2(wide, h)), 2.0, colour);
+        let tall = if *c == 0 { 3.0 } else { (room - 24.0) * (0.12 + 0.88 * *c as f32 / *most as f32) };
+        let r = Rect::from_min_max(pos2((window.left() + wide * i as f32).round(), floor - tall), pos2((window.left() + wide * (i as f32 + 1.0)).round(), floor + 1.0));
+        let own = at == Some(i);
+        p.rect_filled(r, 0.0, fade(shade_of(if own { 1.0 } else if i % 2 == 0 { 0.3 } else { 0.24 }), a));
+    }
+    // From how much to how much, at the two ends.
+    let last = b.buckets.from + b.buckets.width * counts.len() as f64;
+    for (x, side, v, i) in [(window.left() + 10.0, egui::Align2::LEFT_BOTTOM, b.buckets.from, 0), (window.right() - 10.0, egui::Align2::RIGHT_BOTTOM, last, counts.len() - 1)] {
+        crate::press::label_at(&p, pos2(x, floor - 8.0), side, fmt_time(Some(v)), 13.0, 600, fade(if at == Some(i) { on_shade(1.0) } else { ink2() }, a));
     }
 }

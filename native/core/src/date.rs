@@ -31,6 +31,15 @@ pub fn of_day(day: i64) -> String {
     if d.year() == local(crate::store::now_ms() as i64).year() { format!("{weekday} {} {month}", d.day()) } else { format!("{weekday} {} {month} {}", d.day(), d.year()) }
 }
 
+/// The name of a month, 0 for January: "Jan".
+pub fn month_name(month: usize) -> String { crate::i18n::t(MONTHS[month % 12]) }
+
+/// The local month of a moment, counted from year 0, and its name: "Nov".
+pub fn month(ms: i64) -> (i64, String) {
+    let d = local(ms);
+    (d.year() as i64 * 12 + d.month0() as i64, crate::i18n::t(MONTHS[d.month0() as usize]))
+}
+
 /// "22 Nov, 14:05".
 pub fn with_time(ms: i64) -> String { format!("{}, {}", short(ms), local(ms).format("%H:%M")) }
 

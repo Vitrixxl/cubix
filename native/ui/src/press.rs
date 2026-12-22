@@ -27,7 +27,7 @@ pub enum Look {
     Alarm,
     /// The way out of a dialog: darker than it, outlined.
     Outline,
-    /// A filter among others: outlined, the chosen one tinted with the accent.
+    /// A filter among others: the chosen one of the page's colour, mixed into the ground.
     Chip { on: bool },
     /// A destructive action: a red tint.
     Danger,
@@ -94,13 +94,16 @@ pub fn galley1(ui: &Ui, s: String, size: f32, weight: u16, colour: Color, width:
 pub fn icon_galley(ui: &Ui, g: char, size: f32, colour: Color) -> Arc<egui::Galley> { ui.fonts_mut(|f| f.layout_no_wrap(g.to_string(), FontId::new(size, icons()), colour.into())) }
 
 /// Paints an icon with its drawing's middle at `centre`: the font's line around a glyph is not centred on it.
-pub fn paint_icon(painter: &egui::Painter, centre: Pos2, g: Arc<egui::Galley>) {
+pub fn paint_icon(painter: &egui::Painter, centre: Pos2, g: Arc<egui::Galley>) { paint_icon_in(painter, centre, g, None) }
+
+fn paint_icon_in(painter: &egui::Painter, centre: Pos2, g: Arc<egui::Galley>, colour: Option<Color>) {
     let drawn = g.rows.first().and_then(|placed| {
         let glyph = placed.row.glyphs.first()?;
         (!glyph.uv_rect.is_nothing()).then(|| Rect::from_min_size(placed.pos + glyph.pos.to_vec2() + glyph.uv_rect.offset, glyph.uv_rect.size))
     });
     let middle = drawn.map_or_else(|| g.rect.center(), |r| r.center());
-    painter.galley(centre - middle.to_vec2(), g, egui::Color32::WHITE);
+    let at = centre - middle.to_vec2();
+    match colour { Some(c) => painter.galley_with_override_text_color(at, g, c.into()), None => painter.galley(at, g, egui::Color32::WHITE) };
 }
 
 /// A row of bits laid out in `rect`: measured, the room left shared by the `Fill`s, each centred across.
@@ -119,9 +122,11 @@ impl RowLayout {
             Bit::Paint(size, _) => size.x,
             _ => 0.0,
         }).sum::<f32>() + spacing * count.saturating_sub(1) as f32;
+        // What is a little too long for its button is written a little smaller.
+        let k = if beside > wrap { (wrap / beside).max(0.78) } else { 1.0 };
         let wrap = (wrap - beside).max(10.0);
         let bits = bits.into_iter().map(|b| match b {
-            Bit::Text(s, size, w, c) => Sized::Galley(galley(ui, s, size, w, c, f32::INFINITY)),
+            Bit::Text(s, size, w, c) => Sized::Galley(galley(ui, s, size * k, w, c, f32::INFINITY)),
             Bit::Icon(g, size, c) => Sized::Icon(icon_galley(ui, g, size, c)),
             Bit::Fill => Sized::Fill,
             Bit::Lines(lines, gap) => Sized::Stack(lines.into_iter().map(|(s, size, w, c)| galley(ui, s, size, w, c, wrap)).collect(), gap),
@@ -137,8 +142,9 @@ impl RowLayout {
         vec2(w, self.bits.iter().map(|b| b.size().y).fold(0.0, f32::max))
     }
 
-    /// Draws the row in `rect`; with no `Fill` it sits in the middle.
-    pub fn paint(self, painter: &egui::Painter, rect: Rect) {
+    /// Draws the row in `rect`, all of it of `colour` when given; with no `Fill` it sits in the middle.
+    fn paint(self, painter: &egui::Painter, rect: Rect, colour: Option<Color>) {
+        let write = |at: Pos2, g: Arc<egui::Galley>| match colour { Some(c) => painter.galley_with_override_text_color(at, g, c.into()), None => painter.galley(at, g, egui::Color32::WHITE) };
         let need = self.size();
         let fills = self.bits.iter().filter(|b| matches!(b, Sized::Fill)).count();
         let spare = (rect.width() - need.x).max(0.0);
@@ -154,13 +160,13 @@ impl RowLayout {
             first = false;
             let s = bit.size();
             match bit {
-                Sized::Galley(g) => painter.galley(pos2(x, cy - s.y / 2.0), g, egui::Color32::WHITE),
-                Sized::Icon(g) => paint_icon(painter, pos2(x + s.x / 2.0, cy), g),
+                Sized::Galley(g) => { write(pos2(x, cy - s.y / 2.0), g); }
+                Sized::Icon(g) => paint_icon_in(painter, pos2(x + s.x / 2.0, cy), g, colour),
                 Sized::Stack(lines, gap) => {
                     let mut y = cy - s.y / 2.0;
                     for g in lines {
                         let h = g.size().y;
-                        painter.galley(pos2(x, y), g, egui::Color32::WHITE);
+                        write(pos2(x, y), g);
                         y += h + gap;
                     }
                 }
@@ -266,8 +272,8 @@ fn fills(look: Look) -> (Color, Color, Color) {
         Look::Tab { on: true } => (raised(), raised(), raised()),
         Look::Nav { on: false } => (fade(ink(), 0.0), fade(ink(), 0.05), fade(ink(), 0.08)),
         Look::Nav { on: true } => (fade(ink(), 0.14), fade(ink(), 0.16), fade(ink(), 0.18)),
-        Look::Chip { on: false } => (fade(sunken(), 0.0), sunken(), track()),
-        Look::Chip { on: true } => (acc_tint(), acc_tint2(), acc_tint2()),
+        Look::Chip { on: false } => (track(), mix(track(), ink(), 0.07), mix(track(), ink(), 0.12)),
+        Look::Chip { on: true } => (acc_tint2(), acc_tint2(), acc_tint2()),
         Look::Danger => (bad_soft(), bad_soft2(), bad_soft2()),
         Look::Outline => (mix(sunken(), shade(), 0.25), sunken(), track()),
         Look::Alarm => (mix(bad(), Color::BLACK, 0.2), mix(bad(), Color::BLACK, 0.1), mix(bad(), Color::BLACK, 0.3)),
@@ -304,7 +310,7 @@ fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, r: f32, opacity: f32,
     let (rest, over, pressed) = fills(look);
     let colour = fade(mix(mix(rest, over, h), pressed, p), strength);
     let painter = ui.painter();
-    let quiet = matches!(look, Look::Ghost | Look::Tab { on: false } | Look::Nav { on: false } | Look::Chip { .. });
+    let quiet = matches!(look, Look::Ghost | Look::Tab { on: false } | Look::Nav { on: false });
     let colour = if !enabled && !quiet { fade(track(), opacity) } else { colour };
     // Only the chosen segment stands a hair above its track.
     if matches!(look, Look::Tab { on: true }) && enabled {
@@ -312,11 +318,12 @@ fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, r: f32, opacity: f32,
         painter.add(shadow.as_shape(scaled, radius(corner)));
     }
     match look {
-        Look::Chip { on } if enabled => boxed(painter, scaled, corner, colour, fade(if on { acc_edge() } else { line() }, strength)),
         Look::Outline => boxed(painter, scaled, corner, colour, fade(line2(), strength)),
         _ => fill(painter, scaled, corner, colour),
     }
-    layout.paint(painter, rect.shrink2(vec2(padding.x, 0.0)));
+    // One that cannot be pressed has lost its fill: what was written to be read on it is written for the page.
+    let faint = (!enabled && matches!(look, Look::Primary | Look::Alarm)).then(ink);
+    layout.paint(painter, rect.shrink2(vec2(padding.x, 0.0)), faint);
     // What cannot be pressed is washed out by its own fill (or the page's, if it has none).
     if !enabled {
         let veil = if colour.a > 0.5 { colour } else { sheet() };

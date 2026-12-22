@@ -3,7 +3,7 @@
 //! next widget and answers with its `Response`.
 use crate::icon;
 use crate::press::{self, Bit, Look, W, press};
-use crate::surface::{boxed as boxed_rect, fill as fill_rect};
+use crate::surface::fill as fill_rect;
 use crate::theme::*;
 use egui::{Align, Frame, Layout, Margin, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, vec2};
 
@@ -41,15 +41,6 @@ pub fn row<R>(ui: &mut Ui, spacing: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     }).inner
 }
 
-/// A number over what it is.
-pub fn stat(ui: &mut Ui, value: impl Into<String>, what: impl Into<String>, size: f32, colour: Color) {
-    ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        tx(ui, value, size, 600, colour);
-        tx(ui, what, 13.5 + (size - 22.0).max(0.0) * 0.2, 500, ink3());
-    });
-}
-
 /// A pill of colour around a short text.
 pub fn chip(ui: &mut Ui, s: impl Into<String>, fg: Color, bg: Color) -> Response {
     Frame::new().fill(bg.into()).corner_radius(6).inner_margin(Margin::symmetric(7, 2)).show(ui, |ui| tx1(ui, s, 12.5, 700, fg)).response
@@ -57,7 +48,7 @@ pub fn chip(ui: &mut Ui, s: impl Into<String>, fg: Color, bg: Color) -> Response
 
 /// A card: the one kind of box, for what a page is about (the case being trained, today's scramble).
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new().fill(sunken().into()).corner_radius(14).stroke(Stroke::new(1.0, crate::theme::line())).inner_margin(18).show(ui, |ui| {
+    Frame::new().fill(sunken().into()).corner_radius(16).inner_margin(18).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui)
     }).inner
@@ -167,6 +158,8 @@ impl<'a> Line<'a> {
             if let Some(s) = self.sub { tx(ui, s, 13.0, 400, ink3()); }
         });
         remembered(ui, keys[1], Some(vec2(words, used.y)));
+        // After the whole row, whichever of its parts was drawn last.
+        ui.advance_cursor_after_rect(rect);
         ui.add_space(pad);
         // As much room under the words as over them: the gap to the next item is not the card's.
         let card = Rect::from_min_max(egui::pos2(card.left(), top), egui::pos2(card.right(), rect.bottom() + pad));
@@ -178,7 +171,7 @@ impl<'a> Line<'a> {
         };
         // Under the content, drawn in the place kept for it.
         let fill = mix(sunken(), mix(track(), line2(), p), h.max(p) * 0.6);
-        ui.painter().set(ground, egui::epaint::RectShape::new(card, 12, fill, Stroke::new(1.0, crate::theme::line()), egui::StrokeKind::Inside));
+        ui.painter().set(ground, egui::epaint::RectShape::filled(card, 14, fill));
         pressed
     }
 }
@@ -199,65 +192,59 @@ pub fn icon_label(ui: &mut Ui, g: char, size: f32, colour: Color) -> Response {
     response
 }
 
-/// Numbers three across, each under its label, hairlines between them.
+/// Numbers three across, each large under its label, a hairline over them.
 pub fn stats(ui: &mut Ui, list: Vec<(String, String)>) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
         for three in list.chunks(3) {
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-            boxed_rect(ui.painter(), rect, 12.0, sunken(), crate::theme::line());
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+            ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, line2()));
             let w = rect.width() / 3.0;
-            for i in 0..3 {
-                let cell = Rect::from_min_size(rect.min + vec2(w * i as f32, 0.0), vec2(w, rect.height()));
-                if i > 0 { ui.painter().vline(cell.left(), cell.y_range(), Stroke::new(1.0, crate::theme::line())); }
-                if let Some((label, value)) = three.get(i) {
-                    let p = ui.painter();
-                    let a = press::galley(ui, label.clone(), 12.0, 400, ink3(), f32::INFINITY);
-                    let b = press::galley(ui, value.clone(), 21.0, 600, ink(), f32::INFINITY);
-                    let top = cell.center().y - (a.size().y + b.size().y) / 2.0;
-                    p.galley(egui::pos2(cell.left() + 14.0, top), a.clone(), egui::Color32::WHITE);
-                    p.galley(egui::pos2(cell.left() + 14.0, top + a.size().y), b, egui::Color32::WHITE);
-                }
+            for (i, (label, value)) in three.iter().enumerate() {
+                let at = rect.min + vec2(w * i as f32, 10.0);
+                let a = press::galley1(ui, label.clone(), 13.0, 500, ink3(), w - 8.0);
+                // A long value is written smaller rather than cut.
+                let wide = press::galley(ui, value.clone(), 25.0, 600, ink(), f32::INFINITY).size().x;
+                let b = press::galley(ui, value.clone(), 25.0 * ((w - 10.0) / wide.max(1.0)).min(1.0), 600, ink(), f32::INFINITY);
+                let y = at.y + a.size().y + 1.0;
+                ui.painter().galley(at, a, egui::Color32::WHITE);
+                ui.painter().galley(egui::pos2(at.x, y), b, egui::Color32::WHITE);
             }
         }
     });
 }
 
-/// The room inside a pane, around what scrolls in it: top, right, bottom, left.
-pub const PANE: Margin = Margin { top: 22, right: 24, bottom: 22, left: 24 };
+/// The room around what scrolls in a second column, which lies on the ground as the first: its bar's at the right.
+pub const PANE: Margin = Margin { top: 10, right: 10, bottom: 24, left: 0 };
 
-/// A page in two columns on the desktop, the second in a pane of its own 400 wide; one after the other on a phone.
+/// A page in two columns on the desktop, the second 400 wide; one after the other on a phone.
 /// Both are handed `state` (where they push what was pressed).
 pub fn cols<S: ?Sized>(ui: &mut Ui, phone: bool, id: &str, state: &mut S, main: impl FnOnce(&mut Ui, &mut S), side: impl FnOnce(&mut Ui, &mut S)) { split(ui, phone, id, 400.0, state, main, side) }
 
-/// Two columns on the desktop, the second in a pane `side` wide (half the room when 0).
+/// Two columns on the desktop, the second `side` wide (half the room when 0).
 pub fn split<S: ?Sized>(ui: &mut Ui, phone: bool, id: &str, side_width: f32, state: &mut S, main: impl FnOnce(&mut Ui, &mut S), side: impl FnOnce(&mut Ui, &mut S)) {
     if phone {
-        scroll(ui, id, |ui| {
+        // Its bar in the page's margin.
+        wide_scroll(ui, id, |ui| inset(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 32.0;
-            Frame::new().inner_margin(Margin { right: 10, bottom: 16, ..Margin::ZERO }).show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 32.0;
-                    main(ui, state);
-                    side(ui, state);
-                });
-            });
-        });
+            main(ui, state);
+            side(ui, state);
+            ui.add_space(0.0);
+        }));
         return;
     }
     let full = ui.available_rect_before_wrap();
-    let side_width = if side_width > 0.0 { side_width } else { (full.width() - 24.0) / 2.0 };
+    let side_width = if side_width > 0.0 { side_width } else { (full.width() - 40.0) / 2.0 };
     let pane = Rect::from_min_max(egui::pos2(full.right() - side_width, full.top()), full.max);
-    let left = Rect::from_min_max(full.min, egui::pos2(pane.left() - 24.0, full.bottom()));
+    let left = Rect::from_min_max(full.min, egui::pos2(pane.left() - 40.0, full.bottom()));
     ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
         scroll(ui, &format!("{id}-main"), |ui| {
-            Frame::new().inner_margin(Margin { top: 10, right: 16, bottom: 24, left: 0 }).show(ui, |ui| {
+            Frame::new().inner_margin(PANE).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 main(ui, state)
             });
         });
     });
-    fill_rect(ui.painter(), pane, 20.0, sunken());
     ui.scope_builder(egui::UiBuilder::new().max_rect(pane.shrink2(vec2(0.0, 0.0))), |ui| {
         scroll(ui, &format!("{id}-side"), |ui| {
             Frame::new().inner_margin(PANE).show(ui, |ui| {
@@ -350,13 +337,15 @@ pub fn confetti(ctx: &egui::Context, from: Rect, t: f32, scale: f32) {
     }
 }
 
-/// A learned case's check at its tile's corner: it pops in when the case is learned, and shrinks away when it is not.
-pub fn learned_mark(ui: &Ui, case: &str, at: egui::Pos2, learned: bool) {
+/// A case's name, its line's middle at `at`: on a pill of the page's colour once the case is learned, which comes and
+/// goes as it is.
+pub fn case_name(ui: &Ui, case: &str, at: egui::Pos2, name: &str, width: f32, learned: bool) {
     let on = if learned { 1.0 } else { 0.0 };
-    let k = glide(ui.ctx(), egui::Id::unique(("learned-mark", case)), on, Some(on), |v| crate::spring::Spring::with(v, 520.0, 0.5)).max(0.0);
-    if k < 0.02 { return }
-    ui.painter().circle_filled(at, 9.0 * k, ok());
-    icon_at(ui.painter(), at, crate::icon::CHECK, 11.0 * k, sheet());
+    let k = glide(ui.ctx(), egui::Id::unique(("learned", case)), on, Some(on), |v| crate::spring::Spring::with(v, 420.0, 0.62)).clamp(0.0, 1.15);
+    let g = press::galley1(ui, name.into(), 14.0, 600, mix(ink3(), on_shade(1.0), k), width - 14.0);
+    let pill = Rect::from_center_size(at, vec2((g.size().x + 18.0).max(32.0) * (0.7 + 0.3 * k), 24.0 * (0.7 + 0.3 * k)));
+    fill_rect(ui.painter(), pill, 12.0, fade(shade_of(1.0), k));
+    ui.painter().galley(at - g.size() / 2.0, g, egui::Color32::WHITE);
 }
 
 pub fn icon_at(painter: &egui::Painter, at: egui::Pos2, g: char, size: f32, colour: Color) {
@@ -374,14 +363,57 @@ pub fn field_of(ui: &mut Ui, placeholder: &str, value: &mut String, size: f32, m
     let id = ui.next_auto_id().with("field");
     let focused = ui.memory(|m| m.has_focus(id));
     Frame::new().fill(sunken().into()).corner_radius(14).stroke(Stroke::new(if focused { 1.5 } else { 1.0 }, if focused { acc() } else { crate::theme::line() })).inner_margin(margin).show(ui, |ui| {
-        ui.add(egui::TextEdit::singleline(value).id(id).hint_text(rich(placeholder, size, 400, ink3())).font(egui::FontId::new(size, text(400))).text_color(ink().into()).frame(egui::Frame::NONE).desired_width(f32::INFINITY))
+        let r = ui.add(egui::TextEdit::singleline(value).id(id).font(egui::FontId::new(size, text(400))).text_color(ink().into()).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+        // What it is for, in the colour it is given: egui would wash its own out.
+        if value.is_empty() { press::label_at(ui.painter(), r.rect.left_center(), egui::Align2::LEFT_CENTER, placeholder, size, 400, if lies_on_block() { ink2() } else { ink3() }); }
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, placeholder));
+        r
     }).inner
+}
+
+/// A time laid out character by character, close together: its width, each character and where it stands. Running, every
+/// digit takes the widest one's place, so that the time does not tremble.
+fn spaced(ui: &Ui, s: &str, size: f32, running: bool) -> (f32, Vec<(f32, std::sync::Arc<egui::Galley>)>) {
+    let glyph = |c: char| ui.fonts_mut(|f| f.layout_no_wrap(c.to_string(), egui::FontId::new(size, display(600)), egui::Color32::PLACEHOLDER));
+    let wide = if running { ('0'..='9').map(|c| glyph(c).size().x).fold(0.0, f32::max) } else { 0.0 };
+    let (mut x, mut out) = (0.0, vec![]);
+    for c in s.chars() {
+        let g = glyph(c);
+        let own = g.size().x;
+        let w = if c.is_ascii_digit() { own.max(wide) } else { own };
+        out.push((x + (w - own) / 2.0, g));
+        x += w - size * 0.045;
+    }
+    (x + size * 0.045, out)
+}
+
+/// The room a first digit keeps at its left: large digits stand where their ink begins, under what is over them. Not
+/// while they run, where each would move the others.
+fn bearing(glyphs: &[(f32, std::sync::Arc<egui::Galley>)], running: bool) -> f32 { glyphs.first().filter(|_| !running).and_then(|(_, g)| g.rows.first()?.row.glyphs.first().map(|g| g.uv_rect.offset.x)).unwrap_or(0.0) }
+
+pub fn digits_width(ui: &Ui, s: &str, size: f32, running: bool) -> f32 { spaced(ui, s, size, running).0 }
+
+/// A time in large digits, its left and its middle at `at`, whatever the page's colour covers of it: over the edge in
+/// the ground's ink, under it in the colour's (`colour` is asked on each side).
+pub fn digits(ui: &Ui, at: egui::Pos2, s: &str, size: f32, running: bool, colour: impl Fn() -> Color) {
+    let glyphs = spaced(ui, s, size, running).1;
+    let at = at - vec2(bearing(&glyphs, running), 0.0);
+    crate::block::split(&crate::block::painter(ui), |p| {
+        for (x, g) in &glyphs { p.galley_with_override_text_color(egui::pos2(at.x + x, at.y - g.size().y / 2.0), g.clone(), colour().into()); }
+    });
+}
+
+/// A time in large digits, of one colour, where nothing crosses it: in a sheet, in a scroll.
+pub fn digits_on(ui: &Ui, at: egui::Pos2, s: &str, size: f32, colour: Color) {
+    let glyphs = spaced(ui, s, size, false).1;
+    let at = at - vec2(bearing(&glyphs, false), 0.0);
+    for (x, g) in glyphs { ui.painter().galley_with_override_text_color(egui::pos2(at.x + x, at.y - g.size().y / 2.0), g, colour.into()); }
 }
 
 /// What a page says when it has nothing to show yet: a title and a line, no picture.
 pub fn empty(ui: &mut Ui, title: impl Into<String>, sub: impl Into<String>) {
     ui.vertical_centered(|ui| {
-        ui.set_max_width(380.0);
+        ui.set_max_width(ui.available_width().min(380.0));
         ui.spacing_mut().item_spacing.y = 4.0;
         tx(ui, title, 17.0, 600, ink());
         ui.add(egui::Label::new(rich(sub, 14.0, 400, ink3())).wrap().halign(Align::Center).selectable(false));
@@ -400,20 +432,25 @@ pub fn avatar(ui: &mut Ui, name: &str, size: f32) -> Response {
 /// The page's pages, as a segmented control: the chosen one raised on its thumb. The index pressed, if one was.
 pub fn segments(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> { segments_of(ui, items, false) }
 
-/// Segments sharing the width they are given (`fill`), or as wide as their names. The chosen one stands on a thumb
+/// Segments sharing the width they are given (`fill`), or as wide as their names, closer and smaller where there is no
+/// room for that. The chosen one stands on a thumb
 /// that slides to the next one chosen; the pointer over another only lightens its name.
 pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<usize> {
     // The track's room around its segments is part of its height: 44 on a phone, 40 on the desktop.
     let h = if phone() { 36.0 } else { 32.0 };
-    let (gap, pad) = (2.0, if fill { 6.0 } else { 18.0 });
+    let gap = 2.0;
     let gaps = gap * items.len().saturating_sub(1) as f32;
+    // What their names take, and what is left around each.
+    let names: f32 = items.iter().map(|(name, _)| crate::press::galley(ui, name.clone(), 14.0, 600, ink(), f32::INFINITY).size().x).sum();
+    let (n, room) = (items.len().max(1) as f32, ui.available_width() - 8.0 - gaps);
+    let pad = if fill { 6.0 } else { ((room - names) / (2.0 * n)).clamp(7.0, 18.0) };
     // Sharing a width, the names are made smaller until the longest fits its segment.
     let size = if fill {
         let room = (ui.available_width() - 8.0 - gaps) / items.len().max(1) as f32 - 12.0;
         let widest = items.iter().map(|(name, _)| crate::press::galley(ui, name.clone(), 14.0, 600, ink(), f32::INFINITY).size().x).fold(0.0, f32::max);
         if widest > room { (14.0 * room / widest).max(11.0) } else { 14.0 }
     } else {
-        14.0
+        (14.0 * (room - 14.0 * n) / names.max(1.0)).clamp(11.0, 14.0)
     };
     let names: Vec<_> = items.iter().map(|(name, on)| crate::press::galley(ui, name.clone(), size, if *on { 600 } else { 500 }, ink(), f32::INFINITY)).collect();
     // Each segment as wide as its name in bold, chosen or not: the track keeps its width from one choice to the next,
@@ -494,10 +531,10 @@ pub fn bar(ui: &mut Ui, ratio: f32, colour: Color, height: f32) -> Response {
 pub fn scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R { scroll_of(ui, id, false, add) }
 
 /// A scroll as tall as what it holds, up to `max`.
-pub fn scroll_upto<R>(ui: &mut Ui, id: &str, max: f32, add: impl FnOnce(&mut Ui) -> R) -> R { area(ui, id, egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]), add) }
+pub fn scroll_upto<R>(ui: &mut Ui, id: &str, max: f32, add: impl FnOnce(&mut Ui) -> R) -> R { area(ui, id, beside(), egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]), add) }
 
 /// A scroll kept at its bottom while it is there (a conversation, whose newest message is last).
-pub fn scroll_of<R>(ui: &mut Ui, id: &str, bottom: bool, add: impl FnOnce(&mut Ui) -> R) -> R { area(ui, id, egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(bottom), add) }
+pub fn scroll_of<R>(ui: &mut Ui, id: &str, bottom: bool, add: impl FnOnce(&mut Ui) -> R) -> R { area(ui, id, beside(), egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(bottom), add) }
 
 /// The frame a dialog, a sheet or a menu was last drawn in, and whether what is drawn now is inside one.
 static MODAL_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
@@ -521,9 +558,15 @@ fn under_modal(ui: &Ui) -> bool {
     at != u64::MAX && at + 1 >= ui.ctx().cumulative_frame_nr() && !IN_MODAL.load(Relaxed)
 }
 
-/// A scroll in the app's style: a thin bar floating over the content, flung by a touchpad.
-fn area<R>(ui: &mut Ui, id: &str, scroll: egui::ScrollArea, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope(|ui| {
+/// How far a phone's scroll goes past what it scrolls, for its bar: into the margin, beside the content.
+fn beside() -> f32 { if phone() { 12.0 } else { 0.0 } }
+
+/// A scroll in the app's style: a thin bar floating over the content (or `past` it), flung by a touchpad.
+fn area<R>(ui: &mut Ui, id: &str, past: f32, scroll: egui::ScrollArea, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut room = ui.available_rect_before_wrap();
+    let width = room.width();
+    room.max.x += past;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
         let s = &mut ui.spacing_mut().scroll;
         *s = egui::style::ScrollStyle::floating();
         s.bar_width = 5.0;
@@ -545,7 +588,8 @@ fn area<R>(ui: &mut Ui, id: &str, scroll: egui::ScrollArea, add: impl FnOnce(&mu
             scroll = scroll.vertical_scroll_offset((at.clamped_offset().y - glide).clamp(0.0, end.max(0.0)));
         }
         let o = scroll.show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_max_width(width);
+            ui.set_width(width);
             add(ui)
         });
         ui.data_mut(|d| d.insert_temp(key, (o.id, o.content_size.y - o.inner_rect.height())));
@@ -686,23 +730,6 @@ pub fn middle<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, f: imp
     r
 }
 
-/// Draws `picture` as large as the room left lets it be (two fifths of the window's height at most) once `under`, `gap` below it, has its own height: the two
-/// together in the middle of that room, all of it taken. `picture` is handed the room it may fill.
-pub fn pictured(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, gap: f32, picture: impl FnOnce(&mut Ui, Vec2), under: impl FnOnce(&mut Ui)) {
-    let room = ui.available_size_before_wrap();
-    let key = egui::Id::unique(&id).with("under");
-    let h = remembered(ui, key, None).y;
-    middle(ui, id, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        // Never so small that it cannot be read, whatever is under it, nor over two fifths of the window's height: air around it.
-        let most = ui.ctx().content_rect().height() * 0.4;
-        picture(ui, vec2(room.x, (room.y - h - gap).max(room.y * 0.3).min(most)));
-        ui.add_space(gap);
-        let used = ui.scope_builder(egui::UiBuilder::new().layout(Layout::top_down(Align::Center)), under).response.rect.height();
-        remembered(ui, key, Some(vec2(0.0, used)));
-    });
-}
-
 /// Draws `foot` against the bottom of the room left and `rest` in the room over it, `gap` between them; takes all
 /// of the room. Both are handed `state` (where they push what was pressed).
 pub fn with_foot<S: ?Sized, R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, gap: f32, state: &mut S, foot: impl FnOnce(&mut Ui, &mut S), rest: impl FnOnce(&mut Ui, &mut S) -> R) -> R {
@@ -716,6 +743,64 @@ pub fn with_foot<S: ?Sized, R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt:
     let (r, _) = place(ui, above, Align::Min, |ui| rest(ui, state));
     ui.advance_cursor_after_rect(room);
     r
+}
+
+/// The room a scroll's bar is left at the right of what it scrolls: none on a phone, where it shows as it goes.
+pub fn bar_room() -> i8 { if phone() { 0 } else { 10 } }
+
+/// How far a page's words keep from the window's sides.
+pub fn margin() -> f32 { if phone() { 20.0 } else { 40.0 } }
+
+/// A page's scroll as wide as what holds it: what is in it keeps the page's margins (`inset`), its bands reach the sides.
+pub fn wide_scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let room = rest(ui).expand2(vec2(margin(), 0.0));
+    place(ui, room, Align::Min, |ui| area(ui, id, 0.0, egui::ScrollArea::vertical().auto_shrink([false, false]), add)).0
+}
+
+/// What keeps the page's margins in a `wide_scroll`.
+pub fn inset<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new().inner_margin(Margin::symmetric(margin() as i8, 0)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui)
+    }).inner
+}
+
+/// A band of the page's colour across a `wide_scroll`, or of one of its shades (`TONES[tone]`), what it holds kept from
+/// the sides and drawn as lying on it.
+pub fn band<R>(ui: &mut Ui, tone: usize, pad: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let ground = ui.painter().add(egui::Shape::Noop);
+    let inner = Frame::new().inner_margin(Margin::symmetric(margin() as i8, pad as i8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        on_tone(tone, || add(ui))
+    });
+    ui.painter().set(ground, egui::epaint::RectShape::filled(inner.response.rect, 0, shade_of(TONES[tone])));
+    inner.inner
+}
+
+/// A block of the page's colour among a page's columns, what it holds drawn as lying on it.
+pub fn on_colour<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new().fill(shade_of(1.0).into()).corner_radius(16).inner_margin(20).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        on_tone(0, || add(ui))
+    }).inner
+}
+
+/// A band as full as `ratio`, what it is at its left and what it counts at its right (`pad` from its ends), each read on
+/// what is under it.
+pub fn share(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, name: impl Into<String>, count: String, ratio: f32, pad: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if phone() { 44.0 } else { 40.0 }), Sense::hover());
+    let k = glide(ui.ctx(), egui::Id::unique(("share", id)), ratio, Some(ratio), crate::spring::Spring::smooth).clamp(0.0, 1.0);
+    if !ui.is_rect_visible(rect) { return }
+    let at = rect.left() + rect.width() * k;
+    let name = name.into();
+    for (part, tone) in [(Rect::from_min_max(rect.min, egui::pos2(at, rect.bottom())), 0), (Rect::from_min_max(egui::pos2(at, rect.top()), rect.max), 3)] {
+        let p = ui.painter().with_clip_rect(part.intersect(ui.clip_rect()));
+        p.rect_filled(part, 0.0, shade_of(TONES[tone]));
+        on_tone(tone, || {
+            press::label_at(&p, egui::pos2(rect.left() + pad, rect.center().y), egui::Align2::LEFT_CENTER, &name, 16.0, 600, ink());
+            press::label_at(&p, egui::pos2(rect.right() - pad, rect.center().y), egui::Align2::RIGHT_CENTER, &count, 15.0, 600, ink());
+        });
+    }
 }
 
 /// The room left, taken whole: what is drawn in it is placed by hand.
@@ -774,11 +859,14 @@ pub fn cells(ui: &mut Ui, height: f32, portions: &[f32], mut cell: impl FnMut(us
 }
 
 /// A bar as long as `width`, at the right of a line.
-pub fn short_bar(ui: &mut Ui, width: f32, ratio: f32, colour: Color) { ui.allocate_ui(vec2(width, 4.0), |ui| bar(ui, ratio, colour, 4.0)); }
+pub fn short_bar(ui: &mut Ui, width: f32, ratio: f32, colour: Color) { ui.allocate_ui(vec2(width.max(0.0), 4.0), |ui| bar(ui, ratio, colour, 4.0)); }
 
 /// A press held on `rect` (a timer's pad): whether it began this frame, and whether it ended (anywhere).
 pub fn hold(ui: &mut Ui, rect: Rect, id: &str) -> (bool, bool) {
-    let response = ui.interact(rect, egui::Id::unique(id), Sense::click_and_drag());
+    // Two senses, apart: egui gives a drag to what lies under a button too, and the pad would begin with each button over
+    // it. The drag is only kept from a scroll below; the press is the click's, which the top one alone takes.
+    ui.interact(rect, egui::Id::unique(id).with("drag"), Sense::drag());
+    let response = ui.interact(rect, egui::Id::unique(id), Sense::click());
     let key = egui::Id::unique(id).with("down");
     let was = ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
     // A press starts on the pad (not on a button over it), and lasts until the finger leaves the screen: a touch held
@@ -794,7 +882,7 @@ pub fn pad_card(ui: &mut Ui, id: &str, margin: Margin, add: impl FnOnce(&mut Ui)
     let key = egui::Id::unique(id).with("rect");
     let last: Option<Rect> = ui.data(|d| d.get_temp(key));
     let presses = last.map_or((false, false), |r| hold(ui, r, id));
-    let r = Frame::new().fill(sunken().into()).corner_radius(14).stroke(Stroke::new(1.0, crate::theme::line())).inner_margin(margin).show(ui, |ui| {
+    let r = Frame::new().fill(sunken().into()).corner_radius(16).inner_margin(margin).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.vertical_centered(add);
     });
@@ -861,7 +949,7 @@ pub fn grid(ui: &mut Ui, n: usize, min: f32, gap: f32, mut cell: impl FnMut(usiz
 
 /// A card: what it holds on the sunken ground, edged with a hairline.
 pub fn panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new().fill(sunken().into()).stroke(Stroke::new(1.0, crate::theme::line())).corner_radius(12).inner_margin(14).show(ui, |ui| {
+    Frame::new().fill(sunken().into()).corner_radius(14).inner_margin(14).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui)
     }).inner
@@ -878,8 +966,7 @@ pub fn card_button(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, on: 
     }).response.rect;
     let response = ui.interact(rect, id, Sense::click());
     let (h, p) = crate::press::springs(ui, id, response.hovered() && !cfg!(target_os = "android"), response.is_pointer_button_down_on());
-    let fill = if on { acc_tint() } else { fade(mix(track(), crate::theme::line2(), p), h.max(p)) };
-    let edge = if on { acc_edge() } else { crate::theme::line() };
-    ui.painter().set(ground, egui::epaint::RectShape::new(rect, 12, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside));
+    let fill = if on { acc_tint2() } else { mix(sunken(), mix(track(), crate::theme::line2(), p), h.max(p)) };
+    ui.painter().set(ground, egui::epaint::RectShape::filled(rect, 14, fill));
     response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }

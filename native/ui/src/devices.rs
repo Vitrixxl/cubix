@@ -102,7 +102,7 @@ impl Page {
             return;
         }
         let card = |ui: &mut Ui, out: &mut Vec<Msg>| {
-            egui::Frame::new().fill(sunken().into()).corner_radius(14).stroke(egui::Stroke::new(1.0, line())).inner_margin(egui::Margin::symmetric(16, 40)).show(ui, |ui| {
+            egui::Frame::new().fill(sunken().into()).corner_radius(16).inner_margin(egui::Margin::symmetric(16, 40)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
                     ui.spacing_mut().item_spacing.y = 18.0;

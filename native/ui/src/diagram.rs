@@ -75,7 +75,7 @@ pub fn draw_case_in(ui: &Ui, rect: Rect, c: &Case, shown: Shown) {
     match c.size() {
         // A catalogue's case in 3D: its picture made once, kept while it stays in sight.
         Some(_) if !top && let Some(id) = catalog().case(&c.id).filter(|k| std::ptr::eq(*k, c)).map(|k| k.id.as_str()) => {
-            let mut shapes = ui.ctx().memory_mut(|m| m.caches.cache::<egui::cache::FrameCache<Vec<egui::Shape>, Pictures>>().get((id, size.to_bits(), shown.hints, shown.room)).clone());
+            let mut shapes = ui.ctx().memory_mut(|m| m.caches.cache::<egui::cache::FrameCache<Vec<egui::Shape>, Pictures>>().get((id, size.to_bits(), shown.hints, shown.room, crate::theme::revision())).clone());
             for s in &mut shapes {
                 s.translate(rect.center().to_vec2());
             }
@@ -119,8 +119,8 @@ fn scrambled_in(ui: &Ui, rect: Rect, c: &Case, moves: &str, shown: Shown) {
 #[derive(Default)]
 struct Pictures;
 
-impl egui::cache::ComputerMut<(&'static str, u32, bool, bool), Vec<egui::Shape>> for Pictures {
-    fn compute(&mut self, (id, size, hints, room): (&'static str, u32, bool, bool)) -> Vec<egui::Shape> {
+impl egui::cache::ComputerMut<(&'static str, u32, bool, bool, u64), Vec<egui::Shape>> for Pictures {
+    fn compute(&mut self, (id, size, hints, room, _): (&'static str, u32, bool, bool, u64)) -> Vec<egui::Shape> {
         let Some(c) = catalog().case(id) else { return vec![] };
         let cube = case_cube(c.size().unwrap_or(3), &c.setup);
         let side = f32::from_bits(size);
@@ -177,6 +177,7 @@ pub struct Player {
     pub playing: bool,
     pub speed: f32,
     mask: Mask,
+    about: std::rc::Rc<Vec<Vec<u8>>>,
     scheme: [crate::theme::Color; 6],
     yaw: Spring,
     pitch: Spring,
@@ -188,7 +189,8 @@ impl Player {
         let start = case_cube(n, setup);
         let moves = alg::expand(algorithm).split_whitespace().map(String::from).filter(|m| alg::parse(m, n).is_some()).collect();
         let view = View3::default();
-        Self { start, moves, at: 0, progress: 0.0, playing: false, speed: 1.0, mask, scheme: cube3d::CASE, yaw: Spring::smooth(view.yaw), pitch: Spring::smooth(view.pitch) }
+        let about = std::rc::Rc::new(cube3d::subject(&start));
+        Self { start, moves, at: 0, progress: 0.0, playing: false, speed: 1.0, mask, about, scheme: cube3d::CASE, yaw: Spring::smooth(view.yaw), pitch: Spring::smooth(view.pitch) }
     }
 
     pub fn play(&mut self) {
@@ -245,7 +247,7 @@ impl Player {
         for m in &self.moves[..self.at.min(self.moves.len())] {
             cube.apply(m);
         }
-        let mut view = View3 { yaw: self.yaw.value, pitch: self.pitch.value, ..View3::default() };
+        let mut view = View3 { yaw: self.yaw.value, pitch: self.pitch.value, about: Some(self.about.clone()), ..View3::default() };
         if self.at < self.moves.len() && self.progress > 0.0 && let Some(m) = alg::parse(&self.moves[self.at], cube.n) {
             let p = self.progress.min(1.0);
             // Eased in and out.

@@ -1,6 +1,7 @@
 //! What a page gives the shell: its title, its pages (tabs), the tools at the top right, its body, its drawer and
 //! what floats over the window. The shell lays them out the same way everywhere: on the desktop the rail, the sheet
-//! and the drawer; on a phone the sheet, the row under the thumb and a sheet rising from the bottom.
+//! and the drawer; on a phone the sheet, the row under the thumb and a sheet rising from the bottom. Under all of it stands
+//! the page's colour, as high as the page asks (`block`).
 //!
 //! Each part is a `Piece`: what draws it into the room the shell gives, pushing the messages of what was pressed.
 use egui::Ui;
@@ -49,10 +50,14 @@ pub struct View<'a, M> {
     pub more: Option<(String, String, M)>,
     /// The body takes the whole window: no header, no navigation (a training module running).
     pub solo: bool,
+    /// What the page has to say, in a few words under its title.
+    pub say: Option<String>,
+    /// The colour the page stands on its ground.
+    pub block: crate::block::Block,
 }
 
 impl<'a, M: 'a> View<'a, M> {
-    pub fn new(title: String, body: impl FnOnce(&mut Ui, &mut Vec<M>) + 'a) -> Self { Self { title, lead: None, tabs: vec![], tools: vec![], body: Box::new(body), drawer: None, overlay: None, chrome: 1.0, more: None, solo: false } }
+    pub fn new(title: String, body: impl FnOnce(&mut Ui, &mut Vec<M>) + 'a) -> Self { Self { title, lead: None, tabs: vec![], tools: vec![], body: Box::new(body), drawer: None, overlay: None, chrome: 1.0, more: None, solo: false, say: None, block: Default::default() } }
 
     pub fn map<N: 'a>(self, f: impl Fn(M) -> N + Clone + 'a) -> View<'a, N> {
         View {
@@ -66,6 +71,8 @@ impl<'a, M: 'a> View<'a, M> {
             chrome: self.chrome,
             more: self.more.map(|(n, v, m)| (n, v, f(m))),
             solo: self.solo,
+            say: self.say,
+            block: self.block,
         }
     }
 }

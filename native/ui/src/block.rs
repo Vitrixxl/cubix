@@ -1,0 +1,123 @@
+//! The flat colour that stands on a page's ground, from the bottom of the window up to where the page wants it. It is
+//! what is yours there: the time just made, the step to do, the side you play. One for the whole app: from a page to
+//! the next, and as the timer is held, its edge moves.
+use crate::spring::Spring;
+use crate::theme::*;
+use egui::epaint::{PathShape, PathStroke};
+use egui::{Painter, Rect, pos2, vec2};
+use std::cell::Cell;
+
+/// What a page asks of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Block {
+    /// How high it stands over the page's controls; none, and they lie on the ground.
+    pub height: Option<f32>,
+    /// How much lower its edge starts, at the left, than it ends.
+    pub tilt: f32,
+    /// How much of the colour it has (`theme::shade_of`).
+    pub tone: f32,
+    /// It follows a hold or a count: the share of its height it has now, from the window's bottom, taken at once.
+    pub live: Option<f32>,
+    /// A phone's page has its main button among the controls: room is kept for it (`start`).
+    pub start: bool,
+}
+
+/// Under the controls alone.
+impl Default for Block {
+    fn default() -> Self { Self { height: Some(0.0), tilt: 0.0, tone: 1.0, live: None, start: false } }
+}
+
+impl Block {
+    /// A page all on the ground, its controls too: where cubes are looked at.
+    pub fn none() -> Self { Self { height: None, ..Self::default() } }
+    pub fn tall(height: f32) -> Self { Self { height: Some(height), ..Self::default() } }
+}
+
+/// It as it stands, on its way to the page's: how high its edge is over the window's bottom, its tilt, its tone.
+pub struct Standing {
+    at: Cell<[Spring; 3]>,
+    fresh: Cell<bool>,
+}
+
+thread_local! {
+    /// Where its edge is in the window drawn, for what a page draws over it (`covers`, `split`).
+    static EDGE: Cell<f32> = const { Cell::new(f32::INFINITY) };
+}
+
+impl Standing {
+    pub fn new() -> Self { Self { at: Cell::new([Spring::with(0.0, 150.0, 0.82), Spring::smooth(0.0), Spring::smooth(1.0)]), fresh: Cell::new(true) } }
+
+    /// Whether it still has somewhere to go.
+    pub fn restless(&self) -> bool { self.at.get().iter().any(|s| !s.settled()) }
+
+    /// Moves on by `dt` seconds.
+    pub fn step(&mut self, dt: f32) -> bool {
+        self.at.get_mut().iter_mut().fold(false, |moving, s| s.step(dt) | moving)
+    }
+
+    /// Sends it to `block`, its foot `foot` high over the window's bottom, and draws it as it stands. The window opens on
+    /// it already in its place.
+    pub fn draw(&self, painter: &Painter, window: Rect, block: &Block, foot: f32) {
+        let mut at = self.at.get();
+        // Out of the window when there is none, its edge just under it.
+        let tall = block.height.map_or(-4.0, |h| foot + h);
+        let aims = [block.live.map_or(tall, |share| tall * share - 4.0 * (1.0 - share).max(0.0)), block.tilt, if block.height.is_some() { block.tone } else { at[2].target }];
+        for (i, (s, aim)) in at.iter_mut().zip(aims).enumerate() {
+            if self.fresh.get() || (block.live.is_some() && i == 0) { s.set(aim) } else { s.to(aim) }
+        }
+        self.fresh.set(false);
+        self.at.set(at);
+        let [top, tilt, tone] = at.map(|s| s.value);
+        set_tone(tone.clamp(0.0, 1.0));
+        let edge = window.bottom() - top;
+        EDGE.set(edge);
+        if top <= -4.0 + 0.5 { return }
+        let c = shade_of(tone);
+        if tilt.abs() < 0.3 {
+            painter.rect_filled(Rect::from_min_max(pos2(window.left(), edge), window.max + vec2(0.0, 2.0)), 0.0, c);
+            return;
+        }
+        let points = vec![pos2(window.left() - 2.0, edge + tilt), pos2(window.right() + 2.0, edge), window.right_bottom() + vec2(2.0, 2.0), window.left_bottom() + vec2(-2.0, 2.0)];
+        painter.add(PathShape { points, closed: true, fill: c.into(), stroke: PathStroke::NONE });
+    }
+}
+
+/// Where its edge is, now.
+pub fn edge() -> f32 { EDGE.get() }
+
+/// Whether the colour stands over `y`, now.
+pub fn covers(y: f32) -> bool { y >= EDGE.get() }
+
+/// Draws `f` as lying on what is under `y` now: the colour or the ground.
+pub fn over<R>(y: f32, f: impl FnOnce() -> R) -> R { on_block_if(covers(y), f) }
+
+/// What draws over the whole window, whatever part of it the page's body has.
+pub fn painter(ui: &egui::Ui) -> Painter {
+    let mut p = ui.painter().clone();
+    p.set_clip_rect(ui.ctx().viewport_rect());
+    p
+}
+
+/// Draws what the colour's edge may cross: over it in the ground's colours, under it in those that read on it.
+pub fn split(painter: &Painter, mut draw: impl FnMut(&Painter)) {
+    let (clip, edge) = (painter.clip_rect(), EDGE.get());
+    if edge > clip.top() { on_block_if(false, || draw(&painter.with_clip_rect(Rect::from_min_max(clip.min, pos2(clip.right(), edge.min(clip.bottom())))))) }
+    if edge < clip.bottom() { on_block_if(true, || draw(&painter.with_clip_rect(Rect::from_min_max(pos2(clip.left(), edge.max(clip.top())), clip.max)))) }
+}
+
+const START: &str = "block-start";
+
+/// Where a phone's page draws its main button among the controls, when it has one.
+pub fn set_start_room(ui: &egui::Ui, room: Option<Rect>) { ui.data_mut(|d| { d.insert_temp(egui::Id::unique(START), room); }) }
+
+/// Draws `f`, a page's main button, in the room kept for it among the controls; false where there is none.
+pub fn start(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui)) -> bool {
+    // A page on its way out has given its place up.
+    if !ui.is_enabled() { return true }
+    let Some(rect) = ui.data(|d| d.get_temp::<Option<Rect>>(egui::Id::unique(START))).flatten() else { return false };
+    over(rect.center().y, || ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(rect.expand(6.0));
+        f(ui)
+    }));
+    true
+}

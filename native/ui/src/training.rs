@@ -1,6 +1,7 @@
 //! The training: cases in a round (those picked, learned, whole sets or the recommended ones), the steps of a method
 //! (the cross, an EOLine… at a set number of moves, with their optimal solutions), recognition as flash cards, and the
 //! review of the cases due (spaced repetition). The cases' figures and the choice wait in the drawer.
+use crate::block::{self, Block};
 use crate::ctx::Ctx;
 use crate::diagram;
 use crate::icon;
@@ -1061,9 +1062,13 @@ impl Page {
                 let back = !self.past.is_empty();
                 let r = press(Look::Soft, vec![Bit::Icon(icon::BACK, 18.0, fade(if back { ink() } else { ink3() }, a))]).width(W::Fixed(44.0)).height(44.0).radius(22.0).padding(0.0, 0.0).opacity(a).enabled(back).show(ui);
                 if kit::hint(r, t("Back to the one before")).clicked() { out.push(Msg::Back) }
-                tx1(ui, name, 15.0, 600, fade(ink(), a));
                 let counted = crate::press::galley(ui, count.clone(), 13.0, 500, ink3(), f32::INFINITY).size().x;
-                let w = ui.available_width() - counted - 12.0;
+                // A long name is cut before it takes the bar's place.
+                let least = if ratio.is_some() { 36.0 + 12.0 } else { 0.0 };
+                let name = crate::press::galley1(ui, name, 15.0, 600, fade(ink(), a), (ui.available_width() - counted - 12.0 - least).max(20.0));
+                let (at, _) = ui.allocate_exact_size(name.size(), egui::Sense::hover());
+                ui.painter().galley(at.min, name, egui::Color32::WHITE);
+                let w = (ui.available_width() - counted - 12.0).max(0.0);
                 match ratio {
                     Some(r) => kit::short_bar(ui, w, r, fade(acc(), a)),
                     None => ui.add_space(w),
@@ -1075,7 +1080,21 @@ impl Page {
         view.chrome = a;
         if self.module.is_some() || zen || self.recap {
             view.solo = true;
+            view.block = self.running_block(ctx, module.map(|m| m.0));
             return view;
+        }
+        view.block = Block { start: true, ..Block::tall(if !setting_up && !self.editing && kind == Kind::Review { Self::review_rest(ctx) } else { 0.0 }) };
+        if !setting_up && !self.editing && kind == Kind::Daily {
+            let store = &ctx.store;
+            let chosen = routine::chosen(store);
+            if !chosen.is_empty() {
+                let left = chosen.iter().filter(|m| !routine::done(store, m)).count();
+                view.title = if left == 0 { t("Done for today") } else if left == chosen.len() { t("Today's training") } else { qbix_core::i18n::plural(left, "Last step", "{0} steps left") };
+                let (streak, _) = routine::streak(store);
+                view.say = Some(if streak > 0 { qbix_core::i18n::plural(streak as usize, "{0} day in a row", "{0} days in a row") } else { t("A new streak starts today") });
+                // The page is the list: its last band goes on under the controls.
+                view.block = Block { tone: TONES[self.tones(ctx, &chosen).last().copied().flatten().unwrap_or(3)], ..Block::default() };
+            }
         }
         if !setting_up && !self.editing { view.tabs = vec![(t("Daily"), Msg::Kind(Kind::Daily), kind == Kind::Daily), (t("Modules"), Msg::Kind(Kind::Modules), kind == Kind::Modules), (t("Cases"), Msg::Kind(Kind::Cases), kind == Kind::Cases), (t("Steps"), Msg::Kind(Kind::Steps), kind == Kind::Steps), (t("Recognition"), Msg::Kind(Kind::Recognition), kind == Kind::Recognition), (if due > 0 { format!("{} · {due}", t("Review")) } else { t("Review") }, Msg::Kind(Kind::Review), kind == Kind::Review), (t("Blind"), Msg::Kind(Kind::Blind), kind == Kind::Blind)] }
         let puzzle = Self::puzzle(ctx);
@@ -1118,6 +1137,87 @@ impl Page {
             }));
         }
         view
+    }
+
+    /// The colour of each part of the daily training: none once done, all of it for the next one (or for all, the day
+    /// done), then a shade less for each that follows.
+    fn tones(&self, ctx: &Ctx, chosen: &[String]) -> Vec<Option<usize>> {
+        let next = routine::next(&ctx.store);
+        let mut after = 0;
+        chosen.iter().map(|m| {
+            if next.is_none() { return Some(0) }
+            if next.as_ref() == Some(m) { return Some(0) }
+            if routine::done(&ctx.store, m) { return None }
+            after += 1;
+            Some(after.min(3))
+        }).collect()
+    }
+
+    /// Whether a try's case or solution is told under its time.
+    fn told(&self, ctx: &Ctx, alone: bool) -> bool { self.revealed || alone || Self::solution_shown(ctx) }
+
+    /// Whether the training running is a try timed by hand: the time, then what there is to press.
+    fn timed(&self, ctx: &Ctx, module: Option<&str>) -> bool { !self.recap && !self.planned(ctx) && matches!((self.acts(ctx), module), (Kind::Average, _) | (_, Some("learn")) | (Kind::Cases | Kind::Review | Kind::Steps, None)) }
+
+    /// How high the colour stands under a training that runs, from the window's bottom: what is said and pressed is on
+    /// it, what is looked at over it.
+    fn rest(&self, ctx: &Ctx, module: Option<&str>) -> f32 {
+        let phone = ctx.phone;
+        let foot = if phone { 30.0 } else { 24.0 };
+        if self.recap { return 50.0 + 20.0 + foot }
+        if self.timed(ctx, module) {
+            let alone = module == Some("learn") && routine::today(&ctx.store).learn < routine::LEARN_ALONE;
+            let words = match self.acts(ctx) {
+                Kind::Average => 0.0,
+                Kind::Steps => if self.revealed && !Self::beside(ctx) { self.listed() } else { 0.0 },
+                // The case's name, its algorithm on as many lines as it takes.
+                _ => if let Some(c) = self.current.as_deref().and_then(|id| catalog().case(id)).filter(|_| self.told(ctx, alone)) {
+                    let (long, wide) = (self.alg_told(ctx, c).chars().count() as f32 * if phone { 11.6 } else { 13.0 }, (ctx.width - 2.0 * kit::margin()).max(100.0));
+                    32.0 + (long / wide).ceil().max(1.0) * if phone { 28.0 } else { 33.0 }
+                } else { 0.0 },
+            };
+            // On the desktop what is told stands beside the time.
+            return if phone { foot + self.foot(ctx) + 40.0 + self.digits(ctx) * 0.74 + 30.0 + words } else { foot + self.foot(ctx) + 26.0 + self.digits(ctx) * 0.74 + 30.0 + if self.acts(ctx) == Kind::Steps { words } else { 0.0 } };
+        }
+        match (self.acts(ctx), module) {
+            (Kind::Blind, _) => foot + 56.0 + 22.0 + if self.revealed { 196.0 } else { 0.0 },
+            // Planned: what is asked, its solutions, found or not.
+            _ if module == Some("cross") || self.planned(ctx) => foot + 56.0 + 10.0 + 32.0 + 58.0 + if self.revealed && !Self::beside(ctx) { self.listed() } else { 0.0 },
+            _ => foot + self.digits(ctx) * 0.74 + 30.0 + if phone { 112.0 } else { 16.0 },
+        }
+    }
+
+    /// How high what there is to press is under a try: what comes next, then what the last one is worth once there is one.
+    fn foot(&self, ctx: &Ctx) -> f32 {
+        let one = if ctx.phone { 52.0 } else { 44.0 };
+        if self.acts(ctx) == Kind::Average { return if self.revealed && !routine::today(&ctx.store).avg.is_empty() { 44.0 } else { 0.0 } }
+        one + if self.last.and_then(|id| ctx.store.get(id)).is_some() { 8.0 + 44.0 } else { 0.0 }
+    }
+
+    /// How high the solutions found are, one under the other.
+    fn listed(&self) -> f32 { self.solutions.as_ref().map_or(30.0, |list| list.len().min(4) as f32 * 56.0) + 14.0 }
+
+    /// How large a try's time is written.
+    fn digits(&self, ctx: &Ctx) -> f32 {
+        let alone = self.acts(ctx) == Kind::Average;
+        if ctx.phone { if alone { (ctx.height * 0.176).clamp(92.0, 152.0) } else { (ctx.height * 0.115).clamp(64.0, 100.0) } } else if alone { (ctx.height * 0.26).clamp(130.0, 260.0) } else { (ctx.height * 0.19).clamp(110.0, 190.0) }
+    }
+
+    /// The colour under a training that runs: as on the timer, a hold empties it until the try is over; a case shown for some seconds empties it as they go.
+    fn running_block(&self, ctx: &Ctx, module: Option<&str>) -> Block {
+        let tall = Block::tall(self.rest(ctx, module));
+        let live = |share: f32| Block { live: Some(share), ..tall };
+        if self.recap { return if ctx.phone { tall } else { Block::none() } }
+        if self.timed(ctx, module) {
+            return match self.timer.phase {
+                Phase::Idle | Phase::Stopped | Phase::Inspecting => tall,
+                Phase::Running => live(0.0),
+                _ => live(1.0 - self.timer.held(self.now)),
+            };
+        }
+        let recognition = !matches!(self.acts(ctx), Kind::Blind | Kind::Steps) && module != Some("cross") && !self.planned(ctx);
+        let seconds = Self::seconds(ctx);
+        if recognition && !self.revealed && seconds > 0 { live(1.0 - ((self.now - self.shown_at).as_secs_f32() / seconds as f32).clamp(0.0, 1.0)) } else { tall }
     }
 
     /// The setup, a question at a time: how the puzzle is solved, what to learn in that method, how long a day. Its
@@ -1194,30 +1294,31 @@ impl Page {
 
     /// A training's settings, one column read from the top, and what starts it at their foot, under the thumb.
     fn config(ui: &mut Ui, id: &str, out: &mut Vec<Msg>, start: (String, bool, Msg), settings: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
-        // What cannot start yet says why, in ink: the accent is for what can be pressed. As wide as the settings, which
-        // leave the scroll bar its room.
+        // What cannot start yet says why, in ink: the accent is for what can be pressed.
         let button = |ui: &mut Ui, out: &mut Vec<Msg>| {
             let (label, enabled, m) = start;
-            egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
+            ui.scope(|ui| {
                 if kit::button(if enabled { Look::Primary } else { Look::Soft }, None, label, false).width(W::Fill).height(50.0).enabled(enabled).show(ui).clicked() { out.push(m) }
             });
         };
-        let settings = |ui: &mut Ui, out: &mut Vec<Msg>| egui::Frame::new().inner_margin(Margin { right: 10, bottom: 8, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 32.0, |ui| settings(ui, out)));
+        let settings = |ui: &mut Ui, out: &mut Vec<Msg>| egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), bottom: 8, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 32.0, |ui| settings(ui, out)));
         let room = kit::rest(ui);
-        // A phone: the settings from the top, the button under the thumb.
+        // The button on the page's colour, among the controls; a phone's settings from the top.
         if kit::phone() {
-            kit::place(ui, room, Align::Min, |ui| kit::with_foot(ui, (id, "start"), 16.0, out, button, |ui, out| { kit::scroll(ui, id, |ui| settings(ui, out)); }));
+            kit::place(ui, room, Align::Min, |ui| kit::scroll(ui, id, |ui| settings(ui, out)));
+            block::start(ui, |ui| button(ui, out));
             return;
         }
-        // A desktop: a column in the middle of the window, the button under what it starts; what does not fit scrolls.
-        let w = room.width().min(560.0);
-        let column = Rect::from_min_size(pos2(room.center().x - w / 2.0, room.top()), vec2(w, room.height()));
-        kit::place(ui, column, Align::Min, |ui| {
-            kit::middle(ui, (id, "middle"), |ui| {
-                ui.spacing_mut().item_spacing.y = 24.0;
-                kit::scroll_upto(ui, id, (room.height() - 120.0).max(160.0), |ui| settings(ui, out));
-                button(ui, out);
-            });
+        // A desktop's in the middle of the window, one column, its button right under it; what does not fit scrolls.
+        let w = room.width().min(600.0);
+        let column = |r: Rect| Rect::from_min_size(pos2(r.center().x - w / 2.0, r.top()), vec2(w, r.height()));
+        // The scroll's bar beside it.
+        let mut beside = column(room);
+        beside.max.x += kit::bar_room() as f32;
+        kit::place(ui, beside, Align::Min, |ui| kit::middle(ui, (id, "middle"), |ui| kit::scroll_upto(ui, id, (room.height() - 40.0).max(160.0), |ui| settings(ui, out))));
+        block::start(ui, |ui| {
+            let r = column(ui.max_rect());
+            kit::place(ui, r, Align::Min, |ui| button(ui, out));
         });
     }
 
@@ -1254,15 +1355,31 @@ impl Page {
         Self::view_settings(ui, ctx, out);
     }
 
+    /// How high the number of cases due stands over the controls.
+    fn review_rest(ctx: &Ctx) -> f32 { (ctx.height * 0.17).clamp(90.0, 150.0) + 76.0 }
+
     /// Review: the cases due today; started, each one as in Cases.
     fn review_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let due = self.round(ctx);
         let start = if due.is_empty() { (t("Nothing to review today"), false, Msg::Begin) } else { (tf("Review {0}", &[&qbix_core::i18n::plural(due.len(), "{0} case", "{0} cases")]), true, Msg::Begin) };
-        Self::config(ui, "review", out, start, |ui, _| {
-            kit::column(ui, 4.0, |ui| {
-                tx1(ui, due.len().to_string(), 56.0, 600, ink());
-                kit::small(ui, if due.is_empty() { t("Every learned case is fresh. Come back tomorrow.") } else { qbix_core::i18n::plural(due.len(), "case to review today", "cases to review today") });
+        // How many, large on the page's colour; what they are made of over it.
+        let (n, room) = (due.len(), ui.available_height());
+        let said = if n == 0 { t("Every learned case is fresh. Come back tomorrow.") } else { qbix_core::i18n::plural(n, "case to review today", "cases to review today") };
+        {
+            let edge = ui.available_rect_before_wrap().bottom() - Self::review_rest(ctx);
+            let size = Self::review_rest(ctx) - 76.0;
+            // Over its button, wherever that is.
+            let x = if ctx.phone { ui.max_rect().left() } else { ui.max_rect().center().x - ui.max_rect().width().min(600.0) / 2.0 };
+            let y = edge + 24.0 + size * 0.37;
+            kit::digits(ui, pos2(x, y), &n.to_string(), size, false, ink);
+            block::over(edge + 40.0, || {
+                let g = crate::press::galley(ui, said, 17.0, 500, ink3(), ui.max_rect().width());
+                ui.painter().galley(pos2(x, y + size * 0.37 + 14.0), g, egui::Color32::WHITE);
             });
+        }
+        // What they are made of keeps over the colour.
+        let over = Rect::from_min_max(ui.max_rect().min, pos2(ui.max_rect().right(), ui.available_rect_before_wrap().bottom() - Self::review_rest(ctx) - 14.0));
+        kit::place(ui, over, Align::Min, |ui| Self::config(ui, "review", out, start, |ui, _| {
             // Where they come from: their sets, the largest first.
             let mut by_set: Vec<(String, usize)> = vec![];
             for c in due.iter().filter_map(|id| catalog().case(id)) {
@@ -1272,13 +1389,23 @@ impl Page {
                 }
             }
             by_set.sort_by(|a, b| b.1.cmp(&a.1));
-            if by_set.len() > 3 {
-                let rest: usize = by_set[2..].iter().map(|x| x.1).sum();
-                by_set.truncate(2);
+            // The most there is room for, the others together.
+            let most = ((room - Self::review_rest(ctx) - 10.0) / 52.0).clamp(2.0, 7.0) as usize;
+            if by_set.len() > most {
+                let rest: usize = by_set[most - 1..].iter().map(|x| x.1).sum();
+                by_set.truncate(most - 1);
                 by_set.push((t("Others"), rest));
             }
-            if !by_set.is_empty() { kit::stats(ui, by_set.into_iter().map(|(set, n)| (t(&set), n.to_string())).collect()) }
-        });
+            let top = by_set.iter().map(|x| x.1).max().unwrap_or(1) as f32;
+            kit::column(ui, 6.0, |ui| for (set, n) in by_set {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), egui::Sense::hover());
+                let bar = Rect::from_min_size(rect.min, vec2((rect.width() - 44.0) * (0.34 + 0.66 * n as f32 / top), rect.height()));
+                ui.painter().rect_filled(bar, 0.0, shade_of(SHADES[2]));
+                let name = crate::press::galley1(ui, t(&set), 16.0, 600, on_shade(SHADES[2]), bar.width() - 24.0);
+                ui.painter().galley(pos2(bar.left() + 14.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
+                crate::press::label_at(ui.painter(), pos2(bar.right() + 10.0, bar.center().y), egui::Align2::LEFT_CENTER, n, 16.0, 600, ink3());
+            });
+        }));
     }
 
     /// Recognition's pace: how long each case shows, and its answer after it.
@@ -1357,7 +1484,7 @@ impl Page {
         let a = self.chrome();
         let last = self.last.and_then(|id| ctx.store.get(id)).map(|s| fmt_solve(s.time_ms, s.penalty));
         // The case itself, turned by the random AUF as its moves would have: always without its setup, else once shown.
-        let told = self.revealed || alone || Self::solution_shown(ctx);
+        let told = self.told(ctx, alone);
         let drawn = (told || !Self::setup_shown(ctx)) && !self.scramble.is_empty();
         let shown = Self::shown(ctx);
         let picture: Option<Picture> = drawn.then(|| Box::new(move |ui: &mut Ui, room: egui::Vec2| { diagram::scrambled(ui, c, &self.scramble, room, shown); }) as Picture);
@@ -1370,28 +1497,40 @@ impl Page {
             picture,
             |ui| {
                 if told {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    tx(ui, c.title().to_string(), 18.0, 600, fade(ink2(), a));
-                    // The case as it stands, turned by its AUF: that turn undone first. Large enough to be read
-                    // while the cube is in the hands.
-                    let alg = Self::alg_of(ctx, c);
-                    // On a last layer, a first turn of the whole cube about U is a turn of the top: one turn shown.
-                    let alg = if self.auf.is_empty() { alg } else {
-                        let ll = matches!(c.stage.as_str(), "OLL" | "PLL" | "COLL" | "ZBLL" | "OLLCP" | "ELL" | "CLL" | "Parity");
-                        match qbix_core::alg::lead_auf(&alg, &self.auf, ll) { (lead, rest) if lead.is_empty() => rest, (lead, rest) => format!("({lead}) {rest}") }
-                    };
-                    Self::centred_text(ui, alg, if ctx.phone { 22.0 } else { 26.0 }, 600, fade(ink(), a));
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    tx(ui, c.title().to_string(), 18.0, 600, fade(ink3(), a));
+                    // Large enough to be read while the cube is in the hands.
+                    tx(ui, self.alg_told(ctx, c), if ctx.phone { 22.0 } else { 36.0 }, 600, fade(ink(), a));
                 }
             },
             |ui, out| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                kit::centre_row(ui, "case-actions", 8.0, |ui| {
-                    if !alone && !Self::solution_shown(ctx) && kit::button(Look::Soft, Some(icon::EYE), if self.revealed { t("Hide case") } else { t("Reveal case") }, false).show(ui).clicked() { out.push(Msg::Reveal) }
-                    if kit::button(if self.goes_on() { Look::Primary } else { Look::Soft }, None, t("Next case"), false).show(ui).clicked() { out.push(Msg::Next) }
-                });
+                let mut list = vec![];
+                if !alone && !Self::solution_shown(ctx) { list.push((Look::Soft, Some(icon::EYE), if self.revealed { t("Hide case") } else { t("Reveal case") }, Msg::Reveal)) }
+                list.push((if self.goes_on() { Look::Primary } else { Look::Soft }, None, t("Next case"), Msg::Next));
+                Self::actions(ui, list, out);
                 self.fixes(ui, ctx, out);
             },
         );
+    }
+
+    /// A case's algorithm as it stands, turned by its AUF: that turn undone first.
+    fn alg_told(&self, ctx: &Ctx, c: &Case) -> String {
+        let alg = Self::alg_of(ctx, c);
+        if self.auf.is_empty() { return alg }
+        // On a last layer, a first turn of the whole cube about U is a turn of the top: one turn shown.
+        let ll = matches!(c.stage.as_str(), "OLL" | "PLL" | "COLL" | "ZBLL" | "OLLCP" | "ELL" | "CLL" | "Parity");
+        match qbix_core::alg::lead_auf(&alg, &self.auf, ll) { (lead, rest) if lead.is_empty() => rest, (lead, rest) => format!("({lead}) {rest}") }
+    }
+
+    /// What there is to press after a try, side by side, sharing the width of a phone.
+    fn actions(ui: &mut Ui, list: Vec<(Look, Option<char>, String, Msg)>, out: &mut Vec<Msg>) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let w = if kit::phone() { (ui.available_width() - 8.0 * (list.len() - 1) as f32) / list.len() as f32 } else { 190.0 };
+            for (look, glyph, name, m) in list {
+                if kit::button(look, glyph, name, false).width(W::Fixed(w)).height(if kit::phone() { 52.0 } else { 44.0 }).radius(12.0).show(ui).clicked() { out.push(m) }
+            }
+        });
     }
 
     /// A step to solve: the state on a cube under the time, its shortest solutions on demand.
@@ -1399,7 +1538,7 @@ impl Page {
         let (spec, _) = self.target(ctx);
         let last = self.last.and_then(|id| ctx.store.get(id)).map(|s| fmt_solve(s.time_ms, s.penalty));
         // The state to solve over the time, as large as the room lets it be, as a case is: turned by a drag.
-        let beside = Self::beside(ui);
+        let beside = Self::beside(ctx);
         let picture: Option<Picture> = (!self.scramble.is_empty()).then(|| Box::new(move |ui: &mut Ui, room: egui::Vec2| self.state_cube(ui, room, beside)) as Picture);
         self.stage(
             ui,
@@ -1411,22 +1550,17 @@ impl Page {
                 if self.revealed && !beside { self.solutions_list(ui) }
             },
             |ui, out| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                kit::centre_row(ui, "steps-actions", 8.0, |ui| {
-                    if steps::has_solutions(spec) && kit::button(Look::Soft, Some(icon::EYE), if self.revealed { t("Hide") } else { t("Solutions") }, false).show(ui).clicked() { out.push(Msg::Reveal) }
-                    if kit::button(if self.goes_on() { Look::Primary } else { Look::Soft }, None, t("New state"), false).show(ui).clicked() { out.push(Msg::Next) }
-                });
+                let mut list = vec![];
+                if steps::has_solutions(spec) { list.push((Look::Soft, Some(icon::EYE), if self.revealed { t("Hide") } else { t("Solutions") }, Msg::Reveal)) }
+                list.push((if self.goes_on() { Look::Primary } else { Look::Soft }, None, t("New state"), Msg::Next));
+                Self::actions(ui, list, out);
                 self.fixes(ui, ctx, out);
             },
         );
     }
 
     /// Whether the window is wide enough for the solutions to stand beside the cube, which then keeps its size.
-    fn beside(ui: &Ui) -> bool {
-        // The cube is about as wide as it is tall, and the words and buttons take some 200 of the height.
-        let room = ui.available_size_before_wrap();
-        room.x - (room.y - 200.0) > 640.0
-    }
+    fn beside(ctx: &Ctx) -> bool { !ctx.phone && ctx.width - (ctx.height - 300.0) > 700.0 }
 
     /// A state on a cube, as large as `room` lets it be; its solutions, once asked, on its right when `beside`.
     fn state_cube(&self, ui: &mut Ui, room: egui::Vec2, beside: bool) {
@@ -1442,7 +1576,7 @@ impl Page {
     /// The shortest solutions of the state, or that they are searched.
     fn solutions_list(&self, ui: &mut Ui) {
         match &self.solutions {
-            Some(list) => { ui.allocate_ui(vec2(ui.available_width().min(420.0), 0.0), |ui| kit::rows(ui, |ui| for (m, slot) in list { kit::alg_line(steps::held(m)).value(slot.clone()).show(ui); })); }
+            Some(list) => { ui.allocate_ui(vec2(ui.available_width().min(420.0), 0.0), |ui| kit::rows(ui, |ui| for (m, slot) in list.iter().take(4) { kit::alg_line(steps::held(m)).value(slot.clone()).show(ui); })); }
             None => { kit::small(ui, t("Searching the shortest solutions…")); }
         }
     }
@@ -1453,11 +1587,7 @@ impl Page {
             ui,
             ctx,
             out,
-            |ui| {
-                ui.add_space(8.0);
-                let text = if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.replace(' ', "\u{2004}") };
-                ui.with_layout(egui::Layout::top_down(if ctx.phone { Align::Min } else { Align::Center }), |ui| tx(ui, text, if ctx.phone { 20.0 } else { 27.0 }, 600, fade(ink(), self.swap.value.clamp(0.0, 1.0))));
-            },
+            |ui| self.scrambled(ui, ctx, 1.0),
             |ui, room| {
                 if !self.scramble.is_empty() {
                     let mut cube = qbix_core::cube::Cube::solved(3);
@@ -1467,23 +1597,24 @@ impl Page {
                 }
             },
             |ui| {
-                ui.spacing_mut().item_spacing.y = if ctx.phone { 10.0 } else { 14.0 };
+                ui.spacing_mut().item_spacing.y = 5.0;
                 if self.revealed && !self.scramble.is_empty() {
                     let m = qbix_core::bld::memo(&self.scramble);
                     let turned = |p: &qbix_core::bld::Part| if p.turned.is_empty() { t("None") } else { p.turned.iter().collect::<String>() };
                     kit::small(ui, t("Edges"));
-                    Self::centred_text(ui, qbix_core::bld::pairs(&m.edges.targets).join(" · "), 18.0, 600, ink());
+                    tx(ui, qbix_core::bld::pairs(&m.edges.targets).join(" · "), 18.0, 600, ink());
                     kit::small(ui, t("Corners"));
-                    Self::centred_text(ui, qbix_core::bld::pairs(&m.corners.targets).join(" · "), 18.0, 600, ink());
+                    tx(ui, qbix_core::bld::pairs(&m.corners.targets).join(" · "), 18.0, 600, ink());
                     kit::small(ui, format!("{} {} · {} {} · {} {}", t("Edges flipped in place"), turned(&m.edges), t("Corners twisted in place"), turned(&m.corners), t("Parity"), if m.edges.parity || m.corners.parity { t("Yes") } else { t("No") }));
                 }
             },
+            56.0,
             |ui, out| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    let w = (ui.available_width() - 10.0) / 2.0;
-                    if kit::button(Look::Soft, Some(icon::EYE), if self.revealed { t("Hide memo") } else { t("Reveal memo") }, false).width(W::Fixed(w)).height(56.0).show(ui).clicked() { out.push(Msg::Reveal) }
-                    if kit::button(Look::Primary, None, t("Next scramble"), false).width(W::Fixed(w)).height(56.0).show(ui).clicked() { out.push(Msg::Next) }
+                    let w = (ui.available_width().min(460.0) - 10.0) / 2.0;
+                    if kit::button(Look::Soft, Some(icon::EYE), if self.revealed { t("Hide memo") } else { t("Reveal memo") }, false).width(W::Fixed(w)).height(56.0).radius(12.0).show(ui).clicked() { out.push(Msg::Reveal) }
+                    if kit::button(Look::Primary, None, t("Next scramble"), false).width(W::Fixed(w)).height(56.0).radius(12.0).show(ui).clicked() { out.push(Msg::Next) }
                 });
             },
         );
@@ -1505,24 +1636,24 @@ impl Page {
         }
     }
 
-    /// The card a try happens in: the whole card is the pad.
+    /// What the last try is worth, a penalty or nothing, under what there is to press.
     fn fixes(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let Some(s) = self.last.and_then(|id| ctx.store.get(id)) else {
-            ui.add_space(32.0);
-            return;
-        };
-        kit::centre_row(ui, "fixes", 8.0, |ui| {
+        if let Some(s) = self.last.and_then(|id| ctx.store.get(id)) { Self::judged(ui, s.penalty, Msg::Penalty, Msg::Delete, out) }
+    }
+
+    fn judged(ui: &mut Ui, penalty: Penalty, judge: fn(Penalty) -> Msg, delete: Msg, out: &mut Vec<Msg>) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             for (label, p) in [("+2", Penalty::Plus2), ("DNF", Penalty::Dnf)] {
-                let on = s.penalty == p;
-                if press(if on { Look::Tonal } else { Look::Soft }, vec![Bit::Text(label.into(), 13.0, 600, if on { acc_ink() } else { ink() })]).height(32.0).padding(12.0, 0.0).show(ui).clicked() { out.push(Msg::Penalty(p)) }
+                let on = penalty == p;
+                if press(if on { Look::Primary } else { Look::Soft }, vec![Bit::Text(label.into(), 14.0, 600, if on { on_acc() } else { ink2() })]).width(W::Fixed(64.0)).height(44.0).radius(12.0).padding(0.0, 0.0).show(ui).clicked() { out.push(judge(p)) }
             }
-            if kit::button(Look::Soft, None, t("Delete last try"), true).show(ui).clicked() { out.push(Msg::Delete) }
+            let w = if kit::phone() { W::Fixed(ui.available_width()) } else { W::Shrink };
+            if press(Look::Soft, vec![Bit::Text(t("Delete last try"), 14.0, 600, ink2())]).width(w).height(44.0).radius(12.0).show(ui).clicked() { out.push(delete) }
         });
     }
 
     fn alg_of(ctx: &Ctx, c: &Case) -> String { ctx.store.learned.get(&c.id).and_then(|v| v.first().map(|a| qbix_core::alg::triggers(a))).or_else(|| c.algorithms.first().map(|x| x.display())).unwrap_or_default() }
-
-    fn centred_text(ui: &mut Ui, s: String, size: f32, weight: u16, colour: Color) { ui.add(egui::Label::new(kit::rich(s, size, weight, colour)).wrap().halign(Align::Center).selectable(false)); }
 
     /// Cases, Recognition and Review: the try in its card and the last tries; beside it, what the round draws from.
     fn drawer<'a>(&'a self, ctx: &'a Ctx) -> Drawer<'a, Msg> {
@@ -1547,7 +1678,7 @@ impl Page {
                 let (one, many) = (ctx.store.settings.pref("daily.learn.set").unwrap_or(""), routine::recog_sets(&ctx.store));
                 let auto = if learn { one.is_empty() } else { many.is_empty() };
                 kit::scroll(ui, "sets", |ui| {
-                    egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 8.0;
                         if kit::option(ui, t("Let the app choose"), if learn { t("The next set of your plan") } else { t("The cases you learned") }, auto) { out.push(Msg::Set(if learn { "daily.learn.set" } else { "daily.recog.sets" }, String::new())) }
                         for (heading, sets) in Self::groups(ctx) {
@@ -1597,7 +1728,7 @@ impl Page {
                     if kit::option(ui, t("Recommended"), if recommended.is_empty() { t("No recommendation yet") } else { t("Your slowest learned cases") }, same(&pool, &recommended)) && !recommended.is_empty() { out.push(Msg::Pool(recommended.clone())) }
                 });
                 kit::scroll(ui, "choose", |ui| {
-                    egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for (heading, sets) in Self::groups(ctx) {
                             // A set counts its learned cases only, when those are chosen from; one without any is left out.
@@ -1642,7 +1773,7 @@ impl Page {
         if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Set("training.pick", if i == 0 { "learned" } else { "all" }.into())) }
         if cases.is_empty() { return kit::middle(ui, "set-cases", |ui| kit::empty(ui, t("No learned case in this set"), t("Choose among all cases to pick from every one."))) }
         kit::scroll(ui, "set-cases", |ui| {
-            egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
                 if kit::option(ui, t("The whole set"), tf("{0} of {1} chosen", &[&chosen, &cases.len()]), chosen == cases.len()) { out.push(Msg::ToggleSet(id.to_string())) }
                 // By group, as the algorithms show them: a case is found by its shape. Every tile as wide as the
@@ -1661,15 +1792,12 @@ impl Page {
                             for &c in &cs {
                                 let on = pool.contains(&c.id);
                                 let size = (w - 24.0).min(120.0);
-                                let name = crate::press::galley1(ui, c.title().to_string(), 13.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }, w - 8.0);
-                                let (rect, _) = ui.allocate_exact_size(vec2(w, 12.0 + size + 6.0 + name.size().y + 10.0), egui::Sense::hover());
+                                let (rect, _) = ui.allocate_exact_size(vec2(w, 12.0 + size + 8.0 + 24.0 + 10.0), egui::Sense::hover());
                                 if press(Look::Chip { on }, vec![]).radius(12.0).padding(0.0, 0.0).id(("pick-case", c.id.as_str())).show_at(ui, rect).clicked() { out.push(Msg::ToggleCase(c.id.clone())) }
-                                // A learned case is marked as the algorithms mark it: a check at its corner.
-                                let learned = ctx.store.is_learned(&c.id);
                                 let pic = egui::Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 12.0), vec2(size, size));
                                 diagram::draw_case(ui, pic, c);
-                                kit::learned_mark(ui, &c.id, pos2(rect.right() - 6.0 - 9.0, rect.top() + 6.0 + 9.0), learned);
-                                ui.painter().galley(pos2(rect.center().x - name.size().x / 2.0, pic.bottom() + 6.0), name, egui::Color32::WHITE);
+                                // A learned case is marked as the algorithms mark it.
+                                kit::case_name(ui, &c.id, pos2(rect.center().x, pic.bottom() + 20.0), c.title(), w, ctx.store.is_learned(&c.id));
                             }
                         });
                     });
@@ -1686,7 +1814,7 @@ impl Page {
         if rows.is_empty() { return kit::middle(ui, "by-case", |ui| kit::empty(ui, t("No attempt yet"), t("Each case's figures show here once trained."))) }
         rows.sort_by(|a, b| b.1.and_then(|s| s.mean).unwrap_or(f64::MAX).total_cmp(&a.1.and_then(|s| s.mean).unwrap_or(f64::MAX)));
         kit::scroll(ui, "by-case", |ui| {
-            egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (c, s) in rows {
                     kit::line(c.title().to_string()).lead(move |ui| { diagram::case(ui, c, 40.0); }).sub(s.map_or_else(|| t("Not trained yet"), |s| tf("{0} attempts · best {1}", &[&s.count, &fmt_time(s.best)]))).value(fmt_time(s.and_then(|s| s.mean))).show(ui);
@@ -1700,31 +1828,49 @@ impl Page {
     fn daily_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let store = &ctx.store;
         let chosen = routine::chosen(store);
-        let next = routine::next(store);
-        let label = if chosen.is_empty() { t("Choose your modules") } else if next.is_none() { t("Done for today") } else if chosen.iter().any(|m| routine::progress(store, m).0 > 0) { t("Continue the training") } else { t("Start the training") };
-        Self::config(ui, "daily", out, (label, next.is_some(), Msg::Start(None)), |ui, out| {
-            let (current, longest) = routine::streak(store);
-            let days_of = |n: u32| qbix_core::i18n::plural(n as usize, "{0} day", "{0} days");
-            let done = chosen.iter().filter(|m| routine::done(store, m)).count();
-            kit::stats(ui, vec![(t("Streak"), days_of(current)), (t("Longest"), days_of(longest)), (t("Today"), format!("{done} / {}", chosen.len()))]);
-            kit::column(ui, 8.0, |ui| {
-                if chosen.is_empty() && kit::pick(ui, t("Plan"), t("Set up the training")) { out.push(Msg::SetupOpen) }
-                for (i, m) in chosen.iter().enumerate() {
-                    if self.part(ui, ctx, i, m, next.as_ref() == Some(m)) { out.push(Msg::Start(Some(m.clone()))) }
-                }
+        if chosen.is_empty() {
+            return Self::config(ui, "daily", out, (t("Set up the training"), true, Msg::SetupOpen), |ui, _| {
+                kit::h2(ui, t("Choose your modules"));
+                kit::small(ui, t("A few minutes a day, a step at a time."));
             });
-            if chosen.iter().any(|m| m == "avg") {
-                let d = routine::today(store);
-                let [yesterday, week, _] = routine::evolution(store);
-                let now = d.average().filter(|_| routine::done(store, "avg"));
-                kit::sec(ui, tf("Ao{0} of the day", &[&routine::avg_n(store)]), None, |ui| kit::stats(ui, vec![(t("Today"), fmt_time(now)), (t("Yesterday"), fmt_time(yesterday)), (t("Last 7 days"), fmt_time(week))]));
+        }
+        // The page is the list: the parts done, folded; the next one, large; those that follow, each a shade less.
+        let tones = self.tones(ctx, &chosen);
+        let all = routine::next(store).is_none();
+        let [yesterday, week, _] = routine::evolution(store);
+        let now = routine::today(store).average().filter(|_| routine::done(store, "avg"));
+        let average = chosen.iter().any(|m| m == "avg") && (now.is_some() || yesterday.is_some() || week.is_some());
+        let least = |i: usize| match tones[i] { None => 54.0, Some(0) if !all => 176.0, _ => 74.0 };
+        let figures = if average { 116.0 } else { 0.0 };
+        let need: f32 = (0..chosen.len()).map(least).sum::<f32>() + figures;
+        // What the window leaves is shared by those to come, the next one more than the others.
+        let share = |i: usize| match tones[i] { None => 0.0, Some(0) if !all => 1.8, _ => 1.0 };
+        let spare = ((ui.available_height() - need) / (0..chosen.len()).map(share).sum::<f32>().max(1.0)).clamp(0.0, 70.0);
+        let over = ui.available_height() - need - spare * (0..chosen.len()).map(share).sum::<f32>();
+        kit::wide_scroll(ui, "daily", |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, m) in chosen.iter().enumerate() {
+                // The last one reaches the controls, which lie on its colour.
+                let h = least(i) + spare * share(i) + if i + 1 == chosen.len() && !average { over.max(0.0) } else { 0.0 };
+                let h = kit::glide(ui.ctx(), egui::Id::unique(("part-h", m)), h, Some(h), Spring::smooth);
+                if self.part(ui, ctx, m, tones[i], all, h) { out.push(Msg::Start(Some(m.clone()))) }
+            }
+            if average {
+                let tone = tones.last().copied().flatten().unwrap_or(3);
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), figures.max(figures + over)), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 0.0, shade_of(TONES[tone]));
+                on_tone(tone, || kit::place(ui, Rect::from_min_max(rect.min + vec2(kit::margin(), 14.0), rect.max - vec2(kit::margin(), 0.0)), Align::Min, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    tx(ui, tf("Ao{0} of the day", &[&routine::avg_n(store)]), 15.0, 600, ink());
+                    kit::stats(ui, vec![(t("Today"), fmt_time(now)), (t("Yesterday"), fmt_time(yesterday)), (t("Last 7 days"), fmt_time(week))]);
+                }));
             }
         });
     }
 
-    /// A part of today's training: its number (a tick once done), what it is and asks for today, how far it is. The
-    /// next to do stands out; pressing one starts it.
-    fn part(&self, ui: &mut Ui, ctx: &Ctx, i: usize, m: &str, next: bool) -> bool {
+    /// A part of today's training, a band across the page: what it is and asks for today, how far it is. The next to do
+    /// stands out, its button in it; pressing one starts it.
+    fn part(&self, ui: &mut Ui, ctx: &Ctx, m: &str, tone: Option<usize>, all: bool, h: f32) -> bool {
         let store = &ctx.store;
         let own = modules::find(store, m);
         let (n, of) = routine::progress(store, m);
@@ -1740,15 +1886,52 @@ impl Page {
             _ if let Some(own) = &own => Self::summary(own),
             _ => tf("{0} states in {1} moves", &[&routine::cross_count(store), &routine::cross_moves(store)]),
         };
-        let count = if finished { t("Done") } else if (m == "recog" && minutes) || own.is_some_and(|m| m.minutes) { format!("{} / {} min", n / 60, of / 60) } else { format!("{n} / {of}") };
-        let disc = Bit::Paint(vec2(30.0, 30.0), Box::new(move |p: &egui::Painter, r: Rect| {
-            let (fill, ink_of) = if finished { (fade(ok(), 0.18), ok()) } else if next { (acc(), on_acc()) } else { (track(), ink3()) };
-            p.circle_filled(r.center(), 15.0, fill);
-            if finished { kit::icon_at(p, r.center(), icon::CHECK, 16.0, ink_of) } else { p.text(r.center(), egui::Align2::CENTER_CENTER, (i + 1).to_string(), egui::FontId::new(14.0, text(600)), ink_of.into()); }
-        }));
-        let quiet = if next { acc_mute() } else { ink3() };
-        let lines = vec![(routine::name(store, m), 15.0, 600, if finished { ink3() } else { ink() }), (detail, 13.0, 400, quiet)];
-        press(Look::Chip { on: next }, vec![disc, Bit::Lines(lines, 2.0), Bit::Fill, Bit::Text(count, 13.0, 500, if finished { ok() } else { quiet })]).width(W::Fill).height(None).padding(14.0, 12.0).radius(12.0).id(("part", m)).show(ui).clicked()
+        let count = if (m == "recog" && minutes) || own.is_some_and(|m| m.minutes) { format!("{} / {} min", n / 60, of / 60) } else { format!("{n} / {of}") };
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
+        let r = ui.interact(rect, egui::Id::unique(("part", m)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, routine::name(store, m)));
+        let (over, down) = crate::press::springs(ui, r.id, r.hovered() && !cfg!(target_os = "android"), r.is_pointer_button_down_on());
+        let mut pressed = r.clicked();
+        let draw = |ui: &mut Ui| {
+            let fill = tone.map_or(ground(), |i| shade_of(TONES[i]));
+            ui.painter().rect_filled(rect.expand2(vec2(0.0, 0.5)), 0.0, mix(fill, ink(), 0.04 * over + 0.08 * down));
+            let (left, right) = (rect.left() + kit::margin(), rect.right() - kit::margin());
+            let next = tone == Some(0) && !all;
+            let p = ui.painter().clone();
+            let counted = |y: f32, colour: Color| if finished {
+                kit::icon_at(&p, pos2(right - 9.0, y), icon::CHECK, 20.0, colour);
+                26.0
+            } else { crate::press::label_at(&p, pos2(right, y), egui::Align2::RIGHT_CENTER, &count, 15.0, 600, colour).width() };
+            if next {
+                // Large, its button under it, as far from the top as from the bottom of its band.
+                let name = crate::press::galley(ui, routine::name(store, m), if ctx.phone { 28.0 } else { 34.0 }, 600, ink(), right - left);
+                let what = crate::press::galley(ui, detail, 16.0, 500, ink3(), right - left - 70.0);
+                let all = name.size().y + 4.0 + what.size().y + 16.0 + 48.0;
+                let y = rect.top() + ((rect.height() - all) / 2.0).max(8.0);
+                let (a, b) = (y + name.size().y + 4.0, y + name.size().y + 4.0 + what.size().y + 16.0);
+                ui.painter().galley(pos2(left, y), name, egui::Color32::WHITE);
+                counted(a + what.size().y / 2.0, ink3());
+                ui.painter().galley(pos2(left, a), what, egui::Color32::WHITE);
+                let begun = routine::chosen(store).iter().any(|m| routine::progress(store, m).0 > 0);
+                let label = t(if n > 0 { "Continue" } else if begun { "Next" } else { "Start" });
+                let w = if ctx.phone { right - left } else { 240.0 };
+                pressed |= press(Look::Primary, vec![Bit::Text(label, 16.0, 600, on_acc())]).radius(12.0).id(("part-go", m)).show_at(ui, Rect::from_min_size(pos2(left, b), vec2(w, 48.0))).clicked();
+            } else if tone.is_none() {
+                // Done: folded to its name.
+                crate::press::label_at(&p, pos2(left, rect.center().y), egui::Align2::LEFT_CENTER, routine::name(store, m), 17.0, 500, ink3());
+                counted(rect.center().y, ok());
+            } else {
+                let w = counted(rect.center().y, if finished { ink() } else { ink2() });
+                let name = crate::press::galley1(ui, routine::name(store, m), 18.0, 600, ink(), right - left - w - 14.0);
+                let what = crate::press::galley1(ui, detail, 14.0, 500, ink3(), right - left - w - 14.0);
+                let y = rect.center().y - (name.size().y + 1.0 + what.size().y) / 2.0;
+                let under = y + name.size().y + 1.0;
+                ui.painter().galley(pos2(left, y), name, egui::Color32::WHITE);
+                ui.painter().galley(pos2(left, under), what, egui::Color32::WHITE);
+            }
+        };
+        match tone { Some(i) => on_tone(i, || draw(ui)), None => draw(ui) }
+        pressed
     }
 
     /// The daily training's settings, in their pane: the plan, then each module, chosen or not, its options under it.
@@ -1764,7 +1947,7 @@ impl Page {
         let plan = routine::plan(store, &Self::puzzle(ctx)).unwrap_or_default();
         let plan_label = format!("{}{}", Self::method(ctx).map_or_else(String::new, |m| t(&m.name)), if plan.is_empty() { String::new() } else { format!(" · {}", plan.iter().map(|s| set_name(s)).collect::<Vec<_>>().join(", ")) });
         kit::scroll(ui, "daily-settings", |ui| {
-            egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 if kit::pick(ui, t("Plan"), plan_label) { out.push(Msg::SetupOpen) }
                 ui.add_space(16.0);
@@ -1809,18 +1992,19 @@ impl Page {
     fn ending(ui: &mut Ui, id: &str, width: f32, buttons: Vec<(String, Look, Msg)>, out: &mut Vec<Msg>, tells: impl FnOnce(&mut Ui)) {
         // As wide as what it stands under, which leaves the scroll bar its room.
         let foot = |ui: &mut Ui, out: &mut Vec<Msg>| {
-            egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| kit::row(ui, 8.0, |ui| {
+            egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| kit::row(ui, 8.0, |ui| {
                 let w = (ui.available_width() - 8.0 * (buttons.len() - 1) as f32) / buttons.len() as f32;
                 for (name, look, m) in buttons {
-                    if kit::button(look, None, name, false).width(W::Fixed(w)).height(50.0).show(ui).clicked() { out.push(m) }
+                    if kit::button(look, None, name, false).width(W::Fixed(w)).height(50.0).radius(12.0).show(ui).clicked() { out.push(m) }
                 }
             }));
         };
-        let tells = |ui: &mut Ui| egui::Frame::new().inner_margin(Margin { right: 10, bottom: 8, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, tells));
+        let tells = |ui: &mut Ui| egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), bottom: 8, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, tells));
         let room = kit::rest(ui);
         let w = room.width().min(width);
         kit::place(ui, Rect::from_center_size(room.center(), vec2(w, room.height())), Align::Min, |ui| {
-            if kit::phone() { return kit::with_foot(ui, (id, "foot"), 16.0, out, foot, |ui, _| { kit::scroll(ui, id, tells); }) }
+            // A phone's buttons lie on the page's colour, what is told stops over it.
+            if kit::phone() { return kit::with_foot(ui, (id, "foot"), 34.0, out, |ui, out| block::over(room.bottom() - 25.0, || foot(ui, out)), |ui, _| { kit::scroll(ui, id, tells); }) }
             kit::middle(ui, (id, "middle"), |ui| {
                 ui.spacing_mut().item_spacing.y = 24.0;
                 kit::scroll_upto(ui, id, (room.height() - 90.0).max(160.0), tells);
@@ -2010,7 +2194,7 @@ impl Page {
             return kit::middle(ui, "recog-progress", |ui| kit::empty(ui, t("No attempt yet"), t("Each case's figures show here once trained.")));
         };
         kit::scroll(ui, "recog-progress", |ui| {
-            egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, |ui| {
+            egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, |ui| {
                 kit::stats(ui, vec![(t("Mean"), fmt_time(Some(r.mean))), (t("Median"), fmt_time(Some(r.median))), (t("Best"), fmt_time(Some(r.best)))]);
                 Self::recog_curve(ui, &training::recog_curve(&ctx.store.recognition, |c| c.puzzle() == puzzle), &[]);
                 Self::recog_lists(ui, &r, &[], false);
@@ -2122,56 +2306,57 @@ impl Page {
         });
     }
 
-    /// A module's try laid out as on the timer: the scramble at the top, the rest of the window the pad with the time
-    /// in its middle, what there is to press at its foot (gone while a solve runs).
+    /// A try laid out as on the timer: the scramble at the top, what is looked at in the room under it, and on the page's
+    /// colour the time, what is told of it, what there is to press (gone while a solve runs). All of it is the pad.
     #[allow(clippy::too_many_arguments)]
     fn stage(&self, ui: &mut Ui, ctx: &Ctx, last: Option<String>, out: &mut Vec<Msg>, picture: Option<Picture>, under: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
         let a = self.chrome();
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
         let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { last.unwrap_or_else(|| "0.00".into()) };
-        let size = if ctx.phone { 112.0 } else { 200.0 };
+        // The case is drawn in place of the moves that make it, when its setup is not shown. A step's state comes with
+        // its moves: they are what scrambles the cube.
+        if picture.is_none() || self.acts(ctx) == Kind::Steps || Self::setup_shown(ctx) { self.scrambled(ui, ctx, a) }
         ui.add_space(8.0);
-        // The case drawn in place of the moves that make it, when its setup is not shown.
-        // A step's state comes with its moves: they are what scrambles the cube.
-        if picture.is_some() && self.acts(ctx) != Kind::Steps && !Self::setup_shown(ctx) { return self.stage_rest(ui, ctx, digits, size, out, picture, under, foot) }
-        let text = if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.replace(' ', "\u{2004}") };
-        let scramble_size = if ctx.phone { 20.0 } else { 27.0 };
-        let mut job = egui::text::LayoutJob::simple(text, egui::FontId::new(scramble_size, crate::theme::text(600)), fade(ink(), self.swap.value.clamp(0.0, 1.0) * a).into(), ui.available_width());
-        job.halign = if ctx.phone { Align::Min } else { Align::Center };
-        for section in &mut job.sections { section.format.line_height = Some(scramble_size * 1.5) }
-        ui.with_layout(egui::Layout::top_down(if ctx.phone { Align::Min } else { Align::Center }), |ui| ui.add(egui::Label::new(job).selectable(false)));
-        self.stage_rest(ui, ctx, digits, size, out, picture, under, foot)
-    }
-
-    /// The rest of a try under what it starts from: the pad with the time in its middle, what to press at its foot.
-    #[allow(clippy::too_many_arguments)]
-    fn stage_rest(&self, ui: &mut Ui, ctx: &Ctx, digits: String, size: f32, out: &mut Vec<Msg>, picture: Option<Picture>, under: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
-        let a = self.chrome();
-        ui.add_space(16.0);
         let room = kit::rest(ui);
-        let foot_h = 84.0;
-        let middle = Rect::from_min_max(room.min, pos2(room.right(), room.bottom() - foot_h - 10.0));
-        // Under a case drawn the time gives way: the case takes all that the time and the words leave.
-        let h = middle.height();
-        let size = if picture.is_some() { size.min(h * 0.14) } else { size.min((h - 70.0) * 0.8) }.max(40.0);
-        // A long time in smaller digits, in the same room: nothing moves as a minute passes.
-        let font = size * if digits.len() > 5 { 0.8 } else { 1.0 };
-        let (began, ended) = kit::hold(ui, middle, "module-pad");
+        let edge = ui.ctx().viewport_rect().bottom() - self.rest(ctx, self.module);
+        let foot_rect = Rect::from_min_max(pos2(room.left(), room.bottom() - self.foot(ctx)), room.max);
+        let (began, ended) = kit::hold(ui, Rect::from_min_max(room.min, pos2(room.right(), foot_rect.top() - 8.0)), "module-pad");
         if began { out.push(Msg::Press) }
         if ended { out.push(Msg::Release) }
-        let words = |ui: &mut Ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
-            let g = ui.fonts_mut(|f| f.layout_no_wrap(digits, egui::FontId::new(font, display(600)), mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value).into()));
-            let (r, _) = ui.allocate_exact_size(vec2(g.size().x, size), egui::Sense::hover());
-            ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, egui::Color32::WHITE);
+        let over = Rect::from_min_max(room.min, pos2(room.right(), edge - 14.0));
+        if let Some(picture) = picture.filter(|_| over.height() > 60.0) { kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "stage-picture", |ui| picture(ui, over.size()))); }
+        // A long time in smaller digits, in the same room.
+        let full = self.digits(ctx);
+        let size = full.min(100.0 * room.width() / kit::digits_width(ui, &digits, 100.0, running).max(1.0));
+        let y = edge + 26.0 + full * 0.37;
+        kit::digits(ui, pos2(room.left(), y), &digits, size, running, || mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value));
+        // Under the time or, on the desktop, beside it: as far as the longest of the times goes.
+        let words = if ctx.phone { Rect::from_min_max(pos2(room.left(), y + full * 0.37 + 12.0), pos2(room.right(), foot_rect.top() - 12.0)) } else { Rect::from_min_max(pos2(Self::aside(ctx, room, full), edge + 24.0), pos2(room.right(), foot_rect.bottom())) };
+        block::over(if ctx.phone { words.center().y } else { edge + 60.0 }, || kit::place(ui, words, Align::Min, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
             under(ui);
-            tx(ui, self.pad_hint(ctx), 13.0, if self.goes_on() { 600 } else { 400 }, if self.goes_on() { acc_ink() } else { ink3() });
-        };
-        kit::place(ui, middle, Align::Center, |ui| match picture {
-            Some(picture) => kit::pictured(ui, "module-time", 10.0, picture, words),
-            None => kit::middle(ui, "module-time", words),
-        });
-        if a > 0.5 { kit::place(ui, Rect::from_min_max(pos2(room.left(), room.bottom() - foot_h), room.max), Align::Center, |ui| foot(ui, out)); }
+            tx(ui, self.pad_hint(ctx), 15.0, if self.goes_on() { 600 } else { 500 }, if self.goes_on() { acc_ink() } else { ink3() });
+        }));
+        if a > 0.5 {
+            block::over(foot_rect.center().y, || kit::place(ui, foot_rect, Align::Min, |ui| {
+                ui.multiply_opacity(a);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                foot(ui, out)
+            }));
+        }
+    }
+
+    /// Where the words beside a time of `size` begin on the desktop.
+    fn aside(ctx: &Ctx, room: Rect, size: f32) -> f32 { room.left() + (size * 2.75).min(ctx.width * 0.42) }
+
+    /// The scramble of what is trained, at the top of the page.
+    fn scrambled(&self, ui: &mut Ui, ctx: &Ctx, a: f32) {
+        ui.add_space(4.0);
+        let text = if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.replace(' ', "\u{2002}") };
+        let size = if ctx.phone { 20.0 } else { 26.0 };
+        let mut job = egui::text::LayoutJob::simple(text, egui::FontId::new(size, crate::theme::text(500)), fade(ink2(), self.swap.value.clamp(0.0, 1.0) * a).into(), ui.available_width());
+        for section in &mut job.sections { section.format.line_height = Some(size * 1.5) }
+        ui.add(egui::Label::new(job).selectable(false));
     }
 
     /// Learning: the case and its algorithm in view while it is learned alone, hidden until asked for afterwards.
@@ -2179,41 +2364,33 @@ impl Page {
         let d = routine::today(&ctx.store);
         let last = d.avg.last().filter(|_| self.revealed).copied();
         self.stage(ui, ctx, last.map(|(ms, p)| fmt_solve(ms, p)), out, None, |_| {}, |ui, out| {
-            let Some((_, penalty)) = last else {
-                ui.add_space(40.0);
-                return;
-            };
-            kit::centre_row(ui, "avg-fixes", 8.0, |ui| {
-                for (label, p) in [("+2", Penalty::Plus2), ("DNF", Penalty::Dnf)] {
-                    if press(if penalty == p { Look::Tonal } else { Look::Soft }, vec![Bit::Text(label.into(), 13.0, 600, if penalty == p { acc_ink() } else { ink() })]).height(40.0).padding(16.0, 0.0).show(ui).clicked() { out.push(Msg::AvgPenalty(p)) }
-                }
-                if kit::button(Look::Soft, None, t("Delete last try"), false).show(ui).clicked() { out.push(Msg::AvgDelete) }
-            });
+            if let Some((_, penalty)) = last { Self::judged(ui, penalty, Msg::AvgPenalty, Msg::AvgDelete, out) }
         });
     }
 
-    /// What a module without a timer fills the window with: what to look at, as large as the room lets it be, a few
-    /// words under it, the answers under the thumb.
+    /// What a module without a timer fills the window with: what to look at, as large as the room lets it be; on the
+    /// page's colour a few words, the answers under the thumb.
     #[allow(clippy::too_many_arguments)]
-    fn focus(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>, top: impl FnOnce(&mut Ui), picture: impl FnOnce(&mut Ui, egui::Vec2), under: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
+    fn focus(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>, top: impl FnOnce(&mut Ui), picture: impl FnOnce(&mut Ui, egui::Vec2), under: impl FnOnce(&mut Ui), foot_h: f32, foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
         top(ui);
-        let phone = ctx.phone;
-        kit::with_foot(ui, "focus-foot", 16.0, out, |ui, out| {
-            ui.vertical_centered(|ui| {
-                let w = if phone { ui.available_width() } else { ui.available_width().min(420.0) };
-                ui.allocate_ui(vec2(w, 0.0), |ui| {
-                    ui.set_width(w);
-                    foot(ui, out)
-                });
-            });
-        }, |ui, _| kit::pictured(ui, "focus-middle", 14.0, picture, under));
+        ui.add_space(8.0);
+        let room = kit::rest(ui);
+        let edge = ui.ctx().viewport_rect().bottom() - self.rest(ctx, self.module);
+        let over = Rect::from_min_max(room.min, pos2(room.right(), edge - 14.0));
+        kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "focus-middle", |ui| picture(ui, over.size())));
+        let foot_rect = Rect::from_min_max(pos2(room.left(), room.bottom() - foot_h), room.max);
+        let words = Rect::from_min_max(pos2(room.left(), edge + 20.0), pos2(room.right(), foot_rect.top() - 8.0));
+        block::over(foot_rect.center().y, || {
+            kit::place(ui, words, Align::Min, under);
+            kit::place(ui, foot_rect, Align::Min, |ui| foot(ui, out));
+        });
     }
 
     /// Two answers side by side, each as wide as the other.
     fn answers(ui: &mut Ui, no: Msg, yes: Msg, yes_name: String, out: &mut Vec<Msg>) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            let w = (ui.available_width() - 10.0) / 2.0;
+            let w = (ui.available_width().min(460.0) - 10.0) / 2.0;
             if kit::button(Look::Danger, None, t("Missed"), false).width(W::Fixed(w)).height(56.0).show(ui).clicked() { out.push(no) }
             if kit::button(Look::Primary, None, yes_name, false).width(W::Fixed(w)).height(56.0).show(ui).clicked() { out.push(yes) }
         });
@@ -2239,30 +2416,39 @@ impl Page {
         self.live_options(ui, ctx, c, false, out);
         // The whole window under them is what is pressed: done, then the next case.
         if ui.interact(ui.available_rect_before_wrap(), egui::Id::unique("recog-pad"), egui::Sense::click()).clicked() { out.push(if self.revealed { Msg::Next } else { Msg::Recognised }) }
-        kit::pictured(ui, "focus-middle", 18.0, |ui, room| { diagram::case_in(ui, c, room, shown); }, |ui| {
-            ui.spacing_mut().item_spacing.y = 18.0;
-            if self.revealed {
-                tx(ui, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 22.0, 600, ink());
-                Self::centred_text(ui, Self::alg_of(ctx, c), 17.0, 600, ink());
-                if let Some(&(_, ms, false)) = self.tries.last() { tx(ui, fmt_solve(ms, Default::default()), 34.0, 600, acc_ink()); }
-                if seconds > 0 {
-                    let left = 1.0 - (self.now - self.answered_at).as_secs_f32() / Self::pause(ctx).as_secs_f32().max(0.01);
-                    kit::short_bar(ui, 240.0, left.clamp(0.0, 1.0), ink3());
-                }
-                tx(ui, if ctx.phone { t("Tap for the next one") } else { t("Press Space for the next one") }, 13.0, 600, acc_ink());
-            } else if seconds > 0 {
-                let gone = (elapsed / seconds as f32).clamp(0.0, 1.0);
-                kit::short_bar(ui, 240.0, 1.0 - gone, acc());
-                kit::small(ui, tf("{0} s left for this case", &[&format!("{:.1}", seconds as f32 * (1.0 - gone))]));
-                kit::small(ui, done);
-            } else if smart && !self.armed {
-                kit::small(ui, t("Set the case up on your cube"));
-                Self::centred_text(ui, self.scramble.clone(), 17.0, 600, ink());
-            } else {
-                tx(ui, format!("{:.1}", elapsed), 34.0, 600, ink2());
-                kit::small(ui, if smart { t("Solve it: the cube stops the time") } else { done });
-            }
+        let room = kit::rest(ui);
+        let edge = ui.ctx().viewport_rect().bottom() - self.rest(ctx, self.module);
+        let over = Rect::from_min_max(pos2(room.left(), room.top() + 8.0), pos2(room.right(), edge - 14.0));
+        kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "recog-case", |ui| { diagram::case_in(ui, c, over.size(), shown); }));
+        // Its time on the page's colour: the one it took once answered, else the one that runs (or is left).
+        let waits = smart && !self.armed && !self.revealed;
+        let digits = if self.revealed { self.tries.last().map_or("–".into(), |&(_, ms, missed)| if missed { "–".into() } else { fmt_solve(ms, Default::default()) }) } else if seconds > 0 { format!("{:.1}", (seconds as f32 - elapsed).max(0.0)) } else if waits { "0.0".into() } else { format!("{elapsed:.1}") };
+        let size = self.digits(ctx);
+        let y = edge + 26.0 + size * 0.37;
+        kit::digits(ui, pos2(room.left(), y), &digits, size, !self.revealed, ink);
+        // Under the time or, on the desktop, beside it, larger.
+        let (x, mut y) = if ctx.phone { (room.left(), y + size * 0.37 + 14.0) } else { (Self::aside(ctx, room, size), edge + 24.0) };
+        let mut line = |ui: &Ui, s: String, size: f32, weight: u16, accent: bool| block::over(y + size * 0.6, || {
+            let size = if ctx.phone { size } else if accent { size * 1.7 } else { size * 1.1 };
+            let g = crate::press::galley(ui, s, size, weight, if accent { ink() } else { ink3() }, room.right() - x);
+            ui.painter().galley(pos2(x, y), g.clone(), egui::Color32::WHITE);
+            y += g.size().y + 5.0;
         });
+        if self.revealed {
+            line(ui, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 18.0, 600, false);
+            line(ui, Self::alg_of(ctx, c), 20.0, 600, true);
+            line(ui, if ctx.phone { t("Tap for the next one") } else { t("Press Space for the next one") }, 15.0, 600, false);
+            if seconds > 0 {
+                let left = 1.0 - (self.now - self.answered_at).as_secs_f32() / Self::pause(ctx).as_secs_f32().max(0.01);
+                let bar = Rect::from_min_size(pos2(room.left(), room.bottom() - 6.0), vec2(room.width() * left.clamp(0.0, 1.0), 6.0));
+                block::over(bar.top(), || crate::surface::fill(ui.painter(), bar, 3.0, ink()));
+            }
+        } else if waits {
+            line(ui, t("Set the case up on your cube"), 15.0, 500, false);
+            line(ui, self.scramble.clone(), 20.0, 600, true);
+        } else {
+            line(ui, if smart { t("Solve it: the cube stops the time") } else { done }, 15.0, 500, false);
+        }
     }
 
     /// What a running training lets change without leaving it: how its cases are drawn and, where they are solved,
@@ -2283,14 +2469,14 @@ impl Page {
             if chip(ui, t("Solution"), solution) { out.push(Msg::Set("training.solution", if solution { "off" } else { "on" }.into())) }
         };
         ui.add_space(8.0);
-        if ctx.phone { ui.horizontal_wrapped(row); } else { kit::centre_row(ui, "live-options", 8.0, row) }
+        ui.horizontal_wrapped(row);
     }
 
     /// Whether the last layer's cases show in 3D rather than from above.
     fn solid(ctx: &Ctx) -> bool { ctx.store.settings.pref("training.view") != Some("top") }
 
     /// How a training draws its cases: in 3D or from above, with the far sides' stickers that matter or not.
-    fn shown(ctx: &Ctx) -> diagram::Shown { diagram::Shown { solid: Self::solid(ctx), hints: ctx.store.settings.pref("training.hidden") == Some("on"), room: true } }
+    fn shown(ctx: &Ctx) -> diagram::Shown { diagram::Shown { solid: Self::solid(ctx), hints: ctx.store.settings.pref("training.hidden") == Some("on"), room: true, ..Default::default() } }
 
     fn hints_toggle(on: bool) -> Msg { Msg::Set("training.hidden", if on { "off" } else { "on" }.into()) }
 
@@ -2321,32 +2507,23 @@ impl Page {
     fn cross_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let (spec, n) = self.target(ctx);
         let asked = if self.module.is_some() { tf("Cross + 1 in {0} moves", &[&n]) } else if spec.moves.is_empty() { t(spec.label) } else { tf("{0} in {1} moves", &[&t(spec.label), &n]) };
-        let beside = Self::beside(ui);
+        let beside = Self::beside(ctx);
         self.focus(
             ui,
             ctx,
             out,
-            |ui| {
-                ui.add_space(8.0);
-                let text = if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.replace(' ', "\u{2004}") };
-                let size = if ctx.phone { 20.0 } else { 27.0 };
-                let mut job = egui::text::LayoutJob::simple(text, egui::FontId::new(size, crate::theme::text(600)), fade(ink(), self.swap.value.clamp(0.0, 1.0)).into(), ui.available_width());
-                job.halign = if ctx.phone { Align::Min } else { Align::Center };
-                for section in &mut job.sections { section.format.line_height = Some(size * 1.5) }
-                ui.with_layout(egui::Layout::top_down(if ctx.phone { Align::Min } else { Align::Center }), |ui| ui.add(egui::Label::new(job).selectable(false)));
-            },
+            |ui| self.scrambled(ui, ctx, 1.0),
             |ui, room| if self.scramble.is_empty() { ui.add_space(room.y) } else { self.state_cube(ui, room, beside) },
             |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
-                tx(ui, asked, 17.0, 600, ink());
+                tx(ui, asked, 19.0, 600, ink());
                 if self.revealed && !beside { self.solutions_list(ui) }
             },
+            56.0 + 10.0 + 32.0,
             |ui, out| {
-                ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing.y = 10.0;
-                    if steps::has_solutions(spec) && kit::button(Look::Ghost, Some(icon::EYE), if self.revealed { t("Hide") } else { t("Show the shortest solutions") }, true).show(ui).clicked() { out.push(Msg::Reveal) }
-                    Self::answers(ui, Msg::Found(false), Msg::Found(true), t("Found"), out);
-                });
+                ui.spacing_mut().item_spacing.y = 10.0;
+                if steps::has_solutions(spec) && kit::button(Look::Ghost, Some(icon::EYE), if self.revealed { t("Hide") } else { t("Show the shortest solutions") }, true).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::Reveal) } else if !steps::has_solutions(spec) { ui.add_space(42.0) }
+                Self::answers(ui, Msg::Found(false), Msg::Found(true), t("Found"), out);
             },
         );
     }

@@ -23,7 +23,7 @@ fn back(x: f32) -> f32 {
 pub fn paint(ctx: &egui::Context, t: f32, phone: bool) {
     let window = ctx.viewport_rect();
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("intro")));
-    painter.rect_filled(window, 0.0, fade(ground()[0], 1.0 - smooth(REVEAL, END, t)));
+    painter.rect_filled(window, 0.0, fade(ground(), 1.0 - smooth(REVEAL, END, t)));
     // The mark leaves first, growing a little as if it came through, then the ground opens onto the app.
     let gone = smooth(REVEAL - 0.15, REVEAL + 0.12, t);
     let size = if phone { 84.0 } else { 104.0 } * (1.0 + 0.3 * gone);
@@ -38,7 +38,7 @@ pub fn paint(ctx: &egui::Context, t: f32, phone: bool) {
             if k <= 0.0 { continue }
             let at = centre + vec2((col as f32 - 1.0) * pitch, (row as f32 - 1.0) * pitch - 10.0 * (1.0 - k));
             let accent = row == 0 && col == 2;
-            let colour = if accent { acc() } else { ink() };
+            let colour = if accent { shade_of(1.0) } else { ink() };
             let side = tile * k;
             painter.rect_filled(Rect::from_center_size(at, vec2(side, side)), tile * 0.25 * k, fade(colour, smooth(begin, begin + 0.12, t) * (1.0 - gone)));
         }

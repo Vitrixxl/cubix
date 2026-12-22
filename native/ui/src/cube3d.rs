@@ -8,14 +8,13 @@ use qbix_core::cube::Cube;
 
 const fn hex(rgb: u32) -> Color { Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8) }
 
-/// The cases' scheme, by the face a sticker started on (U D F B R L): yellow top, blue front, red right. The web
-/// app's colours (src/shared/cubeAppearance.ts).
-pub const CASE: [Color; 6] = [hex(0xf5dc72), hex(0xefe9e1), hex(0x6f9be6), hex(0x5cc98a), hex(0xe3666b), hex(0xf8a258)];
+/// The cases' scheme, by the face a sticker started on (U D F B R L): yellow top, blue front, red right. Full colours,
+/// that stand out of every mix's ground.
+pub const CASE: [Color; 6] = [hex(0xffd95c), hex(0xfff2ee), hex(0x5c93ff), hex(0x3ecf8e), hex(0xf2465f), hex(0xff8d2a)];
 /// A scramble's scheme, white on top and green in front, as the WCA holds it.
-pub const WCA: [Color; 6] = [hex(0xefe9e1), hex(0xf5dc72), hex(0x5cc98a), hex(0x6f9be6), hex(0xe3666b), hex(0xf8a258)];
-pub const GREY: Color = hex(0x6e6e78);
-const DIM: Color = hex(0x4c4c56);
-pub const BODY: Color = hex(0x121216);
+pub const WCA: [Color; 6] = [CASE[1], CASE[0], CASE[3], CASE[2], CASE[4], CASE[5]];
+/// The cube's body: the deep colour, deeper.
+pub fn body() -> Color { crate::theme::deep(-0.45) }
 
 /// The pieces a case shows (src/shared/cubeAppearance.ts's masks, the ones the catalogue uses).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,32 +61,67 @@ pub struct Piece {
     corner: bool,
     /// A piece of the middle slice: none of its stickers is the right's or the left's colour.
     slice: bool,
+    /// What the case is about: a piece out of its place, or of the pair at the front right.
+    subject: bool,
 }
 
-/// A sticker's colour: its face's in `scheme`, or grey where `mask` hides its piece. A piece is hidden for what it
-/// is, wherever it sits (as the web app's `stickerColors`): the pair a first-two-layers case inserts keeps its
-/// colours in the top layer, and the last-layer pieces filling its slot stay grey.
-pub fn colour(scheme: &[Color; 6], mask: Mask, piece: Piece, face: u8) -> Color {
-    let real = scheme[face as usize];
-    let oriented = if face == 0 { real } else { GREY };
+/// How much of a sticker's colour shows: all of it, some (a piece already done), none (one the stage does not look at,
+/// and one it looks at even less): those take the deep colour's own hue, so that only what matters has one.
+#[derive(Clone, Copy, PartialEq)]
+enum Shows {
+    Full,
+    Faded,
+    Hidden,
+    Lost,
+}
+
+/// How a sticker of the face `face` shows under `mask`. A piece is hidden for what it is, wherever it sits (as the web
+/// app's `stickerColors`): the pair a first-two-layers case inserts keeps its colours in the top layer, and the
+/// last-layer pieces filling its slot stay hidden.
+fn shows(mask: Mask, piece: Piece, face: u8) -> Shows {
+    use Shows::*;
+    let oriented = if face == 0 { Full } else { Hidden };
     match mask {
-        Mask::Full => real,
-        Mask::Pll => if piece.last { real } else { DIM },
-        Mask::Oll => if piece.last { oriented } else { DIM },
-        Mask::LastSlot => if piece.last { oriented } else { real },
-        Mask::F2l => if piece.last { GREY } else { real },
-        Mask::Cmll => if piece.last { if piece.corner { real } else { GREY } } else if piece.slice { DIM } else { real },
+        Mask::Full => Full,
+        Mask::Pll => if piece.last { Full } else { Lost },
+        Mask::Oll => if piece.last { oriented } else { Lost },
+        Mask::LastSlot => if piece.last { oriented } else if piece.subject { Full } else { Faded },
+        Mask::F2l => if piece.last { Hidden } else if piece.subject { Full } else { Faded },
+        Mask::Cmll => if piece.last { if piece.corner { Full } else { Hidden } } else if piece.slice { Lost } else { Full },
     }
 }
 
-/// Each cubie's piece, by the cubie's place (doubled coordinates).
-fn pieces(cube: &Cube) -> std::collections::HashMap<[i32; 3], Piece> {
-    let edge = cube.n as i32 - 1;
-    let mut seen: std::collections::HashMap<[i32; 3], Vec<u8>> = Default::default();
-    for (pos, normal, c) in cube.stickers() {
-        seen.entry(cubie_of(pos, normal, edge)).or_default().push(c);
+fn colour(scheme: &[Color; 6], shows: Shows, face: u8) -> Color {
+    let real = scheme[face as usize];
+    match shows {
+        Shows::Full => real,
+        Shows::Faded => crate::theme::mix(crate::theme::deep(0.0), real, 0.5),
+        Shows::Hidden => crate::theme::deep(0.26),
+        Shows::Lost => crate::theme::deep(0.15),
     }
-    seen.into_iter().map(|(at, cs)| (at, Piece { last: cs.contains(&0), corner: cs.len() == 3, slice: !cs.contains(&4) && !cs.contains(&5) })).collect()
+}
+
+/// Each cubie's colours, by the cubie's place (doubled coordinates), and whether each is where it belongs.
+fn cubies(cube: &Cube) -> std::collections::HashMap<[i32; 3], (Vec<u8>, bool)> {
+    let (edge, centres) = (cube.n as i32 - 1, cube.centres());
+    let mut seen: std::collections::HashMap<[i32; 3], (Vec<u8>, bool)> = Default::default();
+    for (pos, normal, c) in cube.stickers() {
+        let home = qbix_core::cube::FACES.iter().position(|f| f.0 == normal).is_some_and(|i| centres[i] == c);
+        let (cs, solved) = seen.entry(cubie_of(pos, normal, edge)).or_insert((vec![], true));
+        cs.push(c);
+        *solved &= home;
+    }
+    for (cs, _) in seen.values_mut() { cs.sort_unstable() }
+    seen
+}
+
+/// The pieces a case of the first two layers is about, by their colours: those out of their place, and the pair of the
+/// front right.
+pub fn subject(cube: &Cube) -> Vec<Vec<u8>> { cubies(cube).into_values().filter(|(cs, solved)| cs.len() > 1 && !cs.contains(&0) && (!solved || (cs.contains(&2) && cs.contains(&4)))).map(|(cs, _)| cs).collect() }
+
+/// Each cubie's piece, by the cubie's place; `about` are those the case is about.
+fn pieces(cube: &Cube, about: &[Vec<u8>]) -> std::collections::HashMap<[i32; 3], Piece> {
+    cubies(cube).into_iter().map(|(at, (cs, _))| (at, Piece { last: cs.contains(&0), corner: cs.len() == 3, slice: !cs.contains(&4) && !cs.contains(&5), subject: about.contains(&cs) })).collect()
 }
 
 /// The cubie a sticker is on.
@@ -105,10 +139,12 @@ pub struct View3 {
     /// The room those stickers take kept whether they show or not: where they can be asked for, the cube stays as
     /// large with them as without, whatever the case.
     pub room: bool,
+    /// The pieces the case is about (`subject`), when the cube drawn is no longer the case itself.
+    pub about: Option<std::rc::Rc<Vec<Vec<u8>>>>,
 }
 
 impl Default for View3 {
-    fn default() -> Self { Self { yaw: -std::f32::consts::FRAC_PI_4, pitch: 0.55, turning: None, hints: false, room: false } }
+    fn default() -> Self { Self { yaw: -std::f32::consts::FRAC_PI_4, pitch: 0.55, turning: None, hints: false, room: false, about: None } }
 }
 
 impl View3 {
@@ -236,21 +272,14 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
                         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
                         let tip = c[axis] == sign * edge;
                         let round = CORNERS.map(|(cu, cv)| if tip && c[u] == cu as i32 * edge && c[v] == cv as i32 * edge { unit * 0.24 } else { 0.0 });
-                        shapes.push(Face { depth: eye(turn(centre, c))[2], points: outline(c, centre, u, v, [unit; 4], round), fill: BODY, line: false });
+                        shapes.push(Face { depth: eye(turn(centre, c))[2], points: outline(c, centre, u, v, [unit; 4], round), fill: body(), line: false });
                     }
                 }
             }
         }
     }
-    let kinds = pieces(cube);
-    // A piece in its place, turned right: each of its stickers the colour of the centre it faces.
-    let centres = cube.centres();
-    let home = |normal: [i32; 3], c: u8| qbix_core::cube::FACES.iter().position(|f| f.0 == normal).is_some_and(|i| centres[i] == c);
-    let mut solved: std::collections::HashMap<[i32; 3], bool> = Default::default();
-    for (pos, normal, c) in cube.stickers() {
-        let ok = home(normal, c);
-        solved.entry(cubie_of(pos, normal, edge)).and_modify(|s| *s &= ok).or_insert(ok);
-    }
+    let about = view.about.clone().unwrap_or_else(|| std::rc::Rc::new(if matches!(mask, Mask::F2l | Mask::LastSlot) { subject(cube) } else { vec![] }));
+    let (kinds, solved) = (pieces(cube, &about), cubies(cube));
     for (pos, normal, colour_of) in cube.stickers() {
         let axis = normal.iter().position(|v| *v != 0).unwrap();
         let cubie = cubie_of(pos, normal, edge);
@@ -258,8 +287,9 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
             // A sticker turned away: drawn beyond its side, smaller, when it tells something of the case (a piece
             // the mask shows, of the last layer or out of its place); never the bottom's.
             let piece = kinds.get(&cubie).copied().unwrap_or_default();
-            let fill = colour(scheme, mask, piece, colour_of);
-            if !view.hints || normal[1] == -1 || fill == GREY || fill == DIM || (!piece.last && solved.get(&cubie).copied().unwrap_or(true)) { continue }
+            let how = shows(mask, piece, colour_of);
+            if !view.hints || normal[1] == -1 || matches!(how, Shows::Hidden | Shows::Lost) || (!piece.last && solved.get(&cubie).is_none_or(|c| c.1)) { continue }
+            let fill = colour(scheme, how, colour_of);
             const SHRINK: f32 = 0.85;
             let mut centre = pos.map(|v| v as f32 * unit * SHRINK);
             centre[axis] = normal[axis] as f32 * 2.6;
@@ -281,13 +311,13 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
             (false, false) => unit * if corner_piece { 0.24 } else { 0.52 },
             _ => 0.0,
         });
-        shapes.push(Face { depth, points: outline(cubie, centre, u, v, reach, round), fill: colour(scheme, mask, kinds.get(&cubie).copied().unwrap_or_default(), colour_of), line: false });
+        shapes.push(Face { depth, points: outline(cubie, centre, u, v, reach, round), fill: colour(scheme, shows(mask, kinds.get(&cubie).copied().unwrap_or_default(), colour_of), colour_of), line: false });
         // A hairline of the body along the cube's edges, where two faces' stickers meet.
         for (side, &on) in out.iter().enumerate() {
             if !on { continue }
             let s = if side % 2 == 0 { unit } else { -unit };
             let ends = if side < 2 { [at(cubie, centre, u, v, s, -unit), at(cubie, centre, u, v, s, unit)] } else { [at(cubie, centre, u, v, -unit, s), at(cubie, centre, u, v, unit, s)] };
-            shapes.push(Face { depth: depth + 0.001, points: ends.to_vec(), fill: BODY, line: true });
+            shapes.push(Face { depth: depth + 0.001, points: ends.to_vec(), fill: body(), line: true });
         }
     }
     shapes.sort_by(|a, b| a.depth.total_cmp(&b.depth));
@@ -323,7 +353,9 @@ pub fn draw_top(painter: &Painter, rect: Rect, cube: &Cube, scheme: &[Color; 6],
     };
     let ni = n as i32;
     // Seen from above, a case shows its last layer alone: each sticker's piece is where it sits.
-    let tone = |face_colour: u8, pos: [i32; 3]| colour(scheme, mask, Piece { last: true, corner: pos[0].abs() >= m && pos[2].abs() >= m, slice: false }, face_colour);
+    let tone = |face_colour: u8, pos: [i32; 3]| colour(scheme, shows(mask, Piece { last: true, corner: pos[0].abs() >= m && pos[2].abs() >= m, ..Default::default() }, face_colour), face_colour);
+    // By day the stickers lie on the cube's body: yellow and white would be lost on the pale ground.
+    if !crate::theme::is_dark() { painter.rect_filled(Rect::from_center_size(rect.center(), egui::Vec2::splat(cell * n as f32 + 2.0 * strip + 3.0 * gap)), cell * 0.3, body()); }
     for row in 0..n {
         for col in 0..n {
             let c = net[0][row * n + col];

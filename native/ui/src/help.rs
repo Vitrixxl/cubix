@@ -137,7 +137,6 @@ impl Page {
         View::new(t("Help"), move |ui: &mut Ui, out: &mut Vec<Msg>| {
             let room = kit::rest(ui);
             let pane = egui::Rect::from_min_size(room.min, vec2(340.0, room.height()));
-            crate::surface::fill(ui.painter(), pane, 20.0, sunken());
             kit::place(ui, pane, egui::Align::Min, |ui| kit::scroll(ui, "guides", |ui| egui::Frame::new().inner_margin(Margin { top: 16, right: 10, bottom: 16, left: 14 }).show(ui, |ui| list(ui, out))));
             kit::place(ui, egui::Rect::from_min_max(egui::pos2(pane.right() + 32.0, room.top() + 10.0), room.max), egui::Align::Min, content);
         })

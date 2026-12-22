@@ -100,6 +100,15 @@ impl Timer {
         }
     }
 
+    /// How far the hold is to being long enough: 0 as it begins, 1 once the timer is ready.
+    pub fn held(&self, at: Instant) -> f32 {
+        match (self.phase, self.held) {
+            (Phase::Holding, Some(h)) => ((at - h).as_secs_f32() / self.hold.as_secs_f32().max(0.001)).min(1.0),
+            (Phase::Ready, _) => 1.0,
+            _ => 0.0,
+        }
+    }
+
     /// Whole seconds of inspection gone, while one runs.
     pub fn inspection_elapsed(&self, at: Instant) -> Option<Duration> {
         self.inspected.filter(|_| matches!(self.phase, Phase::Inspecting | Phase::Holding | Phase::Ready)).map(|i| at - i)

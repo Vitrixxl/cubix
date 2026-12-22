@@ -219,19 +219,15 @@ impl Play {
                 );
                 if back { out.push(close.clone()) }
                 if quit { out.push(forfeit.clone()) }
-                // The score: each player's points in the set being played, the sets and the match's length between them.
-                kit::cells(ui, if phone { 70.0 } else { 86.0 }, &[1.0, 1.0, 1.0], |i, ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        if i == 1 {
-                            kit::tx(ui, format!("{} · {}", crate::challenges::label_of(&s(m, "event")), tf("first to {0}", &[&n(m, "points")])), 13.0, 500, ink3());
-                            return;
-                        }
-                        let p = i / 2;
-                        tx1(ui, if Some(p) != self.seat && self.other == "running" { format!("{} · {}", players[p], t("solving")) } else { players[p].clone() }, 14.0, 400, ink3());
-                        tx1(ui, points(p).to_string(), if phone { 44.0 } else { 60.0 }, 600, ink());
-                    });
-                });
+                // The score: each player's points in the set being played, their last times; then the match's length.
+                // One's own side first, on the page's colour.
+                let mine_first = self.seat.unwrap_or(0).min(1);
+                let from = solves.len().saturating_sub(5);
+                crate::challenges::score(ui, [mine_first, 1 - mine_first].map(|p| {
+                    let state = if Some(p) != self.seat && self.other == "running" { t("solving") } else { String::new() };
+                    (players[p].clone(), state, points(p).max(0) as usize, solves[from..].iter().map(|x| (result(x, p), x["winner"].as_i64() == Some(p as i64))).collect())
+                }));
+                kit::small(ui, format!("{} · {}", crate::challenges::label_of(&s(m, "event")), tf("first to {0}", &[&n(m, "points")])));
                 kit::stats(ui, vec![(t("Sets"), format!("{} – {}", sets(0), sets(1))), (t("Solve"), solves.len().max(1).to_string()), (t("Last point"), last.clone())]);
                 match status {
                     "done" | "cancelled" => {
@@ -262,7 +258,7 @@ impl Play {
                             tx1(ui, shown.clone(), if phone { 60.0 } else { 84.0 }, 600, mix(mix(base, bad(), self.hold.value), ok(), self.ready.value));
                             tx(ui, hint, 13.0, 400, ink3());
                             if mine.is_some() && current.is_some() {
-                                kit::row(ui, 8.0, |ui| {
+                                kit::centre_row(ui, "match-fixes", 8.0, |ui| {
                                     if kit::button(Look::Soft, None, "+2", true).show(ui).clicked() { fixes.push(Penalty::Plus2) }
                                     if kit::button(Look::Soft, None, "DNF", true).show(ui).clicked() { fixes.push(Penalty::Dnf) }
                                 });

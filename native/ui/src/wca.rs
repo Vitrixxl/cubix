@@ -693,7 +693,7 @@ impl Page {
 
 /// A list of its own: a card, its rows reaching its edges, a hairline between them.
 fn table(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    egui::Frame::new().fill(sunken().into()).stroke(egui::Stroke::new(1.0, line())).corner_radius(14).show(ui, |ui| {
+    egui::Frame::new().fill(sunken().into()).corner_radius(16).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         add(ui);
@@ -830,7 +830,7 @@ fn latin(name: &str) -> String {
 }
 
 /// A number with its thousands apart: 293 848.
-fn grouped(v: i64) -> String {
+pub fn grouped(v: i64) -> String {
     let digits = v.abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {

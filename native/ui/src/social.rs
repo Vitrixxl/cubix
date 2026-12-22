@@ -392,7 +392,6 @@ impl Page {
         let room = kit::rest(ui);
         let pane = Rect::from_min_max(pos2(room.right() - 440.0, room.top()), room.max);
         kit::place(ui, Rect::from_min_max(pos2(room.left(), room.top() + 10.0), pos2(pane.left() - 24.0, room.bottom())), Align::Min, |ui| list(ui, out));
-        crate::surface::fill(ui.painter(), pane, 20.0, sunken());
         kit::place(ui, Rect::from_min_max(pane.min + vec2(24.0, 22.0), pane.max - vec2(18.0, 22.0)), Align::Min, |ui| thread(ui, out));
     }
 
@@ -527,7 +526,7 @@ impl Page {
         let id = n(g, "id");
         let admin = matches!(g["role"].as_str(), Some("owner" | "admin"));
         kit::scroll(ui, "group", |ui| {
-            egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 28.0;
                 kit::column(ui, 12.0, |ui| {
                     let about = s(g, "description");
@@ -636,7 +635,7 @@ impl Page {
 
     fn coach_view(&self, ui: &mut Ui, id: &str, coach: Option<&Value>, slots: Option<&Result<Value, String>>, out: &mut Vec<Msg>) {
         kit::scroll(ui, "coach", |ui| {
-            egui::Frame::new().inner_margin(Margin { right: 10, ..Margin::ZERO }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 18.0;
                 if let Some(c) = coach {
                     let mut job = egui::text::LayoutJob::simple(s(c, "bio"), egui::FontId::new(15.0, text(400)), ink().into(), ui.available_width());

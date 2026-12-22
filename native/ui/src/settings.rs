@@ -4,7 +4,7 @@ use crate::ctx::{Ctx, spawn};
 use crate::icon;
 use crate::kit::{self, tx};
 use crate::page::{View, piece};
-use crate::press::{Look, W, press};
+use crate::press::{Look, W};
 use crate::shell;
 use crate::spring::Spring;
 use crate::task::Task;
@@ -18,7 +18,7 @@ use qbix_core::{account, i18n, t, tf};
 pub enum Msg {
     Language(String),
     Mode(&'static str),
-    Accent(&'static str),
+    Pair(&'static str),
     /// Handled by the app: installs the build the server offers.
     Update,
     Server(String),
@@ -62,8 +62,8 @@ impl Page {
                 crate::theme::apply_settings(&ctx.store.settings);
                 ctx.changed();
             }
-            Msg::Accent(a) => {
-                ctx.store.settings.set_pref("theme.accent", a);
+            Msg::Pair(a) => {
+                ctx.store.settings.set_pref("theme.pair", a);
                 crate::theme::apply_settings(&ctx.store.settings);
                 ctx.changed();
             }
@@ -187,6 +187,21 @@ impl Page {
     fn left(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let s = &ctx.store.settings;
         ui.spacing_mut().item_spacing.y = 32.0;
+        let mode = s.pref("theme.mode").unwrap_or("system");
+        let pair = s.pref("theme.pair").unwrap_or("");
+        kit::sec(ui, t("Appearance"), None, |ui| {
+            kit::rows(ui, |ui| {
+                stacked(ui, t("Language"), Some(t("Follows the system by default")), |ui| {
+                    let items: Vec<(String, bool)> = i18n::LANGUAGES.iter().map(|(id, name)| (name.to_string(), i18n::language() == *id)).collect();
+                    if let Some(i) = kit::pills(ui, &items) { out.push(Msg::Language(i18n::LANGUAGES[i].0.to_string())) }
+                });
+                kit::line(t("Mode")).right(|ui| {
+                    let items: Vec<(String, bool)> = crate::theme::MODES.iter().map(|(id, name)| (t(name), mode == *id)).collect();
+                    if let Some(i) = kit::segments(ui, &items) { out.push(Msg::Mode(crate::theme::MODES[i].0)) }
+                }).show(ui);
+                stacked(ui, t("Colours"), None, |ui| mixes(ui, pair, out));
+            });
+        });
         kit::sec(ui, t("Account"), None, |ui| {
             kit::rows(ui, |ui| {
                 if ctx.store.signed_in() {
@@ -200,34 +215,6 @@ impl Page {
                     kit::line(t("Not signed in")).sub(t("Your solves stay on this device. Sign in from the profile to keep them everywhere.")).show(ui);
                     self.server_line(ui, ctx, out);
                 }
-            });
-        });
-        let mode = s.pref("theme.mode").unwrap_or("system");
-        let accent = s.pref("theme.accent").unwrap_or("blue");
-        kit::sec(ui, t("Appearance"), None, |ui| {
-            kit::rows(ui, |ui| {
-                stacked(ui, t("Language"), Some(t("Follows the system by default")), |ui| {
-                    let items: Vec<(String, bool)> = i18n::LANGUAGES.iter().map(|(id, name)| (name.to_string(), i18n::language() == *id)).collect();
-                    if let Some(i) = kit::pills(ui, &items) { out.push(Msg::Language(i18n::LANGUAGES[i].0.to_string())) }
-                });
-                kit::line(t("Mode")).right(|ui| {
-                    let items: Vec<(String, bool)> = crate::theme::MODES.iter().map(|(id, name)| (t(name), mode == *id)).collect();
-                    if let Some(i) = kit::segments(ui, &items) { out.push(Msg::Mode(crate::theme::MODES[i].0)) }
-                }).show(ui);
-                // The accents, each a disc of its colour, the one in use ringed.
-                kit::line(t("Accent")).right(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    for (i, (id, name, _, _)) in crate::theme::ACCENTS.iter().enumerate() {
-                        let on = accent == *id || (i == 0 && !crate::theme::ACCENTS.iter().any(|a| a.0 == accent));
-                        let colour = crate::theme::swatch(id);
-                        let disc = crate::press::Bit::Paint(vec2(28.0, 28.0), Box::new(move |p: &egui::Painter, r: egui::Rect| {
-                            p.circle_filled(r.center(), 9.0, colour);
-                            if on { p.circle_stroke(r.center(), 13.25, egui::Stroke::new(1.5, ink())); }
-                        }));
-                        let r = press(Look::Ghost, vec![disc]).width(W::Fixed(28.0)).height(28.0).radius(14.0).padding(0.0, 0.0).id(("accent", i)).show(ui);
-                        if kit::hint(r, t(name)).clicked() { out.push(Msg::Accent(id)) }
-                    }
-                }).show(ui);
             });
         });
         if let Some(e) = &self.error { tx(ui, e.clone(), 13.0, 500, bad()); }
@@ -255,7 +242,7 @@ impl Page {
         });
         kit::sec(ui, t("About"), None, |ui| {
             kit::rows(ui, |ui| {
-                kit::line(t("Licences")).sub("Hanken Grotesk (OFL) · Lucide (ISC)").show(ui);
+                kit::line(t("Licences")).sub("Onest (OFL) · Lucide (ISC)").show(ui);
                 if ctx.update {
                     kit::line(t("Version")).sub(t("A new version is available")).right(|ui| if kit::button(Look::Primary, None, t("Update"), true).show(ui).clicked() { out.push(Msg::Update) }).show(ui);
                 } else {
@@ -265,6 +252,40 @@ impl Page {
                     kit::line(t("Version")).value(made).show(ui);
                 }
             });
+        });
+    }
+}
+
+/// The mixes, each a page in small: its ground, the colour that stands on it, a pair of the first two layers as a case
+/// draws it; the one in use framed, its name on its colour.
+fn mixes(ui: &mut Ui, pair: &str, out: &mut Vec<Msg>) {
+    let per = if kit::phone() { 3 } else { 6 };
+    let gap = 10.0;
+    let w = (ui.available_width() - gap * (per - 1) as f32) / per as f32;
+    ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+    for (row, chunk) in crate::theme::PAIRS.chunks(per).enumerate() {
+        ui.horizontal(|ui| for (i, (id, name, _, _)) in chunk.iter().enumerate() {
+            let on = pair == *id || (row + i == 0 && !crate::theme::PAIRS.iter().any(|p| p.0 == pair));
+            let (ground, colour) = crate::theme::pair(id);
+            let (rect, r) = ui.allocate_exact_size(egui::vec2(w, w * 0.94), egui::Sense::click());
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t(name)));
+            let (_, down) = crate::press::springs(ui, r.id, false, r.is_pointer_button_down_on());
+            let k = kit::glide(ui.ctx(), r.id.with("on"), on as u8 as f32, Some(on as u8 as f32), crate::spring::Spring::smooth).clamp(0.0, 1.0);
+            let at = rect.shrink(3.0 + 2.0 * k + 1.5 * down);
+            let p = ui.painter();
+            if k > 0.01 { p.rect_stroke(rect.shrink(1.0), 17, egui::Stroke::new(2.5, crate::theme::fade(ink(), k)), egui::StrokeKind::Inside); }
+            p.rect_filled(at, 13, ground);
+            // Its colour rises when it is chosen.
+            let edge = at.bottom() - at.height() * (0.36 + 0.1 * k);
+            p.with_clip_rect(egui::Rect::from_min_max(egui::pos2(at.left(), edge), at.max).intersect(ui.clip_rect())).rect_filled(at, 13, colour);
+            let tile = (edge - at.top()) * 0.3;
+            for (n, c) in [crate::cube3d::CASE[1], crate::cube3d::CASE[2], crate::cube3d::CASE[4]].into_iter().enumerate() {
+                let centre = egui::pos2(at.center().x + (n as f32 - 1.0) * (tile + 3.0), (at.top() + edge) / 2.0);
+                p.rect_filled(egui::Rect::from_center_size(centre, egui::vec2(tile, tile)), tile * 0.24, c);
+            }
+            let words = crate::press::galley1(ui, t(name), 13.0, 600, ground, at.width() - 8.0);
+            ui.painter().galley(egui::pos2(at.center().x - words.size().x / 2.0, (edge + at.bottom()) / 2.0 - words.size().y / 2.0), words, egui::Color32::WHITE);
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::Pair(id)) }
         });
     }
 }
