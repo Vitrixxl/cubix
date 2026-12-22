@@ -78,12 +78,10 @@ function chunks({ meta }: Bundle, sources: string[]) {
   return [...found].map((file) => "/build/" + file.replace(/^\.\//, ""));
 }
 
-/** `devTools`: the development build, with the virtual smart cube at /dev/cube (desktop/renderer/dev); never deployed. */
-export async function buildWeb(out = WEB_DIR, { devTools = false } = {}) {
+/** What bundles an entry into `out`, and the fonts written there, by their file's name. */
+async function bundler(out: string, devTools = false) {
   await rm(out, { recursive: true, force: true });
   await mkdir(join(out, "build"), { recursive: true });
-  // The phone app (mobile/, React Native for the web), exported under /phone beside the rest of the build.
-  const phone = exportPhone(join(out, "phone")).catch((error: Error) => error);
   const production = { "process.env.NODE_ENV": '"production"', CUBIX_DEV: String(devTools) };
   const naming = { entry: "[name]-[hash].[ext]", chunk: "[name]-[hash].[ext]", asset: "[name]-[hash].[ext]" };
   // The fonts (desktop/scripts/subset-fonts.ts), named after their content: the stylesheet links them rather than
@@ -116,6 +114,23 @@ export async function buildWeb(out = WEB_DIR, { devTools = false } = {}) {
     const entry = result.outputs.find((output) => output.kind === "entry-point" && output.path.endsWith(".js"))!;
     return { files: result.outputs.map(url), entry: url(entry), meta: result.metafile! };
   };
+  return { fonts, bundle };
+}
+
+/** The landing page alone, built into `out`: what a deployment sends beside the native apps, the web app served staying as
+ * it is (scripts/deploy.ts). The sitemap, which lists the web app's pages, stays too. */
+export async function buildLanding(out: string) {
+  const { fonts, bundle } = await bundler(out);
+  await landing(out, bundle, landingFont(fonts));
+  await cp("desktop/assets/cursors", join(out, "assets/cursors"), { recursive: true });
+  await compress(out);
+}
+
+/** `devTools`: the development build, with the virtual smart cube at /dev/cube (desktop/renderer/dev); never deployed. */
+export async function buildWeb(out = WEB_DIR, { devTools = false } = {}) {
+  const { fonts, bundle } = await bundler(out, devTools);
+  // The phone app (mobile/, React Native for the web), exported under /phone beside the rest of the build.
+  const phone = exportPhone(join(out, "phone")).catch((error: Error) => error);
   // The scrambler (scrambler/, WebAssembly), which the engine worker runs.
   const wasm = await readFile("scrambler/scrambler.wasm");
   const scrambler = `/build/scrambler-${new Bun.CryptoHasher("sha256").update(wasm).digest("hex").slice(0, 8)}.wasm`;
@@ -166,8 +181,7 @@ export async function buildWeb(out = WEB_DIR, { devTools = false } = {}) {
   // without the app's chunks loaded ahead.
   await writeFile(join(out, "admin.html"), html);
   const pages = await buildPages(out);
-  // The landing page draws in the native app's face, Hanken Grotesk.
-  await landing(out, bundle, preloads(new Map([...fonts].filter(([name]) => name.startsWith("Hanken") && name.endsWith(".woff2")))), pages, [app.entry, ...start, ...styles]);
+  await landing(out, bundle, landingFont(fonts), pages, [app.entry, ...start, ...styles]);
   await legal(out, bundle);
   await survey(out, bundle);
   if (devTools) {
@@ -213,7 +227,7 @@ export async function buildWeb(out = WEB_DIR, { devTools = false } = {}) {
  * The landing page at the root, rendered to HTML here so it reads whole without JavaScript, then hydrated; the files
  * search engines and language models look for beside it; its screenshots and its social image.
  */
-async function landing(out: string, bundle: (entry: string, define?: Record<string, string>, splitting?: boolean) => Promise<Bundle>, preloads: string[], pages: string[], app: string[]) {
+async function landing(out: string, bundle: (entry: string, define?: Record<string, string>, splitting?: boolean) => Promise<Bundle>, preloads: string[], pages?: string[], app: string[] = []) {
   const { createElement } = await import("react");
   const { renderToString } = await import("react-dom/server");
   const { Landing } = await import("./renderer/landing/Landing");
@@ -253,10 +267,10 @@ async function landing(out: string, bundle: (entry: string, define?: Record<stri
   }
   await setLanguage("en", false);
   await writeFile(join(out, "robots.txt"), robots());
-  await writeFile(join(out, "sitemap.xml"), sitemap(pages));
+  if (pages) await writeFile(join(out, "sitemap.xml"), sitemap(pages));
   await writeFile(join(out, "llms.txt"), llms());
   await writeFile(join(out, "llms-full.txt"), llmsFull());
-  // Screenshots and the social image, taken by desktop/scripts/landing-shots.ts (the image build has no sharp); the
+  // Its icon, the screenshots and the social image, taken by desktop/scripts/landing-shots.ts (the image build has no sharp); the
   // social image at the root only, where the pages name it.
   await cp("desktop/assets/landing", join(out, "assets/landing"), { recursive: true });
   await rename(join(out, "assets/landing/og.png"), join(out, "og.png"));
@@ -339,6 +353,9 @@ async function exportPhone(out: string): Promise<string> {
 /** Fonts fetched with the stylesheet rather than once it is read. */
 const preloads = (fonts: Map<string, string>) => [...fonts.values()].map((href) => `<link rel="preload" href="${href}" as="font" type="font/woff2" crossorigin />`);
 
+/** The landing page draws in the native app's face, Onest. */
+const landingFont = (fonts: Map<string, string>) => preloads(new Map([...fonts].filter(([name]) => name === "Onest.woff2")));
+
 const brotli = promisify(brotliCompress), gzip = promisify(gzipCompress);
 
 /** Precompressed copies the API serves when the browser accepts them; the Pi never compresses on the fly. All at once,
@@ -356,8 +373,12 @@ async function compress(directory: string): Promise<void> {
 }
 
 if (import.meta.main) {
-  // `--dev <directory>`: the development server's build (desktop/dev.ts); `<directory>`: a production build elsewhere
-  // than dist/web (scripts/deploy.ts).
+  // `--landing <directory>`: the landing page alone (scripts/deploy.ts). `--dev <directory>`: the development server's
+  // build (desktop/dev.ts); `<directory>`: a production build elsewhere than dist/web.
+  if (process.argv[2] === "--landing") {
+    await buildLanding(resolve(process.argv[3]!));
+    process.exit();
+  }
   const dev = process.argv[2] === "--dev", out = dev ? resolve(process.argv[3]!) : process.argv[2] ? resolve(process.argv[2]) : WEB_DIR;
   const { version } = await buildWeb(out, { devTools: dev });
   console.log(`Web app ${version} built in ${relative(root, out)}`);

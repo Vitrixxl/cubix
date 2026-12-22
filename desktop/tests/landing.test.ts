@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { Landing } from "../renderer/landing/Landing";
 import { FAQ, FEATURES, SITE } from "../renderer/landing/content";
+import { MIXES, contrast, theme } from "../renderer/landing/mixes";
 import { landingDocument, llms, llmsFull, robots, sitemap, structuredData } from "../renderer/landing/document";
 import { applyAlg, colorOf, solved, type CubeState } from "../../src/shared/cube";
 import { INSPECTION, SCRAMBLE, SOLUTION, TURN_BACK, TURNS, loopScene, solveScene } from "../renderer/landing/solve";
+import { cubeOrientation, cubeShapes } from "../../src/shared/cubeScene";
+import { apartShapes } from "../renderer/landing/pieces";
 import { setLanguage } from "../../src/client/i18n";
 
 describe("the landing page", () => {
@@ -14,8 +18,7 @@ describe("the landing page", () => {
     expect(html).toContain("<h1");
     const text = html.replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'");
     expect(text).toContain("The free speedcubing app");
-    // Each feature: beside its screenshot, or in a card of its own.
-    for (const id of ["timer", "learn", "algorithms", "training", "duel"]) expect(text).toContain(FEATURES.find((f) => f.id === id)!.hook);
+    for (const id of ["timer", "learn", "algorithms", "training", "duel", "stats", "challenges"]) expect(text).toContain(FEATURES.find((f) => f.id === id)!.hook);
     for (const id of ["challenges", "download", "android", "linux"]) expect(html).toContain(`id="${id}"`);
     // No figures on the page: it shows what the app does.
     expect(text).not.toMatch(/6,500|1,737/);
@@ -25,7 +28,8 @@ describe("the landing page", () => {
     expect(html).not.toContain('href="/timer');
     expect(html).not.toContain("/api/mobile/apk");
     // The native apps, downloaded from the site itself (native/package.sh at each deployment).
-    for (const file of ["/download/qbix.apk", "/download/qbix-linux-x86_64.tar.gz"]) expect(html).toContain(`href="${file}"`);
+    expect(html).toContain('href="/download/qbix.apk"');
+    expect(html).toContain("cubix/native/install.sh");
     expect(html).not.toContain("smartCube");
   });
 
@@ -79,11 +83,34 @@ describe("the landing page", () => {
     expect(loop.states.at(-1)).toEqual(loop.states[0]!);
   });
 
+  test("the cube's pieces come together into the very cube that then plays", () => {
+    const scene = solveScene(), stickers = (shapes: ReturnType<typeof cubeShapes>) => shapes.filter((s) => !s.line && scene.colors.includes(s.color)).map(({ points, color }) => `${color} ${[0, 1].map((k) => Math.round((Math.min(...points.map((p) => p[k]!)) + Math.max(...points.map((p) => p[k]!))) * 2)).join()}`).sort();
+    const together = stickers(apartShapes(scene, 0, cubeOrientation(), 0));
+    expect(together).toHaveLength(27);
+    expect(together).toEqual(stickers(cubeShapes(scene, 0)));
+    // Apart, some of what the others hid comes in sight.
+    expect(stickers(apartShapes(scene, 0, cubeOrientation(), 2)).length).toBeGreaterThan(20);
+  });
+
   test("the scrambled cube is drawn in the page before any script runs", () => {
     const html = renderToString(createElement(Landing));
     expect(html).toContain("data-still");
     expect(html.match(/<polygon/g)!.length).toBeGreaterThan(27);
-    // The app is shown by its own screenshots, each in its pane of glass.
-    for (const shot of ["desk-timer", "desk-case", "phone-algs", "desk-profile", "desk-challenges"]) expect(html).toContain(`/assets/landing/${shot}.webp`);
+    // The app is shown by its own screenshots, taken in each of the mixes the page can wear.
+    for (const shot of ["desk", "phone"]) {
+      expect(html).toContain(`/assets/landing/${shot}-${MIXES[0]!.id}.webp`);
+      for (const mix of MIXES) expect(existsSync(`${import.meta.dir}/../assets/landing/${shot}-${mix.id}.webp`)).toBe(true);
+    }
+  });
+
+  test("what the page writes reads on each mix of colours, by night and by day", () => {
+    for (const mix of MIXES)
+      for (const dark of [true, false]) {
+        const c = theme(mix, dark), on = (ink: string, ground: string, least: number) => expect(`${mix.id} ${dark} ${ink}/${ground} ${contrast(c[ink]!, c[ground]!) >= least}`).toEndWith("true");
+        for (const [ink, ground] of [["foreground", "background"], ["muted-foreground", "background"], ["deep", "colour"], ["on-colour-quiet", "colour"], ["primary-foreground", "primary"]]) on(ink!, ground!, 4.5);
+        for (const i of [1, 2, 3]) on(`on-shade-${i}`, `shade-${i}`, 4.5);
+        // The stairs' words are large.
+        for (const i of [1, 2, 3, 4, 5]) on(`on-stair-${i}`, `stair-${i}`, 3);
+      }
   });
 });

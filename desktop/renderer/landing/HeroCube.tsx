@@ -1,7 +1,8 @@
 /**
  * The landing page's cube, drawn as the app draws its cubes (`cubeShapes` on a canvas): it plays the 3×3 world record
- * (solve.ts) under the timer, step by step at a quarter of its speed, then is scrambled again and solved again. It leans toward the pointer, turns under a drag and as
- * the page scrolls; it rests out of sight, and waits for a click when the reader asked for less motion.
+ * (solve.ts) under the timer, step by step at a quarter of its speed, then is scrambled again and solved again. Its pieces
+ * come together as the page scrolls to it, and jump apart when it is solved (pieces.ts). It leans toward the pointer and
+ * turns under a drag; it rests out of sight, and waits for a click when the reader asked for less motion.
  *
  * Without scripts, the page's HTML shows it scrambled, as a picture (`CubeStill`).
  */
@@ -12,8 +13,9 @@ import { CUBE_PITCH, CUBE_YAW, cubeOrientation, cubeSceneDuration, cubeShapes, c
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { paintShapes } from "../paint";
-import { stepColour } from "../stepColour";
-import { Digits, said } from "../base";
+import { said } from "../base";
+import { clamp, reduced } from "./moves";
+import { apartShapes } from "./pieces";
 import { INSPECTION, RECORD, SCRAMBLE, SOLUTION, STEP_TURNS, TURN_BACK, TURNS, loopScene, solveScene } from "./solve";
 import { tr } from "../../../src/client/i18n";
 
@@ -32,7 +34,6 @@ export function useCalm() {
   }, []);
   return calm;
 }
-export const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** Whether the element is in the window: what is out of sight does not move. */
 export function useInView(ref: RefObject<Element | null>) {
@@ -45,8 +46,8 @@ export function useInView(ref: RefObject<Element | null>) {
   return seen;
 }
 
-/** Paints `scene` `moves` into it on a square canvas, as sharp as the screen, `scale` times its usual size. */
-export function paintScene(canvas: HTMLCanvasElement, scene: CubeScene, moves: number, orientation: CubeOrientation = cubeOrientation(), scale = 1) {
+/** Paints `scene` `moves` into it on a square canvas, as sharp as the screen, `scale` times its usual size, its pieces `apart`. */
+function paintScene(canvas: HTMLCanvasElement, scene: CubeScene, moves: number, orientation: CubeOrientation, scale: number, apart: number) {
   const side = canvas.clientWidth,
     ratio = Math.min(devicePixelRatio || 1, 2),
     pixels = Math.round(side * ratio);
@@ -56,8 +57,8 @@ export function paintScene(canvas: HTMLCanvasElement, scene: CubeScene, moves: n
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, pixels, pixels);
   ctx.setTransform(ratio * scale, 0, 0, ratio * scale, (pixels * (1 - scale)) / 2, (pixels * (1 - scale)) / 2);
-  const seconds = scene.moves.length ? (moves / scene.moves.length) * cubeSceneDuration(scene) : 0;
-  paintShapes(ctx, cubeShapes(scene, seconds, undefined, undefined, orientation), side, cubeViewRadius(scene));
+  const seconds = (moves / scene.moves.length) * cubeSceneDuration(scene);
+  paintShapes(ctx, apart > 0.002 ? apartShapes(scene, moves, orientation, apart) : cubeShapes(scene, seconds, undefined, undefined, orientation), side, cubeViewRadius(scene));
 }
 
 /** The cube as the page's HTML draws it, scrambled or `solved`: for a reader without scripts, and before the canvas. */
@@ -124,11 +125,12 @@ const seconds = (ms: number) => (ms / 1000).toFixed(2);
 /** The hero's cube and, under it, the timer, the step and its moves, the steps' bar, and a button to pause it all. */
 export function HeroCube({ className }: { className?: string }) {
   const box = useRef<HTMLDivElement>(null),
+    frameBox = useRef<HTMLDivElement>(null),
     canvas = useRef<HTMLCanvasElement>(null),
     clock = useRef(0),
-    // When the page began to draw it, and how long it has swayed: its turning in and its sway go on from there.
-    born = useRef(0),
+    // How long it has swayed, and whether its pieces have come together: it plays from then on.
     swayed = useRef(0),
+    whole = useRef(false),
     fills = useRef<(HTMLSpanElement | null)[]>([]),
     seen = useInView(box),
     calm = useCalm(),
@@ -139,16 +141,19 @@ export function HeroCube({ className }: { className?: string }) {
     [shown, setShown] = useState({ phase: "inspect" as Phase, step: -1, move: SCRAMBLE_MOVES, ms: 0 });
 
   useEffect(() => {
-    const target = canvas.current!;
-    // The pointer from the window's middle (-1 to 1), what a drag turned it, and how far the page has scrolled.
+    const target = canvas.current!, held = frameBox.current!;
+    // The pointer from the window's middle (-1 to 1), and what a drag turned it.
     const lean = { x: 0, y: 0, toX: 0, toY: 0 }, drag = { yaw: 0, pitch: 0, from: null as null | [number, number] };
     let frame = 0, last = performance.now();
-    born.current ||= last;
     const still = reduced();
+    whole.current ||= still;
     const draw = (now: number) => {
       const step = Math.min(now - last, 64);
       last = now;
-      if (playing && seen) {
+      // Its pieces come together from the window's bottom to its middle.
+      const { top, height } = held.getBoundingClientRect(), come = whole.current ? 1 : clamp((innerHeight - top) / (innerHeight * 0.4 + height * 0.5));
+      whole.current ||= come === 1;
+      if (playing && seen && whole.current) {
         clock.current += step;
         swayed.current += step;
       }
@@ -156,20 +161,19 @@ export function HeroCube({ className }: { className?: string }) {
       const k = 1 - Math.exp(-step / 240);
       lean.x += (lean.toX - lean.x) * k;
       lean.y += (lean.toY - lean.y) * k;
-      const sway = still ? 0 : swayed.current / 1000,
-        scrolled = Math.min(scrollY / innerHeight, 1.5),
-        // As the page opens it turns in, growing.
-        grown = still ? 1 : 1 - 2 ** (-10 * Math.min(1, (now - born.current) / 1200)),
-        yaw = CUBE_YAW + Math.sin(sway * 0.45) * 0.12 + lean.x * 0.35 + drag.yaw + scrolled * 1.4 - (1 - grown) * 1.6,
-        pitch = Math.max(-0.2, Math.min(1.2, CUBE_PITCH + Math.sin(sway * 0.33) * 0.05 + lean.y * 0.2 + drag.pitch + scrolled * 0.25));
-      // Solved, it breathes out once.
-      const since = part.phase === "solved" ? clock.current % LENGTH - SOLVE_START - SOLVE_MS : 1e9,
-        breath = since < 600 && !still ? Math.sin((Math.PI * since) / 600) * 0.05 : 0;
-      paintScene(target, LOOP, moves, cubeOrientation(yaw, pitch), (0.82 + 0.18 * grown) * (0.92 + breath));
+      // Solved, its pieces jump apart once, and it spins on itself.
+      const since = part.phase === "solved" ? clamp((clock.current % LENGTH - SOLVE_START - SOLVE_MS) / 900) : 0,
+        jump = still ? 0 : Math.sin(Math.PI * since),
+        far = (1 - come) ** 1.5,
+        sway = still ? 0 : swayed.current / 1000,
+        yaw = CUBE_YAW + Math.sin(sway * 0.45) * 0.12 + lean.x * 0.35 + drag.yaw - far * 3 + (still ? 0 : (1 - Math.cos(Math.PI * since)) * Math.PI),
+        pitch = clamp(CUBE_PITCH + Math.sin(sway * 0.33) * 0.05 + lean.y * 0.2 + drag.pitch + far * 0.5, -0.2, 1.2);
+      // The canvas reaches a quarter past its frame on each side, for what flies out of it.
+      paintScene(target, LOOP, moves, cubeOrientation(yaw, pitch), (0.92 - 0.4 * far) / 1.5, far * 2.4 + jump * 0.4);
       const move = Math.floor(moves + 1e-4);
       for (const [i, fill] of fills.current.entries()) if (fill) fill.style.transform = `scaleX(${part.phase === "scramble" || part.phase === "inspect" ? 0 : Math.max(0, Math.min(1, (moves - SOLVE_FROM - STARTS[i]!) / COUNTS[i]!)).toFixed(3)})`;
       setShown((before) => (before.phase === part.phase && before.step === part.step && before.move === move && before.ms === Math.floor(ms / 10) * 10 ? before : { phase: part.phase, step: part.step, move, ms: Math.floor(ms / 10) * 10 }));
-      const moving = (playing && seen) || Math.abs(lean.toX - lean.x) + Math.abs(lean.toY - lean.y) > 1e-3 || (!still && now - born.current < 1300);
+      const moving = (playing && seen) || Math.abs(lean.toX - lean.x) + Math.abs(lean.toY - lean.y) > 1e-3 ;
       frame = moving ? requestAnimationFrame(draw) : 0;
     };
     const wake = () => {
@@ -190,12 +194,12 @@ export function HeroCube({ className }: { className?: string }) {
     };
     const grab = (e: PointerEvent) => {
       drag.from = [e.clientX, e.clientY];
-      target.setPointerCapture(e.pointerId);
+      held.setPointerCapture(e.pointerId);
     };
     const drop = () => (drag.from = null);
-    target.addEventListener("pointerdown", grab);
-    target.addEventListener("pointerup", drop);
-    target.addEventListener("pointercancel", drop);
+    held.addEventListener("pointerdown", grab);
+    held.addEventListener("pointerup", drop);
+    held.addEventListener("pointercancel", drop);
     addEventListener("pointermove", point, { passive: true });
     addEventListener("scroll", wake, { passive: true });
     const sized = new ResizeObserver(wake);
@@ -205,9 +209,9 @@ export function HeroCube({ className }: { className?: string }) {
     return () => {
       cancelAnimationFrame(frame);
       sized.disconnect();
-      target.removeEventListener("pointerdown", grab);
-      target.removeEventListener("pointerup", drop);
-      target.removeEventListener("pointercancel", drop);
+      held.removeEventListener("pointerdown", grab);
+      held.removeEventListener("pointerup", drop);
+      held.removeEventListener("pointercancel", drop);
       removeEventListener("pointermove", point);
       removeEventListener("scroll", wake);
     };
@@ -220,16 +224,16 @@ export function HeroCube({ className }: { className?: string }) {
     label = phase === "solve" ? SOLUTION[step]!.label : phase === "solved" ? "Solved" : phase === "scramble" ? "Scrambling" : "Inspection";
   return (
     <div ref={box} className={cn("flex flex-col items-center", className)}>
-      <div className="relative aspect-square w-full max-w-[min(34rem,58svh)]">
+      <div ref={frameBox} className="relative aspect-square w-full max-w-[min(40rem,64svh)] cursor-grab touch-pan-y active:cursor-grabbing">
         {/* Until the page runs, the scrambled cube as a picture. */}
         {!live && <CubeStill className="absolute inset-[4%] size-[92%]" />}
-        <canvas ref={canvas} role="img" aria-label={tr("A cube solved step by step")} className="absolute inset-0 size-full cursor-grab touch-pan-y active:cursor-grabbing" />
+        <canvas ref={canvas} role="img" aria-label={tr("A cube solved step by step")} className="pointer-events-none absolute -inset-1/4 size-[150%] max-w-none" />
       </div>
       <div className="grid w-full max-w-[34rem] grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-x-4 gap-y-3">
-        <Digits text={seconds(shown.ms)} phase={phase === "inspect" ? "ready" : phase === "solve" ? "running" : "idle"} className="text-5xl" />
+        <span className="text-6xl leading-[0.8] font-semibold tracking-[-0.05em] tabular-nums">{seconds(shown.ms)}</span>
         <div className="flex min-w-0 flex-col gap-1 pb-1">
-          <span className="text-sm font-semibold">{said(label)}</span>
-          <p aria-hidden="true" className="flex h-5 gap-x-1.5 overflow-hidden font-mono text-[0.8125rem] whitespace-nowrap text-muted-foreground">
+          <span className="text-base font-semibold">{said(label)}</span>
+          <p aria-hidden="true" className="flex h-6 gap-x-1.5 overflow-hidden text-base font-medium whitespace-nowrap text-muted-foreground">
             {phase === "solved"
               ? null
               : turns.map((turn, i) => (
@@ -250,7 +254,7 @@ export function HeroCube({ className }: { className?: string }) {
                   fills.current[i] = fill;
                 }}
                 className="absolute inset-0 origin-left rounded-full"
-                style={{ background: stepColour(part.id), transform: "scaleX(0)" }}
+                style={{ background: "var(--colour)", transform: "scaleX(0)" }}
               />
             </span>
           ))}

@@ -2,5 +2,5 @@ https://github.com/vercel/geist-font
 Commit: 10dc7658f13c38a474cde201bb09a4617267545b
 Unmodified static TTF files.
 
-HankenGrotesk.woff2 (the landing page): https://github.com/google/fonts/tree/main/ofl/hankengrotesk
-The variable font (weights 100 to 900), SIL Open Font License 1.1, converted to WOFF2 unmodified.
+Onest.woff2 (the landing page): https://github.com/google/fonts/tree/main/ofl/onest
+The variable font (weights 400 to 700), its Latin subset as Google Fonts serves it, SIL Open Font License 1.1.

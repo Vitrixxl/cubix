@@ -8,7 +8,7 @@
  * The cube is held as the WCA scrambles it: white on top, green in front.
  */
 import { applyMove, faceOfSlot, parseAlg, solved, type CubeState, type Face } from "../../../src/shared/cube";
-import { FACE_HEX } from "../../../src/shared/cubeAppearance";
+import { STICKER } from "./CaseCube";
 import type { CubeScene } from "../../../src/shared/cubeScene";
 import type { PhaseId } from "../../../src/client/lib/solveAnalysis";
 
@@ -34,8 +34,9 @@ export const SOLUTION: { id: PhaseId; label: string; alg: string }[] = [
 export const STEP_TURNS = SOLUTION.map((step) => step.alg.split(" "));
 export const TURNS = STEP_TURNS.flat().length;
 
-/** White on top, green in front, red on the right. */
-const WCA_HEX: Record<Face, number> = { U: FACE_HEX.D, D: FACE_HEX.U, F: FACE_HEX.B, B: FACE_HEX.F, R: FACE_HEX.R, L: FACE_HEX.L };
+/** The app's colours, white on top, green in front, red on the right. */
+const hex = (face: Face) => parseInt(STICKER[face].slice(1), 16);
+const WCA_HEX: Record<Face, number> = { U: hex("D"), D: hex("U"), F: hex("B"), B: hex("F"), R: hex("R"), L: hex("L") };
 const colors = Array.from({ length: 54 }, (_, origin) => WCA_HEX[faceOfSlot(origin)]);
 
 /** The cube played from `start` through `alg`, every state kept for `cubeShapes` to draw anywhere along it. */

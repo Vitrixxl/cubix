@@ -1,62 +1,61 @@
 /**
- * The landing page's social image (desktop/assets/landing), taken headless from a development server signed in as the
- * seeded `dev` account: the timer after a few typed times.
+ * The landing page's pictures (desktop/assets/landing), all taken headless: the native app on example data, on a computer
+ * and on a phone, in each of its mixes of colours; then the social image, the top of the landing page itself.
  *
- *   bun desktop/scripts/landing-shots.ts [origin]   (default http://127.0.0.1:5181, see `bun run dev:docker`)
+ *   (cd native && cargo build --release -p qbix-host --bin qbix) && bun desktop/scripts/landing-shots.ts
+ *
+ * It needs what native/shot.sh does (cage, wlr-randr, grim). CHROMIUM: a browser of the system, when Playwright has not
+ * downloaded its own.
  */
-import { chromium, type Page } from "playwright";
-import { resolve } from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright";
 import sharp from "sharp";
+import catalog from "../../data/catalog.json";
+import { MIXES } from "../renderer/landing/mixes";
+import { buildLanding } from "../web";
 
-const origin = process.argv[2] ?? "http://127.0.0.1:5181";
-const out = resolve(import.meta.dir, "../assets/landing");
-// CHROMIUM: a browser of the system, when Playwright has not downloaded its own.
+const root = resolve(import.meta.dir, "../.."), out = join(root, "desktop/assets/landing");
+const work = await mkdtemp(join(tmpdir(), "landing-shots-"));
+
+/** A cuber's data: an average of twelve seconds, most of the first two layers learned. */
+const TIMES = [12740, 13210, 11980, 12560, 12100, 11890, 12980, 13240, 12180, 11610, 12720, 12320, 13170, 11870, 11240];
+const TO_LEARN = new Set(["F2L 1", "F2L 2", "F2L 8", "F2L 20", "F2L 21", "F2L 31", "F2L 40"]);
+const minutes = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+const data = (mix: string) => ({
+  settings: { context: { puzzle: "333", solve_mode: "standard", scramble_type: "normal" }, language: "en", server: "http://127.0.0.1:9", onboarded: true, prefs: { "theme.pair": mix, "theme.mode": "dark", "algs.step.cfop": "1" } },
+  sessions: [{ id: 1, mode: "playground", created_at: minutes(60) }],
+  solves: TIMES.map((time_ms, i) => ({ id: i + 1, session_id: 1, time_ms, penalty: "none", created_at: minutes(3 + 2 * (TIMES.length - i)) })),
+  learned: Object.fromEntries(catalog.cases.filter((c) => c.set === "f2l" && !TO_LEARN.has(c.id)).map((c) => [c.id, []])),
+  current: { "333:standard:normal": 1 },
+});
+
+async function shot(mix: string, name: string, size: [number, number], scale: number, section: string) {
+  const dir = await mkdtemp(join(work, "data-")), png = join(work, `${name}-${mix}.png`);
+  await writeFile(join(dir, "qbix.json"), JSON.stringify(data(mix)));
+  const env = { ...process.env, QBIX_PROFILE: "release", QBIX_DATA_DIR: dir, QBIX_INTRO: "2", QBIX_SIZE: size.map((n) => n * scale).join("x"), QBIX_SCALE: String(scale), QBIX_SECTION: section };
+  if (await Bun.spawn(["sh", join(root, "native/shot.sh"), png], { env, stdout: "ignore", stderr: "ignore" }).exited) throw new Error(`No capture of ${name}, ${mix}`);
+  await sharp(png).webp({ quality: 88, effort: 6 }).toFile(join(out, `${name}-${mix}.webp`));
+}
+// Six at once: each is an app of its own, starting in a second or two.
+const jobs = MIXES.flatMap(({ id }) => [() => shot(id, "desk", [1440, 900], 1.5, "algs"), () => shot(id, "phone", [392, 844], 1.5, "timer")]);
+await Promise.all(Array.from({ length: 6 }, async () => {
+  for (let job = jobs.shift(); job; job = jobs.shift()) await job();
+}));
+
+// The social image: the page's own top, at the size link previews draw.
+const site = join(work, "site");
+await buildLanding(site);
+const server = Bun.serve({ port: 0, fetch: async (request) => { const path = new URL(request.url).pathname; const file = Bun.file(join(site, path === "/" ? "landing.html" : path)); return (await file.exists()) ? new Response(file) : new Response(null, { status: 404 }); } });
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM });
-// Twice as sharp as they are shown: a screen of any density draws them crisp.
-const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
-const save = async (name: string) => {
-  // Development tools (the virtual smart cube's button) are not in the app people install.
-  await page.addStyleTag({ content: '[data-action="smartCube"]{display:none!important}' });
-  await page.mouse.move(1279, 799);
-  await page.waitForTimeout(800);
-  await sharp(await page.screenshot()).webp({ quality: 92 }).toFile(`${out}/${name}.webp`);
-  console.log(`${name}.webp`);
-};
-const go = async (path: string, ready: (page: Page) => Promise<unknown>) => {
-  await page.goto(origin + path);
-  await ready(page);
-};
-
-await page.goto(origin + "/timer");
-await page.waitForSelector(".login, .rail", { timeout: 60000 });
-if (await page.locator(".login").count()) {
-  await page.fill("#login-username", "dev");
-  await page.locator('[data-action="login:dev"]').click();
-}
-await page.locator(".rail").waitFor({ timeout: 60000 });
-// A session with times: typed in, as from another timer, then the timer itself again.
-await go("/timer?puzzle=333", (p) => p.locator(".scramble .alg").first().waitFor());
-const entry = async (name: RegExp) => {
-  await page.locator('[data-action="menu:entry"]').click();
-  await page.getByRole("menuitemradio", { name }).click();
-};
-await entry(/Typing/);
-const count = () => page.locator('aside[aria-label="Session times"]').evaluate((aside) => Number(/\d+/.exec(aside.textContent ?? "")?.[0] ?? 0));
-for (const time of ["1184", "1047", "1312", "998", "1121", "1076", "1235", "1009", "1142", "1063", "1190", "1028"]) {
-  // One at a time: the next is typed once the one before is saved.
-  const before = await count(), field = page.getByLabel("Time", { exact: true });
-  // Enter is ignored while a scramble is being drawn: typed again until the time is saved.
-  for (let attempt = 0; (await count()) === before; attempt++) {
-    if (attempt === 10) throw Error(`The time ${time} was not saved.`);
-    await field.fill(time);
-    await field.press("Enter");
-    await page.waitForTimeout(800);
-  }
-}
-await entry(/^Timer/);
-await page.waitForTimeout(800);
-await save("timer");
-// The social image: the timer, as large as link previews draw it.
-await sharp(`${out}/timer.webp`).resize(1200, 630, { fit: "cover", position: "top" }).png({ compressionLevel: 9 }).toFile(`${out}/og.png`);
-console.log("og.png");
+const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, colorScheme: "dark", reducedMotion: "reduce" });
+await page.goto(server.url.href);
+// What a picture cannot be pressed for goes; the stairs keep the whole of it.
+await page.addStyleTag({ content: "header a[href='#download'],header nav,header [data-action=language],main>section:first-child>div>.on-colour{display:none!important}main>section:first-child>div{height:566px!important;min-height:0!important}main>section:first-child>div>div{min-height:0!important}h1{font-size:100px!important}" });
+await page.waitForTimeout(500);
+await page.screenshot({ path: join(out, "og.png") });
 await browser.close();
+await server.stop(true);
+await rm(work, { recursive: true, force: true });
+console.log(`${MIXES.length * 2} captures and the social image, in ${out}`);

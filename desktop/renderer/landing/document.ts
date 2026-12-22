@@ -4,6 +4,7 @@
  * llms.txt and llms-full.txt (https://llmstxt.org).
  */
 import { DESCRIPTION, FAQ, FEATURES, IMPORTS, NAME, PUZZLES, SITE, SOURCE, TAGLINE, TITLE } from "./content";
+import { MIXES, theme } from "./mixes";
 import { LEGAL_DOCUMENTS } from "../legal/paths";
 import { LANGUAGES, t, type Language } from "../../../src/client/i18n";
 import { englishOnly, localePath } from "../../../src/client/lib/route";
@@ -31,7 +32,7 @@ export function structuredData(language: Language = "en") {
       offers: { "@type": "Offer", price: "0", priceCurrency: "EUR" },
       featureList: FEATURES.flatMap((feature) => feature.points.map((point) => t(point))),
       image: SITE + "/og.png",
-      screenshot: SITE + "/assets/landing/timer.webp",
+      screenshot: SITE + "/assets/landing/desk-aubergine.webp",
       inLanguage: LANGUAGES.map((l) => l.id),
       isAccessibleForFree: true,
       sameAs: [SOURCE],
@@ -51,11 +52,11 @@ export function structuredData(language: Language = "en") {
  * CSS variables (`THEME`, and those of the day where the device asks for it), set on `html.landing` so they stand over the stylesheet's own. Each language's
  * page names the others for search engines (hreflang), the English one at the root by default.
  */
-export function landingDocument({ language = "en", body, theme, styles, scripts, app = [] }: { language?: Language; body: string; theme: Record<string, string>; styles: string[]; scripts: string[]; /** The app's first files, fetched ahead when a link to it is pointed at (landing/main.tsx). */ app?: string[] }) {
+export function landingDocument({ language = "en", body, theme: colours, styles, scripts, app = [] }: { language?: Language; body: string; theme: Record<string, string>; styles: string[]; scripts: string[]; /** The app's first files, fetched ahead when a link to it is pointed at (landing/main.tsx). */ app?: string[] }) {
   const title = escape(t(TITLE)), description = escape(t(DESCRIPTION)), url = SITE + landingPath(language);
   const ogLocale = (id: Language) => LANGUAGES.find((l) => l.id === id)!.locale.replace("-", "_");
   const vars = (colours: Record<string, string>) => Object.entries(colours).map(([key, value]) => `--${key}:${value}`).join(";");
-  const tokens = vars(theme), day = vars(DAY);
+  const tokens = vars(colours), day = vars(DAY);
   return `<!doctype html>
 <html lang="${language}" class="landing" style="color-scheme:dark light">
   <head>
@@ -71,7 +72,7 @@ export function landingDocument({ language = "en", body, theme, styles, scripts,
     <link rel="canonical" href="${url}" />
     ${LANGUAGES.map((l) => `<link rel="alternate" hreflang="${l.id}" href="${SITE}${landingPath(l.id)}" />`).join("\n    ")}
     <link rel="alternate" hreflang="x-default" href="${SITE}/" />
-    <meta name="theme-color" content="${escape(theme.background ?? "#0e0f11")}" />
+    <meta name="theme-color" content="${escape(colours.background ?? THEME.background!)}" />
     <meta property="og:type" content="website" />
     <meta property="og:locale" content="${ogLocale(language)}" />
     ${LANGUAGES.filter((l) => l.id !== language).map((l) => `<meta property="og:locale:alternate" content="${ogLocale(l.id)}" />`).join("\n    ")}
@@ -88,9 +89,8 @@ export function landingDocument({ language = "en", body, theme, styles, scripts,
     <meta name="twitter:description" content="${description}" />
     <meta name="twitter:image" content="${SITE}/og.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="icon" href="/icon-192.png" sizes="192x192" />
-    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="icon" href="/assets/landing/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/assets/landing/icon.png" />
     <link rel="alternate" type="text/markdown" href="/llms.txt" title="${NAME} for language models" />
     <meta name="cubix-app" content="${escape(app.join(" "))}" />
     <style>html.landing{${tokens}}@media (prefers-color-scheme:light){html.landing{${day}}}</style>
@@ -132,53 +132,9 @@ export const sitemap = (pages: string[] = []) => `<?xml version="1.0" encoding="
 ${LANGUAGES.map(({ id }) => `  <url><loc>${SITE}${landingPath(id)}</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>\n`).join("")}${LEGAL_DOCUMENTS.map(({ path }) => `  <url><loc>${SITE}${path}</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>\n`).join("")}${appPages(pages)}</urlset>
 `;
 
-/** The native app's colours (native/ui/src/theme.rs) as the page's theme variables: by night, the default. */
-export const THEME: Record<string, string> = {
-  background: "#0e0f11",
-  foreground: "#ededf0",
-  card: "#151619",
-  "card-foreground": "#ededf0",
-  popover: "#26282d",
-  "popover-foreground": "#ededf0",
-  primary: "#5b8cff",
-  "primary-foreground": "#06102b",
-  secondary: "#1e2023",
-  "secondary-foreground": "#ededf0",
-  muted: "#1e2023",
-  "muted-foreground": "#8c8f9a",
-  faint: "#8c8f9a",
-  accent: "#2b2d32",
-  "accent-foreground": "#ededf0",
-  border: "#25272b",
-  input: "#25272b",
-  ring: "#5b8cff",
-  destructive: "#f2766d",
-  success: "#4cc38a",
-  warning: "#e8a94a",
-  lilac: "#5b8cff",
-};
-/** What changes by day, where the device asks for it: the neutrals, and the states darkened to keep their contrast. */
-const DAY: Record<string, string> = {
-  background: "#fcfcfd",
-  foreground: "#1a1b1f",
-  card: "#f5f5f7",
-  "card-foreground": "#1a1b1f",
-  popover: "#ffffff",
-  "popover-foreground": "#1a1b1f",
-  secondary: "#ececf0",
-  "secondary-foreground": "#1a1b1f",
-  muted: "#ececf0",
-  "muted-foreground": "#676a76",
-  faint: "#676a76",
-  accent: "#e3e3e8",
-  "accent-foreground": "#1a1b1f",
-  border: "#e3e3e8",
-  input: "#e3e3e8",
-  destructive: "#c9372c",
-  success: "#12805a",
-  warning: "#a86a00",
-};
-
+/** The app's first mix as the page's theme variables (mixes.ts): by night, the default, and by day, where the device asks for it. */
+export const THEME = theme(MIXES[0]!, true);
+const DAY = theme(MIXES[0]!, false);
 
 /** https://llmstxt.org: what the site is, in a few lines, and where to read more. */
 export const llms = () => `# ${NAME}

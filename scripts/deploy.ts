@@ -2,8 +2,8 @@
  * Deploy the current `main` commit: push, build the native app on this machine and send it to the server's
  * repository, outside git; when the API changed since the commit the server runs, build its image here too, load it on
  * the Raspberry Pi and wait until it answers with this commit; then point dist/web, which its container reads
- * at every request (compose.yaml), at the new build, and check the server gives it. The web app is no longer built:
- * the one the server has stays as it is, only its download/ directory changes.
+ * at every request (compose.yaml), at the new build, and check the server gives it. The landing page goes with the native
+ * apps it offers; the web app is no longer built: the one the server has stays as it is.
  *
  *   bun scripts/deploy.ts              full deployment
  *   bun scripts/deploy.ts --no-push    main is pushed already (scripts/deploy-background.ts deploys a copy of it)
@@ -48,7 +48,7 @@ if (!noPush) run("git", ["push"]);
 const running = String((await release())?.commit ?? "");
 const known = running !== "" && spawnSync("git", ["cat-file", "-e", `${running}^{commit}`], { cwd: root }).status === 0;
 const api = !known || spawnSync("git", ["diff", "--quiet", running, "HEAD", "--", "go-api", "data", "Dockerfile", "compose.yaml", ".dockerignore"], { cwd: root }).status !== 0;
-console.log(api ? "The API changed: its image is built here and loaded on the server." : `The API is unchanged since ${running.slice(0, 7)}: only the app to download is deployed.`);
+console.log(api ? "The API changed: its image is built here and loaded on the server." : `The API is unchanged since ${running.slice(0, 7)}: only the landing page and the app to download are deployed.`);
 // The API's image, for the Pi's architecture, is built here from the commit while the app is: never on the Pi, whose
 // memory a build fills. Its output goes to a log, so it does not interleave with the app's build.
 const pi = `/srv/pihost/apps/${APP}`;
@@ -64,6 +64,7 @@ const image = api && new Promise<number>((done) => {
 // Away from dist/web, which the development server serves.
 const WEB = resolve(root, "dist/deploy");
 rmSync(WEB, { recursive: true, force: true });
+run("bun", ["desktop/web.ts", "--landing", WEB]);
 // The native apps the landing page offers (native/package.sh), built into the main checkout's target so that only what
 // changed since the last deployment is compiled again.
 run("sh", ["native/package.sh", join(WEB, "download")], { ...process.env, CARGO_TARGET_DIR: resolve(process.env.ROOT ?? root, "native/target") });
