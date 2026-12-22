@@ -128,14 +128,12 @@ pub struct Page {
     crosses: HashMap<String, [Option<Vec<Way>>; 3]>,
     /// The solve's scramble whose ways are shown in its detail.
     crossed: Option<String>,
-    /// What the last solve is worth among the others.
-    worth: Memo<Context, String>,
+    /// What is said of the last solve, and its colour.
+    worth: Memo<Context, (String, fn() -> Color)>,
     /// The last solve taking its place among the steps.
     step_in: Spring,
 }
 
-/// How many of the last solves tell how one solves now, not years ago.
-const RECENT: usize = 300;
 
 /// How long a record's confetti falls, in seconds.
 const PARTY: f32 = 2.4;
@@ -647,22 +645,18 @@ impl Page {
         view
     }
 
-    /// What the last solve is worth among the latest ones.
-    fn worth(&self, ctx: &Ctx) -> std::rc::Rc<String> {
+    /// What is said of the last solve: how far it is from the one before, a record too when it is one.
+    fn worth(&self, ctx: &Ctx) -> std::rc::Rc<(String, fn() -> Color)> {
         self.worth.get(ctx, Self::context(ctx).clone(), || {
-            let mut values: Vec<Option<f64>> = ctx.store.solves_in(Self::context(ctx)).rev().filter(|s| s.case_id.is_none()).map(Solve::value).take(RECENT).collect();
-            values.reverse();
-            let times: Vec<f64> = values.iter().flatten().copied().collect();
-            let last = self.shown(&ctx.store);
-            match (last, last.and_then(|l| l.0.value())) {
-                (Some((l, _)), Some(_)) if self.record == Some(l.id) => t("New personal best"),
-                // The app opened again: where one was.
-                (Some((l, false)), _) => tf("Your last solve, {0}", &[&date::ago(l.at())]),
-                (Some(_), Some(v)) if times.len() > 5 => {
-                    let share = times.iter().filter(|x| **x > v).count() * 100 / (times.len() - 1);
-                    if share >= 50 && times.len() >= RECENT { tf("Faster than {0}% of your latest solves", &[&share]) } else if share >= 50 { tf("Faster than {0}% of your solves", &[&share]) } else if share >= 20 { t("Among your usual times") } else { t("On the slow side, this time") }
-                }
-                _ => String::new(),
+            let Some((last, fresh)) = self.shown(&ctx.store) else { return (String::new(), ink3) };
+            // The app opened again: where one was.
+            if !fresh { return (tf("Your last solve, {0}", &[&date::ago(last.at())]), acc_ink) }
+            let before = ctx.store.solves_in(Self::context(ctx)).rev().filter(|s| s.case_id.is_none()).skip_while(|s| s.id != last.id).skip(1).find_map(Solve::value);
+            let change = last.value().zip(before).map(|(now, was)| qbix_core::time::change(now, was));
+            match change {
+                _ if self.record == Some(last.id) => ([Some(t("New personal best")), change.map(|c| c.0)].into_iter().flatten().collect::<Vec<_>>().join(" · "), acc_ink),
+                Some((by, order)) => (tf("{0} vs the last one", &[&by]), kit::change_colour(order)),
+                None => (String::new(), ink3),
             }
         })
     }
@@ -834,10 +828,10 @@ impl Page {
         let at = self.time(ui, ctx, room, edge, big);
         if let Some(p) = self.party { kit::confetti(ui.ctx(), at, p, if phone { 0.7 } else { 1.0 }) }
         // What is said of it, under it: at rest where the colour holds it, else with the running time.
-        let (said, accent) = self.said(ctx);
+        let (said, colour) = self.said(ctx);
         let y = at.bottom() + if phone { 14.0 } else { 18.0 };
         let size = if phone { 17.0 } else { 18.0 };
-        block::split(&block::painter(ui), |p| { crate::press::label_at(p, pos2(at.left().max(room.left()), y), Align2::LEFT_TOP, &said, size, 500, if accent { acc_ink() } else { ink3() }); });
+        block::split(&block::painter(ui), |p| { crate::press::label_at(p, pos2(at.left().max(room.left()), y), Align2::LEFT_TOP, &said, size, 500, colour()); });
         if a > 0.02 && matches!(self.timer.phase, Phase::Idle | Phase::Stopped | Phase::Holding) {
             let foot = Rect::from_min_max(pos2(room.left(), room.bottom() - if phone { 116.0 } else { 52.0 }), room.max);
             block::over(foot.center().y, || kit::place(ui, foot, Align::Min, |ui| {
@@ -1022,18 +1016,18 @@ impl Page {
         rect
     }
 
-    /// Under the time: what the last solve is worth, else what to do; while a solve runs, the memorisation or the phases.
-    /// And whether it is worth the accent.
-    fn said(&self, ctx: &Ctx) -> (String, bool) {
+    /// Under the time: what is said of the last solve, else what to do; while a solve runs, the memorisation or the phases.
+    /// And its colour, as it is where it is drawn.
+    fn said(&self, ctx: &Ctx) -> (String, fn() -> Color) {
         if matches!(self.timer.phase, Phase::Idle | Phase::Stopped) {
             let worth = self.worth(ctx);
-            if !worth.is_empty() { return (worth.to_string(), true) }
+            if !worth.0.is_empty() { return (*worth).clone() }
         }
         match (self.memo, Self::mode(ctx) == "blindfolded" && self.timer.phase == Phase::Running) {
-            (Some(m), true) => (tf("Memorised in {0}", &[&fmt_time(Some(m as f64))]), true),
-            (None, true) => (t("Any key when memorised"), false),
-            _ if self.timer.phase == Phase::Running && !self.splits.is_empty() => (self.splits.iter().enumerate().map(|(i, s)| format!("{} {}", tf("Phase {0}", &[&(i + 1)]), fmt_time(Some(*s as f64)))).collect::<Vec<_>>().join(" · "), false),
-            _ => (self.hint(ctx), false),
+            (Some(m), true) => (tf("Memorised in {0}", &[&fmt_time(Some(m as f64))]), acc_ink),
+            (None, true) => (t("Any key when memorised"), ink3),
+            _ if self.timer.phase == Phase::Running && !self.splits.is_empty() => (self.splits.iter().enumerate().map(|(i, s)| format!("{} {}", tf("Phase {0}", &[&(i + 1)]), fmt_time(Some(*s as f64)))).collect::<Vec<_>>().join(" · "), ink3),
+            _ => (self.hint(ctx), ink3),
         }
     }
 

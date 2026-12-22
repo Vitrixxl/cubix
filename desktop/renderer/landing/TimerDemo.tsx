@@ -101,8 +101,9 @@ export function TimerDemo({ title, children }: { title: ReactNode; children: Rea
     go("rest");
   };
 
-  const beaten = Math.round((times.slice(0, -1).filter((ms) => ms > last).length / (times.length - 1)) * 100);
-  const said = phase === "hold" ? tr("Keep holding…") : phase === "ready" ? tr("Release to start") : phase === "run" ? tr("Press to stop") : !mine ? tr("Hold here, then let go") : beaten >= 50 ? tr("Faster than {0}% of your solves", { 0: beaten }) : tr("On the slow side, this time");
+  // As the app says it: how far this time is from the one before, both as they are written.
+  const by = Math.floor(last / 10) - Math.floor(times.at(-2)! / 10), change = `${by < 0 ? "−" : by ? "+" : "±"}${written(Math.abs(by) * 10)} s`;
+  const said = phase === "hold" ? tr("Keep holding…") : phase === "ready" ? tr("Release to start") : phase === "run" ? tr("Press to stop") : mine ? tr("{0} vs the last one", { 0: change }) : tr("Hold here, then let go");
   const shown = phase === "rest" ? written(last) : undefined;
   // How they compare: a fifth between the fastest and the slowest fills the room, less keeps them close.
   const low = Math.min(...times), high = Math.max(Math.max(...times), low * 1.2);

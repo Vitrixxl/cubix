@@ -76,6 +76,7 @@ enum Message {
     Resized(Vec2),
     Dropped(std::path::PathBuf),
     Toast(ToastAction),
+    ToastClose,
     /// The build the server offers.
     Latest(Option<u64>),
     Installed(bool),
@@ -556,6 +557,8 @@ impl App {
                     if self.intro >= intro::REVEAL { self.enter.to(1.0) }
                     moving = true;
                 }
+                // Not seen while a solve runs, it is told after it.
+                if self.timer.running() || self.training.running() { self.toast_until = self.toast_until.map(|u| u + Duration::from_secs_f32(dt)) }
                 if self.toast_until.is_some_and(|u| at >= u) {
                     self.toast_until = None;
                     self.toast.to(0.0);
@@ -661,6 +664,10 @@ impl App {
             }
             Message::Toast(ToastAction::UndoDelete) => {
                 self.timer.undo(&mut self.ctx);
+                self.toast_until = Some(Instant::now());
+                Task::none()
+            }
+            Message::ToastClose => {
                 self.toast_until = Some(Instant::now());
                 Task::none()
             }
@@ -1006,6 +1013,7 @@ impl App {
             phone: self.ctx.phone,
             stand: &self.stand,
             toast: self.toast_text.clone().map(|(text, action)| (text, action.map(|a| (qbix_core::t(if a == ToastAction::Update { "Update" } else { "Undo" }), Message::Toast(a))))),
+            toast_close: Message::ToastClose,
             go: Message::Go,
             sync: shell::sync_badge(&self.ctx.sync, pending),
             menu: if self.menu.value > 0.002 { self.sub_menu } else { shell::Menu::Closed },

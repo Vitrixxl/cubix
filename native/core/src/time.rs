@@ -32,6 +32,15 @@ pub fn fmt_time(ms: Option<f64>) -> String {
     if minutes > 0 { format!("{minutes}:{:02}.{:02}", rest / 1000, rest % 1000 / 10) } else { format!("{}.{:02}", rest / 1000, rest % 1000 / 10) }
 }
 
+/// How far a time is from another, both as they are written: "−0.42 s", "+1:02.30"; and whether it is less, as much or
+/// more.
+pub fn change(now: f64, was: f64) -> (String, std::cmp::Ordering) {
+    let hundredths = |ms: f64| (ms / 10.0).round() as i64;
+    let by = hundredths(now) - hundredths(was);
+    let sign = match by.signum() { -1 => "−", 0 => "±", _ => "+" };
+    (format!("{sign}{}{}", fmt_time(Some(by.unsigned_abs() as f64 * 10.0)), if by.abs() < 6000 { " s" } else { "" }), by.cmp(&0))
+}
+
 /// A solve as written in a list: "DNF", "14.21+", "12.34".
 pub fn fmt_solve(ms: u64, penalty: Penalty) -> String {
     match penalty {
@@ -83,6 +92,16 @@ pub fn best(times: &[Option<f64>]) -> Option<f64> { times.iter().flatten().copie
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_against_another() {
+        use std::cmp::Ordering::*;
+        assert_eq!(change(940.0, 1360.0), ("−0.42 s".into(), Less));
+        // As they are written: 1.00 and 1.01.
+        assert_eq!(change(1009.0, 1001.0), ("+0.01 s".into(), Greater));
+        assert_eq!(change(1003.0, 1001.0), ("±0.00 s".into(), Equal));
+        assert_eq!(change(72_300.0, 10_000.0), ("+1:02.30".into(), Greater));
+    }
 
     #[test]
     fn formats_like_the_web() {

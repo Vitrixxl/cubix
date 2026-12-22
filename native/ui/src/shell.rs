@@ -67,6 +67,8 @@ pub struct Frame<'a, M> {
     pub phone: bool,
     /// The toast's text and, if it has a button, its name and what it does.
     pub toast: Option<(String, Option<(String, M)>)>,
+    /// What sends it away.
+    pub toast_close: M,
     pub go: fn(Section) -> M,
     pub sync: Option<(char, String)>,
     /// A phone's menu: which one is open, and what opens or closes it.
@@ -140,7 +142,7 @@ fn words(ui: &Ui, title: &str, say: Option<&str>, width: f32, size: f32, a: f32)
 }
 
 pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
-    let Frame { section, view, leaving, leaving_chrome, flip, motion, phone, toast, go, sync, menu, on_menu, pick, mix, on_mix, user, signed_in, stand } = f;
+    let Frame { section, view, leaving, leaving_chrome, flip, motion, phone, toast, toast_close, go, sync, menu, on_menu, pick, mix, on_mix, user, signed_in, stand } = f;
     let a = view.chrome;
     // The whole window, under the notch and the home line too; what is placed in it keeps clear of them.
     let window = ui.ctx().viewport_rect();
@@ -149,12 +151,22 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
 
     // A desktop's drawer, as a dialog over the page.
     let mut opened = None;
+    // What the app has to say, gone with the rest while a solve runs.
+    let mut note = toast.filter(|_| motion.toast > 0.002 && a > 0.02).map(|(text, action)| Note { text, action, close: toast_close });
+    let telling = motion.toast.clamp(0.0, 1.0) * a;
     if solo {
         stand.draw(ui.painter(), window, &block, 0.0);
         block::set_start_room(ui, None);
         let (top, bottom, sides) = if !phone { (30.0, 24.0, 40.0) } else if cfg!(target_os = "android") { (40.0, 30.0, 20.0) } else { (12.0, 16.0, 20.0) };
         let rect = Rect::from_min_max(window.min + vec2(sides, top), window.max - vec2(sides, bottom));
         bodies(ui, rect, body, leaving, flip, &motion, out);
+        // A training on its own has no navigation: at the end of its top line, what was there covered by the ground.
+        if let Some(n) = note.take() {
+            let line = Rect::from_min_max(pos2(rect.left() + 108.0, rect.top()), pos2(rect.right(), rect.top() + 44.0));
+            let r = if phone { line } else { Rect::from_min_max(pos2(line.left().max(line.right() - n.width(ui)), line.top()), line.max) };
+            fill(ui.painter(), r.expand2(vec2(6.0, 2.0)), 0.0, fade(ground(), telling));
+            area(ui, r, window, |ui| n.show(ui, r, telling, out));
+        }
     } else if phone {
         let (top, bottom) = bars(ui, true);
         let l = lay(window, true, bottom, block.start, !tools.is_empty() || !tabs.is_empty());
@@ -184,17 +196,20 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         }
         bodies(ui, body_rect, body, leaving, flip, &motion, out);
         let mut pages_list = None;
+        // The navigation gives its place to what the app has to say, and has it back.
+        let nav = if note.is_some() { a * (1.0 - telling * 2.0).max(0.0) } else { a };
         block::over(l.nav.center().y, || {
+            if let Some(n) = note.take() { n.show(ui, l.nav, telling, out) }
             // The row leaves with the navigation while a solve runs: nothing there takes a touch meant for the pad.
             if let Some(row) = l.row.filter(|_| a > 0.5) { pages_list = block::over(row.center().y, || phone_row(ui, row, tabs, tools, a, menu, on_menu, out)) }
             let open = menu == Menu::Sections;
             let own = |s: Section| MAIN.iter().any(|m| m.0 == s) || s == Section::Profile;
             let cells: Vec<(Option<Section>, char, bool)> = MAIN.iter().map(|m| (m.0, m.1)).chain([(Section::Profile, icon::USER)]).map(|(s, g)| (Some(s), g, s == section)).chain([(None, if open { icon::CLOSE } else { icon::ELLIPSIS }, !own(section))]).collect();
             let step = l.nav.width() / cells.len() as f32;
-            mark(ui, cells.iter().position(|c| c.2).map(|i| l.nav.left() + step * (i as f32 + 0.5)), l.nav.bottom() - 5.0, a);
+            mark(ui, cells.iter().position(|c| c.2).map(|i| l.nav.left() + step * (i as f32 + 0.5)), l.nav.bottom() - 5.0, nav);
             for (i, (s, g, on)) in cells.into_iter().enumerate() {
                 let cell = Rect::from_min_size(pos2(l.nav.left() + step * i as f32, l.nav.top()), vec2(step, l.nav.height()));
-                if nav_button(ui, cell, g, 25.0, on, None, a).clicked() { out.push(match s { Some(s) => go(s), None => on_menu(if open { Menu::Closed } else { Menu::Sections }) }) }
+                if nav_button(ui, cell, g, 25.0, on, None, nav).clicked() { out.push(match s { Some(s) => go(s), None => on_menu(if open { Menu::Closed } else { Menu::Sections }) }) }
             }
         });
         if let Some(d) = drawer { bottom_sheet(ui, window, d, motion.drawer, motion.content, out) }
@@ -269,6 +284,15 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
                 cells.push(Rect::from_min_size(pos2(x, l.nav.top()), vec2(w, 44.0)));
                 x += w;
             }
+            let last = if whole { l.nav.right() - 38.0 } else { x };
+            // What the app has to say stands between the sections and the coffee, or in their place where it is too long.
+            let mut a = a;
+            if let Some(n) = note.take() {
+                let free = Rect::from_min_max(pos2(x + 24.0, l.nav.top()), pos2(if whole { last - 12.0 } else { l.nav.right() }, l.nav.bottom()));
+                let fits = n.width(ui) <= free.width() - if whole { 0.0 } else { 50.0 };
+                if !fits { a *= (1.0 - telling * 2.0).max(0.0) }
+                n.show(ui, if fits { free } else { l.nav }, telling, out);
+            }
             // Under its icon.
             mark(ui, all.iter().position(|x| x.0 == section).map(|i| if whole { cells[i].left() + 12.0 + 10.5 } else { cells[i].center().x }), l.nav.bottom() - 1.0, a);
             for ((s, g, name), cell) in all.into_iter().zip(cells) {
@@ -279,12 +303,10 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
                 let r = if label.as_deref() == Some(name.as_str()) { r } else { kit::hint(r, name) };
                 if r.clicked() { out.push(go(s)) }
             }
-            let last = if whole { l.nav.right() - 38.0 } else { x };
             if kit::hint(nav_button(ui, Rect::from_min_size(pos2(last, l.nav.top()), vec2(50.0, 44.0)), coffee.0, 21.0, false, None, a), coffee.1).clicked() { crate::ctx::open_url(COFFEE); }
         });
     }
     if let Some(d) = opened { drawer_dialog(ui, window, d, motion.drawer, motion.content, out) }
-    if let Some((text, action)) = toast && motion.toast > 0.002 { toast_layer(ui, window, text, action, motion.toast, phone, out) }
     if let Some(o) = overlay { area(ui, window, window, |ui| o(ui, out)) }
 }
 
@@ -547,24 +569,48 @@ pub fn scrim(ui: &mut Ui, window: Rect, alpha: f32, id: &str) -> bool {
     ui.interact(window, egui::Id::unique(id), Sense::click()).clicked()
 }
 
-fn toast_layer<M: Clone>(ui: &mut Ui, window: Rect, text: String, action: Option<(String, M)>, t: f32, phone: bool, out: &mut Vec<M>) {
-    let t = t.clamp(0.0, 1.0);
-    // The toast is the ground inverted: the ink as its fill, the ground as its text.
-    let words = crate::press::galley(ui, text, 14.0, 500, sheet(), f32::INFINITY);
-    let button = action.as_ref().map(|(name, _)| crate::press::galley(ui, name.clone(), 14.0, 700, sheet(), f32::INFINITY));
-    let w = words.size().x + button.as_ref().map_or(0.0, |b| 18.0 + b.size().x + 16.0) + 28.0;
-    let h = (words.size().y.max(30.0)) + 16.0;
-    let x = if phone { window.center().x - w / 2.0 } else { window.right() - 32.0 - w };
-    let y = window.bottom() - if phone { 130.0 } else { 84.0 } - h;
-    let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
-    float(ui, egui::Id::unique("toast-layer"), rect, t, |ui| {
-        draw_surface(ui.painter(), &crate::surface::Material { fill: ink(), radius: 10.0, shadow: 0.3, blur: 24.0 }, rect, 1.0);
-        ui.painter().galley(pos2(rect.left() + 14.0, rect.center().y - words.size().y / 2.0), words.clone(), egui::Color32::WHITE);
-        if let Some((name, m)) = action {
-            let at = Rect::from_min_size(pos2(rect.left() + 14.0 + words.size().x + 18.0, rect.center().y - 15.0), vec2(w - words.size().x - 46.0, 30.0));
-            if press(Look::Ghost, vec![Bit::Text(name, 14.0, 700, sheet())]).padding(8.0, 0.0).id("toast-action").show_at(ui, at).clicked() { out.push(m) }
+/// What the app has to say for a moment, in the room given: flat on what is there, never over what is read. Its words,
+/// its button if it has one, and a cross that sends it away.
+struct Note<M> {
+    text: String,
+    action: Option<(String, M)>,
+    close: M,
+}
+
+impl<M: Clone> Note<M> {
+    const CROSS: f32 = 40.0;
+
+    /// How wide it is on one line.
+    fn width(&self, ui: &Ui) -> f32 {
+        let of = |s: &str, weight: u16| crate::press::galley(ui, s.to_string(), 15.0, weight, ink(), f32::INFINITY).size().x;
+        of(&self.text, 500) + self.action.as_ref().map_or(0.0, |(name, _)| of(name, 600) + 28.0 + 14.0) + 8.0 + Self::CROSS
+    }
+
+    /// Drawn `k` of the way in: against the right of `r`, or, on a phone, its words from the left.
+    fn show(self, ui: &mut Ui, r: Rect, k: f32, out: &mut Vec<M>) {
+        let k = k.clamp(0.0, 1.0);
+        let left = if kit::phone() { r.left() } else { r.left().max(r.right() - self.width(ui)) };
+        let r = Rect::from_min_max(pos2(left, r.top()), r.max).translate(vec2(0.0, (1.0 - k) * 10.0));
+        let mut x = r.right();
+        let mut place = |w: f32, h: f32, gap: f32| {
+            let at = Rect::from_min_max(pos2(x - w, r.center().y - h / 2.0), pos2(x, r.center().y + h / 2.0));
+            x = at.left() - gap;
+            at
+        };
+        let on = k > 0.5;
+        let cross = place(Self::CROSS, 40.0, 8.0);
+        let shut = press(Look::Ghost, vec![Bit::Icon(icon::CLOSE, 18.0, fade(ink(), k))]).radius(12.0).padding(0.0, 0.0).opacity(k).enabled(on).id("note-close").show_at(ui, cross);
+        if kit::hint(shut, t("Close")).clicked() { out.push(self.close) }
+        if let Some((name, m)) = self.action {
+            let w = crate::press::galley(ui, name.clone(), 15.0, 600, ink(), f32::INFINITY).size().x + 28.0;
+            if press(Look::Soft, vec![Bit::Text(name, 15.0, 600, fade(ink(), k))]).radius(12.0).padding(0.0, 0.0).opacity(k).enabled(on).id("note-action").show_at(ui, place(w, 38.0, 14.0)).clicked() { out.push(m) }
         }
-    });
+        // Long words take a second line, smaller.
+        let room = x - r.left();
+        let mut words = crate::press::galley(ui, self.text.clone(), 15.0, 500, fade(ink(), k), room);
+        if words.rows.len() > 1 { words = crate::press::galley(ui, self.text, 13.5, 500, fade(ink(), k), room) }
+        ui.painter().galley(pos2(r.left(), r.center().y - words.size().y / 2.0), words, egui::Color32::WHITE);
+    }
 }
 
 /// A menu closed by a press outside it: floating at a place of the window (`top`, `right`), or rising from the

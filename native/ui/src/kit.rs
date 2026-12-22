@@ -393,6 +393,9 @@ fn bearing(glyphs: &[(f32, std::sync::Arc<egui::Galley>)], running: bool) -> f32
 
 pub fn digits_width(ui: &Ui, s: &str, size: f32, running: bool) -> f32 { spaced(ui, s, size, running).0 }
 
+/// The colour of a time that is less, as much or more than the one before.
+pub fn change_colour(order: std::cmp::Ordering) -> fn() -> Color { match order { std::cmp::Ordering::Less => ok, std::cmp::Ordering::Equal => ink3, std::cmp::Ordering::Greater => bad } }
+
 /// A time in large digits, its left and its middle at `at`, whatever the page's colour covers of it: over the edge in
 /// the ground's ink, under it in the colour's (`colour` is asked on each side).
 pub fn digits(ui: &Ui, at: egui::Pos2, s: &str, size: f32, running: bool, colour: impl Fn() -> Color) {

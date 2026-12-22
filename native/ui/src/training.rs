@@ -25,9 +25,10 @@ use qbix_core::{routine, steps, t, tf};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+mod evolution;
 mod wide;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// The daily training: its modules, and the one running.
     Daily,
@@ -200,6 +201,8 @@ pub struct Page {
     draft: Option<Training>,
     /// The cases of the module being edited, from each of where they can come.
     pools: crate::ctx::Memo<Module, [Vec<String>; 4]>,
+    /// The tries of what is trained now (a case, a step).
+    tries_of: crate::ctx::Memo<(Kind, String, Option<Context>), Vec<(i64, Option<f64>)>>,
     /// The setup open again, or begun (a puzzle without a plan shows it from its defaults until then).
     setup: Option<Setup>,
 }
@@ -290,6 +293,7 @@ impl Page {
             course: None,
             draft: None,
             pools: Default::default(),
+            tries_of: Default::default(),
             setup: None,
         }
     }
@@ -1645,7 +1649,7 @@ impl Page {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     tx(ui, c.title().to_string(), 18.0, 600, fade(ink3(), a));
                     // Large enough to be read while the cube is in the hands.
-                    tx(ui, self.alg_told(ctx, c), if ctx.phone { 22.0 } else { 36.0 }, 600, fade(ink(), a));
+                    tx(ui, self.alg_told(ctx, c), if ctx.phone { 22.0 } else if ui.available_width() < 620.0 { 28.0 } else { 36.0 }, 600, fade(ink(), a));
                 }
             },
             |ui, out| {
@@ -2570,17 +2574,38 @@ impl Page {
         let (began, ended) = kit::hold(ui, Rect::from_min_max(room.min, pos2(room.right(), foot_rect.top() - 8.0)), "module-pad");
         if began { out.push(Msg::Press) }
         if ended { out.push(Msg::Release) }
-        let over = Rect::from_min_max(room.min, pos2(room.right(), edge - 14.0));
+        // How what is trained has gone, gone too while a try runs: on the colour beside the time or, where that has no room,
+        // steps on its edge, as the timer's.
+        let (tries, just) = self.tries_shown(ctx);
+        let seen = a * (1.0 - self.timer.held(self.now)).powi(2);
+        let full = self.digits(ctx);
+        let aside = Self::aside(ctx, room, full);
+        let beside = Self::steps_room(ctx, room, 0.36, aside, edge, foot_rect.bottom());
+        let standing = if beside.is_none() && !tries.is_empty() && edge - room.top() > 220.0 { ((edge - room.top()) * 0.26).clamp(72.0, 130.0) } else { 0.0 };
+        match beside {
+            Some(r) => block::over(r.center().y, || self.evolution(ui, r, &tries, just, true, seen)),
+            None if standing > 0.0 => {
+                let window = ui.ctx().viewport_rect();
+                self.evolution(ui, Rect::from_min_max(pos2(window.left(), edge - standing), pos2(window.right(), edge)), &tries, just, false, seen);
+            }
+            None => {}
+        }
+        let change = Self::change_of(&tries, just && !running);
+        let over = Rect::from_min_max(room.min, pos2(room.right(), edge - 14.0 - standing));
         if let Some(picture) = picture.filter(|_| over.height() > 60.0) { kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "stage-picture", |ui| picture(ui, over.size()))); }
         // A long time in smaller digits, in the same room.
-        let full = self.digits(ctx);
         let size = full.min(100.0 * room.width() / kit::digits_width(ui, &digits, 100.0, running).max(1.0));
         let y = edge + 26.0 + full * 0.37;
         kit::digits(ui, pos2(room.left(), y), &digits, size, running, || mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value));
         // Under the time or, on the desktop, beside it: as far as the longest of the times goes.
-        let words = if ctx.phone { Rect::from_min_max(pos2(room.left(), y + full * 0.37 + 12.0), pos2(room.right(), foot_rect.top() - 12.0)) } else { Rect::from_min_max(pos2(Self::aside(ctx, room, full), edge + 24.0), pos2(room.right(), foot_rect.bottom())) };
+        let words = if ctx.phone { Rect::from_min_max(pos2(room.left(), y + full * 0.37 + 12.0), pos2(room.right(), foot_rect.top() - 12.0)) } else { Rect::from_min_max(pos2(aside, edge + 24.0), pos2(beside.filter(|_| !tries.is_empty()).map_or(room.right(), |r| r.left() - 40.0), foot_rect.bottom())) };
+        // How far the try is from the one before: at the end of a phone's line, over what is told of it on the desktop.
+        if ctx.phone && let Some((by, colour)) = &change && kit::digits_width(ui, &digits, size, false) + 120.0 < room.width() {
+            block::over(y, || crate::press::label_at(ui.painter(), pos2(room.right(), y + size * 0.37 + 4.0), egui::Align2::RIGHT_BOTTOM, by, 21.0, 600, colour()));
+        }
         block::over(if ctx.phone { words.center().y } else { edge + 60.0 }, || kit::place(ui, words, Align::Min, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
+            if !ctx.phone && let Some((by, colour)) = &change { tx(ui, tf("{0} vs the last one", &[by]), if ui.available_width() < 420.0 { 21.0 } else { 26.0 }, 600, colour()); }
             under(ui);
             tx(ui, self.pad_hint(ctx), 15.0, if self.goes_on() { 600 } else { 500 }, if self.goes_on() { acc_ink() } else { ink3() });
         }));
@@ -2674,17 +2699,36 @@ impl Page {
         let y = edge + 26.0 + size * 0.37;
         kit::digits(ui, pos2(room.left(), y), &digits, size, !self.revealed, ink);
         // Under the time or, on the desktop, beside it, larger.
+        let digits_foot = y + size * 0.37 + 4.0;
         let (x, mut y) = if ctx.phone { (room.left(), y + size * 0.37 + 14.0) } else { (Self::aside(ctx, room, size), edge + 24.0) };
+        // Answered: how this case has gone, and how far this time is from the one before.
+        let mut right = room.right();
+        if self.revealed {
+            let (tries, just) = self.tries_shown(ctx);
+            if let Some(r) = Self::steps_room(ctx, room, 0.24, x, edge, room.bottom() - 16.0) {
+                block::over(r.center().y, || self.evolution(ui, r, &tries, just, true, 1.0));
+                right = r.left() - 40.0;
+            }
+            if let Some((by, colour)) = Self::change_of(&tries, just) {
+                block::over(edge + 40.0, || if ctx.phone { crate::press::label_at(ui.painter(), pos2(room.right(), digits_foot), egui::Align2::RIGHT_BOTTOM, by, 21.0, 600, colour()); } else {
+                    let said = crate::press::galley(ui, tf("{0} vs the last one", &[&by]), if right - x < 420.0 { 21.0 } else { 26.0 }, 600, colour(), right - x);
+                    ui.painter().galley(pos2(x, y), said.clone(), egui::Color32::WHITE);
+                    y += said.size().y + 8.0;
+                });
+            }
+        }
         let mut line = |ui: &Ui, s: String, size: f32, weight: u16, accent: bool| block::over(y + size * 0.6, || {
-            let size = if ctx.phone { size } else if accent { size * 1.7 } else { size * 1.1 };
-            let g = crate::press::galley(ui, s, size, weight, if accent { ink() } else { ink3() }, room.right() - x);
+            // Beside the steps, an algorithm keeps to one line where it can.
+            let size = if ctx.phone { size } else if accent { size * match right - x { w if w < 460.0 => 1.0, w if w < 620.0 => 1.2, _ => 1.7 } } else { size * 1.1 };
+            let g = crate::press::galley(ui, s, size, weight, if accent { ink() } else { ink3() }, right - x);
             ui.painter().galley(pos2(x, y), g.clone(), egui::Color32::WHITE);
             y += g.size().y + 5.0;
         });
         if self.revealed {
             line(ui, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 18.0, 600, false);
             line(ui, Self::alg_of(ctx, c), 20.0, 600, true);
-            line(ui, if ctx.phone { t("Tap for the next one") } else { t("Press Space for the next one") }, 15.0, 600, false);
+            // The next one comes by itself: said only where there is room.
+            if ctx.phone || seconds == 0 || right - x >= 620.0 { line(ui, if ctx.phone { t("Tap for the next one") } else { t("Press Space for the next one") }, 15.0, 600, false) }
             if seconds > 0 {
                 let left = 1.0 - (self.now - self.answered_at).as_secs_f32() / Self::pause(ctx).as_secs_f32().max(0.01);
                 let bar = Rect::from_min_size(pos2(room.left(), room.bottom() - 6.0), vec2(room.width() * left.clamp(0.0, 1.0), 6.0));
