@@ -142,6 +142,8 @@ pub struct Settings {
     pub prefs: BTreeMap<String, String>,
     /// The training modules made here.
     pub modules: Vec<crate::modules::Module>,
+    /// The trainings made here, each of several modules.
+    pub trainings: Vec<crate::modules::Training>,
     /// The module running, or being edited: its settings stand over the training's own.
     #[serde(skip)]
     pub module: Option<crate::modules::Module>,
@@ -191,6 +193,7 @@ impl Default for Settings {
             onboarded: false,
             prefs: BTreeMap::new(),
             modules: Vec::new(),
+            trainings: Vec::new(),
             module: None,
             past: None,
         }

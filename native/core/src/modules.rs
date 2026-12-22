@@ -1,6 +1,7 @@
 //! The training modules: what is trained, how, and how much of it before it ends. A few come with the app; the others
 //! are made by the one who trains, every setting of the training theirs. A module that runs (or is being edited) lays
-//! its settings over the training's own, which are found again untouched after it.
+//! its settings over the training's own, which are found again untouched after it. A training made here is some of them,
+//! run one after the other.
 use crate::catalog::catalog;
 use crate::store::Store;
 use crate::training::CaseStats;
@@ -23,6 +24,21 @@ pub struct Module {
     pub minutes: bool,
     /// The training's settings it runs with (`training.seconds`, `training.steps`…).
     pub prefs: BTreeMap<String, String>,
+}
+
+/// A training made here: modules, in the order they run (one may come back).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Training {
+    pub id: String,
+    pub name: String,
+    pub modules: Vec<String>,
+}
+
+impl Training {
+    pub fn new() -> Self { Self { id: format!("training:{}", crate::store::now_ms()), ..Self::default() } }
+    /// Its modules as they are now.
+    pub fn parts(&self, store: &Store) -> Vec<Module> { self.modules.iter().filter_map(|id| find(store, id)).collect() }
 }
 
 /// A module that comes with the app.
@@ -135,10 +151,17 @@ pub fn save(store: &mut Store, module: Module) {
     match list.iter_mut().find(|m| m.id == module.id) { Some(m) => *m = module, None => list.push(module) }
 }
 
-/// Forgets a module, and takes it out of the daily training.
+/// Forgets a module, and takes it out of the daily training and of those made here.
 pub fn remove(store: &mut Store, id: &str) {
     store.settings.modules.retain(|m| m.id != id);
+    for t in &mut store.settings.trainings { t.modules.retain(|m| m != id) }
     if crate::routine::in_daily(store, id) { crate::routine::toggle(store, id) }
+}
+
+/// Keeps a training made or changed here.
+pub fn save_training(store: &mut Store, training: Training) {
+    let list = &mut store.settings.trainings;
+    match list.iter_mut().find(|t| t.id == training.id) { Some(t) => *t = training, None => list.push(training) }
 }
 
 #[cfg(test)]

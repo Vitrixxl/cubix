@@ -15,7 +15,7 @@ use crate::task::keyboard::{self, Key, key::Named};
 use crate::theme::*;
 use egui::{Align, Margin, Rect, Ui, pos2, vec2};
 use qbix_core::catalog::{Case, catalog};
-use qbix_core::modules::{self, Module};
+use qbix_core::modules::{self, Module, Training};
 use qbix_core::puzzles::Context;
 use qbix_core::store::NewSolve;
 use qbix_core::time::{Penalty, fmt_solve, fmt_time};
@@ -24,6 +24,8 @@ use qbix_core::training::{self, CaseStats};
 use qbix_core::{routine, steps, t, tf};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
+
+mod wide;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -78,6 +80,15 @@ pub enum Msg {
     ModuleSave,
     ModuleCancel,
     ModuleDelete(String),
+    /// A training of several modules started, or gone on with after one of them.
+    Run(String),
+    Onward,
+    /// A training opened to be changed (None: a new one), its draft as it is now, kept, left as it was, deleted.
+    TrainingEdit(Option<String>),
+    TrainingDraft(Box<Training>),
+    TrainingSave,
+    TrainingCancel,
+    TrainingDelete(String),
     /// A tab's training starts, in its zen mode.
     Begin,
     Stop,
@@ -120,6 +131,22 @@ struct Past {
     revealed: bool,
     solutions: Option<Vec<(String, String)>>,
     last: Option<i64>,
+}
+
+/// A training of several modules under way.
+struct Course {
+    training: Training,
+    modules: Vec<Module>,
+    /// The one it is at, when it began, and the time those before it took.
+    at: usize,
+    since: Instant,
+    spent: Duration,
+    /// What each module left came to, in a few words; none when nothing was done of it.
+    told: Vec<Option<String>>,
+}
+
+impl Course {
+    fn next(&self) -> Option<&Module> { self.modules.get(self.at + 1) }
 }
 
 pub struct Page {
@@ -168,6 +195,11 @@ pub struct Page {
     done: u32,
     counted_at: Instant,
     solves: Vec<i64>,
+    /// The training the module running is a part of, and the one being edited.
+    course: Option<Course>,
+    draft: Option<Training>,
+    /// The cases of the module being edited, from each of where they can come.
+    pools: crate::ctx::Memo<Module, [Vec<String>; 4]>,
     /// The setup open again, or begun (a puzzle without a plan shows it from its defaults until then).
     setup: Option<Setup>,
 }
@@ -255,6 +287,9 @@ impl Page {
             done: 0,
             counted_at: Instant::now(),
             solves: Vec::new(),
+            course: None,
+            draft: None,
+            pools: Default::default(),
             setup: None,
         }
     }
@@ -359,7 +394,7 @@ impl Page {
     }
 
     fn next(&mut self, ctx: &mut Ctx) -> Task<Msg> {
-        if self.reached(ctx) { return self.finish() }
+        if self.reached(ctx) { return self.finish(ctx) }
         if !self.scramble.is_empty() || self.current.is_some() {
             if self.past.len() >= 50 { self.past.remove(0); }
             self.past.push(Past { current: self.current.clone(), scramble: self.scramble.clone(), auf: self.auf.clone(), revealed: self.revealed, solutions: self.solutions.clone(), last: self.last });
@@ -397,7 +432,7 @@ impl Page {
         let round = self.round(ctx);
         if round.is_empty() {
             // A module whose cases are all done (those due) ends there.
-            if self.zen && self.done > 0 { return self.finish() }
+            if self.zen && self.done > 0 { return self.finish(ctx) }
             self.current = None;
             self.scramble.clear();
             return Task::none();
@@ -442,7 +477,7 @@ impl Page {
             routine::settle(&mut ctx.store);
             self.revealed = true;
             ctx.changed();
-            return if routine::done(&ctx.store, "avg") { self.finish() } else { Task::none() };
+            return if routine::done(&ctx.store, "avg") { self.finish(ctx) } else { Task::none() };
         }
         let new = NewSolve { time_ms: stop.ms, penalty: stop.penalty, scramble: Some(self.scramble.clone()), case_id: self.current.clone(), ..Default::default() };
         let id = if self.acts(ctx) == Kind::Steps {
@@ -465,7 +500,7 @@ impl Page {
         };
         ctx.changed();
         self.refresh_stats(ctx);
-        if ended { self.finish() } else { Task::none() }
+        if ended { self.finish(ctx) } else { Task::none() }
     }
 
     /// A daily module starts: its cases drawn, its first try ready.
@@ -507,8 +542,51 @@ impl Page {
         task
     }
 
-    /// Out of any module, as of any training running: what is shown is the tab's again.
+    /// A state of what the module being edited trains, to be drawn beside its settings.
+    fn example(&mut self, ctx: &mut Ctx) -> Task<Msg> {
+        self.scramble.clear();
+        if matches!(self.acts(ctx), Kind::Steps | Kind::Blind) { self.next(ctx) } else { Task::none() }
+    }
+
+    /// A training goes on with the module it is at, or the first after it that has something to train.
+    fn go_on(&mut self, mut course: Course, ctx: &mut Ctx) -> Task<Msg> {
+        while let Some(m) = course.modules.get(course.at).map(|m| m.id.clone()) {
+            let task = self.start(&m, ctx);
+            course.since = Instant::now();
+            if self.zen {
+                self.course = Some(course);
+                return task;
+            }
+            course.told.push(None);
+            course.at += 1;
+        }
+        // Nothing was left to do: it ends there, on what was done.
+        self.recap = course.told.iter().any(Option::is_some);
+        self.course = self.recap.then_some(course);
+        Task::none()
+    }
+
+    /// What the module just left came to, kept for the training it is a part of.
+    fn tell(&mut self, ctx: &Ctx) {
+        let (Some(c), Some(m)) = (&mut self.course, &ctx.store.settings.module) else { return };
+        let times: Vec<f64> = if m.kind == "recognition" { self.tries.iter().map(|x| x.1 as f64).collect() } else { self.solves.iter().filter_map(|id| ctx.store.get(*id)?.value()).collect() };
+        let tries = self.known + self.missed;
+        c.told.push(if tries > 0 { Some(tf("{0} found of {1}", &[&self.known, &tries])) } else if !times.is_empty() { Some(tf("mean {0}", &[&fmt_time(Some(times.iter().sum::<f64>() / times.len() as f64))])) } else {
+            let n = if m.minutes { self.past.len() } else { self.done as usize };
+            (n > 0).then(|| qbix_core::i18n::plural(n, "{0} try", "{0} tries"))
+        });
+        c.spent += c.since.elapsed();
+    }
+
+    /// Out of the training page: nothing of it runs, nor is being edited.
     pub fn leave(&mut self, ctx: &mut Ctx) {
+        self.draft = None;
+        self.quit(ctx);
+    }
+
+    /// Out of any module, as of any training running: what is shown is the tab's again.
+    fn quit(&mut self, ctx: &mut Ctx) {
+        self.course = None;
         (self.module, self.recap, self.zen, self.editing) = (None, false, false, false);
         if ctx.store.settings.module.take().is_some() {
             self.session = None;
@@ -533,7 +611,8 @@ impl Page {
     fn planned(&self, ctx: &Ctx) -> bool { self.module == Some("cross") || (self.zen && self.acts(ctx) == Kind::Steps && ctx.store.settings.pref("training.check") == Some("on")) }
 
     /// The module running is done for today: its figures, and the next one only when it is asked for.
-    fn finish(&mut self) -> Task<Msg> {
+    fn finish(&mut self, ctx: &Ctx) -> Task<Msg> {
+        self.tell(ctx);
         self.module = None;
         self.zen = false;
         self.current = None;
@@ -551,6 +630,7 @@ impl Page {
         if dt > 1.0 {
             let away = Duration::from_secs_f32(dt);
             (self.shown_at, self.answered_at, self.counted_at) = (self.shown_at + away, self.answered_at + away, self.counted_at + away);
+            if let Some(c) = &mut self.course { c.since += away }
         }
         for s in [&mut self.menu, &mut self.focus, &mut self.hold, &mut self.ready, &mut self.swap] {
             moving |= s.step(dt);
@@ -617,7 +697,7 @@ impl Page {
 
     /// The next recognition case, or the end of the daily module once it has had its count.
     fn recog_next(&mut self, ctx: &mut Ctx) -> Task<Msg> {
-        if self.module == Some("recog") && routine::done(&ctx.store, "recog") { return self.finish() }
+        if self.module == Some("recog") && routine::done(&ctx.store, "recog") { return self.finish(ctx) }
         self.next(ctx)
     }
 
@@ -782,19 +862,27 @@ impl Page {
             }
             Msg::ModuleEdit(id) => {
                 let m = id.and_then(|id| modules::find(&ctx.store, &id)).map_or_else(|| Module::new(&Self::puzzle(ctx)), Module::own);
-                self.leave(ctx);
+                self.quit(ctx);
                 ctx.store.settings.module = Some(m);
                 self.editing = true;
+                task = self.example(ctx);
             }
             Msg::ModuleDraft(m) => {
-                if self.editing { ctx.store.settings.module = Some(*m) }
+                if self.editing {
+                    // Another training: another example of it.
+                    let other = ctx.store.settings.module.as_ref().is_some_and(|x| x.kind != m.kind);
+                    ctx.store.settings.module = Some(*m);
+                    if other { task = self.example(ctx) }
+                }
                 self.current = None;
             }
             Msg::ModuleSave => {
                 if let Some(mut m) = ctx.store.settings.module.clone().filter(|_| self.editing) {
                     m.name = m.name.trim().to_string();
                     if m.name.is_empty() { m.name = t(Self::name_of(Self::kind(ctx))) }
-                    self.leave(ctx);
+                    self.quit(ctx);
+                    // Made while a training was: the last of its modules.
+                    if let Some(d) = &mut self.draft { d.modules.push(m.id.clone()) }
                     modules::save(&mut ctx.store, m);
                     routine::settle(&mut ctx.store);
                     ctx.changed();
@@ -804,13 +892,43 @@ impl Page {
             Msg::ModuleCancel => {
                 // One never kept leaves nothing behind it.
                 if let Some(id) = ctx.store.settings.module.as_ref().map(|m| m.id.clone()) && !modules::exists(&ctx.store, &id) && routine::in_daily(&ctx.store, &id) { routine::toggle(&mut ctx.store, &id) }
-                self.leave(ctx);
+                self.quit(ctx);
                 self.open = false;
             }
             Msg::ModuleDelete(id) => {
                 self.leave(ctx);
                 self.open = false;
                 modules::remove(&mut ctx.store, &id);
+                ctx.changed();
+            }
+            Msg::Run(id) => {
+                let Some(training) = ctx.store.settings.trainings.iter().find(|x| x.id == id).cloned() else { return Task::none() };
+                let modules = training.parts(&ctx.store);
+                // Its modules all deleted since: it is made again.
+                if modules.is_empty() { return self.update(Msg::TrainingEdit(Some(id)), ctx) }
+                task = self.go_on(Course { training, modules, at: 0, since: now, spent: Duration::ZERO, told: vec![] }, ctx);
+            }
+            Msg::Onward => if let Some(mut c) = self.course.take_if(|c| c.next().is_some()) {
+                c.at += 1;
+                task = self.go_on(c, ctx);
+            }
+            Msg::TrainingEdit(id) => {
+                self.leave(ctx);
+                self.draft = Some(id.and_then(|id| ctx.store.settings.trainings.iter().find(|x| x.id == id).cloned()).unwrap_or_else(Training::new));
+            }
+            Msg::TrainingDraft(d) => self.draft = Some(*d),
+            Msg::TrainingSave => {
+                if let Some(mut d) = self.draft.take() {
+                    d.name = d.name.trim().to_string();
+                    if d.name.is_empty() { d.name = t("Training") }
+                    modules::save_training(&mut ctx.store, d);
+                    ctx.changed();
+                }
+            }
+            Msg::TrainingCancel => self.draft = None,
+            Msg::TrainingDelete(id) => {
+                self.draft = None;
+                ctx.store.settings.trainings.retain(|x| x.id != id);
                 ctx.changed();
             }
             Msg::Begin => {
@@ -826,7 +944,8 @@ impl Page {
             Msg::Stop => {
                 // A recognition left with cases done ends on its figures.
                 // So does a module of which something was done.
-                let figures = (self.zen || self.module.is_some()) && ((self.acts(ctx) == Kind::Recognition && !self.tries.is_empty()) || !self.solves.is_empty() && ctx.store.settings.module.is_some() || self.known + self.missed > 0);
+                let figures = (self.zen || self.module.is_some()) && ((self.acts(ctx) == Kind::Recognition && !self.tries.is_empty()) || !self.solves.is_empty() && ctx.store.settings.module.is_some() || self.known + self.missed > 0 || self.course.as_ref().is_some_and(|c| !c.told.is_empty()));
+                if figures { self.tell(ctx) }
                 (self.module, self.recap, self.zen) = (None, figures, false);
                 if !figures { self.leave(ctx) }
                 self.past.clear();
@@ -908,7 +1027,7 @@ impl Page {
             Msg::Found(found) => {
                 if let Some(moves) = routine::cross_answered(&mut ctx.store, found) { ctx.toast(tf("Next step: cross + 1 in {0} moves", &[&moves])) }
                 ctx.changed();
-                task = if routine::done(&ctx.store, "cross") { self.finish() } else { self.next(ctx) };
+                task = if routine::done(&ctx.store, "cross") { self.finish(ctx) } else { self.next(ctx) };
             }
             Msg::AvgPenalty(p) => {
                 if let Some(last) = routine::today_mut(&mut ctx.store).avg.last_mut() { last.1 = if last.1 == p { Penalty::None } else { p } }
@@ -941,8 +1060,11 @@ impl Page {
             keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. } => {
                 if self.menu_open { return self.update(Msg::Menu(false), ctx) }
                 if self.editing && !self.open { return self.update(Msg::ModuleCancel, ctx) }
+                if self.draft.is_some() && !self.editing { return self.update(Msg::TrainingCancel, ctx) }
                 if self.timer.phase == Phase::Running { if let Some(stop) = self.timer.press(now) { task = self.stopped(stop, ctx) } } else if matches!(self.timer.phase, Phase::Holding | Phase::Ready) { self.timer.cancel() } else if self.open || !(self.zen || self.recap || self.module.is_some()) { self.open = false } else { return self.update(Msg::Stop, ctx) }
             }
+            // Between two modules of a training, the next one.
+            keyboard::Event::KeyPressed { key: Key::Named(Named::Space | Named::Enter), .. } if self.recap && self.course.as_ref().is_some_and(|c| c.next().is_some()) => return self.update(Msg::Onward, ctx),
             // Out of a training, its keys do nothing.
             keyboard::Event::KeyPressed { .. } if !self.zen && self.module.is_none() => {}
             // The case or the scramble before, from any training.
@@ -1001,9 +1123,12 @@ impl Page {
         let a = self.chrome();
         let due = training::due_cases(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64).len();
         let setting_up = self.module.is_none() && !self.zen && !self.recap && self.setting_up(ctx);
+        let editing = self.editing || self.draft.is_some();
         let body = move |ui: &mut Ui, out: &mut Vec<Msg>| match (acts, self.module) {
             _ if setting_up => self.setup_view(ui, ctx, out),
             _ if self.editing => self.editor_view(ui, ctx, out),
+            _ if let Some(d) = &self.draft => self.training_editor(ui, ctx, d, out),
+            _ if self.recap && let Some(c) = &self.course => self.course_recap(ui, ctx, c, out),
             _ if self.recap && ctx.store.settings.module.is_some() => self.module_recap(ui, ctx, out),
             (Kind::Modules, _) => self.modules_view(ui, ctx, out),
             (Kind::Daily, _) if self.recap => self.recap_view(ui, ctx, out),
@@ -1040,7 +1165,10 @@ impl Page {
                     let since = if m.minutes { (self.now - self.counted_at).as_secs().min(120) as u32 } else { 0 };
                     let (n, of) = (self.done + since, m.amount());
                     let count = match (m.goal, m.minutes) { (0, false) => n.to_string(), (_, true) => format!("{}:{:02} / {} min", n / 60, n % 60, m.goal), _ => format!("{n} / {of}") };
-                    Some((m.title(), (m.goal > 0).then(|| (n as f32 / of as f32).min(1.0)), count))
+                    // In a training of several, which of them it is.
+                    let name = self.course.as_ref().map_or_else(|| m.title(), |c| format!("{}/{} · {}", c.at + 1, c.modules.len(), m.title()));
+                    // A phone's line has no room for the bar beside both.
+                    Some((name, (m.goal > 0 && !(ctx.phone && self.course.is_some())).then(|| (n as f32 / of as f32).min(1.0)), count))
                 }
                 None if zen => {
                     let count = match acts {
@@ -1083,8 +1211,16 @@ impl Page {
             view.block = self.running_block(ctx, module.map(|m| m.0));
             return view;
         }
-        view.block = Block { start: true, ..Block::tall(if !setting_up && !self.editing && kind == Kind::Review { Self::review_rest(ctx) } else { 0.0 }) };
-        if !setting_up && !self.editing && kind == Kind::Daily {
+        let wide = !setting_up && Self::wide(ctx);
+        view.block = if wide && kind == Kind::Modules && !editing { Block::default() } else { Block { start: true, ..Block::tall(if wide && (editing || kind != Kind::Daily) { Self::sum_rest(ctx) } else if !setting_up && !editing && kind == Kind::Review { Self::review_rest(ctx) } else { 0.0 }) } };
+        // Its title on the page's own line.
+        if wide && editing {
+            view.title = t(match &self.draft {
+                Some(d) if !self.editing => if ctx.store.settings.trainings.iter().any(|x| x.id == d.id) { "Edit the training" } else { "New training" },
+                _ => if ctx.store.settings.module.as_ref().is_some_and(|m| modules::exists(&ctx.store, &m.id)) { "Edit the module" } else { "New module" },
+            });
+        }
+        if !setting_up && !editing && kind == Kind::Daily {
             let store = &ctx.store;
             let chosen = routine::chosen(store);
             if !chosen.is_empty() {
@@ -1096,10 +1232,10 @@ impl Page {
                 view.block = Block { tone: TONES[self.tones(ctx, &chosen).last().copied().flatten().unwrap_or(3)], ..Block::default() };
             }
         }
-        if !setting_up && !self.editing { view.tabs = vec![(t("Daily"), Msg::Kind(Kind::Daily), kind == Kind::Daily), (t("Modules"), Msg::Kind(Kind::Modules), kind == Kind::Modules), (t("Cases"), Msg::Kind(Kind::Cases), kind == Kind::Cases), (t("Steps"), Msg::Kind(Kind::Steps), kind == Kind::Steps), (t("Recognition"), Msg::Kind(Kind::Recognition), kind == Kind::Recognition), (if due > 0 { format!("{} · {due}", t("Review")) } else { t("Review") }, Msg::Kind(Kind::Review), kind == Kind::Review), (t("Blind"), Msg::Kind(Kind::Blind), kind == Kind::Blind)] }
+        if !setting_up && !editing { view.tabs = vec![(t("Daily"), Msg::Kind(Kind::Daily), kind == Kind::Daily), (t("Modules"), Msg::Kind(Kind::Modules), kind == Kind::Modules), (t("Cases"), Msg::Kind(Kind::Cases), kind == Kind::Cases), (t("Steps"), Msg::Kind(Kind::Steps), kind == Kind::Steps), (t("Recognition"), Msg::Kind(Kind::Recognition), kind == Kind::Recognition), (if due > 0 { format!("{} · {due}", t("Review")) } else { t("Review") }, Msg::Kind(Kind::Review), kind == Kind::Review), (t("Blind"), Msg::Kind(Kind::Blind), kind == Kind::Blind)] }
         let puzzle = Self::puzzle(ctx);
         // A module being edited keeps its puzzle: its cases are of it.
-        if setting_up || (!self.editing && matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review | Kind::Modules)) {
+        if setting_up || (!editing && matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review | Kind::Modules)) {
             let (label, menu_open) = (t(&qbix_core::puzzles::puzzle(&puzzle).label), self.menu_open);
             view.tools.push(piece(move |ui, out| if crate::picker::button(ui, label, menu_open, a) { out.push(Msg::Menu(!menu_open)) }));
         }
@@ -1110,7 +1246,7 @@ impl Page {
                 if kit::hint(r, t("Settings")).clicked() { out.push(Msg::Drawer(Some(Pane::Daily))) }
             }));
         }
-        if !setting_up && !self.editing && matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review) {
+        if !setting_up && !editing && matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review) {
             let open = self.open && self.pane == Pane::ByCase;
             view.tools.push(piece(move |ui, out| {
                 let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::CHART, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).radius(10.0).padding(0.0, 0.0).opacity(a).show(ui);
@@ -1326,6 +1462,7 @@ impl Page {
     fn cases_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let pool = Self::pool(ctx);
         let start = if pool.is_empty() { (t("Choose cases first"), false, Msg::Begin) } else { (tf("Train {0}", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]), true, Msg::Begin) };
+        if Self::wide(ctx) { return self.cases_wide(ui, ctx, start, out) }
         Self::config(ui, "cases", out, start, |ui, out| {
             let puzzle = Self::puzzle(ctx);
             let learned: Vec<String> = catalog().cases.iter().filter(|c| c.puzzle() == puzzle && ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
@@ -1362,6 +1499,7 @@ impl Page {
     fn review_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let due = self.round(ctx);
         let start = if due.is_empty() { (t("Nothing to review today"), false, Msg::Begin) } else { (tf("Review {0}", &[&qbix_core::i18n::plural(due.len(), "{0} case", "{0} cases")]), true, Msg::Begin) };
+        if Self::wide(ctx) { return self.review_wide(ui, ctx, &due, start, out) }
         // How many, large on the page's colour; what they are made of over it.
         let (n, room) = (due.len(), ui.available_height());
         let said = if n == 0 { t("Every learned case is fresh. Come back tomorrow.") } else { qbix_core::i18n::plural(n, "case to review today", "cases to review today") };
@@ -1425,6 +1563,7 @@ impl Page {
     fn recognition_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let pool = Self::pool(ctx);
         let start = if pool.is_empty() { (t("Choose cases first"), false, Msg::Begin) } else { (t("Start"), true, Msg::Begin) };
+        if Self::wide(ctx) { return self.recognition_wide(ui, ctx, start, out) }
         Self::config(ui, "recognition", out, start, |ui, out| {
             Self::pace(ui, ctx, out);
             Self::view_settings(ui, ctx, out);
@@ -1434,41 +1573,47 @@ impl Page {
 
     /// Steps: the step and its exact number of moves; started, a state at a time.
     fn steps_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        if Self::wide(ctx) { return self.steps_config_wide(ui, ctx, out) }
         Self::config(ui, "steps", out, (t("Start"), true, Msg::Begin), |ui, out| self.step_choice(ui, ctx, out));
     }
 
     /// The step trained, by method, and its number of moves.
     fn step_choice(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        self.step_list(ui, ctx, out);
         let (spec, n) = self.target(ctx);
-        {
-            kit::sec(ui, t("Step"), None, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                for method in ["CFOP", "ZZ", "Roux", "Petrus"] {
-                    let specs: Vec<&steps::Spec> = steps::specs().iter().filter(|s| s.method == method).collect();
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        ui.allocate_ui(vec2(52.0, 32.0), |ui| {
-                            ui.set_min_width(52.0);
-                            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| tx1(ui, method, 13.0, 500, ink3()))
-                        });
-                        ui.vertical(|ui| {
-                            let items: Vec<(String, bool)> = specs.iter().map(|s| (t(s.label), s.id == spec.id)).collect();
-                            if let Some(i) = kit::pills(ui, &items) { out.push(Msg::Target(specs[i].id.to_string())) }
-                        });
-                    });
-                }
+        if !spec.moves.is_empty() {
+            kit::sec(ui, t("Exact number of moves"), None, |ui| {
+                let items: Vec<(String, bool)> = spec.moves.iter().map(|m| (m.to_string(), *m == n)).collect();
+                if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Moves(spec.moves[i])) }
             });
-            if !spec.moves.is_empty() {
-                kit::sec(ui, t("Exact number of moves"), None, |ui| {
-                    let items: Vec<(String, bool)> = spec.moves.iter().map(|m| (m.to_string(), *m == n)).collect();
-                    if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Moves(spec.moves[i])) }
-                });
-            }
         }
     }
 
+    /// The steps, a line of them a method.
+    fn step_list(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        let (spec, _) = self.target(ctx);
+        kit::sec(ui, t("Step"), None, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            for method in ["CFOP", "ZZ", "Roux", "Petrus"] {
+                let specs: Vec<&steps::Spec> = steps::specs().iter().filter(|s| s.method == method).collect();
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.allocate_ui(vec2(52.0, 32.0), |ui| {
+                        ui.set_min_width(52.0);
+                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| tx1(ui, method, 13.0, 500, ink3()))
+                    });
+                    ui.vertical(|ui| {
+                        let items: Vec<(String, bool)> = specs.iter().map(|s| (t(s.label), s.id == spec.id)).collect();
+                        if let Some(i) = kit::pills(ui, &items) { out.push(Msg::Target(specs[i].id.to_string())) }
+                    });
+                });
+            }
+        });
+    }
+
     /// Blind: the lettering; started, scrambles to memorise and their memo.
-    fn blind_config(&self, ui: &mut Ui, _ctx: &Ctx, out: &mut Vec<Msg>) {
+    fn blind_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        if Self::wide(ctx) { return self.blind_wide(ui, ctx, out) }
         Self::config(ui, "blind", out, (t("Start"), true, Msg::Begin), |ui, _| {
             kit::sec(ui, t("Scheme"), None, |ui| kit::stats(ui, vec![(t("Lettering"), "Speffz".into()), (t("Edge buffer"), "UF".into()), (t("Corner buffer"), "UFR".into())]));
         });
@@ -2028,16 +2173,52 @@ impl Page {
         let Some(m) = &ctx.store.settings.module else { return };
         let daily = ctx.store.settings.prefs.get("training.kind").is_none_or(|k| k == "daily");
         let buttons = if daily { Self::then_next(ctx) } else { vec![(t("Done"), Look::Soft, Msg::Stop), (t("Start again"), Look::Primary, Msg::Begin)] };
+        let wide = !ctx.phone && m.has_cases();
+        Self::ending(ui, "module-recap", if wide { 960.0 } else { 560.0 }, buttons, out, |ui| {
+            kit::h2(ui, m.title());
+            self.module_figures(ui, ctx, m, wide);
+        });
+    }
+
+    /// What the module just run came to.
+    fn module_figures(&self, ui: &mut Ui, ctx: &Ctx, m: &Module, wide: bool) {
         let recognised = m.kind == "recognition";
         // The solves as they are now: one deleted is out, a penalty counts.
         let solved: Vec<training::RecogTry> = self.solves.iter().filter_map(|id| ctx.store.get(*id)).filter_map(|s| Some((s.case_id.clone().unwrap_or_default(), s.value()? as u64, false))).collect();
         let tries = if recognised { &self.tries } else { &solved };
-        let wide = !ctx.phone && m.has_cases();
-        Self::ending(ui, "module-recap", if wide { 960.0 } else { 560.0 }, buttons, out, |ui| {
-            kit::h2(ui, m.title());
-            if self.known + self.missed > 0 { kit::stats(ui, vec![(t("Tries"), (self.known + self.missed).to_string()), (t("Found"), self.known.to_string()), (t("Missed"), self.missed.to_string())]) }
-            if tries.is_empty() && self.known + self.missed == 0 { kit::stats(ui, vec![(t("Tries"), if m.minutes { self.past.len() } else { self.done as usize }.to_string())]) }
-            self.figures_of(ui, ctx, tries, recognised, wide);
+        if self.known + self.missed > 0 { kit::stats(ui, vec![(t("Tries"), (self.known + self.missed).to_string()), (t("Found"), self.known.to_string()), (t("Missed"), self.missed.to_string())]) }
+        if tries.is_empty() && self.known + self.missed == 0 { kit::stats(ui, vec![(t("Tries"), if m.minutes { self.past.len() } else { self.done as usize }.to_string())]) }
+        self.figures_of(ui, ctx, tries, recognised, wide);
+    }
+
+    /// Between two modules of a training, and at its end: each of them and what it came to, then the figures of the one
+    /// just run. The next one starts when it is asked for: one may need to breathe, or to take the cube up again.
+    fn course_recap(&self, ui: &mut Ui, ctx: &Ctx, c: &Course, out: &mut Vec<Msg>) {
+        let short = |n: String| if ctx.phone && n.chars().count() > 10 { t("Next") } else { tf("Next: {0}", &[&n]) };
+        let buttons = match c.next() {
+            Some(m) => vec![(t("Stop here"), Look::Soft, Msg::Stop), (short(m.title()), Look::Primary, Msg::Onward)],
+            None => vec![(t("Done"), Look::Soft, Msg::Stop), (t("Start again"), Look::Primary, Msg::Run(c.training.id.clone()))],
+        };
+        // The module just left, but when nothing was done of it.
+        let last = ctx.store.settings.module.as_ref().filter(|_| c.told.get(c.at).is_some_and(Option::is_some));
+        let wide = !ctx.phone && last.is_some_and(Module::has_cases);
+        Self::ending(ui, "course-recap", if wide { 960.0 } else { 560.0 }, buttons, out, |ui| {
+            kit::column(ui, 6.0, |ui| {
+                kit::h2(ui, c.training.name.clone());
+                let s = c.spent.as_secs();
+                kit::small(ui, format!("{} · {}:{:02}", tf("{0} of {1}", &[&(c.at + 1).min(c.modules.len()), &c.modules.len()]), s / 60, s % 60));
+            });
+            kit::rows(ui, |ui| for (i, m) in c.modules.iter().enumerate() {
+                let line = kit::line(m.title()).sub(Self::summary(m));
+                match c.told.get(i) {
+                    Some(Some(told)) => line.value(told.clone()).right(|ui| { kit::icon_label(ui, icon::CHECK, 16.0, ok()); }).show(ui),
+                    Some(None) => line.value(t("Passed")).show(ui),
+                    None => line.show(ui),
+                };
+            });
+            if let Some(m) = last {
+                kit::sec(ui, m.title(), None, |ui| kit::column(ui, 28.0, |ui| self.module_figures(ui, ctx, m, wide)));
+            }
         });
     }
 
@@ -2065,23 +2246,36 @@ impl Page {
         parts.join(" · ")
     }
 
-    /// The modules: those made here, then those that come with the app, each started by a press; beside it, a button
-    /// of its own opens its settings (a copy of one that came with the app).
+    /// What a module trains, as an icon.
+    fn glyph(m: &Module) -> char { match m.kind.as_str() { "recognition" => icon::EYE, "steps" => icon::TARGET, "blind" => icon::LAYERS, _ => icon::TIMER } }
+
+    /// The trainings made here, then the modules: those made here and those that come with the app, each started by a
+    /// press; beside it, a button of its own opens its settings (a copy of a module that came with the app).
     fn modules_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let own = &ctx.store.settings.modules;
+        if Self::wide(ctx) { return self.modules_wide(ui, ctx, out) }
+        let (own, trainings) = (&ctx.store.settings.modules, &ctx.store.settings.trainings);
         Self::config(ui, "modules", out, (t("Create a module"), true, Msg::ModuleEdit(None)), |ui, out| {
-            let mut row = |ui: &mut Ui, m: &Module, about: String| {
-                let mine = !m.id.starts_with("ready:");
-                let glyph = match m.kind.as_str() { "recognition" => icon::EYE, "steps" => icon::TARGET, "blind" => icon::LAYERS, _ => icon::TIMER };
+            let card = |ui: &mut Ui, out: &mut Vec<Msg>, id: &str, glyph: char, name: String, about: String, edit: &str, (start, change): (Msg, Msg)| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let lines = Bit::Lines(vec![(m.title(), 15.0, 600, ink()), (about, 13.0, 400, ink3())], 2.0);
-                    let card = press(Look::Chip { on: false }, vec![Bit::Icon(glyph, 18.0, acc_ink()), lines, Bit::Fill]).width(W::Fixed(ui.available_width() - 52.0)).height(None).padding(14.0, 12.0).radius(12.0).id(("module", m.id.as_str())).show(ui);
-                    if card.clicked() { out.push(Msg::Start(Some(m.id.clone()))) }
-                    let r = press(Look::Soft, vec![Bit::Icon(icon::PENCIL, 16.0, ink2())]).width(W::Fixed(44.0)).height(44.0).padding(0.0, 0.0).radius(12.0).id(("module-edit", m.id.as_str())).show(ui);
-                    if kit::hint(r, t(if mine { "Edit" } else { "Make it mine" })).clicked() { out.push(Msg::ModuleEdit(Some(m.id.clone()))) }
+                    let lines = Bit::Lines(vec![(name, 15.0, 600, ink()), (about, 13.0, 400, ink3())], 2.0);
+                    if press(Look::Chip { on: false }, vec![Bit::Icon(glyph, 18.0, acc_ink()), lines, Bit::Fill]).width(W::Fixed(ui.available_width() - 52.0)).height(None).padding(14.0, 12.0).radius(12.0).id(("module", id)).show(ui).clicked() { out.push(start) }
+                    let r = press(Look::Soft, vec![Bit::Icon(icon::PENCIL, 16.0, ink2())]).width(W::Fixed(44.0)).height(44.0).padding(0.0, 0.0).radius(12.0).id(("module-edit", id)).show(ui);
+                    if kit::hint(r, t(edit)).clicked() { out.push(change) }
                 });
             };
+            kit::sec(ui, t("My trainings"), None, |ui| {
+                kit::column(ui, 8.0, |ui| {
+                    if trainings.is_empty() { kit::small(ui, t("Several modules in one go, one after the other, in the order you want.")); }
+                    for x in trainings {
+                        let parts = x.parts(&ctx.store);
+                        let about = format!("{} · {}", qbix_core::i18n::plural(parts.len(), "{0} module", "{0} modules"), parts.iter().map(Module::title).collect::<Vec<_>>().join(", "));
+                        card(ui, out, &x.id, icon::LIST, x.name.clone(), about, "Edit", (Msg::Run(x.id.clone()), Msg::TrainingEdit(Some(x.id.clone()))));
+                    }
+                    if kit::button(Look::Soft, Some(icon::PLUS), t("Create a training"), false).width(W::Fill).height(48.0).show(ui).clicked() { out.push(Msg::TrainingEdit(None)) }
+                });
+            });
+            let mut row = |ui: &mut Ui, m: &Module, about: String| card(ui, out, &m.id, Self::glyph(m), m.title(), about, if m.id.starts_with("ready:") { "Make it mine" } else { "Edit" }, (Msg::Start(Some(m.id.clone())), Msg::ModuleEdit(Some(m.id.clone()))));
             kit::sec(ui, t("My modules"), None, |ui| {
                 if own.is_empty() { kit::small(ui, t("Yours will be here: made from nothing, or from one of those below.")); }
                 kit::column(ui, 8.0, |ui| for m in own { row(ui, m, Self::summary(m)) });
@@ -2092,10 +2286,63 @@ impl Page {
         });
     }
 
+    /// A training being made or changed: its name, its modules in their order, and those it can take, one made on the spot
+    /// among them.
+    fn training_editor(&self, ui: &mut Ui, ctx: &Ctx, d: &Training, out: &mut Vec<Msg>) {
+        if Self::wide(ctx) { return self.training_wide(ui, ctx, d, out) }
+        let kept = ctx.store.settings.trainings.iter().any(|x| x.id == d.id);
+        let save = if d.modules.is_empty() { (t("Add a module first"), false, Msg::TrainingSave) } else { (t("Save"), true, Msg::TrainingSave) };
+        Self::config(ui, "training-editor", out, save, |ui, out| {
+            let change = |out: &mut Vec<Msg>, f: &dyn Fn(&mut Training)| {
+                let mut new = d.clone();
+                f(&mut new);
+                out.push(Msg::TrainingDraft(Box::new(new)));
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                if press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 18.0, ink())]).width(W::Fixed(36.0)).height(36.0).radius(18.0).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::TrainingCancel) }
+                kit::h2(ui, t(if kept { "Edit the training" } else { "New training" }));
+            });
+            kit::sec(ui, t("Name"), None, |ui| {
+                let mut name = d.name.clone();
+                if kit::field(ui, &t("Training"), &mut name).changed() { change(out, &|d| d.name = name.chars().take(40).collect()) }
+            });
+            if !d.modules.is_empty() {
+                kit::sec(ui, t("Its modules, in this order"), None, |ui| {
+                    kit::rows(ui, |ui| for (i, id) in d.modules.iter().enumerate() {
+                        let Some(m) = modules::find(&ctx.store, id) else { continue };
+                        let tool = |ui: &mut Ui, glyph: char, tip: &str, on: bool| {
+                            let r = press(Look::Soft, vec![Bit::Icon(glyph, 16.0, if on { ink2() } else { fade(ink3(), 0.4) })]).width(W::Fixed(40.0)).height(40.0).padding(0.0, 0.0).radius(12.0).enabled(on).id(("training-part", tip, i)).show(ui);
+                            kit::hint(r, t(tip)).clicked()
+                        };
+                        let (mut up, mut gone) = (false, false);
+                        kit::line(format!("{}. {}", i + 1, m.title())).sub(Self::summary(&m)).right(|ui| {
+                            up = tool(ui, icon::CHEVRON_UP, "Move up", i > 0);
+                            gone = tool(ui, icon::CLOSE, "Remove", true);
+                        }).show(ui);
+                        if up { change(out, &|d| d.modules.swap(i - 1, i)) }
+                        if gone { change(out, &|d| { d.modules.remove(i); }) }
+                    });
+                });
+            }
+            kit::sec(ui, t("Add a module"), None, |ui| {
+                kit::column(ui, 8.0, |ui| {
+                    if kit::button(Look::Soft, Some(icon::PLUS), t("Create a module"), false).width(W::Fill).height(48.0).show(ui).clicked() { out.push(Msg::ModuleEdit(None)) }
+                    for m in ctx.store.settings.modules.iter().cloned().chain(modules::ready(&Self::puzzle(ctx)).into_iter().map(|r| r.0)) {
+                        let lines = Bit::Lines(vec![(m.title(), 15.0, 500, ink()), (Self::summary(&m), 13.0, 400, ink3())], 2.0);
+                        if press(Look::Chip { on: false }, vec![Bit::Icon(Self::glyph(&m), 18.0, acc_ink()), lines, Bit::Fill, Bit::Icon(icon::PLUS, 16.0, ink3())]).width(W::Fill).height(None).padding(14.0, 12.0).radius(12.0).id(("training-add", m.id.as_str())).show(ui).clicked() { change(out, &|d| d.modules.push(m.id.clone())) }
+                    }
+                });
+            });
+            if kept && kit::button(Look::Danger, Some(icon::TRASH), t("Delete this training"), false).width(W::Fill).show(ui).clicked() { out.push(Msg::TrainingDelete(d.id.clone())) }
+        });
+    }
+
     /// A module's settings, all of them: its name, what it trains and on what, how it goes, what ends it, and whether
     /// it is part of the daily training.
     fn editor_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let Some(m) = &ctx.store.settings.module else { return };
+        if Self::wide(ctx) { return self.editor_wide(ui, ctx, m, out) }
         let empty = m.has_cases() && m.from == "picked" && self.round(ctx).is_empty();
         let save = if empty { (t("Choose cases first"), false, Msg::ModuleSave) } else { (t("Save"), true, Msg::ModuleSave) };
         Self::config(ui, "module-editor", out, save, |ui, out| {
@@ -2607,6 +2854,52 @@ mod tests {
         assert!(!routine::in_daily(&ctx.store, &copy.id) && ctx.store.settings.modules.len() == 1);
         let _ = page.update(Msg::ModuleDelete(id.clone()), &mut ctx);
         assert!(ctx.store.settings.modules.is_empty() && !routine::in_daily(&ctx.store, &id));
+    }
+
+    /// A training of several modules: made with one created on the spot, run in one go, each module after the other, one
+    /// with nothing to train passed, ending on what each came to.
+    #[test]
+    fn a_training_runs_its_modules_one_after_the_other() {
+        let mut ctx = Ctx::new(qbix_core::store::Store::memory());
+        for (k, v) in [("training.kind", "modules"), ("training.plan.333", "")] { ctx.store.settings.set_pref(k, v) }
+        let mut page = Page::new(&ctx);
+        let _ = page.update(Msg::TrainingEdit(None), &mut ctx);
+        let _ = page.update(Msg::ModuleEdit(None), &mut ctx);
+        let mut m = ctx.store.settings.module.clone().unwrap();
+        (m.name, m.from, m.goal, m.cases) = ("Mine".into(), "picked".into(), 1, vec!["PLL T".into(), "PLL H".into()]);
+        let _ = page.update(Msg::ModuleDraft(Box::new(m)), &mut ctx);
+        let _ = page.update(Msg::ModuleSave, &mut ctx);
+        let mut d = page.draft.clone().unwrap();
+        let mine = d.modules[0].clone();
+        assert_eq!(d.modules.len(), 1);
+        // Nothing learned: the second has no case, and is passed.
+        d.modules = vec![mine.clone(), "ready:flash".into(), "ready:cross".into()];
+        let _ = page.update(Msg::TrainingDraft(Box::new(d)), &mut ctx);
+        let _ = page.update(Msg::TrainingSave, &mut ctx);
+        let kept = ctx.store.settings.trainings[0].clone();
+        assert!(page.draft.is_none() && !kept.name.is_empty() && kept.modules.len() == 3);
+
+        let _ = page.update(Msg::Run(kept.id.clone()), &mut ctx);
+        assert!(page.zen && ctx.store.settings.module.as_ref().unwrap().id == mine);
+        let _ = page.update(Msg::Recognised, &mut ctx);
+        let _ = page.update(Msg::Next, &mut ctx);
+        // Done: nothing starts until it is asked for.
+        assert!(page.recap && !page.zen && page.course.as_ref().unwrap().told[0].is_some());
+        let space = keyboard::Event::KeyPressed { key: Key::Named(Named::Space), modifiers: Default::default(), repeat: false };
+        let _ = page.key(space, &mut ctx);
+        let c = page.course.as_ref().unwrap();
+        assert!(page.zen && page.planned(&ctx) && c.at == 2 && c.told[1].is_none());
+        // Left before any of it was done: what was done before still shows.
+        let _ = page.update(Msg::Stop, &mut ctx);
+        let c = page.course.as_ref().unwrap();
+        assert!(page.recap && c.next().is_none() && c.told.len() == 3 && c.told[2].is_none());
+        let _ = page.update(Msg::Stop, &mut ctx);
+        assert!(!page.recap && page.course.is_none() && ctx.store.settings.module.is_none());
+        // Its own module deleted: the training goes on without it.
+        let _ = page.update(Msg::ModuleDelete(mine), &mut ctx);
+        assert_eq!(ctx.store.settings.trainings[0].modules, ["ready:flash", "ready:cross"]);
+        let _ = page.update(Msg::TrainingDelete(kept.id), &mut ctx);
+        assert!(ctx.store.settings.trainings.is_empty());
     }
 
     /// States planned in the head are said found or missed, and end the module at its count.
