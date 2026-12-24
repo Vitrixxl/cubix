@@ -239,13 +239,15 @@ fn hours_on(day: Date, openings: &[Window], changes: &[Override], off: &HashSet<
 /// A session, `[start, end)` in milliseconds.
 pub type Slot = (i64, i64);
 
-/// The sessions of each of these coaches still to come or under way, which no new booking may overlap.
+/// The sessions of each of these coaches still to come or under way, those they take with another coach included, which no
+/// new booking may overlap.
 fn busy(db: &Connection, coaches: &[&str], from: i64) -> Result<HashMap<String, Vec<Slot>>> {
-    let sql = "SELECT coach_id,starts_at,ends_at FROM coach_bookings WHERE coach_id IN (SELECT value FROM json_each(?)) AND status='booked' AND ends_at>?";
+    let sql = "SELECT coach_id id,starts_at,ends_at FROM coach_bookings WHERE coach_id IN (SELECT value FROM json_each(?1)) AND status='booked' AND ends_at>?2
+         UNION ALL SELECT student_id,starts_at,ends_at FROM coach_bookings WHERE student_id IN (SELECT value FROM json_each(?1)) AND status='booked' AND ends_at>?2";
     let mut busy: HashMap<_, Vec<Slot>> = HashMap::new();
     for row in all(db, sql, params![json!(coaches).to_string(), from])? {
         let times = |key: &str| row[key].as_i64().unwrap_or(0);
-        busy.entry(row["coach_id"].text().to_owned()).or_default().push((times("starts_at"), times("ends_at")));
+        busy.entry(row["id"].text().to_owned()).or_default().push((times("starts_at"), times("ends_at")));
     }
     Ok(busy)
 }
@@ -512,14 +514,20 @@ pub fn route(db: &Connection, state: &AppState, method: &str, parts: &[&str], qu
             if row["status"] != "booked" {
                 return fail(409, "This session is cancelled.");
             }
+            // In one statement: a read beside it never sees the session moved and still offered.
+            let mut sql = "UPDATE coach_bookings SET proposed_start=NULL,proposed_end=NULL WHERE id=?";
             if body["accept"].as_bool().ok_or_else(ApiError::validation)? {
+                // It took place, and may be reviewed: it no longer moves.
+                if row["ends_at"].as_i64().unwrap_or(0) <= now() {
+                    return fail(409, "This session is over.");
+                }
                 if start <= now() {
                     return fail(409, "This time has passed.");
                 }
                 clash(db, &row, start, end)?;
-                exec(db, "UPDATE coach_bookings SET starts_at=?,ends_at=? WHERE id=?", params![start, end, id])?;
+                sql = "UPDATE coach_bookings SET starts_at=proposed_start,ends_at=proposed_end,proposed_start=NULL,proposed_end=NULL WHERE id=?";
             }
-            exec(db, "UPDATE coach_bookings SET proposed_start=NULL,proposed_end=NULL WHERE id=?", [id])?;
+            exec(db, sql, [id])?;
             notify_parties(state, &row);
             booking(id)
         }
@@ -740,12 +748,14 @@ fn book(db: &Connection, state: &AppState, uid: &str, body: &Value) -> Result<Va
         return fail(409, "You already have 3 sessions to come with this coach.");
     }
     let booking = uuid();
+    let tx = db.unchecked_transaction()?;
     exec(
         db,
         "INSERT INTO coach_bookings(id,coach_id,student_id,starts_at,ends_at,note,price_cents,created_at,cancellation_policy,cancellation_policy_accepted_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
         params![booking, id, uid, starts, ends, note, coach["price_cents"].as_i64().unwrap_or(0), at, CANCELLATION_POLICY, at],
     )?;
     conversation_between(db, id, uid)?;
+    tx.commit()?;
     let row = booking_row(db, &booking, uid)?;
     notify_parties(state, &row);
     Ok(booking_view(&row, uid))
@@ -777,6 +787,7 @@ struct Attachment {
 /// Adds a message to the conversation and brings it to the open apps of both parties.
 fn post(db: &Connection, state: &AppState, conversation: &Value, user: &Value, text: &str, media: Option<&Attachment>) -> Result<Value> {
     let (at, id) = (now(), &conversation["id"]);
+    let tx = db.unchecked_transaction()?;
     exec(
         db,
         "INSERT INTO coach_messages(conversation_id,sender_id,body,created_at,media_id,media_type,media_size,media_name) VALUES(?,?,?,?,?,?,?,?)",
@@ -784,6 +795,7 @@ fn post(db: &Connection, state: &AppState, conversation: &Value, user: &Value, t
     )?;
     let posted = db.last_insert_rowid();
     exec(db, "UPDATE coach_conversations SET updated_at=? WHERE id=?", params![at, id])?;
+    tx.commit()?;
     let posted = message_view(&required(db, &format!("SELECT {MESSAGE} FROM coach_messages WHERE id=?"), [posted], "Unknown message")?);
     let event = message("coaching", json!({"type": "message", "conversation": id, "message": posted, "from": user["username"]}));
     for key in ["coach_id", "student_id"] {
@@ -825,9 +837,11 @@ fn sniff(bytes: &[u8]) -> Option<&'static str> {
     })
 }
 
-/// Fails when `size` more bytes would take the sender past their allowance of pictures and videos.
+/// Fails when `size` more bytes would take the sender past their allowance of pictures and videos. The index is named: left
+/// to choose, SQLite read every message of the sender, or everyone's pictures.
 fn quota(db: &Connection, uid: &str, size: i64) -> Result<()> {
-    let sql = "SELECT coalesce(sum(media_size),0) total,coalesce(sum(CASE WHEN created_at>? THEN media_size END),0) day FROM coach_messages WHERE sender_id=? AND media_id IS NOT NULL";
+    let sql = "SELECT coalesce(sum(media_size),0) total,coalesce(sum(CASE WHEN created_at>? THEN media_size END),0) day
+         FROM coach_messages INDEXED BY idx_coach_messages_sender_media WHERE sender_id=? AND media_id IS NOT NULL";
     let sent = one(db, sql, params![now() - DAY_MS, uid])?.unwrap_or_default();
     if sent["total"].as_i64().unwrap_or(0) + size > MEDIA_QUOTA {
         return fail(413, "Your pictures and videos already take all the space an account has.");
@@ -878,7 +892,7 @@ pub async fn upload(state: &'static AppState, mut req: Req, id: String) -> Res {
         Ok(_) => {}
     }
     let mut media = Attachment { id: uuid(), kind: "", size: 0, name };
-    let path = dir.join(&media.id);
+    let path = dir.join(format!("{}.new", media.id));
     let check = |head: &[u8], size: u64, _: &str| {
         media.kind = sniff(head).ok_or_else(|| ApiError::new(415, "Send a picture (JPEG, PNG, GIF, WebP, AVIF) or a video (MP4, MOV, WebM)."))?;
         if media.kind.starts_with("image/") && size > IMAGE_MAX { fail(413, "Pictures are limited to 10 MB.") } else { Ok(()) }
@@ -887,16 +901,22 @@ pub async fn upload(state: &'static AppState, mut req: Req, id: String) -> Res {
         Ok((size, _)) => media.size = size as i64,
         Err(refusal) => return refusal,
     }
-    let sent = state.db.call(move |db| {
-        // Checked again with its size, on the writer: uploads made side by side count each other.
-        quota(db, user["id"].text(), media.size)?;
-        post(db, state, &conversation, &user, "", Some(&media))
-    });
-    let sent = sent.await;
+    let sent = state.db.call(move |db| receive(db, state, &conversation, &user, &media, &dir));
+    answer(zip, sent.await.map(Reply::from)).await
+}
+
+/// Sends an uploaded file, `{id}.new` in `dir`, as a message. It takes its name here, on the writer as `sweep_media`: a
+/// sweep between the upload and its message would remove it.
+fn receive(db: &Connection, state: &AppState, conversation: &Value, user: &Value, media: &Attachment, dir: &Path) -> Result<Value> {
+    let (uploaded, path) = (dir.join(format!("{}.new", media.id)), dir.join(&media.id));
+    // Checked again with its size: uploads made side by side count each other.
+    let sent = quota(db, user["id"].text(), media.size)
+        .and_then(|()| fs::rename(&uploaded, &path).map_err(ApiError::internal))
+        .and_then(|()| post(db, state, conversation, user, "", Some(media)));
     if sent.is_err() {
-        let _ = fs::remove_file(&path);
+        let _ = (fs::remove_file(&uploaded), fs::remove_file(&path)); // under one name or the other
     }
-    answer(zip, sent.map(Reply::from)).await
+    sent
 }
 
 /// `GET /api/coaching/media/{id}`: a picture or a video of a conversation, for its two parties only.
@@ -988,12 +1008,26 @@ pub fn avatar_url(file: &Value) -> Value {
     file.as_str().map(|file| format!("/api/avatars/{file}")).into()
 }
 
-/// Removes the files no message refers to any more: their conversation or one of its parties went.
+/// Removes the files no message refers to any more: their conversation or one of its parties went, or the server stopped
+/// during their upload.
 pub fn sweep_media(db: &Connection) -> Result<()> {
-    for entry in fs::read_dir(media_dir()).into_iter().flatten().flatten() {
+    sweep(db, &media_dir())
+}
+
+fn sweep(db: &Connection, dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let Some(name) = name.to_str().filter(|name| parse_uuid(name).is_some()) else { continue };
-        if one(db, "SELECT 1 FROM coach_messages WHERE media_id=?", [name])?.is_none() {
+        let (id, uploading) = name.to_str().map_or(("", false), |name| name.split_once('.').map_or((name, false), |(id, _)| (id, true)));
+        if parse_uuid(id).is_none() {
+            continue;
+        }
+        let kept = if uploading {
+            let written = entry.metadata().and_then(|file| file.modified()).ok().and_then(|at| at.elapsed().ok());
+            written.is_none_or(|age| age.as_millis() < DAY_MS as u128)
+        } else {
+            one(db, "SELECT 1 FROM coach_messages WHERE media_id=?", [id])?.is_some()
+        };
+        if !kept {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -1037,13 +1071,13 @@ fn days_ago(days: i64) -> String {
 fn history(db: &Connection, id: &str) -> Result<Value> {
     let days = all(db, "SELECT substr(created_at,1,10) day,count(*) n FROM solves WHERE user_id=? AND created_at>=? GROUP BY day ORDER BY day", [id, &days_ago(371)])?;
     let mut puzzles = json!({});
-    for row in all(db, "SELECT DISTINCT puzzle_id FROM solves WHERE user_id=? AND case_id IS NULL AND solve_mode='standard'", [id])? {
-        let puzzle = row["puzzle_id"].text();
-        if !practice::is_puzzle(puzzle) {
+    // The `+` keeps SQLite off the index by case, where a puzzle rarely solved is looked for among all the others.
+    let sql = "SELECT time_ms,penalty FROM solves WHERE user_id=? AND +case_id IS NULL AND solve_mode='standard' AND puzzle_id=? ORDER BY created_at DESC,id DESC LIMIT 50";
+    for puzzle in practice::puzzles() {
+        let mut recent: Vec<_> = all(db, sql, [id, puzzle])?.iter().map(stats::effective).collect();
+        if recent.is_empty() {
             continue;
         }
-        let sql = "SELECT time_ms,penalty FROM solves WHERE user_id=? AND case_id IS NULL AND solve_mode='standard' AND puzzle_id=? ORDER BY created_at DESC,id DESC LIMIT 50";
-        let mut recent: Vec<_> = all(db, sql, [id, puzzle])?.iter().map(stats::effective).collect();
         let ao12 = recent.get(..12).and_then(stats::average);
         recent.reverse();
         puzzles.set(puzzle.to_owned(), json!({"ao12": ao12, "recent": recent}));
@@ -1079,8 +1113,10 @@ fn practices(db: &Connection, ids: &[&str], top: usize) -> Result<HashMap<String
             }
         }
     };
-    let totals = "SELECT user_id,count(*) solves, count(DISTINCT CASE WHEN created_at>=?2 THEN substr(created_at,1,10) END) activeDays, max(created_at) lastAt
-         FROM solves WHERE user_id IN (SELECT value FROM json_each(?1)) GROUP BY user_id";
+    // Each counted apart: together, the days would be looked for in every solve rather than in this month's.
+    let totals = "SELECT id user_id,(SELECT count(*) FROM solves WHERE user_id=u.id) solves,
+         (SELECT count(DISTINCT substr(created_at,1,10)) FROM solves WHERE user_id=u.id AND created_at>=?2) activeDays,
+         (SELECT max(created_at) FROM solves WHERE user_id=u.id) lastAt FROM users u WHERE id IN (SELECT value FROM json_each(?1))";
     fill(all(db, totals, [&list, &days_ago(30)])?);
     let learned = "SELECT user_id,count(*) learned FROM learned_cases WHERE user_id IN (SELECT value FROM json_each(?)) AND learned=1 GROUP BY user_id";
     fill(all(db, learned, [&list])?);
@@ -1088,14 +1124,14 @@ fn practices(db: &Connection, ids: &[&str], top: usize) -> Result<HashMap<String
     for row in all(db, "SELECT user_id,value FROM personal_entries WHERE user_id IN (SELECT value FROM json_each(?)) AND key='profile'", [&list])? {
         declared.insert(row["user_id"].text().to_owned(), journey::bests(&row["value"]));
     }
-    // Each puzzle's count and best, with its last five times (latest first), the most solved first.
+    // Each puzzle's count and best, with its last five times (latest first), the most solved first. `+case_id` as in `history`.
     let ms = stats::EFFECTIVE_MS_SQL;
     let sql = format!(
         "SELECT user_id,puzzle_id,count(*) solves,min({ms}) best,
          (SELECT json_group_array(e ORDER BY created_at DESC,id DESC) FROM (SELECT {ms} e,created_at,id FROM solves r
-           WHERE r.user_id=s.user_id AND r.puzzle_id=s.puzzle_id AND r.case_id IS NULL AND r.solve_mode='standard' ORDER BY r.created_at DESC,r.id DESC LIMIT 5)) last
-         FROM solves s WHERE user_id IN (SELECT value FROM json_each(?)) AND case_id IS NULL AND solve_mode='standard'
-         GROUP BY user_id,puzzle_id ORDER BY user_id,solves DESC"
+           WHERE r.user_id=s.user_id AND r.puzzle_id=s.puzzle_id AND +r.case_id IS NULL AND r.solve_mode='standard' ORDER BY r.created_at DESC,r.id DESC LIMIT 5)) last
+         FROM solves s WHERE user_id IN (SELECT value FROM json_each(?)) AND +case_id IS NULL AND solve_mode='standard'
+         GROUP BY user_id,puzzle_id ORDER BY user_id,solves DESC,puzzle_id DESC"
     );
     let rows = all(db, &sql, [&list])?;
     for id in ids {
@@ -1557,6 +1593,59 @@ mod tests {
         ];
         assert!(kinds.iter().all(|(bytes, kind)| sniff(bytes) == *kind));
         assert!(free_space(&env::temp_dir()).unwrap() > 0);
+    }
+
+    /// The hour a coach spends learning from another one is not offered to their own students.
+    #[test]
+    fn a_coach_is_not_booked_during_their_own_lesson() {
+        let (db, state) = (coached_db(), AppState::test());
+        db.execute_batch("INSERT INTO users(id,username) VALUES('d','other'); INSERT INTO coaches(user_id,windows,created_at) SELECT 'd',windows,0 FROM coaches").unwrap();
+        let start = free_slots(&coach_row(&db, "c").unwrap().unwrap(), &[], now(), 7)[5].0;
+        let book = |uid: &str, coach: &str| book(&db, state, uid, &json!({"cancellationPolicy": CANCELLATION_POLICY, "coachId": coach, "start": start}));
+        assert_eq!((status(book("c", "d")), status(book("s", "c"))), (200, 409));
+        exec(&db, "UPDATE coach_bookings SET status='cancelled'", []).unwrap();
+        assert_eq!(status(book("s", "c")), 200);
+    }
+
+    /// An offer moves a session to come, never one that took place.
+    #[test]
+    fn an_offer_ends_with_its_session() {
+        let (db, state) = (coached_db(), AppState::test());
+        let sql = "INSERT INTO coach_bookings(id,coach_id,student_id,starts_at,ends_at,created_at,proposed_start,proposed_end) VALUES('b','c','s',?1,?1+3600000,0,?2,?2+3600000)";
+        let (at, later) = (now(), now() + 3 * DAY_MS);
+        exec(&db, sql, [at - DAY_MS, later]).unwrap();
+        let answer = |accept: bool| route(&db, state, "POST", &["bookings", "b", "answer"], &HashMap::new(), &json!({"accept": accept}), &json!({"id": "s"}));
+        assert_eq!(status(answer(true)), 409);
+        exec(&db, "UPDATE coach_bookings SET starts_at=?1,ends_at=?1+3600000", [at + DAY_MS]).unwrap();
+        let moved = answer(true).unwrap();
+        assert!(moved["startsAt"] == later && moved["endsAt"] == later + 60 * MINUTE && moved["proposal"].is_null());
+        // Turned down, even too late, it only goes.
+        exec(&db, "UPDATE coach_bookings SET starts_at=0,ends_at=1,proposed_start=2,proposed_end=3", []).unwrap();
+        let kept = answer(false).unwrap();
+        assert!(kept["startsAt"] == 0 && kept["proposal"].is_null());
+    }
+
+    /// An account deleted between an upload and its message leaves the picture alone; what nothing refers to goes.
+    #[test]
+    fn a_sweep_spares_the_uploads_under_way() {
+        let (db, state, dir) = (coached_db(), AppState::test(), crate::db::tests::TempDir::new());
+        exec(&db, "INSERT INTO coach_conversations(id,coach_id,student_id,updated_at) VALUES(1,'c','s',0)", []).unwrap();
+        let conversation = json!({"id": 1, "coach_id": "c", "student_id": "s"});
+        let media = |size: i64| Attachment { id: uuid(), kind: "image/png", size, name: String::new() };
+        let (sent, forgotten, refused, stopped) = (media(3), media(3), media(MEDIA_QUOTA), media(3));
+        let uploading = |media: &Attachment| dir.file(&format!("{}.new", media.id));
+        for path in [uploading(&sent), dir.file(&forgotten.id), uploading(&refused), uploading(&stopped)] {
+            fs::write(path, "png").unwrap();
+        }
+        let old = std::time::SystemTime::now() - std::time::Duration::from_millis(2 * DAY_MS as u64);
+        fs::File::options().write(true).open(uploading(&stopped)).unwrap().set_modified(old).unwrap();
+        sweep(&db, &dir.0).unwrap();
+        assert!(uploading(&sent).exists() && !dir.file(&forgotten.id).exists() && !uploading(&stopped).exists());
+        let receive = |media: &Attachment| status(receive(&db, state, &conversation, &json!({"id": "s", "username": "student"}), media, &dir.0));
+        assert_eq!((receive(&sent), receive(&refused)), (200, 413));
+        sweep(&db, &dir.0).unwrap();
+        let left: Vec<_> = fs::read_dir(&dir.0).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(left, [sent.id]);
     }
 
     /// The coaches' list reads every coach's practice at once: what each one alone would show.

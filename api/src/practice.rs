@@ -20,6 +20,11 @@ pub fn is_puzzle(id: &str) -> bool {
     puzzle(id).is_ok()
 }
 
+/// The puzzles of the registry, by their ids.
+pub fn puzzles() -> impl Iterator<Item = &'static str> {
+    REGISTRY["puzzles"].items().iter().map(|puzzle| puzzle["id"].text())
+}
+
 /// A puzzle's name (`3×3`); none once it is retired.
 pub fn puzzle_label(id: &str) -> &str {
     puzzle(id).map_or("", |puzzle| puzzle["label"].text())
