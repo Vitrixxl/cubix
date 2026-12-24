@@ -600,5 +600,8 @@
  "Candy": "Bonbon",
  "Moss": "Moos",
  "Ink": "Tinte",
- "Your {0} record": "Dein Rekord im {0}"
+ "Your {0} record": "Dein Rekord im {0}",
+ "Member": "Mitglied",
+ "{0} is still solving…": "{0} löst noch…",
+ "Not sent · press to try again": "Nicht gesendet · zum Wiederholen drücken"
 }

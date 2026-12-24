@@ -263,7 +263,12 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             let from = kit::glide(ui.ctx(), key, named, Some(named), crate::spring::Spring::smooth);
             let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
             let room = Rect::from_min_max(pos2(head.left() + from + 22.0, head.top()), pos2(head.right() - used - 16.0, head.bottom()));
-            if let Some(i) = area(ui, room, head, |ui| kit::segments(ui, &names)) { out.push(tabs[i].1.clone()) }
+            // They go while a solve runs, as the rest.
+            let pressed = area(ui, room, head, |ui| {
+                ui.multiply_opacity(a);
+                kit::segments(ui, &names)
+            });
+            if let Some(i) = pressed.filter(|_| a > 0.5) { out.push(tabs[i].1.clone()) }
         }
         pen.end(Part::Tabs);
         // Drawn once the navigation is: the dialog stands over everything of the page.

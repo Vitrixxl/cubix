@@ -601,5 +601,8 @@
  "Candy": "Bonbon",
  "Moss": "Mousse",
  "Ink": "Encre",
- "Your {0} record": "Ton record en {0}"
+ "Your {0} record": "Ton record en {0}",
+ "Member": "Membre",
+ "{0} is still solving…": "{0} résout encore…",
+ "Not sent · press to try again": "Non envoyé · appuie pour réessayer"
 }

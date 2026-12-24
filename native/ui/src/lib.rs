@@ -29,6 +29,7 @@ mod social;
 mod spring;
 mod settings;
 mod surface;
+mod swap;
 mod task;
 mod theme;
 mod timer;
@@ -126,6 +127,8 @@ pub struct App {
     menu: Spring,
     content: Spring,
     drawer_key: String,
+    /// The section left with its drawer open, which goes away over the next one.
+    drawer_of: Option<Section>,
     /// A section was just entered: its page is not a change of page.
     entered: bool,
     /// The page shown: whether it has the window for itself, how deep it is in its section, its place among the pages
@@ -229,6 +232,7 @@ impl App {
             menu: Spring::dialog(if std::env::var_os("QBIX_MENU").is_some() { 1.0 } else { 0.0 }),
             content: Spring::smooth(1.0),
             drawer_key: String::new(),
+            drawer_of: None,
             place: (false, 0, 0),
             entered: true,
             // Under the intro the page waits a little low, and rises into place as it opens.
@@ -528,10 +532,14 @@ impl App {
                     // The sections in the navigation's order, along the bottom of the window.
                     let place = |x: Section| shell::MAIN.iter().map(|m| m.0).chain(shell::REST.iter().map(|r| r.0)).position(|y| y == x).unwrap_or(0) as f32;
                     self.way = (place(s) - place(self.section)).signum();
+                    self.drawer_of = (self.drawer.value > 0.0).then_some(self.section);
                     self.section = s;
                     self.entered = true;
                     // The new page's drawer, when it was left open, slides in again.
-                    self.drawer.set(0.0);
+                    if self.page_state().0 {
+                        self.drawer.set(0.0);
+                        self.drawer_of = None;
+                    }
                     self.enter_section()
                 } else {
                     Task::none()
@@ -552,7 +560,8 @@ impl App {
                 let (training_moving, training_task) = self.training.step(dt, at, &mut self.ctx);
                 moving |= training_moving;
                 let (challenges_moving, challenges_task) = self.challenges.step(dt, at, &mut self.ctx);
-                moving |= challenges_moving | self.challenges.tournaments.step(dt, at, &self.ctx);
+                let (match_moving, match_task) = self.challenges.tournaments.step(dt, at, &self.ctx);
+                moving |= challenges_moving | match_moving;
                 if self.intro < intro::END && !self.intro_still {
                     self.intro += dt.min(1.0 / 20.0);
                     if self.intro >= intro::REVEAL { self.enter.to(1.0) }
@@ -566,7 +575,7 @@ impl App {
                 }
                 moving |= self.toast_until.is_some();
                 self.moving = moving;
-                Task::batch([task.map(Message::Timer), training_task.map(Message::Training), challenges_task.map(Message::Challenges)])
+                Task::batch([task.map(Message::Timer), training_task.map(Message::Training), challenges_task.map(Message::Challenges), match_task.map(|m| Message::Challenges(challenges::Msg::Tournaments(m)))])
             }
             // A deletion's question takes the keys: Escape or back leaves it, Enter confirms it.
             Message::Key(keyboard::Event::KeyPressed { key, .. }) if self.ask.is_some() => match key {
@@ -634,10 +643,7 @@ impl App {
             Message::Key(event) => match self.section {
                 Section::Timer => self.timer.key(event, &mut self.ctx).map(Message::Timer),
                 Section::Training => self.training.key(event, &mut self.ctx).map(Message::Training),
-                Section::Challenges if self.challenges.tournaments.play.is_some() => {
-                    self.challenges.tournaments.key(&event, &self.ctx);
-                    Task::none()
-                }
+                Section::Challenges if self.challenges.tournaments.play.is_some() => self.challenges.tournaments.key(&event, &mut self.ctx).map(|m| Message::Challenges(challenges::Msg::Tournaments(m))),
                 Section::Challenges => self.challenges.key(event, &mut self.ctx).map(Message::Challenges),
                 _ => {
                     if let keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), .. } = event
@@ -645,7 +651,7 @@ impl App {
                         match self.section {
                             Section::Profile => self.profile.escape(),
                             Section::Algs => self.algs.escape(),
-                            Section::Social => self.social.escape(),
+                            Section::Social => self.social.escape(&self.ctx),
                             _ => {}
                         }
                     }
@@ -741,7 +747,13 @@ impl App {
                 }
                 _ => Task::none(),
             },
-            Message::Live(LiveIn::Event(_)) => Task::none(),
+            // What was said while it was down is not known: the pages that follow it read again.
+            Message::Live(LiveIn::Event(e)) => {
+                let up = matches!(e, qbix_core::live::Event::Ready(_));
+                if std::mem::replace(&mut self.ctx.online, up) == up { return Task::none() }
+                let duel = if self.section == Section::Challenges || !up { self.challenges.connection(up, &mut self.ctx).map(Message::Challenges) } else { Task::none() };
+                if up && self.section == Section::Social { Task::batch([duel, self.social.enter(&self.ctx).map(Message::Social)]) } else { duel }
+            }
             Message::SyncTick => {
                 self.pull_due = true;
                 Task::none()
@@ -897,7 +909,7 @@ impl App {
         self.entered = false;
         self.drawer.to(if open { 1.0 } else { 0.0 });
         if key != self.drawer_key {
-            if self.drawer.value > 0.05 && !self.drawer_key.is_empty() {
+            if self.drawer.value > 0.05 && !self.drawer_key.is_empty() && !key.is_empty() {
                 self.content.set(0.0);
                 self.content.to(1.0);
             }
@@ -938,6 +950,10 @@ impl App {
 
     fn draw(&self, ui: &mut Ui, out: &mut Vec<Message>) {
         let mut view = self.page(self.section);
+        // The drawer of the section just left goes away, where the page was changed from it.
+        if let Some(left) = self.drawer_of.filter(|_| self.drawer.value > 0.0 && !view.drawer.as_ref().is_some_and(|d| d.open)) {
+            view.drawer = self.page(left).drawer.map(|d| page::Drawer { open: false, ..d });
+        }
         // Ctrl+K's search, over the page and what it shows over itself.
         if self.palette_m.value > 0.002 {
             let (m, under) = (self.palette_m.value, view.overlay.take());

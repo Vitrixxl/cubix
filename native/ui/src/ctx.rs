@@ -77,6 +77,8 @@ pub struct Ctx {
     pub pull: bool,
     /// The app's socket, once connected (messages sent while it is down are dropped).
     pub live: Option<qbix_core::live::Sender>,
+    /// The socket is up.
+    pub online: bool,
     pub ble: Option<crate::ble::Handle>,
     pub smart: Smart,
 }
@@ -85,7 +87,7 @@ impl Ctx {
     pub fn new(mut store: Store) -> Self {
         qbix_core::sync::retry(&mut store);
         let sync = if store.signed_in() { SyncState::Offline } else { SyncState::Local };
-        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: false, pull: false, live: None, ble: None, smart: Smart::default() }
+        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: false, pull: false, live: None, online: false, ble: None, smart: Smart::default() }
     }
 
     /// The store changed: it is written now, and goes up at the next synchronisation.

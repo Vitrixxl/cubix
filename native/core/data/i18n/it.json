@@ -600,5 +600,8 @@
  "Candy": "Caramella",
  "Moss": "Muschio",
  "Ink": "Inchiostro",
- "Your {0} record": "Il tuo record in {0}"
+ "Your {0} record": "Il tuo record in {0}",
+ "Member": "Membro",
+ "{0} is still solving…": "{0} sta ancora risolvendo…",
+ "Not sent · press to try again": "Non inviato · premi per riprovare"
 }
