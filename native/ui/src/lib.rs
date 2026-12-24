@@ -394,6 +394,7 @@ impl App {
             self.queue.push_back(m)
         }
         let before = (theme::revision(), qbix_core::i18n::language());
+        let signed_in = self.ctx.store.signed_in();
         while let Some(m) = self.queue.pop_front() {
             let task = self.update(m);
             self.run(task);
@@ -403,6 +404,8 @@ impl App {
             self.before.keep(&e, qbix_core::i18n::language() != before.1);
             self.look(&e);
         }
+        // The settings of an account signed out of are others: they take their place at once.
+        if signed_in != self.ctx.store.signed_in() && self.section == Section::Settings && let Some(e) = &self.egui { self.before.keep(e, true) }
     }
 
     /// The app's socket, open again when the server or the account changes; the radio, once asked for.
@@ -646,6 +649,8 @@ impl App {
                             Section::Profile => self.profile.escape(),
                             Section::Algs => self.algs.escape(),
                             Section::Social => self.social.escape(),
+                            Section::Settings => self.settings.escape(),
+                            Section::Help => self.help.escape(),
                             _ => {}
                         }
                     }
@@ -717,9 +722,14 @@ impl App {
             Message::Social(m) => self.social.update(m, &mut self.ctx).map(Message::Social),
             Message::Training(m) => self.training.update(m, &mut self.ctx).map(Message::Training),
             Message::Help(m) => self.help.update(m, &mut self.ctx).map(Message::Help),
-            Message::Devices(m) => self.devices.update(m, &mut self.ctx).map(Message::Devices),
+            Message::Devices(m) => {
+                // A radio that was off, or not there, is looked for again.
+                if matches!(m, devices::Msg::Scan) && self.ctx.ble.is_none() { (self.radio, self.radio_started) = (true, false) }
+                self.devices.update(m, &mut self.ctx).map(Message::Devices)
+            }
             Message::Settings(m) => self.settings.update(m, &mut self.ctx).map(Message::Settings),
             Message::Ble(BleIn::Started(h)) => {
+                if self.ctx.smart.scanning { h.send(ble::Command::Scan) }
                 self.ctx.ble = Some(h);
                 Task::none()
             }
@@ -783,15 +793,21 @@ impl App {
         let sm = &mut self.ctx.smart;
         sm.revision += 1;
         match r {
-            ble::Report::Unavailable(e) => sm.error = Some(e),
+            ble::Report::Unavailable(e) => {
+                (sm.error, sm.scanning) = (Some(e), false);
+                self.ctx.ble = None;
+            }
             ble::Report::Found { id, name } => {
                 if !sm.found.iter().any(|f| f.0 == id) { sm.found.push((id, name)) }
             }
             ble::Report::Connecting(name) => {
+                // The identifier asked for stays while it is tried.
+                if sm.need_mac.as_ref().is_some_and(|n| n.0 != name) { sm.need_mac = None }
                 sm.connecting = Some(name);
                 sm.error = None;
             }
             ble::Report::NeedMac { name, guess } => {
+                if sm.need_mac.is_some() { sm.error = Some(qbix_core::t("The cube did not answer")) }
                 sm.connecting = None;
                 sm.need_mac = Some((name, guess));
             }
