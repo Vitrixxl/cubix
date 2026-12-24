@@ -53,15 +53,19 @@ use rusqlite::Connection;
 use std::{
     convert::Infallible,
     env, fs,
+    io::{self, IoSlice},
     net::IpAddr,
     path::{Path, PathBuf},
     pin::Pin,
     process::ExitCode,
+    task::{Context, Poll, ready},
     time::Duration,
 };
 use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     signal::unix::{SignalKind, signal},
+    time::{Sleep, sleep},
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -295,7 +299,7 @@ async fn orphaned() {
     }
     let parent = std::os::unix::process::parent_id();
     while std::os::unix::process::parent_id() == parent {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        sleep(Duration::from_millis(500)).await;
     }
 }
 
@@ -308,7 +312,7 @@ async fn listen(state: &'static AppState, listener: TcpListener) {
             // Out of file descriptors, most likely: some close meanwhile.
             Err(error) => {
                 eprintln!("Accept: {error}");
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                sleep(Duration::from_millis(100)).await;
             }
         }
     }
@@ -317,13 +321,61 @@ async fn listen(state: &'static AppState, listener: TcpListener) {
 /// How long a connection may wait for its next request, and take to send a request's headers.
 const IDLE: Duration = Duration::from_secs(120);
 
+/// A connection that ends gently. Closed with bytes still unread (an upload refused halfway), it would be reset, and its
+/// client would lose the answer: what still comes is thrown away for a moment first.
+struct Line {
+    stream: TcpStream,
+    ending: Option<Pin<Box<Sleep>>>,
+}
+
+impl AsyncRead for Line {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Line {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let line = &mut *self;
+        if line.ending.is_none() {
+            ready!(Pin::new(&mut line.stream).poll_shutdown(cx))?;
+        }
+        let ending = line.ending.get_or_insert_with(|| Box::pin(sleep(Duration::from_millis(500))));
+        let mut unread = [0; 4096];
+        while ending.as_mut().poll(cx).is_pending() {
+            let mut buf = ReadBuf::new(&mut unread);
+            ready!(Pin::new(&mut line.stream).poll_read(cx, &mut buf))?;
+            if buf.filled().is_empty() {
+                break;
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
 async fn connection(state: &'static AppState, stream: TcpStream, peer: IpAddr) {
     let _ = stream.set_nodelay(true);
     let mut server = http1::Builder::new();
     // A client that closes its side after its request still gets its answer.
     server.timer(TokioTimer::new()).header_read_timeout(IDLE).title_case_headers(true).max_buf_size(64 * 1024).half_close(true);
     // An error here is a client gone, or one that speaks no HTTP: nobody to tell.
-    let _ = server.serve_connection(TokioIo::new(stream), service_fn(|req| handle(state, peer, req))).with_upgrades().await;
+    let _ = server.serve_connection(TokioIo::new(Line { stream, ending: None }), service_fn(|req| handle(state, peer, req))).with_upgrades().await;
 }
 
 async fn handle(state: &'static AppState, peer: IpAddr, req: Request<Incoming>) -> Result<Res, Infallible> {

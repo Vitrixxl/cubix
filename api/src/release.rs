@@ -16,7 +16,7 @@ use crate::{
     AppState, VERSION,
     accounts::now,
     error::{ApiError, Result, fail},
-    http::{Reply, Req, Res, accepts, answer, empty, error_answer, file, held, plain, set, store, with},
+    http::{Reply, Req, Res, accepts, answer, empty, error_answer, file, held, json_answer, plain, set, store, with},
     value::{Map, Value, json, parse},
 };
 use base64ct::{Base64, Encoding as _};
@@ -137,11 +137,10 @@ pub async fn upload(state: &'static AppState, mut req: Req) -> Res {
         println!("Stored APK build {} ({}) — {size} bytes", meta["build"], short(meta["commit"].text()));
         Ok(info())
     });
-    respond(&req, stored.await.unwrap_or_else(|error| Err(ApiError::internal(error)))).await
-}
-
-async fn respond(req: &Req, result: Result<Value>) -> Res {
-    answer(accepts(&req.head.headers, "gzip"), result.map(Reply::from)).await
+    match stored.await.unwrap_or_else(|error| Err(ApiError::internal(error))) {
+        Ok(info) => json_answer(StatusCode::OK, info.to_bytes()),
+        Err(error) => error_answer(&error),
+    }
 }
 
 fn short(commit: &str) -> &str {
@@ -236,7 +235,7 @@ pub async fn upload_asset(state: &'static AppState, mut req: Req, hash: &str) ->
         _ => Ok(()),
     };
     match store(&mut req, ASSET_MAX, &dir.join(hash), is_asset).await {
-        Ok((size, _)) => respond(&req, Ok(json!({"size": size}))).await,
+        Ok((size, _)) => json_answer(StatusCode::OK, json!({"size": size}).to_bytes()),
         Err(res) => res,
     }
 }
@@ -284,7 +283,8 @@ pub async fn publish(state: &'static AppState, mut req: Req) -> Res {
         return plain(StatusCode::BAD_REQUEST, "Failed to parse the request body as JSON");
     };
     let stored = tokio::task::spawn_blocking(move || store_update(&body)).await;
-    respond(&req, stored.unwrap_or_else(|error| Err(ApiError::internal(error)))).await
+    let stored = stored.unwrap_or_else(|error| Err(ApiError::internal(error)));
+    answer(accepts(&req.head.headers, "gzip"), stored.map(Reply::from)).await
 }
 
 fn store_update(body: &Value) -> Result<Value> {
@@ -316,7 +316,7 @@ fn store_update(body: &Value) -> Result<Value> {
         return fail(422, "manifest must be the text of this runtime version's manifest");
     };
     let signature = body["signature"].text();
-    if !Base64::decode_vec(signature).is_ok_and(|bytes| (1..=1024).contains(&bytes.len())) {
+    if !Base64::decode_vec(&signature.replace(['\r', '\n'], "")).is_ok_and(|bytes| (1..=1024).contains(&bytes.len())) {
         return fail(422, "signature must be the manifest's signature in base64");
     }
     let update = json!({

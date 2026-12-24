@@ -440,10 +440,12 @@ impl Wca {
             let places: HashMap<&str, usize> = competitions.iter().enumerate().map(|(i, c)| (c["id"].text(), i)).collect();
             let place = |r: &Value| {
                 let event = EVENTS.iter().position(|event| r["event_id"] == *event);
-                (places.get(r["competition_id"].text()).copied().unwrap_or(0), event.unwrap_or(0), -round_order(r["round_type_id"].text()))
+                let place = places.get(r["competition_id"].text()).copied().unwrap_or(0);
+                // A retired event (Magic) comes after 3x3, each kept whole.
+                (place, event.unwrap_or(0), r["event_id"].text().to_owned(), -round_order(r["round_type_id"].text()))
             };
             let mut results: Vec<&Value> = results.items().iter().collect();
-            results.sort_by_key(|r| place(r));
+            results.sort_by_cached_key(|r| place(r));
             let line = |r: &&Value| {
                 let text = |key: &str| Value::from(r[key].text());
                 fields([("competition", text("competition_id")), ("event", text("event_id")), ("round", text("round_type_id"))].into_iter().chain(row(r)))

@@ -19,7 +19,7 @@ use crate::{
     api::{Caller, SYNC_MAX, string},
     coaching, duel,
     error::{ApiError, fail},
-    http::{GZIP_MIN, Req, Res, Sent, pack_up, plain, text},
+    http::{GZIP_MIN, Req, Res, Sent, pack_up, plain, text, well_escaped},
     pack, sync, tournament,
     traffic::{Bucket, key},
     value::{Value, hex, json, parse},
@@ -306,7 +306,7 @@ impl Socket {
                 }
             }
         });
-        let first = first.await.unwrap_or(Err((1001, "Idle")))?;
+        let first = first.await.unwrap_or(Err(GONE))?;
         let body = parse(&first).ok_or(INVALID)?;
         if body["channel"] != "live" || body["type"] != "auth" {
             return Err((1008, "Authentication expected"));
@@ -529,7 +529,12 @@ impl Socket {
         if method != "GET" && (method != "POST" || !path.starts_with("sync?")) {
             return reply(json!({"status": 405}), b"");
         }
-        let (Ok(uri), Ok(method)) = (Uri::try_from(format!("/api/{path}")), method.parse()) else {
+        // An app may leave as they are the few characters an address has to escape ("cases/OLL 21").
+        let target = path.bytes().fold("/api/".to_owned(), |target, c| {
+            if c.is_ascii() && !b" \"<>\\^`{|}".contains(&c) { target + (c as char).encode_utf8(&mut [0]) } else { format!("{target}%{c:02X}") }
+        });
+        let uri = Uri::try_from(target).ok().filter(|uri| well_escaped(uri.path()));
+        let (Some(uri), Ok(method)) = (uri, method.parse()) else {
             return reply(json!({"status": 400}), b"");
         };
         let mut head = hyper::Request::new(()).into_parts().0;

@@ -510,11 +510,14 @@ pub fn serve(request: &HeaderMap, headers: HeaderMap, modified: SystemTime, cont
         Err(true) if size == 0 => Vec::new(),
         Err(outside) => {
             let (why, whole) = if outside { ("invalid range: failed to overlap\n", format!("bytes */{size}")) } else { ("invalid range\n", String::new()) };
-            let mut res = plain(StatusCode::RANGE_NOT_SATISFIABLE, why);
+            let mut refused = plain(StatusCode::RANGE_NOT_SATISFIABLE, why);
             if outside {
-                set(&mut res, header::CONTENT_RANGE, &whole);
+                set(&mut refused, header::CONTENT_RANGE, &whole);
             }
-            return Ok(res);
+            if let Some(vary) = res.headers_mut().remove(header::VARY) {
+                refused.headers_mut().insert(header::VARY, vary);
+            }
+            return Ok(refused);
         }
     };
     // Ranges that overlap to more than the whole: the whole.
@@ -532,7 +535,7 @@ pub fn serve(request: &HeaderMap, headers: HeaderMap, modified: SystemTime, cont
         }
         _ => {
             *res.status_mut() = StatusCode::PARTIAL_CONTENT;
-            let boundary = crate::accounts::random_token();
+            let boundary = &crate::accounts::random_token()[..60];
             let kind = text(res.headers(), header::CONTENT_TYPE).to_owned();
             let mut parts = Vec::new();
             for (i, &range) in ranges.iter().enumerate() {

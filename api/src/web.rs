@@ -107,7 +107,13 @@ impl Site {
         // An app's address with a trailing slash (`/timer/`) is moved for good to the one without.
         if let Some(trimmed) = path.strip_suffix('/').filter(|trimmed| app_path(trimmed).is_some()) {
             let query = head.uri.query().filter(|query| !query.is_empty()).map(|query| format!("?{query}"));
-            return redirect(StatusCode::MOVED_PERMANENTLY, &format!("{trimmed}{}", query.unwrap_or_default()));
+            let to = format!("{trimmed}{}", query.unwrap_or_default());
+            if head.method == "GET" || head.method == "HEAD" {
+                return redirect(StatusCode::MOVED_PERMANENTLY, &to);
+            }
+            let mut res = empty(StatusCode::MOVED_PERMANENTLY);
+            set(&mut res, header::LOCATION, &to);
+            return res;
         }
         match app_path(path) {
             Some((language, page)) => self.page(head, language, &page, solve),
@@ -364,6 +370,22 @@ pub mod tests {
                 assert_eq!((res.status().as_u16(), text(res.headers(), "x-robots-tag")), (200, robots), "{method} {path}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_shared_solve_has_its_own_page() {
+        let site = site(&[]);
+        let solve = r#"{"time_ms":12340,"penalty":"+2","puzzle_id":"333","username":"sam"}"#;
+        let add = move |db: &rusqlite::Connection| {
+            db.execute("INSERT INTO users(id,username) VALUES('u','sam')", [])?;
+            Ok(db.execute("INSERT INTO shared_solves(id,user_id,solve_id,solve) VALUES('abcDEF1234','u',7,?)", [solve])?)
+        };
+        site.db.call(add).await.unwrap();
+        let mut res = get(site, "GET", "/fr/s/abcDEF1234", "").await;
+        let page = String::from_utf8(bytes(&mut res).to_vec()).unwrap();
+        assert_eq!(res.status(), 200);
+        assert!(page.contains(r#"<meta property="og:title" content="14.34+ · 3×3 on Qbix" />"#), "{page}");
+        assert!(page.contains(r#"<meta property="og:url" content="https://example.com/s/abcDEF1234" />"#), "{page}");
     }
 
     #[test]
