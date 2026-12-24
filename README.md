@@ -22,7 +22,7 @@ entraîneur, pour chaque puzzle et chaque langue) sont écrites en HTML au build
 seulement : l'API sert celle de l'adresse (`api/src/web.rs`), sinon `index.html`.
 L'application démarre à côté, invisible, et prend sa place dès qu'elle dessine la page.
 `CUBIX_PRERENDER_JOBS` règle le nombre de processus (par défaut un par cœur, 3 dans
-l'image Docker).
+l'image du serveur).
 
 ```sh
 bun install --frozen-lockfile
@@ -49,12 +49,12 @@ mise à jour à la volée.
 
 ## API
 
-Docker et Docker Compose suffisent pour héberger le serveur :
+`rdock` suffit pour héberger le serveur (Docker aussi, avec les mêmes commandes) :
 
 ```sh
-docker compose up -d --build
+rdock compose up -d --build
 curl --fail http://localhost:3000/api/health
-docker compose logs -f api
+rdock compose logs -f api
 ```
 
 Le service expose l'application web sur `/`, `/api/*` et la WebSocket `/api/live`, qui
@@ -63,9 +63,9 @@ sans requête HTTP de rechargement pendant la connexion.
 L'image construit l'application web dans une étape Bun (dépendances de production
 seulement) et la sert depuis `CUBIX_WEB_DIR` : fichiers précompressés (brotli, gzip),
 bundles nommés par leur contenu et mis en cache définitivement, page toujours revalidée.
-Hors Docker, l'API sert `dist/web` quand il a été construit, sinon l'API seule.
+Hors conteneur, l'API sert `dist/web` quand il a été construit, sinon l'API seule.
 Les comptes, temps, sessions et marques d'apprentissage restent dans le volume `cubix-data`.
-`docker compose down` conserve ce volume. `CUBIX_PORT=8080` change le port publié.
+`rdock compose down` conserve ce volume. `CUBIX_PORT=8080` change le port publié.
 Le serveur Rust est un seul binaire ; les caches des dépendances et de la compilation survivent à l'image.
 Rien ne se compile sur la Raspberry Pi de 4 Go : son image et le build Android se font en local.
 
@@ -78,10 +78,10 @@ bun run dev:api
 CUBIX_API_ORIGIN=http://127.0.0.1:47129 bun run dev
 ```
 
-### API locale avec données de test (Docker)
+### API locale avec données de test (rdock)
 
 ```sh
-bun run dev:docker              # API seedée dans Docker + site local sur http://127.0.0.1:5181
+bun run dev:docker              # API seedée dans rdock + site local sur http://127.0.0.1:5181
 bun run dev:docker --reset      # repart d'une base vide, seedée à nouveau
 bun run dev:docker --stop       # arrête le conteneur, la base est conservée
 ```
@@ -109,14 +109,14 @@ un simple nom d'utilisateur, créé s'il n'existe pas.
 | Administration (`/admin`) | — | `cbx_admin_dev` |
 
 L'API accepte `--host`, `--port`, `--version`, `--init-db` et
-`--import-history <username>`. `CUBIX_DB` choisit le fichier SQLite ; hors Docker,
+`--import-history <username>`. `CUBIX_DB` choisit le fichier SQLite ; hors conteneur,
 il est par défaut sous `$XDG_DATA_HOME/cubix/cubix.db` ou `~/.local/share/cubix/cubix.db`.
 Le catalogue est inclus dans le binaire et les migrations sont automatiques.
 
 Pour attribuer les anciens temps serveur sans propriétaire à un compte existant :
 
 ```sh
-docker compose exec api cubix-api --import-history votre_pseudo
+rdock compose exec api cubix-api --import-history votre_pseudo
 ```
 
 L'import est transactionnel et peut être répété sans duplication.
@@ -133,13 +133,13 @@ Générer (ou remplacer) le jeton sur le Pi, serveur en marche :
 ```sh
 ssh vitrix@82.67.236.74
 cd /srv/pihost/apps/cubix/repo
-docker compose -p pihost-cubix exec api cubix-api admin-token
+rdock compose -p pihost-cubix exec api cubix-api admin-token
 ```
 
 pihost n'a pas de commande `exec` ; en une ligne, sans passer par le dossier :
 
 ```sh
-ssh vitrix@82.67.236.74 'docker exec $(docker ps -qf label=com.docker.compose.project=pihost-cubix -f label=com.docker.compose.service=api) cubix-api admin-token'
+ssh vitrix@82.67.236.74 'rdock exec $(rdock ps -qf label=com.docker.compose.project=pihost-cubix -f label=com.docker.compose.service=api) cubix-api admin-token'
 ```
 
 La commande affiche `cbx_admin_…` (256 bits aléatoires) une seule fois, puis s'arrête. Ouvrir

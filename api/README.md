@@ -2,7 +2,7 @@
 
 Rust, `hyper` sur `tokio`, et SQLite embarqué (`rusqlite`). Le binaire `cubix-api` sert les API HTTP et
 WebSocket et, quand elle est construite (`CUBIX_WEB_DIR`, sinon `dist/web`), l’application web.
-Voir le [README principal](../README.md) pour `docker compose up` et `bun run dev:docker`.
+Voir le [README principal](../README.md) pour `rdock compose up` et `bun run dev:docker`.
 
 ## Construire et lancer
 
@@ -22,7 +22,7 @@ migrations sont automatiques (`--init-db` ne fait que cela). Autres commandes : 
 Un `.env` du répertoire courant ou de ses parents est chargé au démarrage, sans écraser l’environnement.
 
 L’image de production est le `Dockerfile` racine. Le compilateur y tourne toujours sur la machine qui construit et vise
-l’architecture demandée : `docker build --platform linux/arm64 .` depuis un PC x86 n’émule que la petite étape finale.
+l’architecture demandée : `rdock build --platform linux/arm64 .` depuis un PC x86 n’émule que la petite étape finale.
 `FEATURES=seed` donne l’image de dev (`compose.dev.yaml`).
 
 ## Tests
@@ -83,4 +83,4 @@ base par `VACUUM INTO` (connexion à part, l’application n’est pas bloquée)
 `backups/cubix-AAAA-MM-JJ.db` à côté de `CUBIX_DB` (`/var/lib/cubix/backups` en production), garde
 les 7 dernières et ne touche à aucun autre fichier. `CUBIX_BACKUP_DIR` change le répertoire, `off`
 désactive. `cubix-api backup [chemin]` fait une copie tout de suite, serveur en marche, par exemple
-pour une copie hors site : `docker exec <conteneur> cubix-api backup /var/lib/cubix/offsite.db`.
+pour une copie hors site : `rdock exec <conteneur> cubix-api backup /var/lib/cubix/offsite.db`.

@@ -14,7 +14,7 @@ avec `--no-push`) détaché : la landing page (`dist/deploy`) et l’app native
 (`dist/deploy/download`) sont construites ici et envoyées dans le repo du Pi (hors
 git), où `dist/web` pointe vers elles (l’app web n’est plus construite ni
 déployée : celle du serveur reste telle quelle), puis
-quand l'API a changé, son image arm64 est construite ici aussi (Docker, jamais sur le
+quand l'API a changé, son image arm64 est construite ici aussi (`rdock`, jamais sur le
 Pi : un build sature ses 4 Go et fait tomber tous les sites), chargée sur le Pi, et
 `ssh vitrix@82.67.236.74 pihost update cubix` relance le conteneur, qui
 monte `dist/web`. Le script attend que le serveur réponde avec ce commit et
@@ -25,11 +25,13 @@ pendant ce temps. Le log est dans
 terminé. Lire le log à la fin, vérifier que le déploiement a réussi et signaler
 toute erreur. `bun run deploy` reste disponible pour un déploiement au premier plan.
 
+Conteneurs : toujours `rdock`, jamais `docker` (mêmes commandes, mêmes options).
+
 Avant de valider quoi que ce soit (commit, push, mise en prod), lancer le dev
-dans Docker et laisser l’utilisateur valider lui-même la modification :
+dans `rdock` et laisser l’utilisateur valider lui-même la modification :
 
 ```sh
-bun run dev:docker             # API seedée dans Docker + site local sur http://localhost:5181
+bun run dev:docker             # API seedée dans rdock + site local sur http://localhost:5181
 ```
 
 Si la stack tourne déjà (conteneur `cubix-dev-api-1`, site sur le port 5181),

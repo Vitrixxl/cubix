@@ -1,4 +1,4 @@
-/** Local development against a seeded API in Docker (compose.dev.yaml): builds and starts the container,
+/** Local development against a seeded API in rdock (compose.dev.yaml): builds and starts the container,
  * then serves the local web sources on localhost:5181 with /api proxied to it (desktop/dev.ts).
  *   bun run dev:docker             the web app, for a browser
  *   bun run dev:docker --reset     a fresh database, seeded again
@@ -6,7 +6,7 @@
  * The container keeps running after this script; the data lives in the `cubix-dev_data` volume. */
 import { resolve } from "node:path";
 process.chdir(resolve(import.meta.dir, ".."));
-const compose = ["docker", "compose", "-f", "compose.dev.yaml"];
+const compose = ["rdock", "compose", "-f", "compose.dev.yaml"];
 const run = async (command: string[]) => {
   if (await Bun.spawn(command, { stdout: "inherit", stderr: "inherit", stdin: "inherit" }).exited) process.exit(1);
 };

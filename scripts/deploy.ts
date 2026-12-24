@@ -13,6 +13,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "..");
@@ -57,8 +58,14 @@ const IMAGE_LOG = resolve(root, "dist/image.log");
 mkdirSync(resolve(root, "dist"), { recursive: true });
 const image = api && new Promise<number>((done) => {
   const log = openSync(IMAGE_LOG, "w");
+  // Always the same folder: rdock drops a Dockerfile's old layers, which it knows by its path.
+  const context = join(homedir(), ".cache/cubix-deploy/image");
+  // An rdock from before --platform makes an image for this machine, which the Pi could not run.
+  const script = `set -e; rm -rf "$0"; mkdir -p "$0"; git archive ${head} Dockerfile api data | tar -xf - -C "$0"
+rdock build --platform linux/arm64 --build-arg CUBIX_BUILD_NUMBER=${build} --build-arg CUBIX_COMMIT=${head} -t ${IMAGE} "$0"
+[ "$(rdock image inspect --format '{{.Architecture}}' ${IMAGE})" = arm64 ] || { echo "This rdock does not build for arm64: update it."; exit 1; }`;
   // The build number and the commit go to the image as build arguments: it reads no git history.
-  spawn("bash", ["-o", "pipefail", "-c", `git archive ${head} Dockerfile api data | docker build --platform linux/arm64 --build-arg CUBIX_BUILD_NUMBER=${build} --build-arg CUBIX_COMMIT=${head} -t ${IMAGE} -`], { cwd: root, stdio: ["ignore", log, log] })
+  spawn("bash", ["-o", "pipefail", "-c", script, context], { cwd: root, stdio: ["ignore", log, log] })
     .on("exit", (code) => { closeSync(log); done(code ?? 1); });
 });
 // Away from dist/web, which the development server serves.
@@ -89,10 +96,9 @@ run("bash", ["-o", "pipefail", "-c", `tar -C "${WEB}" -cf - --verbatim-files-fro
 if (image) {
   if ((await image) !== 0) {
     console.error(`Building the API's image failed: ${IMAGE_LOG}\n${readFileSync(IMAGE_LOG, "utf8").slice(-2000)}`);
-    console.error("On an \"exec format error\", arm64 emulation is off (a restart loses it): docker run --privileged --rm tonistiigi/binfmt --install arm64");
     process.exit(1);
   }
-  run("bash", ["-o", "pipefail", "-c", `docker save ${IMAGE} | zstd -3 -T0 -q | ssh ${PI} 'set -o pipefail; zstd -dcq | docker load'`]);
+  run("bash", ["-o", "pipefail", "-c", `rdock save ${IMAGE} | zstd -3 -T0 -q | ssh ${PI} 'set -o pipefail; zstd -dcq | rdock load'`]);
   run("ssh", [PI, "pihost", "update", APP]);
 }
 // dist/web then links to the new build, renamed over the old link at once; the previous build stays for the pages
