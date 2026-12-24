@@ -129,7 +129,8 @@ impl<'a> Line<'a> {
         let kept = if words_s.y > 0.0 { row_h } else { ui.data(|d| d.get_temp(kind)).unwrap_or(0.0) };
         let whole = Rect::from_min_size(card.min, vec2(card.width(), kept + 2.0 * pad));
         if kept > 0.0 && !ui.is_rect_visible(whole) {
-            ui.advance_cursor_after_rect(whole.with_max_y(whole.bottom() - pad));
+            ui.add_space(pad);
+            ui.allocate_exact_size(vec2(card.width(), kept), Sense::hover());
             ui.add_space(pad);
             // As many ids as its parts would take: those of what follows do not depend on what is seen.
             ui.skip_ahead_auto_ids(2 + usize::from(self.lead.is_some()) + usize::from(has_right));
@@ -1036,11 +1037,11 @@ mod tests {
             let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 2000.0))), ..Default::default() }, |ui| {
                 ui.set_clip_rect(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, clip)));
                 rows(ui, |ui| for i in 0..12 {
-                    line(format!("Line {i}")).sub("under it").show(ui);
+                    line(format!("Line {i}")).sub("under it").value("12.34").show(ui);
                     line("Pressed").on(true).show(ui);
                     line("Its lead").lead(|ui| { icon_label(ui, icon::TIMER, 20.0, ink()); }).value("12.34").show(ui);
                     if frame > 0 && ui.ctx().will_discard() { continue }
-                    if i == 11 { told.push((frame, ui.next_auto_id(), ui.min_rect().height().round())) }
+                    if i == 11 { told.push((frame, ui.next_auto_id(), ui.min_rect().height())) }
                 });
             });
         }
