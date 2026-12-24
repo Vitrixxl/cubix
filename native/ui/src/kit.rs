@@ -308,6 +308,31 @@ pub fn glide(ctx: &egui::Context, id: egui::Id, from: f32, target: Option<f32>, 
     v
 }
 
+/// What a place says, when what it says changes: what was there goes out whole, then what takes its place comes in. The
+/// value to show now and how much of it shows; `key` tells one from another, `at_once` lets nothing be seen of the change.
+pub fn relay<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, id: egui::Id, key: &str, value: T, at_once: bool) -> (T, f32) {
+    let (now, dt) = (ctx.cumulative_frame_nr(), ctx.input(|i| i.stable_dt).min(1.0 / 20.0));
+    type Kept<T> = (String, T, crate::spring::Spring, u64);
+    let (shown, k, moving) = ctx.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with::<Kept<T>>(id, || (key.to_string(), value.clone(), crate::spring::Spring::quick(1.0), now));
+        // Not there the frame before, it has nothing to go out from.
+        if at_once || crate::turn::arrives() || s.3 + 1 < now { (s.0, s.2) = (key.to_string(), crate::spring::Spring::quick(1.0)) }
+        s.3 = now;
+        let same = s.0 == key;
+        s.2.to(if same { 1.0 } else { 0.0 });
+        let mut moving = s.2.step(dt);
+        if !same && s.2.value < 0.04 {
+            s.0 = key.to_string();
+            s.2.set(0.0);
+            moving = true;
+        }
+        if s.0 == key { s.1 = value }
+        (s.1.clone(), s.2.value.clamp(0.0, 1.0), moving)
+    });
+    if moving { ctx.request_repaint() }
+    (shown, k)
+}
+
 /// Confetti thrown up from `from`, `t` seconds after, in the accent and the app's hues: they fly, slow, fall
 /// fluttering and fade. `scale` shrinks the throw on a small screen.
 pub fn confetti(ctx: &egui::Context, from: Rect, t: f32, scale: f32) {
@@ -373,16 +398,16 @@ pub fn field_of(ui: &mut Ui, placeholder: &str, value: &mut String, size: f32, m
     }).inner
 }
 
-/// A time laid out character by character, close together: its width, each character and where it stands. Running, every
-/// digit takes the widest one's place, so that the time does not tremble.
-fn spaced(ui: &Ui, s: &str, size: f32, running: bool) -> (f32, Vec<(f32, std::sync::Arc<egui::Galley>)>) {
+/// A time laid out character by character, close together: its width, each character and where it stands. Running
+/// (`even` 1), every digit takes the widest one's place, so that the time does not tremble.
+fn spaced(ui: &Ui, s: &str, size: f32, even: f32) -> (f32, Vec<(f32, std::sync::Arc<egui::Galley>)>) {
     let glyph = |c: char| ui.fonts_mut(|f| f.layout_no_wrap(c.to_string(), egui::FontId::new(size, display(600)), egui::Color32::PLACEHOLDER));
-    let wide = if running { ('0'..='9').map(|c| glyph(c).size().x).fold(0.0, f32::max) } else { 0.0 };
+    let wide = if even > 0.0 { ('0'..='9').map(|c| glyph(c).size().x).fold(0.0, f32::max) } else { 0.0 };
     let (mut x, mut out) = (0.0, vec![]);
     for c in s.chars() {
         let g = glyph(c);
         let own = g.size().x;
-        let w = if c.is_ascii_digit() { own.max(wide) } else { own };
+        let w = if c.is_ascii_digit() { own + (wide - own).max(0.0) * even } else { own };
         out.push((x + (w - own) / 2.0, g));
         x += w - size * 0.045;
     }
@@ -391,18 +416,22 @@ fn spaced(ui: &Ui, s: &str, size: f32, running: bool) -> (f32, Vec<(f32, std::sy
 
 /// The room a first digit keeps at its left: large digits stand where their ink begins, under what is over them. Not
 /// while they run, where each would move the others.
-fn bearing(glyphs: &[(f32, std::sync::Arc<egui::Galley>)], running: bool) -> f32 { glyphs.first().filter(|_| !running).and_then(|(_, g)| g.rows.first()?.row.glyphs.first().map(|g| g.uv_rect.offset.x)).unwrap_or(0.0) }
+fn bearing(glyphs: &[(f32, std::sync::Arc<egui::Galley>)], even: f32) -> f32 { (1.0 - even) * glyphs.first().and_then(|(_, g)| g.rows.first()?.row.glyphs.first().map(|g| g.uv_rect.offset.x)).unwrap_or(0.0) }
 
-pub fn digits_width(ui: &Ui, s: &str, size: f32, running: bool) -> f32 { spaced(ui, s, size, running).0 }
+pub fn digits_width(ui: &Ui, s: &str, size: f32, running: bool) -> f32 { digits_width_even(ui, s, size, running as u8 as f32) }
+pub fn digits_width_even(ui: &Ui, s: &str, size: f32, even: f32) -> f32 { spaced(ui, s, size, even).0 }
 
 /// The colour of a time that is less, as much or more than the one before.
 pub fn change_colour(order: std::cmp::Ordering) -> fn() -> Color { match order { std::cmp::Ordering::Less => ok, std::cmp::Ordering::Equal => ink3, std::cmp::Ordering::Greater => bad } }
 
 /// A time in large digits, its left and its middle at `at`, whatever the page's colour covers of it: over the edge in
 /// the ground's ink, under it in the colour's (`colour` is asked on each side).
-pub fn digits(ui: &Ui, at: egui::Pos2, s: &str, size: f32, running: bool, colour: impl Fn() -> Color) {
-    let glyphs = spaced(ui, s, size, running).1;
-    let at = at - vec2(bearing(&glyphs, running), 0.0);
+pub fn digits(ui: &Ui, at: egui::Pos2, s: &str, size: f32, running: bool, colour: impl Fn() -> Color) { digits_even(ui, at, s, size, running as u8 as f32, colour) }
+
+/// `digits` on their way from a time at rest to one that runs, `even` of it.
+pub fn digits_even(ui: &Ui, at: egui::Pos2, s: &str, size: f32, even: f32, colour: impl Fn() -> Color) {
+    let glyphs = spaced(ui, s, size, even).1;
+    let at = at - vec2(bearing(&glyphs, even), 0.0);
     crate::block::split(&crate::block::painter(ui), |p| {
         for (x, g) in &glyphs { p.galley_with_override_text_color(egui::pos2(at.x + x, at.y - g.size().y / 2.0), g.clone(), colour().into()); }
     });
@@ -410,15 +439,20 @@ pub fn digits(ui: &Ui, at: egui::Pos2, s: &str, size: f32, running: bool, colour
 
 /// A time in large digits, of one colour, where nothing crosses it: in a sheet, in a scroll.
 pub fn digits_on(ui: &Ui, at: egui::Pos2, s: &str, size: f32, colour: Color) {
-    let glyphs = spaced(ui, s, size, false).1;
-    let at = at - vec2(bearing(&glyphs, false), 0.0);
+    let glyphs = spaced(ui, s, size, 0.0).1;
+    let at = at - vec2(bearing(&glyphs, 0.0), 0.0);
     for (x, g) in glyphs { ui.painter().galley_with_override_text_color(egui::pos2(at.x + x, at.y - g.size().y / 2.0), g, colour.into()); }
 }
 
 /// What a page says when it has nothing to show yet: a title and a line, no picture.
 pub fn empty(ui: &mut Ui, title: impl Into<String>, sub: impl Into<String>) {
+    let sub = sub.into();
     ui.vertical_centered(|ui| {
-        ui.set_max_width(ui.available_width().min(380.0));
+        let most = ui.available_width().min(380.0);
+        // Lines as long as each other: the last one is not left with a word alone.
+        let whole = press::galley(ui, sub.clone(), 14.0, 400, ink3(), f32::INFINITY).size().x;
+        let lines = (whole / most).ceil().max(1.0);
+        ui.set_max_width(if lines > 1.0 { (whole / lines * 1.15).min(most) } else { most });
         ui.spacing_mut().item_spacing.y = 4.0;
         tx(ui, title, 17.0, 600, ink());
         ui.add(egui::Label::new(rich(sub, 14.0, 400, ink3())).wrap().halign(Align::Center).selectable(false));
@@ -520,7 +554,7 @@ pub fn phone() -> bool { PHONE.load(std::sync::atomic::Ordering::Relaxed) }
 pub fn set_phone(on: bool) { PHONE.store(on, std::sync::atomic::Ordering::Relaxed) }
 /// A tool of the page's bar: a quiet icon on the desktop, a filled square under the thumb on a phone.
 pub fn tool_look() -> Look { if phone() { Look::Soft } else { Look::Ghost } }
-pub fn tool_size() -> f32 { if phone() { 44.0 } else { 36.0 } }
+pub fn tool_size() -> f32 { if phone() { 44.0 } else if crate::ctx::android() { 40.0 } else { 36.0 } }
 
 /// A hairline across.
 pub fn rule(ui: &mut Ui) {
@@ -988,8 +1022,8 @@ pub fn card_button(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, on: 
     }).response.rect;
     let response = ui.interact(rect, id, Sense::click());
     let (h, p) = crate::press::springs(ui, id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
-    let (rest, _) = press::worn(ui, id, Look::Chip { on }, if on { acc_tint2() } else { sunken() }, [Color::TRANSPARENT; 3]);
-    let fill = if on { rest } else { mix(rest, mix(track(), crate::theme::line2(), p), h.max(p)) };
+    let fill = if on { acc_tint2() } else { mix(sunken(), mix(track(), crate::theme::line2(), p), h.max(p)) };
+    let (fill, _) = press::worn(ui, id, Look::Chip { on }, fill, [Color::TRANSPARENT; 3]);
     ui.painter().set(ground, egui::epaint::RectShape::filled(rect, 14, fill));
     response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }

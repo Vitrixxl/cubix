@@ -204,7 +204,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         if let Some(lead) = lead { area(ui, Rect::from_min_size(page.min, vec2(page.width(), 40.0)), window, |ui| ui.horizontal_centered(|ui| lead(ui, out))); }
         pen.end(Part::Title);
         // The row leaves with the navigation while a solve runs: nothing there takes a touch meant for the pad.
-        if let Some(row) = l.row.filter(|_| a > 0.5) { pages_list = on_controls(row.center().y, (changing && stays).then_some(tone), || phone_row(ui, row, tabs, tools, a, menu, on_menu, &mut pen, out)) }
+        if let Some(row) = l.row.filter(|_| a > 0.02) { pages_list = on_controls(row.center().y, (changing && stays).then_some(tone), || phone_row(ui, row, tabs, tools, a, menu, on_menu, &mut pen, out)) }
         pen.end(Part::Tabs);
         // The navigation gives its place to what the app has to say, and has it back.
         let nav = if note.is_some() { a * (1.0 - telling * 2.0).max(0.0) } else { a };
@@ -347,7 +347,7 @@ fn nav_button(ui: &mut Ui, cell: Rect, g: char, size: f32, on: bool, label: Opti
     let c = fade(if on { ink() } else { ink3() }, a);
     let mut bits = vec![Bit::Icon(g, size, c)];
     if let Some(name) = label { bits.push(Bit::Text(name, 14.0, 600, c)) }
-    press(Look::Nav { on: false }, bits).spacing(8.0).radius(12.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.5).id(("nav", g)).show_at(ui, cell)
+    press(Look::Nav { on: false }, bits).spacing(8.0).radius(12.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.02).id(("nav", g)).show_at(ui, cell)
 }
 
 /// The mark under the section shown: it glides from the one left to the one entered.
@@ -460,13 +460,66 @@ fn sections<M>(ui: &mut Ui, section: Section, user: String, signed_in: bool, syn
 /// Where a coffee is offered to the one making the app.
 const COFFEE: &str = "https://buymeacoffee.com/vitrixxl";
 
-fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: Option<M>, close: M, f: f32, out: &mut Vec<M>) {
+/// What a drawer showed as it was last drawn, and what it showed before that, on its way out.
+#[derive(Clone, Default)]
+struct Pages {
+    key: String,
+    last: std::sync::Arc<Vec<egui::epaint::ClippedShape>>,
+    left: std::sync::Arc<Vec<egui::epaint::ClippedShape>>,
+    /// The way back was taken: the new one comes from the left.
+    back: bool,
+    at: u64,
+}
+
+fn pages() -> egui::Id { egui::Id::unique("drawer-pages") }
+
+/// Draws what a drawer shows in `room`, `e` of the way from what it showed before: that slides out whole as this comes in,
+/// one further from the right, one it goes back to from the left.
+fn paged(ui: &mut Ui, key: String, room: Rect, e: f32, add: impl FnOnce(&mut Ui)) {
+    let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
+    let start = ctx.graphics_mut(|g| g.entry(layer).next_idx().0);
+    add(ui);
+    let now = ctx.cumulative_frame_nr();
+    let mut p = ctx.data(|d| d.get_temp::<Pages>(pages())).unwrap_or_default();
+    // Just opened, nothing leaves it.
+    if p.at + 1 < now { p = Pages { key: key.clone(), ..Default::default() } }
+    if p.key != key { (p.key, p.left) = (key, std::mem::take(&mut p.last)) }
+    if e >= 1.0 { (p.left, p.back) = Default::default() }
+    p.at = now;
+    let way = if p.back { -room.width() } else { room.width() };
+    let px = ctx.pixels_per_point();
+    let by = |x: f32| vec2((x * px).round() / px, 0.0);
+    let gone = by(-e * way);
+    ctx.graphics_mut(|g| {
+        let list = g.entry(layer);
+        let end = list.next_idx().0;
+        p.last = std::sync::Arc::new(list.all_entries().skip(start).cloned().collect());
+        if p.left.is_empty() { return }
+        let moved = |s: &mut egui::epaint::ClippedShape, d: Vec2| {
+            s.clip_rect = s.clip_rect.translate(d).intersect(room);
+            s.transform_after_tessellation = egui::emath::TSTransform::from_translation(d) * s.transform_after_tessellation;
+        };
+        for i in start..end { list.mutate_shape(egui::layers::ShapeIdx(i), |s| moved(s, gone + by(way))) }
+        for s in p.left.iter() {
+            let at = list.next_idx();
+            list.add(s.clip_rect, s.shape.clone());
+            list.mutate_shape(at, |x| {
+                x.transform_after_tessellation = s.transform_after_tessellation;
+                moved(x, gone)
+            });
+        }
+    });
+    ctx.data_mut(|d| { d.insert_temp(pages(), p); });
+}
+
+fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: Option<M>, close: M, out: &mut Vec<M>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        let round = |g| press(Look::Soft, vec![Bit::Icon(g, 17.0, fade(ink2(), f))]).width(40.0).padding(0.0, 0.0);
+        let round = |g| press(Look::Soft, vec![Bit::Icon(g, 17.0, ink2())]).width(40.0).padding(0.0, 0.0);
         if let Some(b) = back
             && round(icon::BACK).show(ui).clicked()
         {
+            ui.data_mut(|d| d.get_temp_mut_or_default::<Pages>(pages()).back = true);
             out.push(b)
         }
         egui::Sides::new().shrink_left().show(
@@ -474,8 +527,8 @@ fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: 
             |ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    kit::tx(ui, title, 20.0, 600, fade(ink(), f));
-                    if let Some(s) = sub { kit::tx(ui, s, 13.0, 500, fade(ink3(), f)); }
+                    kit::tx(ui, title, 20.0, 600, ink());
+                    if let Some(s) = sub { kit::tx(ui, s, 13.0, 500, ink3()); }
                 });
             },
             |ui| {
@@ -497,7 +550,6 @@ fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f3
     let m = open.clamp(0.0, 1.0);
     if m <= 0.002 { return }
     let c = content.clamp(0.0, 1.0);
-    let f = c * c;
     if scrim(ui, window, 0.45 * m, egui::Id::unique("drawer")) { out.push(d.close.clone()) }
     let w = (if d.wide { DRAWER_WIDE } else { DRAWER }).min(window.width() - 64.0);
     let h = (window.height() * 0.84).min(780.0);
@@ -509,14 +561,11 @@ fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f3
         let inner = rect.shrink2(vec2(24.0, 22.0));
         let ctx = ui.ctx().clone();
         kit::modal(&ctx, || {
-            area(ui, inner, rect, |ui| {
+            paged(ui, d.key, rect, c, |ui| area(ui, inner, rect, |ui| {
                 ui.spacing_mut().item_spacing.y = 18.0;
-                drawer_head(ui, d.title, d.sub, d.back, d.close, f, out);
-                let below = ui.available_rect_before_wrap();
+                drawer_head(ui, d.title, d.sub, d.back, d.close, out);
                 (d.body)(ui, out);
-                // A change of what it shows fades in under a veil of the dialog's colour.
-                if f < 1.0 { fill(ui.painter(), below, 0.0, fade(ground(), (1.0 - f) * 0.9)) }
-            })
+            }))
         });
     });
 }
@@ -541,8 +590,11 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
         afloat(ui, inner, Rect::from_min_max(pos2(pane.left(), inner.top() - 2.0), pos2(pane.right(), inner.bottom() + 2.0)), |ui| {
             ui.spacing_mut().item_spacing.y = 16.0;
             grab(ui);
-            drawer_head(ui, d.title, d.sub, d.back, d.close, c, out);
-            (d.body)(ui, out);
+            let shown = Rect::from_min_max(pos2(pane.left(), ui.cursor().top()), pane.max);
+            paged(ui, d.key, shown, c, |ui| {
+                drawer_head(ui, d.title, d.sub, d.back, d.close, out);
+                (d.body)(ui, out);
+            });
         })
     });
 }
@@ -610,7 +662,7 @@ impl<M: Clone> Note<M> {
             x = at.left() - gap;
             at
         };
-        let on = k > 0.5;
+        let on = k > 0.02;
         let cross = place(Self::CROSS, 40.0, 8.0);
         let shut = press(Look::Ghost, vec![Bit::Icon(icon::CLOSE, 18.0, fade(ink(), k))]).radius(12.0).padding(0.0, 0.0).opacity(k).enabled(on).id("note-close").show_at(ui, cross);
         if kit::hint(shut, t("Close")).clicked() { out.push(self.close) }

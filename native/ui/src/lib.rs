@@ -862,7 +862,7 @@ impl App {
     /// The page's drawer (whether it is open, and what it shows), which of the section's pages is shown (`place`).
     fn page_state(&self) -> (bool, String, (bool, i32, usize)) {
         let v = self.page(self.section);
-        let tab = v.tabs.iter().position(|t| t.2).unwrap_or(0);
+        let tab = v.tabs.iter().position(|t| t.2).unwrap_or(v.page);
         let (open, key) = v.drawer.map_or((false, String::new()), |d| (d.open, d.key));
         (open, key, (v.solo, v.depth, tab))
     }

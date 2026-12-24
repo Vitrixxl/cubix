@@ -252,6 +252,7 @@
  "Solve {0} of 5": "Résolution {0} sur 5",
  "Something went wrong. Please try again.": "Une erreur s’est produite. Réessaie.",
  "Space shows the answer, then counts it known; Backspace, missed.": "Espace affiche la réponse, puis la compte réussie ; Retour arrière, ratée.",
+ "Tap to start the inspection": "Touche pour lancer l’inspection",
  "Space starts the inspection": "Espace lance l’inspection",
  "Standard deviation": "Écart type",
  "Start again": "Recommencer",

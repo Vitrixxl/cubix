@@ -25,7 +25,7 @@ pub struct Drawer<'a, M> {
     pub wide: bool,
     /// Whether it is open: the shell keeps drawing a closing drawer until it is gone.
     pub open: bool,
-    /// What it shows: a change cross-fades the content.
+    /// What it shows: as it changes, the one before slides out and the new one in.
     pub key: String,
     pub title: String,
     pub sub: Option<String>,
@@ -52,6 +52,8 @@ pub struct View<'a, M> {
     pub solo: bool,
     /// How deep the page is in its section: one deeper slides in from the right, one less deep from the left.
     pub depth: i32,
+    /// Which page of its section it is where no tab says so (the timer's puzzle): one further comes in from the right.
+    pub page: usize,
     /// What the page has to say, in a few words under its title.
     pub say: Option<String>,
     /// The colour the page stands on its ground.
@@ -59,7 +61,7 @@ pub struct View<'a, M> {
 }
 
 impl<'a, M: 'a> View<'a, M> {
-    pub fn new(title: String, body: impl FnOnce(&mut Ui, &mut Vec<M>) + 'a) -> Self { Self { title, lead: None, tabs: vec![], tools: vec![], body: Box::new(body), drawer: None, overlay: None, chrome: 1.0, more: None, solo: false, depth: 0, say: None, block: Default::default() } }
+    pub fn new(title: String, body: impl FnOnce(&mut Ui, &mut Vec<M>) + 'a) -> Self { Self { title, lead: None, tabs: vec![], tools: vec![], body: Box::new(body), drawer: None, overlay: None, chrome: 1.0, more: None, solo: false, depth: 0, page: 0, say: None, block: Default::default() } }
 
     pub fn map<N: 'a>(self, f: impl Fn(M) -> N + Clone + 'a) -> View<'a, N> {
         View {
@@ -74,6 +76,7 @@ impl<'a, M: 'a> View<'a, M> {
             more: self.more.map(|(n, v, m)| (n, v, f(m))),
             solo: self.solo,
             depth: self.depth,
+            page: self.page,
             say: self.say,
             block: self.block,
         }

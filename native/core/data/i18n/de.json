@@ -252,6 +252,7 @@
  "Solve {0} of 5": "Solve {0} von 5",
  "Something went wrong. Please try again.": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
  "Space shows the answer, then counts it known; Backspace, missed.": "Leertaste zeigt die Antwort und zählt sie dann als gewusst; Rücktaste als verpasst.",
+ "Tap to start the inspection": "Tippen startet die Inspektion",
  "Space starts the inspection": "Leertaste startet die Inspektion",
  "Standard deviation": "Standardabweichung",
  "Start again": "Neu starten",

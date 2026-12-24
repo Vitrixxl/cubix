@@ -317,7 +317,7 @@ struct Worn {
     k: Spring,
 }
 
-/// The fill of `look` at rest and the colours written on it: chosen or let go, a button goes from one to the other.
+/// The fill of `look` and the colours written on it: chosen or let go, a button goes from one to the other.
 pub fn worn(ui: &Ui, id: egui::Id, look: Look, fill: Color, inks: Inks) -> (Color, Option<Inks>) {
     let dt = ui.input(|i| i.stable_dt).min(1.0 / 20.0);
     let fresh = crate::turn::arrives();
@@ -353,8 +353,9 @@ fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, r: f32, opacity: f32,
     let corner = ((if r == 10.0 && rect.height() <= 34.0 { 8.0 } else { r }) * 1.4).min(rect.height() / 2.0) * s;
     let strength = if enabled { 1.0 } else { 0.45 } * opacity;
     let (rest, over, pressed) = fills(look);
-    let (rest, inks) = worn(ui, id, look, rest, layout.inks);
-    let colour = fade(mix(mix(rest, over, h), pressed, p), strength);
+    // As it is under the pointer: chosen there, it goes from the one to the other too.
+    let (colour, inks) = worn(ui, id, look, mix(mix(rest, over, h), pressed, p), layout.inks);
+    let colour = fade(colour, strength);
     let painter = ui.painter();
     let quiet = matches!(look, Look::Ghost | Look::Tab { on: false } | Look::Nav { on: false });
     let colour = if !enabled && !quiet { fade(track(), opacity) } else { colour };
