@@ -4,6 +4,7 @@
 use crate::store::{Op, Session, Solve, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 
 /// A batch of operations ready to go up, as /sync takes them.
 #[derive(Clone, Debug)]
@@ -17,8 +18,8 @@ pub struct Push {
 pub fn next_push(store: &mut Store, single: bool) -> Option<Push> {
     let mut ids = vec![];
     let mut ops = vec![];
-    let mut pending_sessions = std::collections::HashSet::new();
-    let mut pending_solves = std::collections::HashSet::new();
+    let mut pending_sessions = HashSet::new();
+    let mut pending_solves = HashSet::new();
     let mut orphans = vec![];
     for op in store.outbox.iter().filter(|o| o.error.is_none()) {
         if ops.len() == if single { 1 } else { 100 } { break }
@@ -36,7 +37,7 @@ pub fn next_push(store: &mut Store, single: bool) -> Option<Push> {
         }
     }
     // Changes to a row neither here nor on the server: nothing to send.
-    store.outbox.retain(|o| !orphans.contains(&o.id));
+    if !orphans.is_empty() { store.outbox.retain(|o| !orphans.contains(&o.id)) }
     (!ops.is_empty()).then(|| Push { ids, body: json!({ "operations": ops }) })
 }
 
@@ -46,7 +47,7 @@ enum Resolved {
     Never,
 }
 
-fn resolve(store: &Store, op: &Op, pending_sessions: &std::collections::HashSet<i64>, pending_solves: &std::collections::HashSet<i64>) -> Resolved {
+fn resolve(store: &Store, op: &Op, pending_sessions: &HashSet<i64>, pending_solves: &HashSet<i64>) -> Resolved {
     let solve_id = |local: i64| match store.server_solve(local) {
         Some(id) => Ok(id),
         None if pending_solves.contains(&local) || store.outbox.iter().any(|o| o.kind == "solve" && o.local == local) => Err(Resolved::Later),
@@ -109,19 +110,22 @@ pub fn pushed(store: &mut Store, result: PushResult) {
         let op = store.outbox.remove(i);
         let server = r.value.get("id").and_then(Value::as_i64);
         match op.kind.as_str() {
-            "session" => if let (Some(s), Some(id)) = (store.sessions.iter_mut().find(|s| s.id == op.local), server) { s.server_id = Some(id) },
-            "solve" => if let (Some(s), Some(id)) = (store.solves.iter_mut().find(|s| s.id == op.local), server) { s.server_id = Some(id) },
+            "session" => if let (Some(s), Some(id)) = (store.sessions.find_mut(&op.local), server) { s.server_id = Some(id) },
+            "solve" => if let (Some(s), Some(id)) = (store.solves.find_mut(&op.local), server) { s.server_id = Some(id) },
             _ => {}
         }
     }
 }
 
 /// What was refused is tried again: the server may take it since (once a run of the app).
-pub fn retry(store: &mut Store) { for op in &mut store.outbox { op.error = None } }
+pub fn retry(store: &mut Store) {
+    let refused: Vec<usize> = store.outbox.iter().enumerate().filter(|(_, o)| o.error.is_some()).map(|(i, _)| i).collect();
+    for i in refused { if let Some(op) = store.outbox.get_mut(i) { op.error = None } }
+}
 
 /// The batch of one operation was refused: it is marked, and the others go on.
 pub fn refused(store: &mut Store, ids: &[String], message: String) {
-    if let [id] = ids && let Some(op) = store.outbox.iter_mut().find(|o| &o.id == id) { op.error = Some(message) }
+    if let [id] = ids && let Some(op) = store.outbox.find_mut(id) { op.error = Some(message) }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -144,38 +148,46 @@ pub fn pull_path(store: &Store) -> String { format!("sync?after={}&learningGroup
 /// Folds a page of the server's changes into the store; a row with a change still waiting to go up keeps it.
 pub fn merge(store: &mut Store, page: Page) {
     if page.cursor < store.cursor { return }
-    let dirty = |store: &Store, kind: &str, local: i64| store.outbox.iter().any(|o| o.local == local && kind == if o.kind.starts_with("session") { "sessions" } else { "solves" } && o.kind != "learned");
+    // Looked up once for the whole page: which rows wait to go up, and which of those here the page is about.
+    let waits: HashSet<(bool, i64)> = store.outbox.iter().filter(|o| o.kind != "learned").map(|o| (o.kind.starts_with("session"), o.local)).collect();
     let mut changes = page.changes;
     // Sessions first: solves refer to them.
     changes.sort_by_key(|c| c.kind == "solves");
+    let mut sessions: HashMap<i64, i64> = store.sessions.iter().filter_map(|s| Some((s.server_id?, s.id))).collect();
+    let asked: HashSet<i64> = changes.iter().filter(|c| c.kind == "solves").map(|c| c.id).collect();
+    let mut solves: HashMap<i64, i64> = if asked.is_empty() { HashMap::new() } else { store.solves.iter().map(|s| (s.server_id.unwrap_or(s.id), s.id)).filter(|s| asked.contains(&s.0)).collect() };
     for change in changes {
         match change.kind.as_str() {
             "sessions" => {
-                let local = store.sessions.iter().find(|s| s.server_id == Some(change.id)).map_or(change.id, |s| s.id);
-                if dirty(store, "sessions", local) { continue }
-                store.sessions.retain(|s| s.id != local);
+                let local = sessions.get(&change.id).copied().unwrap_or(change.id);
+                if waits.contains(&(true, local)) { continue }
+                if let Some(i) = store.sessions.place(&local) { store.sessions.remove(i); }
+                sessions.remove(&change.id);
                 if let Some(mut s) = change.value.and_then(|v| serde_json::from_value::<Session>(v).ok()) {
                     s.id = local;
                     s.server_id = Some(change.id);
+                    sessions.insert(change.id, local);
                     let i = store.sessions.partition_point(|x| x.created_at <= s.created_at);
                     store.sessions.insert(i, s);
                 }
             }
             "solves" => {
-                let local = store.solves.iter().find(|s| s.server_id == Some(change.id)).map_or(change.id, |s| s.id);
+                let here = solves.get(&change.id).copied();
+                let local = here.unwrap_or(change.id);
                 match change.value.and_then(|v| serde_json::from_value::<Solve>(v).ok()) {
                     Some(mut s) => {
-                        if dirty(store, "solves", local) { continue }
+                        if waits.contains(&(false, local)) { continue }
                         s.id = local;
                         s.server_id = Some(change.id);
-                        if let Some(sid) = s.session_id { s.session_id = Some(store.sessions.iter().find(|x| x.server_id == Some(sid)).map_or(sid, |x| x.id)) }
-                        store.solves.retain(|x| x.id != local);
+                        if let Some(sid) = s.session_id { s.session_id = Some(sessions.get(&sid).copied().unwrap_or(sid)) }
+                        if here.is_some() && let Some(i) = store.solves.place(&local) { store.solves.remove(i); }
                         store.insert(s);
+                        solves.insert(change.id, local);
                     }
                     None => {
                         // A deletion on another device wins over an edit waiting here.
-                        store.solves.retain(|x| x.id != local);
-                        store.outbox.retain(|o| !(o.local == local && matches!(o.kind.as_str(), "penalty" | "comment" | "solution" | "delete")));
+                        if solves.remove(&change.id).is_some() && let Some(i) = store.solves.place(&local) { store.solves.remove(i); }
+                        if waits.contains(&(false, local)) { store.outbox.retain(|o| !(o.local == local && matches!(o.kind.as_str(), "penalty" | "comment" | "solution" | "delete"))) }
                     }
                 }
             }
@@ -241,6 +253,19 @@ mod tests {
         assert_eq!(s.get(901).unwrap().session_id, Some(session));
         assert!(s.is_learned("OLL 27"));
         assert_eq!(s.cursor, 5);
+    }
+
+    #[test]
+    fn a_row_told_twice_in_a_page_is_there_once() {
+        let mut s = Store::memory();
+        let solve = |id: i64, ms: i64| json!({ "kind": "solves", "id": id, "value": { "id": id, "session_id": 40, "case_id": null, "time_ms": ms, "penalty": "none", "scramble": "R", "created_at": "2026-11-22T10:00:00.000Z", "puzzle_id": "333", "solve_mode": "standard", "scramble_type": "normal" } });
+        let page = |cursor: i64, changes: Value| serde_json::from_value::<Page>(json!({ "cursor": cursor, "changes": changes })).unwrap();
+        merge(&mut s, page(1, json!([solve(901, 8_000), solve(902, 7_000), solve(901, 8_500), solve(902, 7_100), { "kind": "solves", "id": 902, "value": null }])));
+        assert_eq!((s.solves.len(), s.get(901).unwrap().time_ms), (1, 8_500));
+        merge(&mut s, page(2, json!([solve(901, 8_600)])));
+        assert_eq!((s.solves.len(), s.get(901).unwrap().time_ms), (1, 8_600));
+        merge(&mut s, page(3, json!([{ "kind": "solves", "id": 901, "value": null }, solve(901, 9_000)])));
+        assert_eq!((s.solves.len(), s.get(901).unwrap().time_ms), (1, 9_000));
     }
 
     #[test]

@@ -22,7 +22,7 @@ impl Page {
             (Kind::Average, _) => routine::today(&ctx.store).avg.iter().enumerate().map(|(i, &(ms, p))| (i as i64, qbix_core::time::effective(ms, p))).collect(),
             (_, Some(c)) => ctx.store.solves_in(&c).map(|s| (s.id, s.value())).collect(),
             (Kind::Recognition, _) => ctx.store.recognition.iter().flat_map(|s| &s.tries).filter(|x| x.0 == case).map(|x| (0, (!x.2).then_some(x.1 as f64))).collect(),
-            _ => ctx.store.solves.iter().filter(|s| s.solve_mode == "standard" && s.case_id.as_ref() == Some(&case)).map(|s| (s.id, s.value())).collect(),
+            _ => ctx.store.solves_on(&case).map(|s| (s.id, s.value())).collect(),
         })
     }
 

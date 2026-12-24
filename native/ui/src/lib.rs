@@ -101,6 +101,8 @@ enum Message {
     Run(Vec<Message>),
     /// A case opened in the algorithms, wherever it was found.
     OpenCase(String),
+    /// A change could not be written on the device, and why.
+    Unsaved(String),
 }
 
 pub struct App {
@@ -134,7 +136,7 @@ pub struct App {
     from: Option<Section>,
     flip: bool,
     /// The prefs before the message being handled: what the page left by a change of tab is drawn from.
-    before: std::collections::BTreeMap<String, String>,
+    before: qbix_core::store::Prefs,
     enter: Spring,
     /// The intro's time, in seconds, and whether it stands still there (QBIX_INTRO, for the captures).
     intro: f32,
@@ -182,9 +184,27 @@ impl Default for App {
     fn default() -> Self { Self::new() }
 }
 
+/// The store being read since the program began, and what else the first pages wait for.
+static BEGUN: std::sync::Mutex<Option<std::thread::JoinHandle<Store>>> = std::sync::Mutex::new(None);
+
+/// Begins reading what the app opens on, while the host gets its window ready. `App::new` does it if nothing did.
+pub fn begin() {
+    let mut begun = BEGUN.lock().unwrap_or_else(|e| e.into_inner());
+    if begun.is_some() { return }
+    *begun = Some(std::thread::spawn(|| Store::open(&qbix_core::store::default_dir())));
+    // The cases, the methods, the guides: read once, by the first page that asks for them otherwise.
+    std::thread::spawn(|| {
+        qbix_core::catalog::catalog();
+        qbix_core::methods::solving("333");
+        help::matching("");
+    });
+}
+
 impl App {
     pub fn new() -> Self {
-        let store = Store::open(&qbix_core::store::default_dir());
+        begin();
+        let begun = BEGUN.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let store = begun.and_then(|t| t.join().ok()).unwrap_or_else(|| Store::open(&qbix_core::store::default_dir()));
         theme::apply_settings(&store.settings);
         let language = if store.settings.language.is_empty() { qbix_core::i18n::system_language().to_string() } else { store.settings.language.clone() };
         qbix_core::i18n::set_language(&language);
@@ -273,6 +293,12 @@ impl App {
         if std::env::var_os("QBIX_SOLVE").is_some() { (app.profile.solve, app.profile.open) = (app.ctx.store.solves.last().map(|s| s.id), true) }
         let first = app.enter_section();
         app.run(first);
+        app.profile.prepare(&app.ctx);
+        let (tx, wake) = (app.tx.clone(), app.ctx.wake.clone());
+        app.ctx.store.on_trouble(move |e| {
+            let _ = tx.send(Message::Unsaved(e.to_string()));
+            if let Some(w) = wake.get() { w.request_repaint() }
+        });
         // A build made to be served asks the server whether it offers a newer one.
         let server = app.ctx.store.settings.server.clone();
         let latest = if ctx::build() > 0 { Task::perform(ctx::spawn(move || qbix_core::api::latest_build(&server)), Message::Latest) } else { Task::none() };
@@ -302,6 +328,12 @@ impl App {
         app
     }
 
+    /// The app leaves the screen: what it holds is written now, whole.
+    pub fn rest(&self) { self.ctx.store.rest() }
+
+    /// Waits until the device has everything (the bench, before it copies the file).
+    pub fn flush(&self) -> std::io::Result<()> { self.ctx.store.flush() }
+
     /// Sets egui up for the app: its faces and its look. Called before the first frame, and when the theme changes.
     pub fn setup(&mut self, ctx: &egui::Context) {
         ctx.set_fonts(theme::fonts());
@@ -313,6 +345,7 @@ impl App {
             style.interaction.selectable_labels = false;
             style.spacing.item_spacing = Vec2::new(8.0, 8.0);
         });
+        let _ = self.ctx.wake.set(ctx.clone());
         self.egui = Some(ctx.clone());
     }
 
@@ -370,6 +403,7 @@ impl App {
         }
         if self.moving { self.queue.push_back(Message::Frame(now)) }
         self.drain();
+        if self.section == Section::Profile || self.from == Some(Section::Profile) { self.profile.refresh(&self.ctx) }
 
         let mut out = Vec::new();
         self.draw(ui, &mut out);
@@ -652,10 +686,7 @@ impl App {
                     Task::none()
                 }
             },
-            Message::Dropped(path) => {
-                self.settings.import_file(&path.to_string_lossy(), &mut self.ctx);
-                Task::none()
-            }
+            Message::Dropped(path) => self.settings.import_file(path, &self.ctx).map(Message::Settings),
             Message::Resized(size) => {
                 self.ctx.width = size.x;
                 self.ctx.height = size.y;
@@ -677,6 +708,10 @@ impl App {
                     self.ctx.update = true;
                     self.ctx.toast_with(qbix_core::t("A new version is available"), ToastAction::Update);
                 }
+                Task::none()
+            }
+            Message::Unsaved(e) => {
+                self.ctx.toast(format!("{}: {e}", qbix_core::t("This change could not be saved")));
                 Task::none()
             }
             Message::Toast(ToastAction::Update) | Message::Settings(settings::Msg::Update) => {
@@ -869,11 +904,7 @@ impl App {
 
     /// After every message: the shell's springs follow the page, the toast shows what the page said.
     fn after(&mut self) {
-        match self.section {
-            Section::Profile => self.profile.refresh(&self.ctx),
-            Section::Training => self.training.refresh_stats(&self.ctx),
-            _ => {}
-        }
+        if self.section == Section::Training { self.training.refresh_stats(&self.ctx) }
         let (open, key, tab) = self.page_state();
         // Another page of the same section slides in from its side.
         if tab != self.tab {

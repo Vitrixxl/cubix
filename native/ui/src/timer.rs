@@ -130,10 +130,26 @@ pub struct Page {
     crossed: Option<String>,
     /// What is said of the last solve, and its colour.
     worth: Memo<Context, (String, fn() -> Color)>,
+    /// The averages beside it (`numbers`), of the session or of the last solves there were.
+    numbers: Memo<(Context, Option<i64>), Vec<(String, Option<f64>)>>,
+    /// The session open in the drawer, and the sessions listed there: each its name, its solves, their best and mean.
+    told: Memo<Option<i64>, Told>,
+    listed: Memo<Context, Vec<(i64, String, usize, Option<f64>, Option<f64>)>>,
+    /// The record a competition's round is held against, but for the round itself.
+    record_of: Memo<(Context, Option<i64>), Option<f64>>,
     /// The last solve taking its place among the steps.
     step_in: Spring,
 }
 
+
+/// A session's times, with the average of five ending at each, their trend, and the solves listed: the newest first, each
+/// with its place.
+struct Told {
+    values: Vec<Option<f64>>,
+    ao5: Vec<Option<f64>>,
+    trend: crate::charts::Trend,
+    solves: Vec<(usize, Solve)>,
+}
 
 /// How long a record's confetti falls, in seconds.
 const PARTY: f32 = 2.4;
@@ -179,6 +195,10 @@ impl Page {
             crosses: HashMap::new(),
             crossed: None,
             worth: Default::default(),
+            numbers: Default::default(),
+            told: Default::default(),
+            listed: Default::default(),
+            record_of: Default::default(),
             step_in: Spring::smooth(1.0),
         };
         match std::env::var("QBIX_STATE").as_deref() {
@@ -252,7 +272,16 @@ impl Page {
         (moving || self.timer.needs_ticks() || self.fmc.is_some(), task)
     }
 
-    fn values(&self, store: &Store) -> Vec<Option<f64>> { self.current_session(store).map_or_else(Vec::new, |s| store.solves_of(s).map(Solve::value).collect()) }
+    /// ponytail: the thousand newest of a session are listed; a list drawing only what shows if more are wanted.
+    fn told(&self, ctx: &Ctx) -> std::rc::Rc<Told> {
+        let session = self.current_session(&ctx.store);
+        self.told.get(ctx, session, || {
+            let solves: Vec<&Solve> = session.map_or_else(Vec::new, |s| ctx.store.solves_of(s).collect());
+            let values: Vec<Option<f64>> = solves.iter().map(|s| s.value()).collect();
+            let trend = crate::charts::Trend::of(&values, &rolling(&values, 12.min(values.len().max(3))));
+            Told { ao5: rolling(&values, 5), values, trend, solves: solves.into_iter().enumerate().rev().take(1000).map(|(i, s)| (i, s.clone())).collect() }
+        })
+    }
 
     fn last<'a>(&self, store: &'a Store) -> Option<&'a Solve> { self.current_session(store).and_then(|s| store.solves_of(s).next_back()) }
 
@@ -277,9 +306,9 @@ impl Page {
         let session = Self::session(ctx);
         let c = Self::context(ctx).clone();
         // A record: faster than every earlier solve of its kind, once there are a few to beat.
-        let earlier: Vec<Option<f64>> = ctx.store.solves_in(&c).map(Solve::value).collect();
+        let earlier = ctx.store.tally_in(&c);
         let id = ctx.store.add(Some(session), &c, new);
-        let beat = earlier.iter().flatten().count() >= 5 && ctx.store.get(id).and_then(Solve::value).zip(best(&earlier)).is_some_and(|(v, b)| v < b);
+        let beat = earlier.timed >= 5 && ctx.store.get(id).and_then(Solve::value).is_some_and(|v| v < earlier.best);
         self.record = beat.then_some(id);
         self.step_in.set(0.0);
         self.step_in.to(1.0);
@@ -713,14 +742,22 @@ impl Page {
         tools
     }
 
+    /// The best result of the event's solves (its average of five where that is what counts), a session's left out.
+    fn record(&self, ctx: &Ctx, but: Option<i64>) -> Option<f64> {
+        let c = Self::context(ctx);
+        *self.record_of.get(ctx, (c.clone(), but), || {
+            let all: Vec<Option<f64>> = ctx.store.solves_in(c).filter(|s| but.is_none() || s.session_id != but).map(Solve::value).collect();
+            if qbix_core::puzzles::round_format(&c.event_id()) == "ao5" { rolling(&all, 5).into_iter().flatten().reduce(f64::min) } else { best(&all) }
+        })
+    }
+
     /// Comp sim: the round's attempts at the top, its result once they are in.
     fn comp_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let event = Self::context(ctx).event_id();
         let format = qbix_core::puzzles::round_format(&event);
         let count = if format == "ao5" { 5 } else { 3 };
         let Some((session, _)) = self.round else {
-            let all: Vec<Option<f64>> = ctx.store.solves_in(Self::context(ctx)).map(Solve::value).collect();
-            let record = if format == "ao5" { rolling(&all, 5).into_iter().flatten().reduce(f64::min) } else { best(&all) };
+            let record = self.record(ctx, None);
             kit::middle(ui, "comp-start", |ui| {
                 ui.spacing_mut().item_spacing.y = 22.0;
                 kit::empty(ui, t("A round, as in competition"), tf("{0} attempts with the WCA's inspection, then your result: {1}.", &[&count, &format]));
@@ -747,8 +784,7 @@ impl Page {
         if solves.len() >= count {
             let average = if format == "ao5" { qbix_core::time::average_of(&values[..5]) } else if values.iter().any(Option::is_none) { None } else { mean(&values) };
             let result = if format == "bo3" { best(&values) } else { average };
-            let earlier: Vec<Option<f64>> = ctx.store.solves_in(Self::context(ctx)).filter(|s| s.session_id != Some(session)).map(Solve::value).collect();
-            let record = if format == "ao5" { rolling(&earlier, 5).into_iter().flatten().reduce(f64::min) } else { best(&earlier) };
+            let record = self.record(ctx, Some(session));
             let versus = match (result, record) {
                 (Some(r), Some(rec)) if r < rec => (tf("{0} faster than your record", &[&fmt_time(Some(rec - r))]), ok()),
                 (Some(r), Some(rec)) => (tf("{0} slower than your record", &[&fmt_time(Some(r - rec))]), ink3()),
@@ -895,26 +931,42 @@ impl Page {
     }
 
     /// The session's averages and its best; before its first solve, those of the last ones there were.
-    fn numbers(&self, ctx: &Ctx) -> Vec<(String, Option<f64>)> {
-        let mut values = self.values(&ctx.store);
-        if values.is_empty() { values = ctx.store.solves_in(Self::context(ctx)).filter(|s| s.case_id.is_none()).map(Solve::value).collect() }
-        if qbix_core::puzzles::round_format(&Self::context(ctx).event_id()) == "ao5" { vec![("Ao5".to_string(), last_average(&values, 5)), ("Ao12".into(), last_average(&values, 12)), (t("Best"), best(&values)), ("Ao100".into(), last_average(&values, 100))] } else { vec![("Mo3".into(), mo3(&values)), (t("Mean"), mean(&values)), (t("Best"), best(&values))] }
+    fn numbers(&self, ctx: &Ctx) -> std::rc::Rc<Vec<(String, Option<f64>)>> {
+        let (c, store) = (Self::context(ctx), &ctx.store);
+        let session = self.current_session(store).filter(|s| store.solves_of(*s).next_back().is_some());
+        self.numbers.get(ctx, (c.clone(), session), || {
+            // Every solve there was is only summed up: the averages are the last hundred's.
+            let (mut last, best_value, mean_value): (Vec<Option<f64>>, _, _) = match session {
+                Some(s) => {
+                    let values: Vec<Option<f64>> = store.solves_of(s).rev().map(Solve::value).collect();
+                    let (b, m) = (best(&values), mean(&values));
+                    (values, b, m)
+                }
+                None => {
+                    let class = qbix_core::store::Class::of(c);
+                    let all = store.tally(|k| k == class);
+                    (store.solves_in(c).rev().filter(|s| s.case_id.is_none()).take(100).map(Solve::value).collect(), all.best(), all.mean())
+                }
+            };
+            last.truncate(100);
+            last.reverse();
+            if qbix_core::puzzles::round_format(&c.event_id()) == "ao5" { vec![("Ao5".to_string(), last_average(&last, 5)), ("Ao12".into(), last_average(&last, 12)), (t("Best"), best_value), ("Ao100".into(), last_average(&last, 100))] } else { vec![("Mo3".into(), mo3(&last)), (t("Mean"), mean_value), (t("Best"), best_value)] }
+        })
     }
 
     /// The averages on the desktop, large, a line each, as many as `room` holds; pressed, the session opens.
     fn averages_aside(&self, ui: &mut Ui, ctx: &Ctx, room: f32, out: &mut Vec<Msg>) {
         let a = self.chrome();
-        let mut numbers = self.numbers(ctx);
+        let numbers = self.numbers(ctx);
         let n = ((room / 60.0) as usize).clamp(2, numbers.len());
-        numbers.truncate(n);
         let h = (room / n as f32).min(84.0);
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), h * n as f32), Sense::click());
         let r = kit::hint(r.on_hover_cursor(egui::CursorIcon::PointingHand), t("Session"));
-        for (i, (label, v)) in numbers.into_iter().enumerate() {
+        for (i, (label, v)) in numbers.iter().take(n).enumerate() {
             let line = Rect::from_min_size(rect.min + vec2(0.0, h * i as f32), vec2(rect.width(), h));
             let p = ui.painter();
             crate::press::label_at(p, line.left_center(), Align2::LEFT_CENTER, label, 19.0, 500, fade(ink3(), a));
-            crate::press::label_at(p, line.right_center(), Align2::RIGHT_CENTER, fmt_time(v), h * 0.6, 600, fade(ink(), a));
+            crate::press::label_at(p, line.right_center(), Align2::RIGHT_CENTER, fmt_time(*v), h * 0.6, 600, fade(ink(), a));
             if i + 1 < n { p.hline(line.x_range(), line.bottom(), egui::Stroke::new(1.0, fade(line2(), a))); }
         }
         if a > 0.5 && r.clicked() { out.push(Msg::Drawer(Some(Pane::Session))) }
@@ -928,10 +980,10 @@ impl Page {
         let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
         let p = ui.painter();
         p.hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, fade(line2(), a)));
-        for (i, (label, v)) in numbers.into_iter().take(3).enumerate() {
+        for (i, (label, v)) in numbers.iter().take(3).enumerate() {
             let x = rect.left() + rect.width() * i as f32 / 3.0;
             crate::press::label_at(p, pos2(x, rect.top() + 8.0), Align2::LEFT_TOP, label, 13.0, 500, fade(ink3(), a));
-            crate::press::label_at(p, pos2(x, rect.bottom() + 1.0), Align2::LEFT_BOTTOM, fmt_time(v), 21.0, 600, fade(ink(), a));
+            crate::press::label_at(p, pos2(x, rect.bottom() + 1.0), Align2::LEFT_BOTTOM, fmt_time(*v), 21.0, 600, fade(ink(), a));
         }
         kit::icon_at(p, pos2(rect.right() - 8.0, rect.center().y + 2.0), icon::CHEVRON_RIGHT, 16.0, fade(ink3(), a));
         if a > 0.5 && r.clicked() { out.push(Msg::Drawer(Some(Pane::Session))) }
@@ -1076,10 +1128,11 @@ impl Page {
         };
         match self.fmc {
             None => {
-                let values = self.values(&ctx.store);
+                let told = self.told(ctx);
+                let values = &told.values;
                 kit::cols(ui, ctx.phone, "fmc", out, |ui, _| intro(ui, "1:00:00".into(), ink()), |ui, out| {
                     ui.spacing_mut().item_spacing.y = 24.0;
-                    kit::sec(ui, t("Your results"), None, |ui| kit::stats(ui, vec![(t("Mean"), fmt_moves(mean_moves(&values))), (t("Best"), fmt_moves(best(&values))), (t("Attempts"), values.len().to_string())]));
+                    kit::sec(ui, t("Your results"), None, |ui| kit::stats(ui, vec![(t("Mean"), fmt_moves(mean_moves(values))), (t("Best"), fmt_moves(best(values))), (t("Attempts"), values.len().to_string())]));
                     kit::row(ui, 8.0, |ui| {
                         if kit::button(Look::Primary, None, t("Start the attempt"), false).show(ui).clicked() { out.push(Msg::StartAttempt) }
                         if kit::button(Look::Soft, Some(icon::NEXT), t("New scramble"), false).show(ui).clicked() { out.push(Msg::Next) }
@@ -1199,13 +1252,12 @@ impl Page {
     }
 
     fn session_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let values = self.values(&ctx.store);
+        let told = self.told(ctx);
+        let Told { values, ao5, trend, solves } = &*told;
         let n = values.len();
-        let best_value = best(&values);
-        let ao5 = rolling(&values, 5);
-        let solves: Vec<(usize, &Solve)> = self.current_session(&ctx.store).map_or_else(Vec::new, |s| ctx.store.solves_of(s).enumerate().collect());
+        let best_value = best(values);
         ui.spacing_mut().item_spacing.y = 18.0;
-        let three: Vec<(&str, Option<f64>)> = if qbix_core::puzzles::round_format(&Self::context(ctx).event_id()) == "ao5" { vec![("Ao50", last_average(&values, 50)), ("Ao100", last_average(&values, 100)), ("Mean", mean(&values))] } else { vec![("Best", best_value), ("Mean", mean(&values))] };
+        let three: Vec<(&str, Option<f64>)> = if qbix_core::puzzles::round_format(&Self::context(ctx).event_id()) == "ao5" { vec![("Ao50", last_average(values, 50)), ("Ao100", last_average(values, 100)), ("Mean", mean(values))] } else { vec![("Best", best_value), ("Mean", mean(values))] };
         let mut three: Vec<(String, String)> = three.into_iter().map(|(label, v)| (t(label), fmt_time(v))).collect();
         if three.len() < 3 { three.push((t("Solves"), n.to_string())) }
         kit::stats(ui, three);
@@ -1220,7 +1272,7 @@ impl Page {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     kit::label(ui, t("Trend"));
                     if n >= 2 {
-                        crate::charts::trend(ui, &values, &rolling(&values, 12.min(n.max(3))), false, 96.0);
+                        crate::charts::trend(ui, trend, false, 96.0);
                     } else {
                         ui.allocate_ui(vec2(ui.available_width(), 96.0), |ui| ui.centered_and_justified(|ui| kit::small(ui, t("Two solves draw a trend"))));
                     }
@@ -1248,13 +1300,13 @@ impl Page {
                     kit::scroll(ui, "session-solves", |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         egui::Frame::new().inner_margin(egui::Margin { right: kit::bar_room(), ..Default::default() }).show(ui, |ui| {
-                            for &(i, s) in solves.iter().rev().take(200) {
+                            for (i, s) in solves.iter().take(200) {
                                 let colour = match s.penalty {
                                     Penalty::Dnf => bad(),
                                     _ if s.value() == best_value => ok(),
                                     _ => ink(),
                                 };
-                                if solve_row(ui, i, s, colour, ao5[i], false, 32.0) { out.push(Msg::Drawer(Some(Pane::Solve(s.id)))) }
+                                if solve_row(ui, *i, s, colour, ao5[*i], false, 32.0) { out.push(Msg::Drawer(Some(Pane::Solve(s.id)))) }
                             }
                         });
                     });
@@ -1264,9 +1316,8 @@ impl Page {
     }
 
     fn solves_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let values = self.values(&ctx.store);
-        let ao5 = rolling(&values, 5);
-        let solves: Vec<&Solve> = self.current_session(&ctx.store).map_or_else(Vec::new, |s| ctx.store.solves_of(s).collect());
+        let told = self.told(ctx);
+        let Told { ao5, solves, .. } = &*told;
         if solves.is_empty() {
             kit::middle(ui, "no-solves", |ui| kit::empty(ui, t("No times yet"), t("Your solves of this session will be listed here.")));
             return;
@@ -1274,13 +1325,13 @@ impl Page {
         kit::scroll(ui, "all-solves", |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             egui::Frame::new().inner_margin(egui::Margin { right: 12, ..Default::default() }).show(ui, |ui| {
-                for (i, s) in solves.iter().enumerate().rev().take(1000) {
+                for (i, s) in solves {
                     let colour = match s.penalty {
                         Penalty::Dnf => bad(),
                         Penalty::Plus2 => warn(),
                         _ => ink(),
                     };
-                    if solve_row(ui, i, s, colour, ao5[i], s.comment.is_some(), 36.0) { out.push(Msg::Drawer(Some(Pane::Solve(s.id)))) }
+                    if solve_row(ui, *i, s, colour, ao5[*i], s.comment.is_some(), 36.0) { out.push(Msg::Drawer(Some(Pane::Solve(s.id)))) }
                 }
             });
         });
@@ -1364,7 +1415,13 @@ impl Page {
     fn sessions_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let c = Self::context(ctx);
         let current = self.current_session(&ctx.store);
-        let sessions: Vec<_> = ctx.store.sessions_of("playground", c).rev().collect();
+        let sessions = self.listed.get(ctx, c.clone(), || {
+            let by = ctx.store.by_session();
+            ctx.store.sessions_of("playground", c).rev().map(|s| {
+                let (all, first) = by.get(&s.id).copied().unwrap_or((Default::default(), s.created_at.0));
+                (s.id, title_of(s, first), all.count, all.best(), all.mean())
+            }).collect()
+        });
         let name = self.name.clone().unwrap_or_else(|| current.and_then(|id| ctx.store.session_row(id)).and_then(|s| s.name.clone()).unwrap_or_default());
         ui.spacing_mut().item_spacing.y = 20.0;
         kit::sec(ui, t("Name of this session"), None, |ui| {
@@ -1394,13 +1451,12 @@ impl Page {
                 kit::scroll(ui, "sessions", |ui| {
                     egui::Frame::new().inner_margin(egui::Margin { right: kit::bar_room(), ..Default::default() }).show(ui, |ui| {
                         kit::rows(ui, |ui| {
-                            for s in sessions {
-                                let values: Vec<Option<f64>> = ctx.store.solves_of(s.id).map(Solve::value).collect();
-                                let on = Some(s.id) == current;
-                                let sub = format!("{} · {} {} · {} {}", qbix_core::i18n::plural(values.len(), "{0} solve", "{0} solves"), t("best"), fmt_time(best(&values)), t("mean"), fmt_time(mean(&values)));
-                                let mut line = kit::line(session_title(&ctx.store, Some(s.id))).sub(sub);
+                            for (id, title, count, b, m) in sessions.iter() {
+                                let on = Some(*id) == current;
+                                let sub = format!("{} · {} {} · {} {}", qbix_core::i18n::plural(*count, "{0} solve", "{0} solves"), t("best"), fmt_time(*b), t("mean"), fmt_time(*m));
+                                let mut line = kit::line(title.clone()).sub(sub);
                                 if on { line = line.right(|ui| { kit::icon_label(ui, icon::CHECK, 15.0, ink()); }) } else { line = line.on(true) }
-                                if line.show(ui) { out.push(Msg::Switch(s.id)) }
+                                if line.show(ui) { out.push(Msg::Switch(*id)) }
                             }
                         });
                     });
@@ -1413,8 +1469,10 @@ impl Page {
 /// A session's name: its own, or its first day.
 pub fn session_title(store: &Store, id: Option<i64>) -> String {
     let Some(s) = id.and_then(|id| store.session_row(id)) else { return t("Session") };
-    s.name.clone().unwrap_or_else(|| tf("Session of {0}", &[&date::short(store.solves_of(s.id).next().map_or_else(|| date::parse(&s.created_at).unwrap_or(0), |x| x.at()))]))
+    title_of(s, store.solves_of(s.id).next().map_or(s.created_at.0, Solve::at))
 }
+
+fn title_of(s: &qbix_core::store::Session, first: i64) -> String { s.name.clone().unwrap_or_else(|| tf("Session of {0}", &[&date::short(first)])) }
 
 /// A solve's result as shown: its time, its moves (Fewest Moves), its cubes (Multi-Blind).
 pub fn fmt_solve_of(s: &Solve) -> String {
