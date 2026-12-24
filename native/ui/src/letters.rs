@@ -61,7 +61,10 @@ thread_local! {
     static LETTERS: RefCell<Letters> = RefCell::default();
 }
 
-fn file() -> PathBuf { qbix_core::store::default_dir().join("letters") }
+fn file() -> PathBuf {
+    // Never in the folder of who runs the tests.
+    if cfg!(test) { std::env::temp_dir().join("qbix-test-letters") } else { qbix_core::store::default_dir().join("letters") }
+}
 
 /// A line a size: it, its weight, its letters; the last used first.
 fn read(text: &str) -> Sizes {
@@ -94,6 +97,10 @@ fn latest(used: &Sizes, scale: f32) -> Vec<(f32, u16, &Used)> {
 
 /// Where in a pixel a letter is drawn: at four places, but where the pixels are too small to tell (`App::look`).
 fn places(size: f32, scale: f32) -> &'static [f32] { if size > ALONE || scale >= crate::kit::FINE { &[0.0] } else { &[0.0, 0.25, 0.5, 0.75] } }
+
+/// A letter as it is drawn beside another, where that is not as it is alone: Onest cuts its t before a round letter, and
+/// raises a colon or a dash after a capital or a digit.
+fn beside(c: char) -> Option<String> { match c { 't' => Some("to".into()), ':' | '-' | '–' => Some(format!("0{c}")), _ => None } }
 
 /// A text is laid out that was not kept.
 pub fn used(s: &str, size: f32, weight: u16) {
@@ -130,9 +137,9 @@ pub fn ready(ctx: &Context) -> bool {
         }
         let begun = Instant::now();
         while let Some((size, weight, c)) = l.due.pop() {
-            for at in places(size, scale) {
+            for (at, text) in places(size, scale).iter().flat_map(|at| [Some(c.to_string()), beside(c)].into_iter().flatten().map(move |t| (at, t))) {
                 let format = TextFormat { font_id: FontId::new(size, crate::words::family(weight)), color: Color32::PLACEHOLDER, ..Default::default() };
-                let mut job = LayoutJob::single_section(c.to_string(), format);
+                let mut job = LayoutJob::single_section(text, format);
                 job.sections[0].leading_space = at / scale;
                 ctx.fonts_mut(|f| f.layout_job(job));
             }
@@ -153,6 +160,25 @@ pub fn ready(ctx: &Context) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_whose_letters_were_made_ahead_makes_none() {
+        let ctx = Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let said = "Data, the state of it all: a time to start, 12:30-45, A-B";
+        let mut full = ctx.run_ui(Default::default(), |ui| {
+            // Nothing is read from the device, nor written there.
+            LETTERS.with_borrow_mut(|l| l.read = true);
+            used(said, 15.0, 400);
+            LETTERS.with_borrow_mut(|l| (l.fresh, l.lost) = (false, true));
+            while ready(ui.ctx()) {}
+            let made = |ctx: &Context| ctx.fonts(|f| f.image().pixels().iter().filter(|p| p.a() > 0).count());
+            let before = made(ui.ctx());
+            crate::words::laid(ui.ctx(), said, 15.0, 400, crate::words::Fit::Line);
+            assert_eq!(before, made(ui.ctx()));
+        });
+        full.textures_delta.clear();
+    }
 
     #[test]
     fn what_is_written_is_read_the_same_and_the_oldest_leave_first() {

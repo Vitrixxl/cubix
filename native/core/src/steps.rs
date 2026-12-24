@@ -369,14 +369,15 @@ fn move_name(m: usize) -> String { format!("{}{}", NAMES[moves()[m].face], SUFFI
 /// The state after face turns.
 pub fn after(scramble: &str) -> Option<State> {
     let mut st = State::solved();
-    for token in scramble.split_whitespace() {
-        // Its name read as it is: the timer asks at every frame whether its scramble is one of these.
-        let (face, turn) = token.split_at_checked(1)?;
-        let turn = if turn == "2'" { "2" } else { turn };
-        let m = (0..18).find(|&m| NAMES[moves()[m].face] == face && SUFFIX[m % 3] == turn)?;
-        st = apply(&st, &moves()[m]);
-    }
+    for token in scramble.split_whitespace() { st = apply(&st, &moves()[named(token)?]) }
     Some(st)
+}
+
+/// A face turn's place in `moves`, from its name.
+fn named(token: &str) -> Option<usize> {
+    let (face, turn) = token.split_at_checked(1)?;
+    let turn = if turn == "2'" { "2" } else { turn };
+    (0..18).find(|&m| NAMES[moves()[m].face] == face && SUFFIX[m % 3] == turn)
 }
 
 /// A scramble reaching a step's random state, as the solver writes it.
@@ -468,7 +469,7 @@ pub fn crosses(scramble: &str, pairs: usize) -> Vec<Way> {
 }
 
 /// Whether a solve's scramble leaves a cross and a pair to find: a 3×3 solved layer by layer, scrambled whole.
-pub fn crossable(c: &crate::puzzles::Context, scramble: &str) -> bool { c.puzzle == "333" && matches!(c.solve_mode.as_str(), "standard" | "one-handed") && !matches!(c.scramble_type.as_str(), "corners-only" | "last-layer" | "oll" | "pll" | "f2l" | "case") && !scramble.is_empty() && after(scramble).is_some() }
+pub fn crossable(c: &crate::puzzles::Context, scramble: &str) -> bool { c.puzzle == "333" && matches!(c.solve_mode.as_str(), "standard" | "one-handed") && !matches!(c.scramble_type.as_str(), "corners-only" | "last-layer" | "oll" | "pll" | "f2l" | "case") && !scramble.is_empty() && scramble.split_whitespace().all(|t| named(t).is_some()) }
 
 /// Face turns seen with the cube turned over with z2: U and D swap, R and L swap.
 pub fn held(moves: &str) -> String { moves.chars().map(|c| match c { 'U' => 'D', 'D' => 'U', 'R' => 'L', 'L' => 'R', c => c }).collect() }

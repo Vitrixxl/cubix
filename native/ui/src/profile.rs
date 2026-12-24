@@ -719,8 +719,8 @@ impl Page {
                     kit::medal(ui, a.unlocked.then_some("gold"));
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.add(egui::Label::new(kit::rich(a.title.clone(), 15.0, 600, ink())).truncate().selectable(false));
-                        ui.add(egui::Label::new(kit::rich(a.detail.clone(), 13.0, 400, ink3())).truncate().selectable(false));
+                        crate::words::label(ui, &a.title, 15.0, 600, ink(), true);
+                        crate::words::label(ui, &a.detail, 13.0, 400, ink3(), true);
                     });
                 });
                 if a.unlocked { tx1(ui, format!("{} XP", a.xp), 13.0, 600, ok()); } else { kit::bar(ui, a.ratio as f32, acc(), 4.0); }

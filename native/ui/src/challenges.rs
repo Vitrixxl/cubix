@@ -238,7 +238,7 @@ impl Page {
         (moving || self.timer.needs_ticks() || matches!(self.duel, Duel::Searching { .. }), task)
     }
 
-    fn timing(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready) }
+    pub fn timing(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready) }
 
     /// Whether the field is awaited, but not for long enough to say so.
     fn soon(&self) -> bool { self.daily_board.is_none() && self.now.saturating_duration_since(self.asked).as_secs_f32() < 0.3 }

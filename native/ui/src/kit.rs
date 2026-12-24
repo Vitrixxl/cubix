@@ -418,6 +418,8 @@ pub fn big_field(ui: &mut Ui, placeholder: &str, value: &mut String, size: f32) 
 pub fn field_of(ui: &mut Ui, placeholder: &str, value: &mut String, size: f32, margin: Margin) -> Response {
     let id = ui.next_auto_id().with("field");
     let focused = ui.memory(|m| m.has_focus(id));
+    // egui lays out what is in a field by itself; what is being typed is nobody's to keep.
+    if !focused { crate::letters::used(value, size, 400) }
     let k = glide(ui.ctx(), id.with("focus"), 0.0, Some(focused as u8 as f32), crate::spring::Spring::quick).clamp(0.0, 1.0);
     Frame::new().fill(sunken().into()).corner_radius(14).stroke(Stroke::new(1.0 + 0.5 * k, mix(crate::theme::line(), acc(), k))).inner_margin(margin).show(ui, |ui| {
         let r = ui.add(egui::TextEdit::singleline(value).id(id).font(egui::FontId::new(size, text(400))).text_color(ink().into()).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
@@ -517,9 +519,13 @@ pub fn empty(ui: &mut Ui, title: impl AsRef<str>, sub: impl Into<String>) {
         tx(ui, title, 17.0, 600, ink());
         // As narrow as its lines let it be: the last one is not left with a word alone.
         let lines = |w: f32| press::galley(ui, sub.clone(), 14.0, 400, ink3(), w).rows.len();
-        let (n, mut w) = (lines(most), most);
-        while n > 1 && w > 136.0 && lines(w - 16.0) == n { w -= 16.0 }
-        ui.allocate_ui(vec2(w, 0.0), |ui| ui.add(egui::Label::new(rich(sub, 14.0, 400, ink3())).wrap().halign(Align::Center).selectable(false)));
+        let (n, narrower) = (lines(most), |steps: usize| most - 16.0 * steps as f32);
+        let (mut fits, mut steps) = (0, if n > 1 { ((most - 136.0) / 16.0).ceil().max(0.0) as usize } else { 0 });
+        while fits < steps {
+            let half = (fits + steps).div_ceil(2);
+            if lines(narrower(half)) == n { fits = half } else { steps = half - 1 }
+        }
+        ui.allocate_ui(vec2(narrower(fits), 0.0), |ui| ui.add(egui::Label::new(rich(sub, 14.0, 400, ink3())).wrap().halign(Align::Center).selectable(false)));
     });
 }
 
@@ -1035,7 +1041,8 @@ pub fn hold(ui: &mut Ui, rect: Rect, id: &str) -> (bool, bool) {
     let was = ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
     // A press starts on the pad (not on a button over it), and lasts until the finger leaves the screen: a touch held
     // still is a long press to egui, which forgets the press it began, though nothing was released.
-    let down = if was { ui.input(|i| i.pointer.any_down()) } else { response.is_pointer_button_down_on() };
+    // Nor is it to be waited for once the system took the touch for itself, which no release says.
+    let down = if was { ui.input(|i| i.pointer.any_down() && i.pointer.has_pointer()) } else { response.is_pointer_button_down_on() };
     ui.data_mut(|d| d.insert_temp(key, down));
     // Down and up again before the frame: both at once.
     let tapped = !was && !down && response.clicked();

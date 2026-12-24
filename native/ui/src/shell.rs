@@ -216,7 +216,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         pen.end(Part::Tabs);
         // The navigation gives its place to what the app has to say, and has it back.
         let nav = if note.is_some() { a * (1.0 - telling * 2.0).max(0.0) } else { a };
-        on_controls(l.nav.center().y, changing.then_some(tone), || {
+        // Gone while a solve runs, nothing of it is asked for: it is drawn sixty times a second.
+        if a > 0.0 || note.is_some() { on_controls(l.nav.center().y, changing.then_some(tone), || {
             if let Some(n) = note.take() { n.show(ui, l.nav, telling, out) }
             let open = menu == Menu::Sections && motion.menu_open;
             let own = |s: Section| MAIN.iter().any(|m| m.0 == s) || s == Section::Profile;
@@ -227,7 +228,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
                 let cell = Rect::from_min_size(pos2(l.nav.left() + step * i as f32, l.nav.top()), vec2(step, l.nav.height()));
                 if nav_button(ui, cell, g, 25.0, on, None, nav).clicked() { out.push(match s { Some(s) => go(s), None => on_menu(if open { Menu::Closed } else { Menu::Sections }) }) }
             }
-        });
+        }) }
         sheet = drawer;
     } else {
         // What a page opens over itself comes as a dialog: the page keeps all its room.
@@ -303,8 +304,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         pen.end(Part::Tabs);
         // Drawn once the navigation is: the dialog stands over everything of the page.
         opened = drawer;
-        // The navigation: every section in a row at the bottom, a coffee offered at its end.
-        on_controls(l.nav.center().y, changing.then_some(tone), || {
+        // The navigation: every section in a row at the bottom, a coffee offered at its end; nothing of it while it is gone.
+        if a > 0.0 || note.is_some() { on_controls(l.nav.center().y, changing.then_some(tone), || {
             let profile_tip = sync.as_ref().map_or_else(|| t("Profile"), |s| format!("{} · {}", t("Profile"), s.1));
             let all: Vec<(Section, char, String)> = MAIN.iter().map(|&(s, g, name)| (s, g, t(name))).chain(REST.iter().map(|&(s, g, name, _)| (s, g, if s == Section::Profile { profile_tip.clone() } else { t(name) }))).collect();
             // Each with its name where the window is wide enough for all of them, else a row of icons across it.
@@ -339,7 +340,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
                 if r.clicked() { out.push(go(s)) }
             }
             if kit::hint(nav_button(ui, Rect::from_min_size(pos2(last, l.nav.top()), vec2(if whole { 50.0 } else { icon }, 44.0)), coffee.0, 21.0, false, None, a), coffee.1).clicked() { crate::ctx::open_url(COFFEE); }
-        });
+        }) }
     }
     pen.end(Part::Foot);
     pen.finish();
@@ -780,7 +781,7 @@ pub fn bubble(ctx: &egui::Context, id: egui::Id, on: Option<(Rect, String)>, abo
     let m = kit::glide(ctx, id.with("bubble-m"), 0.0, Some(shown), crate::spring::Spring::dialog).clamp(0.0, 1.0);
     if on.is_some() { ctx.data_mut(|d| { d.insert_temp(held, (by, text.clone())); }) } else if m <= 0.002 { ctx.data_mut(|d| { d.remove::<(Rect, String)>(held); }) }
     if m <= 0.002 { return }
-    let words = ctx.fonts_mut(|f| f.layout_no_wrap(text, egui::FontId::new(13.0, crate::theme::text(500)), colour.into()));
+    let words = crate::words::inked(ctx, &text, 13.0, 500, crate::words::Fit::Line, colour);
     let size = words.size() + vec2(20.0, 12.0);
     let window = ctx.content_rect().shrink(8.0);
     let (over, under) = (by.top() - size.y - 6.0, by.bottom() + 6.0);

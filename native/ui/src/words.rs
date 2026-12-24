@@ -49,7 +49,9 @@ thread_local! {
     static KEPT: RefCell<Kept> = RefCell::default();
 }
 
-/// How many passes a text not asked for stays: a page left for a moment is found as it was.
+/// Past how many texts only those asked for in the last passes stay. To lay one out is most of what a page costs as it
+/// comes: every page seen is found as it was left, for a few MB at most.
+const MANY: usize = 1500;
 const STAY: u64 = 240;
 
 /// A pass begins: what egui forgot is forgotten, and what was not asked for in a while.
@@ -65,7 +67,7 @@ pub fn begin(ctx: &Context) {
         k.pass += 1;
         let pass = k.pass;
         k.inked.retain(|_, v| v.0 + 1 >= pass);
-        if pass % 64 == 0 { k.laid.retain(|_, v| v.0 + STAY >= pass) }
+        if pass % 64 == 0 && k.laid.len() > MANY { k.laid.retain(|_, v| v.0 + STAY >= pass) }
     })
 }
 
@@ -74,16 +76,34 @@ fn key(s: &str, style: Style) -> u64 {
     egui::epaint::util::hash((s, style.size.to_bits(), style.weight, how, width.to_bits(), style.halign as u8, style.valign as u8))
 }
 
-fn find(ctx: &Context, s: &str, style: Style) -> (u64, Arc<Galley>) {
-    let key = key(s, style);
-    let found = KEPT.with_borrow_mut(|k| {
+/// The text laid out under `key`, if it is kept.
+fn kept(key: u64) -> Option<Arc<Galley>> {
+    KEPT.with_borrow_mut(|k| {
         let pass = k.pass;
         k.laid.get_mut(&key).map(|v| {
             v.0 = pass;
             v.1.clone()
         })
-    });
-    if let Some(g) = found { return (key, g) }
+    })
+}
+
+/// Lays a text out in several manners, unless it is kept: `what` is all it is made of, its colours too.
+pub fn made(ctx: &Context, what: impl std::hash::Hash, job: impl FnOnce() -> LayoutJob) -> Arc<Galley> {
+    let key = egui::epaint::util::hash(("made", what));
+    if let Some(g) = kept(key) { return g }
+    let job = job();
+    for s in &job.sections {
+        let font = &s.format.font_id;
+        if let Some(weight) = [400, 500, 600, 700].into_iter().find(|w| crate::theme::text(*w) == font.family) { crate::letters::used(&job.text[s.byte_range.start.0..s.byte_range.end.0], font.size, weight) }
+    }
+    let g = ctx.fonts_mut(|f| f.layout_job(job));
+    KEPT.with_borrow_mut(|k| k.laid.insert(key, (k.pass, g.clone())));
+    g
+}
+
+fn find(ctx: &Context, s: &str, style: Style) -> (u64, Arc<Galley>) {
+    let key = key(s, style);
+    if let Some(g) = kept(key) { return (key, g) }
     crate::letters::used(s, style.size, style.weight);
     let format = TextFormat { font_id: FontId::new(style.size, family(style.weight)), color: Color32::PLACEHOLDER, valign: style.valign, ..Default::default() };
     let mut job = LayoutJob::single_section(s.to_string(), format);

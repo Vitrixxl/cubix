@@ -35,7 +35,12 @@ pub fn language() -> &'static str { LANGUAGES[CURRENT.load(Relaxed)].0 }
 
 /// The system's language, when it is one of the app's.
 pub fn system_language() -> &'static str {
-    let lang = std::env::var("LC_ALL").or_else(|_| std::env::var("LC_MESSAGES")).or_else(|_| std::env::var("LANG")).unwrap_or_default();
+    said_by(|name| std::env::var(name).ok())
+}
+
+/// One that is set to nothing says nothing: the next does.
+fn said_by(var: impl Fn(&str) -> Option<String>) -> &'static str {
+    let lang = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().filter_map(var).find(|v| !v.is_empty()).unwrap_or_default();
     LANGUAGES.iter().find(|l| lang.starts_with(l.0)).map_or("en", |l| l.0)
 }
 
@@ -85,6 +90,15 @@ pub fn plural(n: usize, one: &str, many: &str) -> String { if n == 1 { tf(one, &
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_variable_set_to_nothing_leaves_the_language_to_the_next() {
+        let said = |set: &'static [(&str, &str)]| super::said_by(|name| set.iter().find(|v| v.0 == name).map(|v| v.1.into()));
+        assert_eq!(said(&[("LC_ALL", ""), ("LANG", "fr_FR.UTF-8")]), "fr");
+        assert_eq!(said(&[("LC_ALL", "de_DE"), ("LANG", "fr_FR.UTF-8")]), "de");
+        assert_eq!(said(&[("LANG", "C")]), "en");
+        assert_eq!(said(&[]), "en");
+    }
+
     #[test]
     fn translates() {
         super::set_language("fr");

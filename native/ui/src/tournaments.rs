@@ -442,6 +442,7 @@ impl Page {
     pub fn busy(&self) -> bool { self.play.as_ref().is_some_and(|p| p.timer.needs_ticks() || !p.timing() && !p.held.is_empty()) }
 
     pub fn running(&self) -> bool { self.play.as_ref().is_some_and(|p| p.timer.phase == Phase::Running) }
+    pub fn timing(&self) -> bool { self.play.as_ref().is_some_and(Play::timing) }
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         if let Some(p) = &self.play {

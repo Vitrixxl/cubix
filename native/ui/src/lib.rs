@@ -164,8 +164,11 @@ pub struct App {
     said: [String; 3],
     asking: Spring,
     confirmed: bool,
-    /// Ctrl+K's search: what is looked for while it is open, the result the arrows are on, its motion.
+    /// Ctrl+K's search: what is looked for while it is open, what it was last, shown while it leaves, what had the
+    /// keyboard before it, the result the arrows are on, its motion.
     palette: Option<String>,
+    sought: String,
+    palette_from: Option<egui::Id>,
     palette_at: usize,
     palette_m: Spring,
     /// What the search finds (`found`), for what is typed and the algorithms' puzzle.
@@ -199,6 +202,8 @@ pub struct App {
     radio_started: bool,
     dark: Option<bool>,
     size: Vec2,
+    /// Whether the screen is so fine that a letter is drawn at one place in its pixel (`look`).
+    fine: bool,
 }
 
 /// The system's dark mode as a platform without it in the window reports it (Android): 0 not said, 1 light, 2 dark.
@@ -304,6 +309,8 @@ impl App {
             asking: Spring::dialog(0.0),
             // QBIX_PALETTE opens Ctrl+K's search on its words, for the captures.
             palette: std::env::var("QBIX_PALETTE").ok(),
+            sought: String::new(),
+            palette_from: None,
             palette_at: 0,
             searched: Default::default(),
             palette_m: Spring::dialog(if std::env::var_os("QBIX_PALETTE").is_some() { 1.0 } else { 0.0 }),
@@ -329,6 +336,7 @@ impl App {
             radio_started: false,
             dark: None,
             size: Vec2::ZERO,
+            fine: false,
         };
         if let Ok(id) = std::env::var("QBIX_CASE") {
             app.ctx.store.settings.set_pref("algs.step.cfop", std::env::var("QBIX_STEP").unwrap_or_else(|_| "2".into()));
@@ -350,15 +358,20 @@ impl App {
         // Linux says its dark mode through the desktop portal: once now, then at each change.
         #[cfg(target_os = "linux")]
         {
-            let tx = app.tx.clone();
+            let (tx, wake) = (app.tx.clone(), app.ctx.wake.clone());
+            // A window at rest draws nothing until it is woken.
+            let tell = move |dark: bool| tx.send(Message::SystemTheme(dark)).is_ok_and(|()| {
+                if let Some(w) = wake.get() { w.request_repaint() }
+                true
+            });
             std::thread::spawn(move || {
                 use futures_util::StreamExt;
                 let dark = |p: mundy::Preferences| p.color_scheme == mundy::ColorScheme::Dark;
-                if let Some(p) = mundy::Preferences::once_blocking(mundy::Interest::ColorScheme, Duration::from_millis(300)) { let _ = tx.send(Message::SystemTheme(dark(p))); }
+                if let Some(p) = mundy::Preferences::once_blocking(mundy::Interest::ColorScheme, Duration::from_millis(300)) { tell(dark(p)); }
                 let stream = mundy::Preferences::stream(mundy::Interest::ColorScheme);
                 futures_util::pin_mut!(stream);
                 while let Some(p) = pollster::block_on(stream.next()) {
-                    if tx.send(Message::SystemTheme(dark(p))).is_err() { break }
+                    if !tell(dark(p)) { break }
                 }
             });
         }
@@ -388,8 +401,9 @@ impl App {
     }
 
     /// egui's own look, which follows the theme.
-    fn look(&self, ctx: &egui::Context) {
+    fn look(&mut self, ctx: &egui::Context) {
         let fine = kit::fine(ctx);
+        self.fine = fine;
         ctx.all_styles_mut(|style| {
             style.visuals = if theme::is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
             // Where a quarter of a pixel is too small to be seen, a letter is drawn once, not at four places in its pixel.
@@ -427,12 +441,16 @@ impl App {
     /// One frame: what came back from threads, the window's input, the page drawn, what was pressed.
     pub fn ui(&mut self, ui: &mut Ui) {
         if self.egui.is_none() { self.setup(ui.ctx()) }
+        // Another screen, or a page made larger: a window often opens at a scale that its screen then corrects.
+        if self.fine != kit::fine(ui.ctx()) { self.look(ui.ctx()) }
         words::begin(ui.ctx());
         drawn::begin();
         self.subscriptions();
         let now = qbix_core::clock::now();
         let size = ui.max_rect().size();
         if size != self.size {
+            // A menu lies where the window it was opened in had room for it: another may not show it at all.
+            if self.size != Vec2::ZERO && self.menu.target > 0.0 { self.queue.push_back(Message::SubMenu(shell::Menu::Closed)) }
             self.size = size;
             self.queue.push_back(Message::Resized(size));
         }
@@ -448,12 +466,19 @@ impl App {
             self.queue.push_back(Message::SystemTheme(dark));
         }
         let events = ui.input(|i| i.events.clone());
+        // While a time starts or counts every key is its own: what had the focus gives it up, and Tab takes it nowhere.
+        if self.timing() {
+            ui.ctx().memory_mut(|m| {
+                m.move_focus(egui::FocusDirection::None);
+                if let Some(id) = m.focused() { m.surrender_focus(id) }
+            })
+        }
         let came = Some(std::mem::take(&mut self.came)).filter(|c| c.len() == events.len());
         let when = |i: usize| came.as_ref().map_or(now, |c| c[i]);
         // The window left, or a touch the system took: nothing will say that what is held is let go of. A key's own release
         // may come with it (X11, Windows), which is not one's.
         let cancelled = events.iter().any(|e| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. }));
-        let taken = cancelled || events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)));
+        let taken = cancelled || events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)) || matches!(e, egui::Event::PointerGone) && ui.input(|i| i.pointer.any_down()));
         // egui would believe the finger still down.
         if cancelled { ui.input_mut(|i| i.pointer = Default::default()) }
         // Tab gives the keys to a button: where Space is a timer's, it takes them back.
@@ -463,13 +488,18 @@ impl App {
             Section::Challenges => self.challenges.pad(&self.ctx),
             _ => false,
         } && let Some(id) = ui.memory(|m| m.focused()) { ui.memory_mut(|m| m.surrender_focus(id)) }
-        // Keys typed in a field are the field's, but for those that open the search and move in what it found.
-        let typing = ui.ctx().egui_wants_keyboard_input();
-        let moves = |k: egui::Key| self.palette.is_some() && matches!(k, egui::Key::ArrowUp | egui::Key::ArrowDown | egui::Key::Enter | egui::Key::Escape);
+        // Keys typed in a field are the field's, but for a phone's back and those that open the search and move in what it
+        // found; a button reached with Tab has what presses it alone.
+        let typing = ui.ctx().text_edit_focused();
+        let reached = !typing && ui.ctx().egui_wants_keyboard_input();
+        let moves = |k: egui::Key| k == egui::Key::BrowserBack || self.palette.is_some() && matches!(k, egui::Key::ArrowUp | egui::Key::ArrowDown | egui::Key::Enter | egui::Key::Escape);
+        let presses = |k: egui::Key| matches!(k, egui::Key::Space | egui::Key::Enter | egui::Key::ArrowUp | egui::Key::ArrowDown | egui::Key::ArrowLeft | egui::Key::ArrowRight);
         if typing { ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key, .. } if moves(*key)))) }
         for (i, event) in events.iter().enumerate() {
             if let egui::Event::Key { key, pressed, repeat, modifiers, .. } = *event {
-                if typing && !moves(key) && !(key == egui::Key::K && modifiers.command) || taken && !pressed { continue }
+                if typing && !moves(key) && !(key == egui::Key::K && modifiers.command) || reached && presses(key) || taken && !pressed { continue }
+                // The page is left, and the field with it: the keyboard would stay on the screen.
+                if key == egui::Key::BrowserBack { ui.ctx().memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) }) }
                 let key = keyboard::of(key);
                 let key = Message::Key(if pressed { keyboard::Event::KeyPressed { key, modifiers: keyboard::Modifiers { command: modifiers.command, alt: modifiers.alt }, repeat } } else { keyboard::Event::KeyReleased { key } });
                 self.queue.push_back(Message::At(when(i), Box::new(key)));
@@ -509,6 +539,16 @@ impl App {
 
     /// Whether the next frame is due now, for something on the page moves.
     pub fn moving(&self) -> bool { self.moving }
+
+    /// Whether a time is being started, or counts, on the page shown.
+    fn timing(&self) -> bool {
+        match self.section {
+            Section::Timer => self.timer.running() || self.timer.busy(),
+            Section::Training => self.training.running() || self.training.busy(),
+            Section::Challenges => self.challenges.timing() || self.challenges.tournaments.timing(),
+            _ => false,
+        }
+    }
 
     /// How soon a time shown changes by itself.
     fn beat(&self) -> Option<Duration> { [self.timer.beat(&self.ctx), (self.section == Section::Training).then(|| self.training.beat(&self.ctx)).flatten(), self.challenges.beat()].into_iter().flatten().min() }
@@ -661,6 +701,7 @@ impl App {
                 self.timer.let_go();
                 self.training.let_go();
                 self.challenges.let_go(&self.ctx);
+                self.moving = true;
                 Task::none()
             }
             Message::Go(s) => {
@@ -722,9 +763,14 @@ impl App {
                 _ => Task::none(),
             },
             Message::Key(_) if self.ask.is_some() => Task::none(),
-            // Ctrl+K opens the search over the whole app, and closes it; while it is open it takes the keys. A solve that runs
-            // is stopped by any key, this one too.
-            Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Character(c), modifiers, .. }) if c == "k" && modifiers.command && !(self.timer.running() || self.training.running() || self.challenges.beat().is_some()) => self.update(Message::Palette(self.palette.is_none())),
+            // So does a menu of the shell's.
+            Message::Key(event) if self.menu.target > 0.5 => match event {
+                keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape | keyboard::key::Named::BrowserBack), .. } => self.update(Message::SubMenu(shell::Menu::Closed)),
+                _ => Task::none(),
+            },
+            // Ctrl+K opens the search over the whole app, and closes it; while it is open it takes the keys. A solve that
+            // runs is stopped by it as by any key.
+            Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Character(c), modifiers, .. }) if c == "k" && modifiers.command && !self.timing() => self.update(Message::Palette(self.palette.is_none())),
             Message::Key(keyboard::Event::KeyPressed { key, .. }) if self.palette.is_some() => {
                 use keyboard::key::Named as N;
                 let n = self.found(self.palette.as_deref().unwrap_or("")).len();
@@ -748,18 +794,28 @@ impl App {
             Message::Key(_) if self.palette.is_some() => Task::none(),
             Message::Palette(open) => {
                 let _ = self.update(Message::LetGo);
-                self.palette = open.then(String::new);
-                self.palette_at = 0;
+                if open {
+                    (self.palette, self.palette_at) = (Some(String::new()), 0);
+                    self.palette_from = self.egui.as_ref().and_then(|e| e.memory(|m| m.focused()));
+                } else if let Some(q) = self.palette.take() {
+                    // It leaves as it was, and the keyboard goes back where it was.
+                    self.sought = q;
+                    if let Some(e) = &self.egui {
+                        e.memory_mut(|m| match self.palette_from.take() { Some(id) => m.request_focus(id), None => m.surrender_focus(palette_field()) })
+                    }
+                }
                 self.palette_m.to(open as u8 as f32);
                 self.moving = true;
                 Task::none()
             }
             Message::PaletteQuery(q) => {
-                if self.palette.is_some() { self.palette = Some(q) }
-                self.palette_at = 0;
+                if self.palette.is_some() { (self.palette, self.palette_at) = (Some(q), 0) }
                 Task::none()
             }
+            // Already on its way out, a result is not opened a second time.
+            Message::Run(_) if self.palette.is_none() => Task::none(),
             Message::Run(messages) => {
+                self.palette_from = None;
                 let mut tasks = vec![self.update(Message::Palette(false))];
                 for m in messages { tasks.push(self.update(m)) }
                 Task::batch(tasks)
@@ -769,17 +825,18 @@ impl App {
                 self.algs.show(&id, &self.ctx);
                 task
             }
-            // Android's back button closes the round button's menu, else the drawer open, else what Escape closes.
+            // Android's back button closes the drawer open, else what Escape closes.
             Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::BrowserBack), modifiers, repeat }) => {
                 let close = self.page(self.section).drawer.filter(|d| d.open).map(|d| d.close);
-                if self.menu.target > 0.5 {
-                    self.update(Message::SubMenu(shell::Menu::Closed))
-                } else if let Some(close) = close {
+                if let Some(close) = close {
                     self.update(close)
                 } else {
                     self.update(Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), modifiers, repeat }))
                 }
             }
+            // Behind an open drawer nothing begins nor changes: it has the keys that close it, and the one that brings a
+            // solve back.
+            Message::Key(keyboard::Event::KeyPressed { ref key, modifiers, .. }) if !self.timing() && !matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) && !matches!(key, keyboard::Key::Character(c) if c == "s" || c == "z" && modifiers.command) && self.page_state().0 => Task::none(),
             Message::Key(event) => match self.section {
                 Section::Timer => self.timer.key(event, &mut self.ctx).map(Message::Timer),
                 Section::Training => self.training.key(event, &mut self.ctx).map(Message::Training),
@@ -1132,7 +1189,7 @@ impl App {
         // Ctrl+K's search, over the page and what it shows over itself.
         if self.palette_m.value > 0.002 {
             let (m, under) = (self.palette_m.value, view.overlay.take());
-            let query = self.palette.clone().unwrap_or_default();
+            let (open, query) = (self.palette.is_some(), self.palette.as_ref().unwrap_or(&self.sought).clone());
             let found = self.found(&query);
             let at = self.palette_at;
             let top = ui.max_rect().top() + ui.max_rect().height() * 0.14;
@@ -1150,15 +1207,15 @@ impl App {
                     |ui, out| {
                         ui.spacing_mut().item_spacing.y = 12.0;
                         let mut q = query.clone();
-                        let id = egui::Id::unique("palette-field");
                         let r = egui::Frame::new().fill(theme::sunken().into()).corner_radius(12).stroke(egui::Stroke::new(1.5, theme::acc())).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 10.0;
                                 kit::icon_label(ui, icon::SEARCH, 17.0, theme::ink3());
-                                ui.add(egui::TextEdit::singleline(&mut q).id(id).hint_text(kit::rich(qbix_core::t("Search the app: a case, a page, a guide…"), 16.0, 400, theme::ink3())).font(egui::FontId::new(16.0, theme::text(400))).text_color(theme::ink().into()).frame(egui::Frame::NONE).desired_width(f32::INFINITY))
+                                ui.add(egui::TextEdit::singleline(&mut q).id(palette_field()).hint_text(kit::rich(qbix_core::t("Search the app: a case, a page, a guide…"), 16.0, 400, theme::ink3())).font(egui::FontId::new(16.0, theme::text(400))).text_color(theme::ink().into()).frame(egui::Frame::NONE).desired_width(f32::INFINITY))
                             }).inner
                         }).inner;
-                        if m > 0.5 && !r.has_focus() { r.request_focus() }
+                        // At once: what is typed as it opens is looked for too.
+                        if open && !r.has_focus() { r.request_focus() }
                         if r.changed() { out.push(Message::PaletteQuery(q)) }
                         if found.is_empty() {
                             kit::small(ui, qbix_core::t("Nothing found"));
@@ -1241,6 +1298,8 @@ impl Message {
     }
 }
 
+fn palette_field() -> egui::Id { egui::Id::unique("palette-field") }
+
 /// The question a message that deletes something asks first, if it does.
 fn deletion(m: &Message) -> Option<[&'static str; 3]> {
     Some(match m {
@@ -1251,4 +1310,138 @@ fn deletion(m: &Message) -> Option<[&'static str; 3]> {
         Message::Social(social::Msg::Unfriend(_)) => ["Remove this friend?", "You will no longer see each other's times. You can ask again later.", "Remove"],
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+
+    /// The app on a store of its own, which knows no server, drawn in a window that is not there.
+    struct Window {
+        app: App,
+        egui: egui::Context,
+        size: Vec2,
+        scale: f32,
+    }
+
+    impl Window {
+        fn new(section: Section, size: Vec2) -> Self {
+            // The app takes the store being read: one test at a time gives it its own.
+            static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            let mut store = Store::memory();
+            (store.settings.server, store.settings.hold_ms, store.cursor) = ("http://127.0.0.1:9".into(), 0, 1);
+            *BEGUN.lock().unwrap() = Some(std::thread::spawn(move || store));
+            let mut app = App::new();
+            drop(one);
+            // Its first second is over.
+            (app.intro, app.intro_still) = (intro::END, true);
+            let mut w = Self { app, egui: egui::Context::default(), size, scale: 1.0 };
+            w.frame([]);
+            let _ = w.app.update(Message::Go(section));
+            w.frame([]);
+            w
+        }
+
+        fn frame(&mut self, events: impl IntoIterator<Item = Event>) {
+            let mut raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), events: events.into_iter().collect(), ..Default::default() };
+            raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.scale);
+            // What moves needs its time to: a frame's.
+            std::thread::sleep(Duration::from_millis(10));
+            let app = &mut self.app;
+            self.egui.run_ui(raw, |ui| app.ui(ui)).textures_delta.clear();
+        }
+
+        fn key(&mut self, key: Key, modifiers: Modifiers) {
+            for pressed in [true, false] { self.frame([Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]) }
+        }
+
+        fn press(&mut self, key: Key) { self.key(key, Modifiers::NONE) }
+
+        fn touch(&mut self, pressed: bool) {
+            let pos = pos2(self.size.x / 2.0, self.size.y * 0.5);
+            self.frame([Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }])
+        }
+    }
+
+    const WIDE: Vec2 = vec2(1100.0, 700.0);
+
+    #[test]
+    fn any_key_stops_a_solve() {
+        let mut w = Window::new(Section::Timer, WIDE);
+        for (key, modifiers) in [(Key::Space, Modifiers::NONE), (Key::K, Modifiers::COMMAND), (Key::Tab, Modifiers::NONE), (Key::Enter, Modifiers::NONE), (Key::Space, Modifiers::NONE)] {
+            w.press(Key::Space);
+            assert!(w.app.timer.running(), "before {key:?}");
+            // The timer hears no key in a solve's first moments.
+            std::thread::sleep(Duration::from_millis(400));
+            w.key(key, modifiers);
+            assert!(!w.app.timer.running() && w.app.palette.is_none() && w.egui.memory(|m| m.focused()).is_none(), "after {key:?}");
+        }
+    }
+
+    #[test]
+    fn a_hold_taken_away_starts_nothing() {
+        let mut w = Window::new(Section::Timer, WIDE);
+        // The system takes the touch for itself, then the next one is a tap.
+        w.touch(true);
+        assert!(w.app.timer.busy());
+        w.frame([Event::PointerGone]);
+        for _ in 0..3 { w.frame([]) }
+        assert!(!w.app.timer.busy());
+        w.touch(false);
+        assert!(!w.app.timer.running());
+        // The window loses the keyboard under a key held.
+        w.frame([Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        assert!(w.app.timer.busy());
+        w.frame([Event::WindowFocused(false)]);
+        assert!(!w.app.timer.busy());
+    }
+
+    #[test]
+    fn a_menu_has_the_keys_and_a_phones_back_leaves_a_field() {
+        let mut w = Window::new(Section::Timer, vec2(390.0, 800.0));
+        let _ = w.app.update(Message::SubMenu(shell::Menu::Sections));
+        w.press(Key::Space);
+        assert!(!w.app.timer.running() && w.app.menu.target > 0.5);
+        w.press(Key::Escape);
+        assert!(w.app.menu.target < 0.5);
+        // Opened for a window, it does not stay for another.
+        let _ = w.app.update(Message::SubMenu(shell::Menu::Sections));
+        w.size = WIDE;
+        w.frame([]);
+        assert!(w.app.menu.target < 0.5);
+
+        let mut w = Window::new(Section::Algs, WIDE);
+        for _ in 0..60 {
+            if w.egui.text_edit_focused() { break }
+            w.press(Key::Tab)
+        }
+        assert!(w.egui.text_edit_focused());
+        w.press(Key::BrowserBack);
+        assert!(w.egui.memory(|m| m.focused()).is_none());
+    }
+
+    #[test]
+    fn the_search_hears_what_is_typed_at_once_and_leaves_as_it_was() {
+        let mut w = Window::new(Section::Settings, WIDE);
+        w.key(Key::K, Modifiers::COMMAND);
+        w.frame([Event::Text("oll".into())]);
+        assert_eq!(w.app.palette.as_deref(), Some("oll"));
+        w.press(Key::Escape);
+        assert!(w.app.palette.is_none() && w.app.sought == "oll" && !w.egui.text_edit_focused());
+        // On its way out, it opens nothing more.
+        let _ = w.app.update(Message::Run(vec![Message::Go(Section::Help)]));
+        assert!(w.app.section == Section::Settings);
+    }
+
+    #[test]
+    fn a_finer_screen_has_a_letter_drawn_once() {
+        let mut w = Window::new(Section::Timer, WIDE);
+        let places = |w: &Window| w.egui.global_style().visuals.text_options.subpixel_binning;
+        assert!(places(&w));
+        w.scale = 2.0;
+        w.frame([]);
+        assert!(!places(&w));
+    }
 }

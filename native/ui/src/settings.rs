@@ -73,16 +73,19 @@ impl Page {
             Msg::Update => {}
             Msg::Server(s) => (self.server, self.error) = (Some(s), None),
             Msg::SaveServer => {
-                if let Some(s) = self.server.take() {
+                if let Some(s) = &self.server {
                     let s = s.trim().trim_end_matches('/').to_string();
                     if s.starts_with("http://") || s.starts_with("https://") {
+                        self.server = None;
                         if ctx.store.signed_in() && s != ctx.store.settings.server {
                             ctx.store.sign_out();
+                            ctx.sync = crate::ctx::SyncState::Local;
                             ctx.toast(t("Signed out: the account lives on the other server"));
                         }
                         ctx.store.settings.server = s;
                         ctx.changed();
                     } else {
+                        // What was written stays, to be put right.
                         self.error = Some(t("A server's address starts with https://"));
                     }
                 }
@@ -95,6 +98,8 @@ impl Page {
                 }
             }
             Msg::Renamed(r) => match r {
+                // Signed out of since: the account does not come back with its new name.
+                Ok(_) if !ctx.store.signed_in() => {}
                 Ok(user) => {
                     self.username = None;
                     ctx.store.user = Some(user);
@@ -116,6 +121,8 @@ impl Page {
                 self.confirming = on;
                 self.confirm.to(on as u8 as f32);
             }
+            // The dialog leaves as it is pressed again: once is enough.
+            Msg::Delete if !self.confirming => {}
             Msg::Delete => {
                 let api = ctx.api();
                 self.confirming = false;
@@ -351,4 +358,43 @@ fn export(store: &Store, name: &str, kind: &str) -> Result<String, String> {
     };
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
     Ok(path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signed_in() -> Ctx {
+        let mut store = Store::memory();
+        store.settings.server = "http://127.0.0.1:9".into();
+        (store.user, store.token) = (Some(user("one")), Some("t".into()));
+        Ctx::new(store)
+    }
+
+    fn user(name: &str) -> User { User { id: "1".into(), username: name.into(), is_guest: false, created_at: String::new(), wca_id: None } }
+
+    #[test]
+    fn an_address_badly_written_stays_to_be_put_right() {
+        let (mut ctx, mut page) = (signed_in(), Page::new());
+        let _ = page.update(Msg::Server("example.test".into()), &mut ctx);
+        let _ = page.update(Msg::SaveServer, &mut ctx);
+        assert!(page.server.as_deref() == Some("example.test") && page.error.is_some() && ctx.store.signed_in());
+        // Another server: signed out, nothing is said to be synced any more.
+        ctx.sync = crate::ctx::SyncState::Syncing;
+        let _ = page.update(Msg::Server(" http://127.0.0.1:8/ ".into()), &mut ctx);
+        let _ = page.update(Msg::SaveServer, &mut ctx);
+        assert!(page.server.is_none() && page.error.is_none() && ctx.store.settings.server == "http://127.0.0.1:8" && !ctx.store.signed_in());
+        assert!(ctx.sync == crate::ctx::SyncState::Local);
+    }
+
+    #[test]
+    fn an_account_is_deleted_once_and_does_not_come_back_renamed() {
+        let (mut ctx, mut page) = (signed_in(), Page::new());
+        let _ = page.update(Msg::AskDelete(true), &mut ctx);
+        assert_eq!(page.update(Msg::Delete, &mut ctx).0.len(), 1);
+        assert!(page.update(Msg::Delete, &mut ctx).0.is_empty());
+        ctx.store.sign_out();
+        let _ = page.update(Msg::Renamed(Ok(user("two"))), &mut ctx);
+        assert!(ctx.store.user.is_none());
+    }
 }
