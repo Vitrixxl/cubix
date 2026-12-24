@@ -748,7 +748,7 @@ impl App {
                     moving = true;
                 }
                 // Not seen while a solve runs, it is told after it.
-                if self.timer.running() || self.training.running() { self.toast_until = self.toast_until.map(|u| u + Duration::from_secs_f32(dt)) }
+                if self.timer.running() || self.training.running() || self.challenges.running() { self.toast_until = self.toast_until.map(|u| u + Duration::from_secs_f32(dt)) }
                 if self.toast_until.is_some_and(|u| at >= u) {
                     self.toast_until = None;
                     self.toast.to(0.0);
@@ -967,7 +967,9 @@ impl App {
             Message::Live(LiveIn::Event(qbix_core::live::Event::Message(v))) => match v["channel"].as_str().unwrap_or("") {
                 "duel" => self.challenges.live(&v, &mut self.ctx).map(Message::Challenges),
                 "match" => self.challenges.tournaments.live(&v, &self.ctx).map(|m| Message::Challenges(challenges::Msg::Tournaments(m))),
-                "social" => self.social.live(&v, &self.ctx).map(Message::Social),
+                // Read again as one comes back to the page.
+                "social" if self.section == Section::Social => self.social.live(&v, &self.ctx).map(Message::Social),
+                "social" if self.section == Section::Challenges => self.challenges.social(&v, &self.ctx).map(Message::Challenges),
                 "sync" => {
                     self.news = v["cursor"].as_i64().unwrap_or(i64::MAX);
                     Task::none()

@@ -39,7 +39,8 @@ pub enum Msg {
     Send,
     /// A message that did not go, sent again.
     Again(u64),
-    Sent(u64, Result<Value, ApiError>),
+    /// The answer to a message sent: its conversation, its key.
+    Sent(i64, u64, Result<Value, ApiError>),
     Search(String),
     Found(String, Result<Value, ApiError>),
     AddFriend(String),
@@ -49,14 +50,14 @@ pub enum Msg {
     Unfriend(String),
     Done(Result<Value, ApiError>),
     Group(i64),
-    GroupLoaded(Result<Value, ApiError>),
+    GroupLoaded(i64, Result<Value, ApiError>),
     Join(i64),
     NewGroup(String),
     CreateGroup,
     Coaches(Result<Value, ApiError>),
     Bookings(Result<Value, ApiError>),
     Coach(String),
-    Slots(Result<Value, ApiError>),
+    Slots(String, Result<Value, ApiError>),
     Book(String, i64),
     Note(String),
     Cancel(String),
@@ -85,10 +86,14 @@ struct Outgoing {
     body: String,
     /// The last message there when it was sent: it is one that comes after.
     after: i64,
+    /// On its way now: those of a conversation go one after the other, or they could cross.
+    going: bool,
     failed: bool,
 }
 
 pub struct Page {
+    /// Whose page it is: another account's begins anew.
+    account: String,
     me: Option<Result<Value, String>>,
     conversations: Option<Result<Vec<Value>, String>>,
     open_chat: Option<i64>,
@@ -99,7 +104,7 @@ pub struct Page {
     /// The messages sent from here, by the key they were first shown under.
     keys: HashMap<i64, u64>,
     query: String,
-    found: Option<Vec<Value>>,
+    found: Option<Result<Vec<Value>, String>>,
     /// Who a request was made about, until the server answers.
     asked: HashSet<String>,
     group_name: String,
@@ -116,7 +121,7 @@ pub struct Page {
 pub fn coaching_shown(ctx: &Ctx) -> bool { !ctx.store.settings.server.contains("cubix.vitrixxl.fr") }
 
 impl Page {
-    pub fn new() -> Self { Self { me: None, conversations: None, open_chat: None, messages: None, drafts: HashMap::new(), outgoing: vec![], keys: HashMap::new(), query: String::new(), found: None, asked: HashSet::new(), group_name: String::new(), coaches: None, bookings: None, note: String::new(), side: None, open: false, invite: String::new(), tournament: String::new() } }
+    pub fn new() -> Self { Self { account: String::new(), me: None, conversations: None, open_chat: None, messages: None, drafts: HashMap::new(), outgoing: vec![], keys: HashMap::new(), query: String::new(), found: None, asked: HashSet::new(), group_name: String::new(), coaches: None, bookings: None, note: String::new(), side: None, open: false, invite: String::new(), tournament: String::new() } }
 
     fn tab(ctx: &Ctx) -> Tab {
         match ctx.store.settings.pref("social.tab") {
@@ -128,6 +133,8 @@ impl Page {
     }
 
     pub fn enter(&mut self, ctx: &Ctx) -> Task<Msg> {
+        let account = ctx.store.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+        if self.account != account { *self = Self { account, ..Self::new() } }
         if !ctx.store.signed_in() { return Task::none() }
         let get = |path: &'static str, m: fn(Result<Value, ApiError>) -> Msg| {
             let api = ctx.api();
@@ -135,20 +142,25 @@ impl Page {
         };
         let mut tasks = vec![get("social/me", Msg::Me), get("social/conversations", Msg::Conversations)];
         if Self::tab(ctx) == Tab::Coaching { tasks.extend([get("coaching/coaches", Msg::Coaches), get("coaching/bookings", Msg::Bookings)]) }
-        if let Some(id) = self.open_chat { tasks.push(self.load_messages(ctx, id)) }
+        // Reading a conversation tells the server it was seen.
+        if let Some(id) = self.open_chat && Self::tab(ctx) == Tab::Messages { tasks.push(self.load_messages(ctx, id)) }
         if let Some(Side::Group(id, _)) = &self.side && self.open { tasks.push(self.load_group(ctx, *id)) }
         Task::batch(tasks)
     }
 
     fn load_group(&self, ctx: &Ctx, id: i64) -> Task<Msg> {
         let api = ctx.api();
-        Task::perform(spawn(move || api.get::<Value>(&format!("social/groups/{id}"))), Msg::GroupLoaded)
+        Task::perform(spawn(move || api.get::<Value>(&format!("social/groups/{id}"))), move |r| Msg::GroupLoaded(id, r))
     }
 
-    fn send(&self, ctx: &Ctx, key: u64) -> Task<Msg> {
-        let Some(o) = self.outgoing.iter().find(|o| o.key == key) else { return Task::none() };
+    /// Sends the next message of a conversation, once the one before has its answer.
+    fn send(&mut self, ctx: &Ctx, conversation: i64) -> Task<Msg> {
+        if self.outgoing.iter().any(|o| o.conversation == conversation && o.going) { return Task::none() }
+        let Some(o) = self.outgoing.iter_mut().find(|o| o.conversation == conversation && !o.failed) else { return Task::none() };
+        o.going = true;
+        let key = o.key;
         let (api, id, body) = (ctx.api(), o.conversation, o.body.clone());
-        Task::perform(spawn(move || api.post::<Value>(&format!("social/conversations/{id}/messages"), &json!({ "body": body }))), move |r| Msg::Sent(key, r))
+        Task::perform(spawn(move || api.post::<Value>(&format!("social/conversations/{id}/messages"), &json!({ "body": body }))), move |r| Msg::Sent(id, key, r))
     }
 
     /// The message `key` was sent as `id`: it stays the one shown.
@@ -170,7 +182,7 @@ impl Page {
         )
     }
 
-    /// An event of the socket's "social" channel: what it touches is read again.
+    /// An event of the socket's "social" channel, while the page is shown: what it touches is read again.
     pub fn live(&mut self, _v: &Value, ctx: &Ctx) -> Task<Msg> { self.enter(ctx) }
 
     pub fn unread(&self) -> i64 { self.conversations.as_ref().and_then(|c| c.as_ref().ok()).map_or(0, |c| c.iter().map(|x| n(x, "unread")).sum()) }
@@ -197,7 +209,8 @@ impl Page {
                 self.open_chat = Some(id);
                 self.open = false;
                 if Self::tab(ctx) != Tab::Messages { ctx.store.settings.set_pref("social.tab", "messages") }
-                return self.load_messages(ctx, id);
+                // One just begun is not in the list, which says who it is with.
+                return if self.conversation(id).is_none() { self.enter(ctx) } else { self.load_messages(ctx, id) };
             }
             Msg::Close => self.open_chat = None,
             Msg::Messages(id, r) => if self.open_chat == Some(id) {
@@ -205,10 +218,17 @@ impl Page {
                 // The list can bring a message sent from here before the answer to its sending does.
                 for m in r.iter().filter_map(|v| v.as_array()).flatten() {
                     if s(m, "senderId") != me || self.keys.contains_key(&n(m, "id")) { continue }
-                    let same = self.outgoing.iter().find(|o| o.conversation == id && !o.failed && n(m, "id") > o.after && o.body == s(m, "body")).map(|o| o.key);
+                    // One whose answer was lost seemed not to go, and is there.
+                    let same = self.outgoing.iter().filter(|o| o.conversation == id && n(m, "id") > o.after && o.body == s(m, "body")).min_by_key(|o| o.failed).map(|o| o.key);
                     if let Some(key) = same { self.arrived(key, n(m, "id")) }
                 }
-                keep(&mut self.messages, list(r));
+                let mut now = list(r);
+                // An answer asked for before the last ones came does not take them back.
+                if let (Ok(now), Some(Ok(was))) = (&mut now, &self.messages) {
+                    let last = now.last().map_or(0, |m| n(m, "id"));
+                    now.extend(was.iter().filter(|m| n(m, "id") > last).cloned());
+                }
+                keep(&mut self.messages, now);
                 // They are read now, as the server was told.
                 if let Some(Ok(all)) = &mut self.conversations && let Some(c) = all.iter_mut().find(|c| n(c, "id") == id) { c["unread"] = json!(0) }
             },
@@ -220,19 +240,27 @@ impl Page {
                 self.drafts.remove(&id);
                 let after = self.messages.as_ref().and_then(|m| m.as_ref().ok()).and_then(|m| m.last()).map_or(0, |m| n(m, "id"));
                 let key = qbix_core::store::now_ms() + self.outgoing.len() as u64;
-                self.outgoing.push(Outgoing { key, conversation: id, body, after, failed: false });
-                return self.send(ctx, key);
+                self.outgoing.push(Outgoing { key, conversation: id, body, after, going: false, failed: false });
+                return self.send(ctx, id);
             }
             Msg::Again(key) => if let Some(o) = self.outgoing.iter_mut().find(|o| o.key == key && o.failed) {
                 o.failed = false;
-                return self.send(ctx, key);
+                let id = o.conversation;
+                return self.send(ctx, id);
             },
-            Msg::Sent(key, Err(_)) => if let Some(o) = self.outgoing.iter_mut().find(|o| o.key == key) { o.failed = true },
-            Msg::Sent(key, Ok(m)) => if let Some(o) = self.outgoing.iter().find(|o| o.key == key) {
-                let here = self.open_chat == Some(o.conversation);
-                self.arrived(key, n(&m, "id"));
-                if here && let Some(Ok(all)) = &mut self.messages { all.push(m) }
-            },
+            Msg::Sent(id, key, r) => {
+                let sent = self.outgoing.iter_mut().find(|o| o.key == key);
+                match (sent, r) {
+                    (Some(o), Err(_)) => (o.going, o.failed) = (false, true),
+                    (Some(_), Ok(m)) => {
+                        self.arrived(key, n(&m, "id"));
+                        if self.open_chat == Some(id) && let Some(Ok(all)) = &mut self.messages { all.push(m) }
+                    }
+                    // The list brought it before its answer.
+                    (None, _) => {}
+                }
+                return self.send(ctx, id);
+            }
             Msg::Search(q) => {
                 self.query = q;
                 let q = self.query.trim().to_string();
@@ -243,7 +271,7 @@ impl Page {
                 self.found = None;
             }
             // An answer to what was typed before is late.
-            Msg::Found(q, r) => if self.query.trim() == q { self.found = Some(r.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default()) },
+            Msg::Found(q, r) => if self.query.trim() == q { self.found = Some(list(r).map_err(|e| e.message())) },
             Msg::AddFriend(name) => {
                 self.asked.insert(name.clone());
                 return call(ctx, "POST", "social/friends".into(), json!({ "username": name }));
@@ -269,9 +297,9 @@ impl Page {
                 self.open = true;
                 return self.load_group(ctx, id);
             }
-            Msg::GroupLoaded(r) => if let Some(Side::Group(id, group)) = &mut self.side && r.as_ref().map_or(true, |v| n(v, "id") == *id) { keep(group, r) },
+            Msg::GroupLoaded(of, r) => if let Some(Side::Group(id, group)) = &mut self.side && of == *id { keep(group, r) },
             Msg::Join(id) => return call(ctx, "POST", format!("social/groups/{id}/join"), json!({})),
-            Msg::NewGroup(name) => self.group_name = name.chars().take(60).collect(),
+            Msg::NewGroup(name) => self.group_name = name.chars().take(40).collect(),
             Msg::CreateGroup => {
                 let name = self.group_name.trim().to_string();
                 if name.len() < 2 { return Task::none() }
@@ -284,9 +312,10 @@ impl Page {
                 self.side = Some(Side::Coach(id.clone(), None));
                 self.open = true;
                 let api = ctx.api();
-                return Task::perform(spawn(move || api.get::<Value>(&format!("coaching/coaches/{id}/slots"))), Msg::Slots);
+                let path = format!("coaching/coaches/{id}/slots");
+                return Task::perform(spawn(move || api.get::<Value>(&path)), move |r| Msg::Slots(id, r));
             }
-            Msg::Slots(r) => if let Some(Side::Coach(id, _)) = &self.side { self.side = Some(Side::Coach(id.clone(), Some(r.map_err(|e| e.message())))) },
+            Msg::Slots(of, r) => if let Some(Side::Coach(id, slots)) = &mut self.side && of == *id { *slots = Some(r.map_err(|e| e.message())) },
             Msg::Book(coach, start) => {
                 let note = self.note.trim().to_string();
                 self.open = false;
@@ -371,7 +400,7 @@ impl Page {
                 Side::Group(id, group) => swap::fold(ui, ("group", *id), shown(group), |ui| match group {
                     None => swap::waiting(ui, t("Loading…")),
                     Some(Err(e)) => failed(ui, "group-error", t("Group"), e, Msg::Group(*id), out),
-                    Some(Ok(v)) => self.group_view(ui, v, out),
+                    Some(Ok(v)) => self.group_view(ui, v, &self.account, out),
                 }),
                 Side::Coach(id, slots) => self.coach_view(ui, id, self.coach(id), slots.as_ref(), out),
             });
@@ -527,7 +556,11 @@ impl Page {
     }
 
     fn found_view(&self, ui: &mut Ui, me: &Value, out: &mut Vec<Msg>) {
-        let Some(found) = &self.found else { return swap::waiting(ui, t("Loading…")) };
+        let found = match &self.found {
+            None => return swap::waiting(ui, t("Loading…")),
+            Some(Err(e)) => return again(ui, e, Msg::Search(self.query.clone()), out),
+            Some(Ok(found)) => found,
+        };
         swap::fold(ui, "found", found.is_empty(), |ui| {
             if found.is_empty() {
                 kit::small(ui, t("No one found"));
@@ -648,7 +681,7 @@ impl Page {
         });
     }
 
-    fn group_view(&self, ui: &mut Ui, g: &Value, out: &mut Vec<Msg>) {
+    fn group_view(&self, ui: &mut Ui, g: &Value, me: &str, out: &mut Vec<Msg>) {
         let id = n(g, "id");
         let admin = matches!(g["role"].as_str(), Some("owner" | "admin"));
         kit::scroll(ui, "group", |ui| {
@@ -675,6 +708,8 @@ impl Page {
                         let status = s(b, "status");
                         let mut pressed = None;
                         kit::line(format!("{} vs {}", p(0), p(1))).sub(crate::challenges::label_of(&s(b, "event"))).right(|ui| match status.as_str() {
+                            // One's own, or one meant for someone else.
+                            "waiting" if b["createdBy"] == me || b["players"][1]["id"].as_str().is_some_and(|x| x != me) => { kit::small(ui, t("Waiting…")); }
                             "waiting" => if kit::button(Look::Primary, None, t("Accept"), true).show(ui).clicked() { pressed = Some(Msg::AcceptBattle(keys[i])) },
                             "ready" | "live" => if kit::button(Look::Primary, None, t("Play"), true).show(ui).clicked() { pressed = Some(Msg::Play(keys[i])) },
                             "cancelled" => { kit::small(ui, t("Match cancelled")); }
@@ -884,4 +919,104 @@ fn field_row(ui: &mut Ui, placeholder: &str, value: String, button: (char, Strin
         if if beside { b } else { b.width(W::Fill) }.show(ui).clicked() { out.push(done) }
     };
     if beside { ui.horizontal(|ui| row(ui)); } else { ui.vertical(|ui| row(ui)); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signed_in(id: &str) -> Ctx {
+        let mut ctx = Ctx::new(qbix_core::store::Store::memory());
+        ctx.store.settings.server = "http://127.0.0.1:9".into();
+        ctx.store.settings.set_pref("social.tab", "messages");
+        ctx.store.user = Some(serde_json::from_value(json!({ "id": id, "username": id })).unwrap());
+        ctx.store.token = Some("t".into());
+        ctx
+    }
+
+    fn message(id: i64, who: &str, body: &str) -> Value { json!({ "id": id, "senderId": who, "body": body, "createdAt": 0 }) }
+
+    /// A page with conversation 7 open and `messages` in it.
+    fn talking(ctx: &mut Ctx, messages: Vec<Value>) -> Page {
+        let mut p = Page::new();
+        let _ = p.enter(ctx);
+        p.conversations = Some(Ok(vec![json!({ "id": 7, "unread": 1 })]));
+        p.open_chat = Some(7);
+        let _ = p.update(Msg::Messages(7, Ok(json!(messages))), ctx);
+        p
+    }
+
+    fn write(p: &mut Page, ctx: &mut Ctx, body: &str) -> usize {
+        let _ = p.update(Msg::Draft(body.into()), ctx);
+        p.update(Msg::Send, ctx).0.len()
+    }
+
+    fn said(p: &Page) -> Vec<i64> { p.messages.as_ref().unwrap().as_ref().unwrap().iter().map(|m| n(m, "id")).collect() }
+
+    #[test]
+    fn messages_go_one_after_the_other() {
+        let mut ctx = signed_in("me");
+        let mut p = talking(&mut ctx, vec![]);
+        assert_eq!((write(&mut p, &mut ctx, "first"), write(&mut p, &mut ctx, "second")), (1, 0));
+        let keys: Vec<u64> = p.outgoing.iter().map(|o| o.key).collect();
+        assert_eq!(p.update(Msg::Sent(7, keys[0], Ok(message(1, "me", "first"))), &mut ctx).0.len(), 1, "the second one's turn");
+        assert!(p.update(Msg::Sent(7, keys[1], Err(ApiError::Network(String::new()))), &mut ctx).0.is_empty());
+        assert!(p.outgoing[0].failed && !p.outgoing[0].going);
+        assert_eq!(p.update(Msg::Again(keys[1]), &mut ctx).0.len(), 1);
+    }
+
+    #[test]
+    fn a_message_whose_answer_was_lost_is_shown_once() {
+        let mut ctx = signed_in("me");
+        let mut p = talking(&mut ctx, vec![message(1, "you", "hello")]);
+        for _ in 0..2 { write(&mut p, &mut ctx, "ok"); }
+        let keys: Vec<u64> = p.outgoing.iter().map(|o| o.key).collect();
+        let _ = p.update(Msg::Sent(7, keys[0], Err(ApiError::Network(String::new()))), &mut ctx);
+        // One there: the one on its way. Both there: the one that seemed lost too.
+        let _ = p.update(Msg::Messages(7, Ok(json!([message(1, "you", "hello"), message(2, "me", "ok")]))), &mut ctx);
+        assert_eq!(p.outgoing.iter().map(|o| o.key).collect::<Vec<_>>(), [keys[0]]);
+        let _ = p.update(Msg::Messages(7, Ok(json!([message(1, "you", "hello"), message(2, "me", "ok"), message(3, "me", "ok")]))), &mut ctx);
+        assert!(p.outgoing.is_empty());
+    }
+
+    #[test]
+    fn an_older_list_does_not_take_a_message_back() {
+        let mut ctx = signed_in("me");
+        let mut p = talking(&mut ctx, vec![message(1, "you", "a"), message(2, "you", "b")]);
+        let _ = p.update(Msg::Messages(7, Ok(json!([message(1, "you", "a")]))), &mut ctx);
+        assert_eq!(said(&p), [1, 2]);
+    }
+
+    #[test]
+    fn another_account_finds_nothing_of_the_one_before() {
+        let mut ctx = signed_in("me");
+        let mut p = talking(&mut ctx, vec![message(1, "you", "between us")]);
+        let _ = p.update(Msg::Draft("not sent yet".into()), &mut ctx);
+        let _ = p.enter(&ctx);
+        assert!(p.messages.is_some() && !p.drafts.is_empty(), "the same one keeps it all");
+        ctx.store.user = Some(serde_json::from_value(json!({ "id": "other", "username": "other" })).unwrap());
+        let _ = p.enter(&ctx);
+        assert!(p.messages.is_none() && p.conversations.is_none() && p.drafts.is_empty() && p.open_chat.is_none());
+    }
+
+    /// Reading a conversation marks it read: only the tab that shows it does.
+    #[test]
+    fn a_conversation_not_shown_is_not_read() {
+        let mut ctx = signed_in("me");
+        let mut p = talking(&mut ctx, vec![]);
+        let shown = p.enter(&ctx).0.len();
+        ctx.store.settings.set_pref("social.tab", "friends");
+        assert_eq!(p.enter(&ctx).0.len(), shown - 1);
+    }
+
+    #[test]
+    fn a_coachs_late_slots_are_not_anothers() {
+        let mut ctx = signed_in("me");
+        let mut p = Page::new();
+        for id in ["a", "b"] { let _ = p.update(Msg::Coach(id.into()), &mut ctx); }
+        let _ = p.update(Msg::Slots("a".into(), Ok(json!({ "slots": [] }))), &mut ctx);
+        assert!(matches!(&p.side, Some(Side::Coach(id, None)) if id == "b"));
+        let _ = p.update(Msg::Slots("b".into(), Ok(json!({ "slots": [] }))), &mut ctx);
+        assert!(matches!(&p.side, Some(Side::Coach(_, Some(Ok(_))))));
+    }
 }

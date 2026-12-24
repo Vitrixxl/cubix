@@ -3,7 +3,8 @@
 use serde::Deserialize;
 
 /// The day of the daily scramble: the UTC date.
-pub fn today() -> String { crate::date::iso(crate::store::now_ms() as i64)[..10].to_string() }
+pub fn today() -> String { day_of(crate::store::now_ms() as i64) }
+pub fn day_of(ms: i64) -> String { crate::date::iso(ms)[..10].to_string() }
 
 /// A seeded generator: `below(n)` draws in 0..n exactly as the web's does.
 struct Seeded(u32);

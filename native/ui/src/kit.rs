@@ -140,6 +140,8 @@ impl<'a> Line<'a> {
             return false;
         }
         if words_s.y > 0.0 { ui.data_mut(|d| d.insert_temp(kind, row_h)); }
+        // Under its parts, where they were the frame before: a button among them takes its own presses.
+        let response = self.on.then(|| ui.interact(whole, id.with("line"), Sense::click()));
         let (row_h, mut tall) = (if words_s.y > 0.0 { row_h } else { kept }, 0.0f32);
         ui.add_space(pad);
         let (rect, _) = ui.allocate_exact_size(vec2(card.width(), row_h), Sense::hover());
@@ -185,11 +187,10 @@ impl<'a> Line<'a> {
         // As much room under the words as over them: the gap to the next item is not the card's.
         let card = Rect::from_min_max(egui::pos2(card.left(), top), egui::pos2(card.right(), rect.bottom() + pad));
         let (mut h, mut p) = (0.0, 0.0);
-        let pressed = self.on && {
-            let response = ui.interact(card, id.with("line"), Sense::click());
+        let pressed = response.is_some_and(|response| {
             (h, p) = press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
             response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-        };
+        });
         // Under the content, drawn in the place kept for it.
         let fill = mix(sunken(), mix(track(), line2(), p), h.max(p) * 0.6);
         ui.painter().set(ground, egui::epaint::RectShape::filled(card, 14, fill));
@@ -1169,6 +1170,39 @@ mod tests {
         }
         let last: Vec<_> = told.iter().filter(|t| t.0 > 0).map(|t| (t.1, t.2)).collect();
         assert!(last.len() >= 3 && last.iter().all(|t| *t == last[0]), "{told:?}");
+    }
+
+    /// A button in a line that can be pressed takes its own presses; the rest of the line takes the others.
+    #[test]
+    fn a_button_in_a_line_is_pressed_alone() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let mut at = Rect::NOTHING;
+        let mut run = |events: Vec<egui::Event>| {
+            let (mut own, mut whole) = (false, false);
+            let _ = ctx.run_ui(egui::RawInput { events, screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0))), ..Default::default() }, |ui| {
+                whole |= line("A tournament").sub("under it").on(true).right(|ui| {
+                    let r = button(Look::Primary, None, "Register", true).show(ui);
+                    at = r.rect;
+                    own |= r.clicked()
+                }).show(ui);
+            });
+            (own, whole, at)
+        };
+        let mut press = |x: Option<f32>| {
+            let mut said = (false, false);
+            let at = run(vec![]).2.center();
+            let pos = egui::pos2(x.unwrap_or(at.x), at.y);
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], vec![]] {
+                let r = run(events);
+                said = (said.0 | r.0, said.1 | r.1);
+            }
+            said
+        };
+        for _ in 0..4 { press(Some(590.0)); }
+        assert_eq!(press(None), (true, false));
+        assert_eq!(press(Some(40.0)), (false, true));
     }
 
     /// A time is as wide by the font's own figures as by the pictures of its digits.
