@@ -68,8 +68,15 @@ fn across(list: &mut egui::layers::PaintList, start: usize, old: &[ClippedShape]
     let new: Vec<ClippedShape> = list.all_entries().skip(start).cloned().collect();
     let place = |s: &ClippedShape| s.transform_after_tessellation * s.shape.visual_bounding_rect();
     let same = |a: &ClippedShape, b: &ClippedShape| std::mem::discriminant(&a.shape) == std::mem::discriminant(&b.shape);
-    // Two cubes seen alike have the same faces, in the same order, even one a little larger than the other.
+    // Two cubes seen alike have the same faces, even one a little larger than the other: each is known by its place on them,
+    // since the order they are drawn in goes with their colours.
     let cube = new.len() > 20 && new.len() == old.len() && new.iter().zip(old).all(|(a, b)| same(a, b) && face(&a.shape));
+    let on_cube = |list: &[ClippedShape]| -> Vec<[f32; 4]> {
+        let all: Vec<Rect> = list.iter().map(place).collect();
+        let whole = all.iter().fold(Rect::NOTHING, |a, r| a.union(*r));
+        all.iter().map(|r| [(r.left() - whole.left()) / whole.width(), (r.top() - whole.top()) / whole.height(), r.width() / whole.width(), r.height() / whole.height()]).collect()
+    };
+    let (there, here) = if cube { (on_cube(old), on_cube(&new)) } else { Default::default() };
     let (gone, come) = ((1.0 - e * 2.0).max(0.0), (e * 2.0 - 1.0).max(0.0));
     let (mut at, mut stays) = (0, vec![false; old.len()]);
     for (i, s) in new.iter().enumerate() {
@@ -78,7 +85,10 @@ fn across(list: &mut egui::layers::PaintList, start: usize, old: &[ClippedShape]
             let q = place(o).translate(by);
             (q.min - r.min).abs().max_elem() < 1.5 && (q.max - r.max).abs().max_elem() < 1.5
         };
-        let found = if cube { Some(i) } else { (at..old.len().min(at + 24)).find(|&j| same(&old[j], s) && close(&old[j]) && match (&old[j].shape, &s.shape) { (Shape::Text(a), Shape::Text(b)) => a.galley.text() == b.galley.text(), _ => true }) };
+        let found = if cube {
+            let far = |j: &usize| there[*j].iter().zip(&here[i]).map(|(a, b)| (a - b).abs()).sum::<f32>();
+            (0..old.len()).filter(|j| !stays[*j]).min_by(|a, b| far(a).total_cmp(&far(b)))
+        } else { (at..old.len().min(at + 24)).find(|&j| same(&old[j], s) && close(&old[j]) && match (&old[j].shape, &s.shape) { (Shape::Text(a), Shape::Text(b)) => a.galley.text() == b.galley.text(), _ => true }) };
         let into = egui::layers::ShapeIdx(start + i);
         match found {
             Some(j) => {

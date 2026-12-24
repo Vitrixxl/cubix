@@ -100,8 +100,11 @@ impl ApplicationHandler<Wake> for Host {
         window.request_redraw();
     }
 
-    /// Android takes the surface away while the app is in the background.
-    fn suspended(&mut self, _: &ActiveEventLoop) { let _ = pollster::block_on(self.painter.set_window(ROOT, None)); }
+    /// Android takes the surface away while the app is in the background, and may end it there.
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.app.rest();
+        let _ = pollster::block_on(self.painter.set_window(ROOT, None));
+    }
 
     fn user_event(&mut self, _: &ActiveEventLoop, wake: Wake) { self.ask(wake.0) }
 
@@ -136,6 +139,8 @@ impl ApplicationHandler<Wake> for Host {
 }
 
 pub fn run(event_loop: EventLoop<Wake>) {
+    // What the app opens on is read while the GPU gets ready.
+    qbix_ui::begin();
     let egui = egui::Context::default();
     // The app's threads ask for frames through egui; the loop hears them as `Wake`.
     let proxy: EventLoopProxy<Wake> = event_loop.create_proxy();
