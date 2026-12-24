@@ -38,6 +38,9 @@ const quantile = (values: number[], q: number) =>
     ? values[Math.min(values.length - 1, Math.floor(values.length * q))]
     : 0;
 
+/** Each user comes from its own address, as behind the real proxy: one address may only open 64 sockets. */
+const address = (user: User) => `10.${user.sessionId >> 16}.${(user.sessionId >> 8) & 255}.${user.sessionId & 255}`;
+
 async function worker() {
   let users: User[] = [],
     sockets: WebSocket[] = [],
@@ -61,6 +64,7 @@ async function worker() {
                 new Promise<void>((resolve) => {
                   const socket = new WebSocket(
                     URL.replace("http:", "ws:") + "/api/live",
+                    { headers: { "X-Forwarded-For": address(user) } } as any,
                   );
                   let done = false,
                     ready = false;
@@ -150,11 +154,11 @@ async function worker() {
                 scramble: "R U R' U'",
               };
             } else if (kind < 15) path = "/learned";
-            else if (kind < 17) path = "/sessions";
+            else if (kind < 17) path = "/sessions/" + user.sessionId;
             else if (kind === 17) path = "/sync?since=0&limit=100";
             else if (kind === 18) path = "/mobile/release";
             else path = "/auth/me";
-            const label = method + " " + path;
+            const label = method + " " + path.replace(/\d+$/, (n) => (kind === 15 || kind === 16 ? ":id" : n));
             const bucket = (routes[label] ??= {
               count: 0,
               errors: 0,
@@ -169,6 +173,7 @@ async function worker() {
                 method,
                 headers: {
                   Authorization: "Bearer " + user.token,
+                  "X-Forwarded-For": address(user),
                   "Content-Type": "application/json",
                 },
                 body: body ? JSON.stringify(body) : undefined,
@@ -246,10 +251,10 @@ async function main() {
     "INSERT INTO auth_tokens(token_hash,user_id,expires_at) VALUES(?,?,?)",
   );
   const insertSession = db.query(
-    'INSERT INTO sessions(id,mode,case_ids,user_id) VALUES(?,\'training\',\'["F2L 7","F2L 8","PLL T"]\',?)',
+    'INSERT INTO sessions(id,mode,case_ids,user_id,scramble_type) VALUES(?,\'training\',\'["F2L 7","F2L 8","PLL T"]\',?,\'case\')',
   );
   const insertSolve = db.query(
-    "INSERT INTO solves(session_id,case_id,time_ms,scramble,user_id) VALUES(?,?,?,?,?)",
+    "INSERT INTO solves(session_id,case_id,time_ms,scramble,user_id,scramble_type) VALUES(?,?,?,?,?,'case')",
   );
   console.log(
     "Seeding",
@@ -292,8 +297,8 @@ async function main() {
     "MB",
   );
   const log = openSync(join(OUT, "server.log"), "w");
-  const server = spawn((process.env.CUBIX_API_BIN ?? join(ROOT,"go-api/cubix-api")), [], {
-    cwd: ROOT, env: { CUBIX_EXIT_WITH_PARENT: "1",  ...process.env, PORT:port, CUBIX_HOST:"127.0.0.1", CUBIX_EXTRA_PORTS:ports.slice(1).join(","), CUBIX_DB:dbPath },
+  const server = spawn((process.env.CUBIX_API_BIN ?? join(ROOT,"api/target/release/cubix-api")), [], {
+    cwd: ROOT, env: { CUBIX_EXIT_WITH_PARENT: "1", CUBIX_RATE_LIMIT: "1000000000", CUBIX_TRUSTED_PROXIES: "127.0.0.1", ...process.env, PORT:port, CUBIX_HOST:"127.0.0.1", CUBIX_EXTRA_PORTS:ports.slice(1).join(","), CUBIX_DB:dbPath },
     stdio:["ignore",log,log],
   });
   closeSync(log);
@@ -544,7 +549,7 @@ async function main() {
     finalDb.db.close();
     const report = {
       timestamp: new Date().toISOString(),
-      runtime: spawnSync((process.env.CUBIX_API_BIN ?? join(ROOT,"go-api/cubix-api")),["--version"],{encoding:"utf8"}).stdout.trim()+" (release)",
+      runtime: spawnSync((process.env.CUBIX_API_BIN ?? join(ROOT,"api/target/release/cubix-api")),["--version"],{encoding:"utf8"}).stdout.trim()+" (release)",
       generatorRuntime: process.version,
       host: {
         cpu: cpus()[0].model,
