@@ -106,10 +106,8 @@ fn tell(ui: &Ui, id: Id, what: Option<(Rect, String)>) {
     crate::shell::bubble(ui.ctx(), id, what, true, crate::surface::Material { fill: raised(), radius: 10.0, shadow: 0.4, blur: 16.0 }, ink());
 }
 
-/// The most places a line is drawn through: more than a wide chart has room to tell apart.
-const POINTS: usize = 900;
-
-/// A line of times, its places from 0 to 1, across and up.
+/// A line of times, worked out once: its places from 0 to 1, across and up. A chart is a thousand points wide at most,
+/// whatever the solves: past two a column, the line keeps the lowest and the highest of each, as it would be seen.
 #[derive(Clone, PartialEq, Default)]
 pub struct Trend {
     /// How many times it is of.
@@ -128,7 +126,7 @@ impl Trend {
         let mut sorted: Vec<f64> = times.iter().flatten().copied().collect();
         if sorted.len() < 2 { return Self::default() }
         // The scale leaves out the slowest tenth, so one bad solve does not flatten the rest.
-        sorted.sort_by(f64::total_cmp);
+        sorted.sort_unstable_by(f64::total_cmp);
         // Nor the fastest fiftieth: a timer stopped by mistake would do the same from below.
         let lo = sorted[sorted.len() / 50];
         let hi = sorted[((sorted.len() as f64 * 0.9) as usize).min(sorted.len() - 1)].max(lo + 1.0);
@@ -137,8 +135,16 @@ impl Trend {
         let best = times.iter().enumerate().filter_map(|(i, t)| t.map(|t| (i, t))).min_by(|a, b| a.1.total_cmp(&b.1));
         // Past a few, the line alone reads better than the times.
         let dots = if n > 400 { vec![] } else { times.iter().enumerate().filter(|(i, _)| Some(*i) != best.map(|b| b.0)).filter_map(|(i, t)| t.map(|t| (at(i, t), 1.0))).collect() };
-        let step = (n as f32 / POINTS as f32).max(1.0);
-        let line = (0..((n as f32 / step).ceil() as usize)).map(|j| ((j as f32 * step) as usize).min(n - 1)).filter_map(|i| averages.get(i).copied().flatten().map(|a| at(i, a))).collect();
+        const COLUMNS: usize = 1000;
+        let mut line: Vec<(usize, f64)> = averages.iter().enumerate().filter_map(|(i, a)| Some((i, (*a)?))).collect();
+        if line.len() > 2 * COLUMNS {
+            line = line.chunk_by(|a, b| a.0 * COLUMNS / n == b.0 * COLUMNS / n).flat_map(|column| {
+                let by = |a: &&(usize, f64), b: &&(usize, f64)| a.1.total_cmp(&b.1);
+                let (low, high) = (*column.iter().min_by(by).unwrap(), *column.iter().max_by(by).unwrap());
+                if low.0 <= high.0 { [low, high] } else { [high, low] }
+            }).collect();
+        }
+        let line = line.into_iter().map(|(i, a)| at(i, a)).collect();
         let scale = [lo, (lo + hi) / 2.0, hi].iter().enumerate().map(|(i, v)| Word(i, qbix_core::time::fmt_time(Some(*v)), 1.0)).collect();
         Self { n, line, dots, best: best.map(|(i, t)| at(i, t)), scale }
     }
@@ -169,12 +175,9 @@ impl Drawing for Trend {
     }
 }
 
-/// The solves as dots, their rolling average as a line, the best one in green; a time is told where it is read.
-pub fn trend(ui: &mut Ui, times: &[Option<f64>], averages: &[Option<f64>], height: f32) { line_of(ui, &Trend::of(times, averages), false, height, |i| qbix_core::time::fmt_time(times[i])) }
-
-/// `trend` as it was worked out, its scale written at the left with `axis`: three times, a faint line across at each. `said`
-/// is what is told of a time read.
-pub fn line_of(ui: &mut Ui, t: &Trend, axis: bool, height: f32, said: impl Fn(usize) -> String) {
+/// The solves as dots, their rolling average as a line, the best one in green; with `axis`, its scale written at the
+/// left: three times, a faint line across at each. `said` is what is told of a time where it is read.
+pub fn trend(ui: &mut Ui, t: &Trend, axis: bool, height: f32, said: impl Fn(usize) -> String) {
     let r = room(ui, height);
     let id = ui.scope_id().with("trend");
     let left = if axis { 52.0 } else { 4.0 };
@@ -243,16 +246,33 @@ pub fn heat(ui: &mut Ui, days: &std::collections::HashMap<i64, usize>, today: i6
     tell(ui, id, told.map(|(rect, n, day)| (rect, format!("{} · {}", qbix_core::i18n::plural(n, "{0} solve", "{0} solves"), qbix_core::date::of_day(day)))));
 }
 
-/// How the times spread, worked out: a bar for each slice of time.
+/// Times in order, for the chart of how they spread and what is read off it.
+#[derive(Default)]
+pub struct Spread {
+    sorted: Vec<f64>,
+    mean: f64,
+}
+
+impl Spread {
+    pub fn of(times: &[Option<f64>]) -> Self {
+        let mut sorted: Vec<f64> = times.iter().flatten().copied().collect();
+        sorted.sort_unstable_by(f64::total_cmp);
+        Self { mean: sorted.iter().sum::<f64>() / sorted.len() as f64, sorted }
+    }
+    pub fn median(&self) -> Option<f64> { self.sorted.get(self.sorted.len() / 2).copied() }
+    pub fn ends(&self) -> (Option<f64>, Option<f64>) { (self.sorted.first().copied(), self.sorted.last().copied()) }
+}
+
+/// What it draws: a bar for each slice of time.
 #[derive(Clone, PartialEq)]
-struct Spread {
+struct Bars {
     /// How tall each is, from 0 to 1, how much of the accent it has.
     bars: Vec<(f32, f32)>,
     /// The fastest, the middle and the slowest time shown.
     scale: Vec<Word>,
 }
 
-impl Drawing for Spread {
+impl Drawing for Bars {
     fn between(&self, to: &Self, k: f32) -> Self {
         let bars = to.bars.iter().enumerate().map(|(i, b)| self.bars.get(i).map_or(*b, |a| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k))).collect();
         Self { bars, scale: Word::across(&self.scale, &to.scale, k) }
@@ -260,8 +280,8 @@ impl Drawing for Spread {
 }
 
 /// How the times spread: a bar for each slice of time between the best and the slowest kept (the slowest twentieth
-/// left out, as one bad solve would flatten the rest), the slice of the mean in the accent. `sorted`, the fastest first.
-pub fn spread(ui: &mut Ui, sorted: &[f64], mean: f64, height: f32) {
+/// left out, as one bad solve would flatten the rest), the slice of the mean in the accent.
+pub fn spread(ui: &mut Ui, Spread { sorted, mean }: &Spread, height: f32) {
     let r = room(ui, height);
     if sorted.len() < 2 { return }
     let id = ui.scope_id().with("spread");
@@ -276,7 +296,7 @@ pub fn spread(ui: &mut Ui, sorted: &[f64], mean: f64, height: f32) {
     let most = (0..bins).map(count).max().unwrap_or(1).max(1) as f32;
     let middle = (((mean.max(lo) - lo) / (hi - lo) * bins as f64) as usize).min(bins - 1);
     let fmt = |v: f64| qbix_core::time::fmt_time(Some(v));
-    let now = Spread { bars: (0..bins).map(|i| (count(i) as f32 / most, if i == middle { 1.0 } else { 0.38 })).collect(), scale: [lo, (lo + hi) / 2.0, hi].iter().enumerate().map(|(i, v)| Word(i, fmt(*v), 1.0)).collect() };
+    let now = Bars { bars: (0..bins).map(|i| (count(i) as f32 / most, if i == middle { 1.0 } else { 0.38 })).collect(), scale: [lo, (lo + hi) / 2.0, hi].iter().enumerate().map(|(i, v)| Word(i, fmt(*v), 1.0)).collect() };
     let shown = moving(ui, id, w, &now).unwrap_or(now);
     let wide = (w - 3.0 * (bins as f32 - 1.0)) / bins as f32;
     let read = reading(ui, id, r).map(|p| (((p.x - r.left()) / (wide + 3.0)).max(0.0) as usize).min(bins - 1));

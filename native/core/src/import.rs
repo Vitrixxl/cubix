@@ -396,11 +396,11 @@ pub fn apply(store: &mut crate::store::Store, import: &Import) -> usize {
     let mut added = 0;
     let mut solves = import.solves.clone();
     solves.sort_by_key(|s| s.at);
+    let mut there: std::collections::HashSet<_> = store.solves.iter().map(|x| (x.at(), x.time_ms, x.puzzle_id, x.solve_mode)).collect();
     for s in solves {
         let Some(e) = crate::puzzles::event(&s.event) else { continue };
         let c = crate::puzzles::Context::new(&e.puzzle, &e.solve_mode, "normal");
-        let iso = crate::date::iso(s.at);
-        if store.solves.iter().any(|x| x.created_at == iso && x.time_ms == s.time_ms && x.puzzle_id == c.puzzle && x.solve_mode == c.solve_mode) { continue }
+        if !there.insert((s.at, s.time_ms, c.puzzle.as_str().into(), c.solve_mode.as_str().into())) { continue }
         let key = (s.event.clone(), s.session.clone());
         let session = *sessions.entry(key).or_insert_with(|| store.new_session("playground", &c, vec![], Some(s.session.clone().unwrap_or_else(|| format!("{} {}", import.app, crate::i18n::t("import"))))));
         store.add(Some(session), &c, crate::store::NewSolve { time_ms: s.time_ms, penalty: s.penalty, scramble: s.scramble, comment: s.comment, splits: s.splits, solution: s.solution, moves: s.moves, cubes: s.cubes, at: Some(s.at), ..Default::default() });

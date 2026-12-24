@@ -212,7 +212,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             if let Some(n) = note.take() { n.show(ui, l.nav, telling, out) }
             let open = menu == Menu::Sections && motion.menu_open;
             let own = |s: Section| MAIN.iter().any(|m| m.0 == s) || s == Section::Profile;
-            let cells: Vec<(Option<Section>, char, bool)> = MAIN.iter().map(|m| (m.0, m.1)).chain([(Section::Profile, icon::USER)]).map(|(s, g)| (Some(s), g, s == section)).chain([(None, if open { icon::CLOSE } else { icon::ELLIPSIS }, !own(section))]).collect();
+            let cells: Vec<(Option<Section>, char, bool)> = MAIN.iter().map(|m| (m.0, m.1)).chain([(Section::Profile, icon::USER)]).map(|(s, g)| (Some(s), g, s == section)).chain([(None, icon::ELLIPSIS, !own(section))]).collect();
             let step = l.nav.width() / cells.len() as f32;
             mark(ui, cells.iter().position(|c| c.2).map(|i| l.nav.left() + step * (i as f32 + 0.5)), l.nav.bottom() - 5.0, nav);
             for (i, (s, g, on)) in cells.into_iter().enumerate() {
@@ -673,7 +673,8 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
         // Measured first: it rises from under the screen, whole, and leaves the same way.
         let (measured, most) = (grown(ui, id, Vec2::INFINITY).y, window.height() * 0.875 + FOOT);
         let h = measured.min(most);
-        let y = window.bottom() + FOOT - h * m;
+        // Closed, it is under the screen with its shadow: neither is there one frame and gone the next.
+        let y = window.bottom() + FOOT + bottom_surface().blur * (1.0 - m) - h * m;
         let (by, shut) = pull(ui, id.with("pane"), Rect::from_min_max(pos2(window.left(), y), pos2(window.right(), y + h)));
         if veil || shut { out.push(close) }
         fill(ui.painter(), window, 0.0, fade(Color::BLACK, 0.45 * m * (1.0 - by / h).max(0.0)));
