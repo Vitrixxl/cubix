@@ -571,7 +571,7 @@ pub fn route(db: &Connection, state: &AppState, method: &str, parts: &[&str], qu
             let (mine, theirs) = (role(db, id, uid)?, role(db, id, other)?);
             let own = *other == uid;
             if theirs == "owner" {
-                return fail(409, if own { "The owner cannot leave: delete the group instead." } else { "The owner cannot be removed." });
+                return if own { fail(409, "The owner cannot leave: delete the group instead.") } else { fail(409, "The owner cannot be removed.") };
             }
             if !own && (matches!(mine.as_str(), "member" | "invited") || (mine == "admin" && theirs == "admin")) {
                 return fail(403, "Only the group's owner and admins can remove members.");

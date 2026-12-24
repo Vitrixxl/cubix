@@ -97,10 +97,10 @@ const { TOUR_STEPS } = await import("../src/client/lib/journey");
 walk(TOUR_STEPS.map(({ title, body }) => ({ title, body })));
 
 // The API's messages, shown as they come in notices.
-for (const file of globSync("go-api/*.go")) {
+for (const file of globSync("api/src/*.rs")) {
   const source = readFileSync(file, "utf8");
-  for (const m of source.matchAll(/apiErr\(\s*\d+,\s*(?:"((?:[^"\\]|\\.)*)"|`([^`]*)`)/g)) add(m[1] ?? m[2]);
-  for (const m of source.matchAll(/^const \w+ = "((?:[^"\\]|\\.)*)"$/gm)) if (/^[A-Z][a-z]/.test(m[1]!) && m[1]!.includes(" ")) add(m[1]);
+  for (const m of source.matchAll(/(?:fail|new)\(\s*\d+,\s*("(?:[^"\\]|\\.)*")/g)) add(JSON.parse(m[1]!));
+  for (const m of source.matchAll(/^(?:pub )?const \w+: &str =\s*"((?:[^"\\]|\\.)*)";$/gm)) if (/^[A-Z][a-z]/.test(m[1]!) && m[1]!.includes(" ")) add(m[1]);
 }
 
 const sorted = [...keys].sort((a, b) => a.localeCompare(b, "en"));

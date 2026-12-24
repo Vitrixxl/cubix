@@ -4,8 +4,8 @@ use crate::{
     AppState,
     accounts::now,
     activity::{Actor, Entry, Log},
-    error::ApiError,
-    http::{Req, Res, error_answer, percent_decode, with},
+    http::{Req, Res, json_answer, percent_decode, with},
+    value::json,
 };
 use hyper::{
     HeaderMap, StatusCode,
@@ -209,7 +209,8 @@ pub async fn monitor(state: &'static AppState, req: Req, next: impl AsyncFnOnce(
             path if path.starts_with("/api/auth/") => "3",
             _ => "60",
         };
-        with(error_answer(&ApiError::new(429, "Too many requests. Please retry shortly.")), [(header::RETRY_AFTER, retry)])
+        let told = json!({"error": "Too many requests. Please retry shortly."}).to_bytes();
+        with(json_answer(StatusCode::TOO_MANY_REQUESTS, told), [(header::RETRY_AFTER, retry)])
     };
     if res.status() != StatusCode::SWITCHING_PROTOCOLS {
         for (name, value) in [
