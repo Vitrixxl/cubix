@@ -50,6 +50,8 @@ pub struct View<'a, M> {
     pub more: Option<(String, String, M)>,
     /// The body takes the whole window: no header, no navigation (a training module running).
     pub solo: bool,
+    /// How deep the page is in its section: one deeper slides in from the right, one less deep from the left.
+    pub depth: i32,
     /// What the page has to say, in a few words under its title.
     pub say: Option<String>,
     /// The colour the page stands on its ground.
@@ -57,7 +59,7 @@ pub struct View<'a, M> {
 }
 
 impl<'a, M: 'a> View<'a, M> {
-    pub fn new(title: String, body: impl FnOnce(&mut Ui, &mut Vec<M>) + 'a) -> Self { Self { title, lead: None, tabs: vec![], tools: vec![], body: Box::new(body), drawer: None, overlay: None, chrome: 1.0, more: None, solo: false, say: None, block: Default::default() } }
+    pub fn new(title: String, body: impl FnOnce(&mut Ui, &mut Vec<M>) + 'a) -> Self { Self { title, lead: None, tabs: vec![], tools: vec![], body: Box::new(body), drawer: None, overlay: None, chrome: 1.0, more: None, solo: false, depth: 0, say: None, block: Default::default() } }
 
     pub fn map<N: 'a>(self, f: impl Fn(M) -> N + Clone + 'a) -> View<'a, N> {
         View {
@@ -71,6 +73,7 @@ impl<'a, M: 'a> View<'a, M> {
             chrome: self.chrome,
             more: self.more.map(|(n, v, m)| (n, v, f(m))),
             solo: self.solo,
+            depth: self.depth,
             say: self.say,
             block: self.block,
         }

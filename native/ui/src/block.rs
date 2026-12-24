@@ -36,7 +36,6 @@ impl Block {
 /// It as it stands, on its way to the page's: how high its edge is over the window's bottom, its tilt, its tone.
 pub struct Standing {
     at: Cell<[Spring; 3]>,
-    fresh: Cell<bool>,
 }
 
 thread_local! {
@@ -45,7 +44,7 @@ thread_local! {
 }
 
 impl Standing {
-    pub fn new() -> Self { Self { at: Cell::new([Spring::with(0.0, 150.0, 0.82), Spring::smooth(0.0), Spring::smooth(1.0)]), fresh: Cell::new(true) } }
+    pub fn new() -> Self { Self { at: Cell::new([Spring::with(0.0, 150.0, 0.82), Spring::smooth(0.0), Spring::smooth(1.0)]) } }
 
     /// Whether it still has somewhere to go.
     pub fn restless(&self) -> bool { self.at.get().iter().any(|s| !s.settled()) }
@@ -55,17 +54,16 @@ impl Standing {
         self.at.get_mut().iter_mut().fold(false, |moving, s| s.step(dt) | moving)
     }
 
-    /// Sends it to `block`, its foot `foot` high over the window's bottom, and draws it as it stands. The window opens on
-    /// it already in its place.
-    pub fn draw(&self, painter: &Painter, window: Rect, block: &Block, foot: f32) {
+    /// Sends it to `block`, its foot `foot` high over the window's bottom, and draws it as it stands. A page that comes in
+    /// (`fresh`), as the window opening, has it already in its place.
+    pub fn draw(&self, painter: &Painter, window: Rect, block: &Block, foot: f32, fresh: bool) {
         let mut at = self.at.get();
         // Out of the window when there is none, its edge just under it.
         let tall = block.height.map_or(-4.0, |h| foot + h);
         let aims = [block.live.map_or(tall, |share| tall * share - 4.0 * (1.0 - share).max(0.0)), block.tilt, if block.height.is_some() { block.tone } else { at[2].target }];
         for (i, (s, aim)) in at.iter_mut().zip(aims).enumerate() {
-            if self.fresh.get() || (block.live.is_some() && i == 0) { s.set(aim) } else { s.to(aim) }
+            if fresh || (block.live.is_some() && i == 0) { s.set(aim) } else { s.to(aim) }
         }
-        self.fresh.set(false);
         self.at.set(at);
         let [top, tilt, tone] = at.map(|s| s.value);
         set_tone(tone.clamp(0.0, 1.0));
@@ -74,13 +72,18 @@ impl Standing {
         if top <= -4.0 + 0.5 { return }
         let c = shade_of(tone);
         if tilt.abs() < 0.3 {
-            painter.rect_filled(Rect::from_min_max(pos2(window.left(), edge), window.max + vec2(0.0, 2.0)), 0.0, c);
+            // Past the window's sides: a page sliding in or out shows no seam at its edge.
+            painter.rect_filled(Rect::from_min_max(pos2(window.left() - 2.0, edge), window.max + vec2(2.0, 2.0)), 0.0, c);
             return;
         }
         let points = vec![pos2(window.left() - 2.0, edge + tilt), pos2(window.right() + 2.0, edge), window.right_bottom() + vec2(2.0, 2.0), window.left_bottom() + vec2(-2.0, 2.0)];
         painter.add(PathShape { points, closed: true, fill: c.into(), stroke: PathStroke::NONE });
     }
 }
+
+/// How much of the colour there is under the controls: none of it where a page is all on the ground, or while it drains
+/// out of the window.
+pub fn under(block: &Block) -> f32 { if block.height.is_some() && block.live.is_none() { block.tone } else { 0.0 } }
 
 /// Where its edge is, now.
 pub fn edge() -> f32 { EDGE.get() }
@@ -112,8 +115,6 @@ pub fn set_start_room(ui: &egui::Ui, room: Option<Rect>) { ui.data_mut(|d| { d.i
 
 /// Draws `f`, a page's main button, in the room kept for it among the controls; false where there is none.
 pub fn start(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui)) -> bool {
-    // A page on its way out has given its place up.
-    if !ui.is_enabled() { return true }
     let Some(rect) = ui.data(|d| d.get_temp::<Option<Rect>>(egui::Id::unique(START))).flatten() else { return false };
     over(rect.center().y, || ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect.expand(6.0));
