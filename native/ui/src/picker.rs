@@ -43,32 +43,30 @@ pub fn menu(ui: &mut Ui, current: &Context, width: Option<f32>) -> Option<Contex
                 }
             }
         });
-        // What there is to choose under it goes with the puzzle: its own goes out, then the new one's comes in.
-        let (shown, k) = kit::relay(ui.ctx(), egui::Id::unique("picker-modes"), &current.puzzle, current.clone(), false);
-        let modes = puzzles::modes_of(&shown.puzzle);
-        if modes.len() > 1 { ui.scope(|ui| {
-            ui.multiply_opacity(k);
+        // Those of another puzzle take the place of its own, the menu as tall as it needs all along.
+        let modes = puzzles::modes_of(&current.puzzle);
+        crate::swap::fold(ui, "picker-ways", &current.puzzle, |ui| if modes.len() > 1 {
+            ui.spacing_mut().item_spacing.y = 10.0;
             kit::label(ui, t("Way of solving"));
-            let items: Vec<(String, bool)> = modes.iter().map(|m| (t(puzzles::mode_label(m)), *m == shown.solve_mode)).collect();
-            if let Some(i) = kit::pills(ui, &items).filter(|_| shown.puzzle == current.puzzle) {
+            let items: Vec<(String, bool)> = modes.iter().map(|m| (t(puzzles::mode_label(m)), *m == current.solve_mode)).collect();
+            if let Some(i) = kit::pills(ui, &items) {
                 let mut next = current.clone();
                 next.solve_mode = modes[i].to_string();
                 if !qbix_core::scramble::timer_types(&next.puzzle, modes[i]).contains(&next.scramble_type) { next.scramble_type = "normal".into() }
                 picked = Some(next);
             }
-        }); }
-        let (shown, k) = kit::relay(ui.ctx(), egui::Id::unique("picker-types"), &format!("{}:{}", current.puzzle, current.solve_mode), current.clone(), false);
-        let types = qbix_core::scramble::timer_types(&shown.puzzle, &shown.solve_mode);
-        if types.len() > 1 { ui.scope(|ui| {
-            ui.multiply_opacity(k);
+        });
+        let types = qbix_core::scramble::timer_types(&current.puzzle, &current.solve_mode);
+        crate::swap::fold(ui, "picker-scrambles", (&current.puzzle, &current.solve_mode), |ui| if types.len() > 1 {
+            ui.spacing_mut().item_spacing.y = 10.0;
             kit::label(ui, t("Scrambles"));
-            let items: Vec<(String, bool)> = types.iter().map(|s| (t(puzzles::scramble_label(s)), *s == shown.scramble_type)).collect();
-            if let Some(i) = kit::pills(ui, &items).filter(|_| shown.puzzle == current.puzzle && shown.solve_mode == current.solve_mode) {
+            let items: Vec<(String, bool)> = types.iter().map(|s| (t(puzzles::scramble_label(s)), *s == current.scramble_type)).collect();
+            if let Some(i) = kit::pills(ui, &items) {
                 let mut next = current.clone();
                 next.scramble_type = types[i].clone();
                 picked = Some(next);
             }
-        }); }
+        });
     });
     picked
 }

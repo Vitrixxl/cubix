@@ -71,6 +71,15 @@ pub fn tf(text: &str, values: &[&dyn std::fmt::Display]) -> String {
     out + left
 }
 
+/// A name of the catalogue in the interface's language: one with a number may be known without it ("Case {0}a").
+pub fn said(name: &str) -> String {
+    let Some(table) = table(language()) else { return name.into() };
+    if let Some(x) = table.get(name) { return x.clone() }
+    let Some(from) = name.find(|c: char| c.is_ascii_digit()) else { return name.into() };
+    let to = name[from..].find(|c: char| !c.is_ascii_digit()).map_or(name.len(), |n| from + n);
+    table.get(&format!("{}{{0}}{}", &name[..from], &name[to..])).map_or_else(|| name.into(), |x| x.replace("{0}", &name[from..to]))
+}
+
 /// "1 solve" or "{n} solves", translated.
 pub fn plural(n: usize, one: &str, many: &str) -> String { if n == 1 { tf(one, &[&n]) } else { tf(many, &[&n]) } }
 
@@ -85,6 +94,9 @@ mod tests {
         assert_eq!(super::t("no such text, anywhere"), "no such text, anywhere");
         // A text only this app has.
         assert_eq!(super::t("Draw order"), "Ordre de tirage");
+        // A name with its number.
+        assert_eq!(super::said("Star · 3 edges between the two corners"), "Étoile · 3 arêtes entre les deux coins");
+        assert_eq!(super::said("F2L 12"), "F2L 12");
         super::set_language("en");
     }
 }

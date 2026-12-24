@@ -55,12 +55,25 @@ pub struct Case {
     pub diagram: Option<String>,
 }
 
+const BRACKETS: [char; 4] = ['(', ')', '[', ']'];
+
+/// Whether `text` holds `q` (in lower case already), its capitals aside, and its brackets where `q` has none. Asked of
+/// every algorithm of a step at each letter of a search, it copies nothing.
+fn holds(text: &str, q: &str) -> bool {
+    let bare = !q.contains(BRACKETS);
+    let read = |s: &str, q: &str| {
+        let mut chars = s.chars().filter(|c| !bare || !BRACKETS.contains(c)).flat_map(char::to_lowercase);
+        q.chars().all(|c| chars.next() == Some(c))
+    };
+    q.is_empty() || text.char_indices().any(|(i, _)| read(&text[i..], q))
+}
+
 impl Case {
     /// Whether its id, its name or one of its algorithms holds `query` (brackets aside), case aside.
     pub fn matches(&self, query: &str) -> bool {
         let q = query.trim().to_lowercase();
-        let moves = q.replace(['(', ')', '[', ']'], "");
-        self.id.to_lowercase().contains(&q) || self.name.to_lowercase().contains(&q) || (moves.len() > 2 && self.algorithms.iter().any(|a| a.alg.to_lowercase().replace(['(', ')', '[', ']'], "").contains(&moves)))
+        let moves = q.replace(BRACKETS, "");
+        holds(&self.id, &q) || holds(&self.name, &q) || (moves.len() > 2 && self.algorithms.iter().any(|a| holds(&a.alg, &moves)))
     }
 
     pub fn puzzle(&self) -> &str { self.puzzle_id.as_deref().unwrap_or_else(|| cube(self.cube_size)) }
@@ -162,6 +175,7 @@ mod tests {
         let sune = c.case("OLL 27").unwrap();
         assert_eq!(sune.set, "oll");
         assert!(sune.matches("oll 27") && sune.matches("r u r' u r u2 r'") && !sune.matches("pll"));
+        assert!(sune.matches("(R U R') [U] R U2") && sune.matches(" OLL 27 ") && sune.matches("") && !sune.matches("r u r' u r u2 r' u"));
         assert!(c.sets_of("333").any(|s| s.id == "pll"));
         assert!(c.sets_of("444").any(|s| s.id == "4x4-parity"));
         for case in c.cases.iter().filter(|c| c.size().is_some()) {

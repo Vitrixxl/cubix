@@ -980,7 +980,7 @@ impl Page {
         // What is said of it, under it: from its left at rest, in the middle once it runs, where its width changes.
         let (said, colour) = self.said(ui, ctx);
         let phase = self.timer.phase;
-        let ((said, colour), k) = kit::relay(ui.ctx(), egui::Id::unique("timer-said"), &said, (said.clone(), colour), matches!(phase, Phase::Running | Phase::Ready) || self.risen.get() < 0.02);
+        let ((said, colour), k) = kit::relay(ui.ctx(), egui::Id::unique("timer-said"), said.clone(), (said.clone(), colour), matches!(phase, Phase::Running | Phase::Ready) || self.risen.get() < 0.02);
         let words = crate::press::galley(ui, said, if phone { 17.0 } else { 18.0 }, 500, Color::WHITE, room.width());
         let x = at.left().max(room.left());
         let x = x + (room.center().x - words.size().x / 2.0 - x) * self.focus.value.clamp(0.0, 1.0);
@@ -1069,7 +1069,7 @@ impl Page {
             p.rect_filled(r, 0.0, shade_of(k));
             let on = mix(on_shade(1.0), on_shade(far(d.max(1.0))), d);
             let size = (wide * 0.21).clamp(13.0, 19.0);
-            let (label, shown) = kit::relay(ui.ctx(), egui::Id::unique(("step", w.id)), &w.label, w.label.clone(), self.risen.get() < 0.02);
+            let (label, shown) = kit::relay(ui.ctx(), egui::Id::unique(("step", w.id)), w.label.clone(), w.label.clone(), self.risen.get() < 0.02);
             let a = shown * ((r.height() - 22.0) / 12.0).clamp(0.0, 1.0) * if label.starts_with('(') { 0.7 } else { 1.0 };
             crate::press::label_at(&p, pos2(r.center().x, r.top() + 12.0), Align2::CENTER_TOP, label, size, 600, fade(on, a));
             if !w.gone && ui.input(|i| i.pointer.interact_pos().is_some_and(|q| r.contains(q))) { over = Some(w.id) }
@@ -1104,7 +1104,7 @@ impl Page {
     /// An average written at `at`, `size` tall; another one takes its place once it has gone.
     fn number(&self, ui: &Ui, at: egui::Pos2, anchor: Align2, name: &str, v: Option<f64>, size: f32) {
         let v = fmt_time(v);
-        let (v, k) = kit::relay(ui.ctx(), egui::Id::unique(("average", name)), &v, v.clone(), self.risen.get() < 0.1);
+        let (v, k) = kit::relay(ui.ctx(), egui::Id::unique(("average", name)), v.clone(), v.clone(), self.risen.get() < 0.1);
         crate::press::label_at(ui.painter(), at, anchor, v, size, 600, fade(ink(), k));
     }
 
@@ -1140,7 +1140,7 @@ impl Page {
     }
 
     /// The scramble to show now and how much of it shows, as another one takes its place.
-    fn scramble_seen(&self, ui: &Ui) -> (String, f32) { kit::relay(ui.ctx(), egui::Id::unique("scramble"), &self.scramble, self.scramble.clone(), self.chrome() < 0.5) }
+    fn scramble_seen(&self, ui: &Ui) -> (String, f32) { kit::relay(ui.ctx(), egui::Id::unique("scramble"), self.scramble.clone(), self.scramble.clone(), self.chrome() < 0.5) }
 
     /// The scramble, in the `tall` it has over the colour: a new one takes the place of the last at once. It leaves as the
     /// solve is held: from there on, only the time is left to look at.
@@ -1229,7 +1229,7 @@ impl Page {
         let counting = running || counted.is_some();
         let was = egui::Id::unique("timer-ran");
         let ran = ui.data(|d| d.get_temp::<bool>(was)).unwrap_or_default();
-        let key = if counting { "" } else { &digits };
+        let key = if counting { String::new() } else { digits.clone() };
         let (digits, shown) = kit::relay(ui.ctx(), egui::Id::unique("timer-digits"), key, digits.clone(), phase == Phase::Running || ran);
         ui.data_mut(|d| { d.insert_temp(was, phase == Phase::Running); });
         // A record jumps a little as it lands, and settles.
@@ -1413,7 +1413,7 @@ impl Page {
         let Some(found) = self.crosses.get(scramble) else { return };
         // As many ways as are searched, each with its room from the start: what is found takes it.
         for ((name, n), ways) in [("XCross", 4), ("XXCross", 3), ("XXXCross", 1)].into_iter().zip(found) {
-            let (ways, k) = kit::relay(ui.ctx(), egui::Id::unique(("ways", name)), if ways.is_some() { scramble } else { "" }, ways.clone(), false);
+            let (ways, k) = kit::changed(ui.ctx(), egui::Id::unique(("ways", name)), ways.is_some().then(|| scramble.to_string()), ways.clone());
             kit::sec(ui, name, None, |ui| kit::rows(ui, |ui| match ways {
                 Some(ways) => {
                     ui.multiply_opacity(k);
@@ -1480,7 +1480,7 @@ impl Page {
                 ui.spacing_mut().item_spacing.y = 10.0;
                 kit::label(ui, t("Trend"));
                 if n >= 2 {
-                    crate::charts::trend(ui, trend, false, h);
+                    crate::charts::trend(ui, trend, false, h, |i| fmt_time(values[i]));
                 } else {
                     ui.allocate_ui(vec2(ui.available_width(), h), |ui| kit::middle(ui, "no-trend", |ui| ui.vertical_centered(|ui| kit::small(ui, t("Two solves draw a trend")))));
                 }
@@ -1575,10 +1575,13 @@ impl Page {
         });
     }
 
+    /// The solve `id`, or that one just deleted: its drawer still says it as it leaves.
+    pub fn open_solve<'a>(&'a self, ctx: &'a Ctx, id: i64) -> Option<&'a Solve> { ctx.store.get(id).or(self.removed.as_ref().filter(|s| s.id == id)) }
+
     /// A solve's detail: its verdict, what was measured, its scramble, a comment, sharing, deleting. The statistics
     /// show it too.
     pub fn solve_view(&self, ui: &mut Ui, id: i64, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let Some(s) = ctx.store.get(id) else {
+        let Some(s) = self.open_solve(ctx, id) else {
             kit::small(ui, t("This solve was deleted."));
             return;
         };
