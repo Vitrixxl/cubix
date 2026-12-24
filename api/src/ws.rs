@@ -103,8 +103,9 @@ const SEND: Duration = Duration::from_secs(15);
 
 pub struct Ws<S = TokioIo<Upgraded>> {
     io: S,
-    /// What was read and not taken yet: less than a frame.
+    /// What was read, its first `taken` bytes taken already.
     buffer: Vec<u8>,
+    taken: usize,
     /// A message under way, its kind and its bytes: it may come in several frames.
     message: Option<(u8, Vec<u8>)>,
     /// The largest message taken.
@@ -121,7 +122,7 @@ impl Ws {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Ws<S> {
     fn new(io: S, limit: usize) -> Self {
-        Self { io, buffer: Vec::new(), message: None, limit, heard: Instant::now() }
+        Self { io, buffer: Vec::new(), taken: 0, message: None, limit, heard: Instant::now() }
     }
 
     /// The next message. Dropped before it is ready, it loses nothing: what was read stays in the buffer.
@@ -130,14 +131,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Ws<S> {
             let wanted = match self.frame()? {
                 Ok(Some(message)) => {
                     // A large message leaves no large buffer behind.
-                    if self.buffer.is_empty() && self.buffer.capacity() > 4096 {
-                        self.buffer = Vec::new();
+                    if self.taken == self.buffer.len() && self.buffer.capacity() > 4096 {
+                        (self.buffer, self.taken) = (Vec::new(), 0);
                     }
                     return Ok(message);
                 }
                 Ok(None) => continue,
                 Err(wanted) => wanted,
             };
+            // Once a read, not once a frame: thousands of tiny ones in a large buffer would each move all that follows.
+            self.buffer.drain(..std::mem::take(&mut self.taken));
             self.buffer.reserve(wanted.clamp(1024, 64 * 1024));
             if self.io.read_buf(&mut self.buffer).await.unwrap_or(0) == 0 {
                 return Err(Closed(None));
@@ -148,7 +151,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Ws<S> {
 
     /// Takes a whole frame from the buffer: the message it ends, if it does; the inner error is how many bytes are missing.
     fn frame(&mut self) -> Result<Result<Option<Message>, usize>, Closed> {
-        let b = &self.buffer;
+        let b = &self.buffer[self.taken..];
         if b.len() < 2 {
             return Ok(Err(2));
         }
@@ -204,8 +207,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Ws<S> {
             return Ok(Err(end - b.len()));
         }
         let mask = [b[head - 4], b[head - 3], b[head - 2], b[head - 1]];
-        let mut payload = self.buffer[head..end].to_vec();
-        self.buffer.drain(..end);
+        let mut payload = b[head..end].to_vec();
+        self.taken += end;
         for (i, c) in payload.iter_mut().enumerate() {
             *c ^= mask[i & 3];
         }
@@ -310,6 +313,20 @@ mod tests {
         assert_eq!(ws.next().await, Ok(Message::Text(b"bit by bit"[..].into())));
         drop(client);
         assert_eq!(ws.next().await, Err(Closed(None)));
+    }
+
+    /// A message and thousands of empty frames read at once cost what they weigh, not that many times the buffer.
+    #[tokio::test]
+    async fn tiny_frames_are_taken_from_a_large_buffer() {
+        let count = 100_000;
+        let bytes = [frame(0x82, &[b'x'; 60_000]), frame(0x01, b"a"), frame(0x00, b"").repeat(count), frame(0x80, b"b")].concat();
+        let (mut ws, _client) = socket(&bytes, 60_000).await;
+        // As a large frame leaves it: read in one go.
+        ws.buffer.reserve(bytes.len());
+        assert_eq!(ws.next().await, Ok(Message::Binary(vec![b'x'; 60_000].into())));
+        assert_eq!(ws.buffer.len(), bytes.len(), "nothing moved while whole frames are left");
+        assert_eq!(ws.next().await, Ok(Message::Text(b"ab".to_vec().into())));
+        assert_eq!(ws.buffer.capacity(), 0, "no large buffer left behind");
     }
 
     #[tokio::test]

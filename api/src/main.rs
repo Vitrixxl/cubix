@@ -65,7 +65,8 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpSocket, TcpStream, lookup_host},
     signal::unix::{SignalKind, signal},
-    time::{Sleep, sleep},
+    sync::watch,
+    time::{Sleep, sleep, timeout},
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -260,7 +261,21 @@ fn import_history(db: &Connection, username: &str) -> error::Result<()> {
     Ok(())
 }
 
+/// Lets this process open as many files as the system allows it: each connection takes one, and the usual limit of a
+/// session is 1,024.
+fn raise_open_files() {
+    // SAFETY: both calls only read and write this structure, plain numbers.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            limit.rlim_cur = limit.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 async fn serve(host: &str, port: &str, path: PathBuf) -> Result<(), String> {
+    raise_open_files();
     let db = Db::open(&path).map_err(|error| format!("Database: {}", error.message))?;
     let log = Log::new(db.clone());
     let state: &'static AppState = Box::leak(Box::new(AppState::new(db, log, Admin::new()?)));
@@ -273,12 +288,14 @@ async fn serve(host: &str, port: &str, path: PathBuf) -> Result<(), String> {
     }
     // More listeners let local load generators use separate pools of TCP ports; they share everything else.
     let extra = setting("CUBIX_EXTRA_PORTS", "");
+    let (closing, open) = watch::channel(());
     for port in [port].into_iter().chain(extra.split(',').filter(|port| !port.is_empty())) {
         let address = format!("{host}:{port}");
         let listener = bind(&address).await.map_err(|error| format!("listen {address}: {error}"))?;
         println!("Cubix API: http://{} (db: {})", listener.local_addr().map_or(address, |address| address.to_string()), path.display());
-        tokio::spawn(listen(state, listener));
+        tokio::spawn(listen(state, listener, open.clone()));
     }
+    drop(open);
     let signals = signal(SignalKind::interrupt()).and_then(|interrupt| Ok((interrupt, signal(SignalKind::terminate())?)));
     let (mut interrupt, mut terminate) = signals.map_err(|error| error.to_string())?;
     tokio::select! {
@@ -286,7 +303,9 @@ async fn serve(host: &str, port: &str, path: PathBuf) -> Result<(), String> {
         _ = terminate.recv() => {}
         () = orphaned() => eprintln!("Parent process gone; stopping."),
     }
-    // Requests already answered reach the log before the process exits.
+    // What was asked for is answered, but for what takes too long; then it reaches the log before the process exits.
+    closing.send_replace(());
+    let _ = timeout(Duration::from_secs(3), closing.closed()).await;
     state.duel.stop();
     state.traffic.log.flush().await;
     Ok(())
@@ -319,11 +338,16 @@ async fn bind(address: &str) -> io::Result<TcpListener> {
     Err(failed)
 }
 
-async fn listen(state: &'static AppState, listener: TcpListener) {
+/// Takes connections until the server closes.
+async fn listen(state: &'static AppState, listener: TcpListener, mut open: watch::Receiver<()>) {
     loop {
-        match listener.accept().await {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            _ = open.changed() => return,
+        };
+        match accepted {
             Ok((stream, peer)) => {
-                tokio::spawn(connection(state, stream, peer.ip().to_canonical()));
+                tokio::spawn(connection(state, stream, peer.ip().to_canonical(), open.clone()));
             }
             // Out of file descriptors, most likely: some close meanwhile.
             Err(error) => {
@@ -341,7 +365,23 @@ const IDLE: Duration = Duration::from_secs(120);
 /// client would lose the answer: what still comes is thrown away for a moment first.
 struct Line {
     stream: TcpStream,
+    /// Set while the client takes nothing of what is written to it.
+    stalled: Option<Pin<Box<Sleep>>>,
     ending: Option<Pin<Box<Sleep>>>,
+}
+
+/// How long a client may take nothing of its answer: one that never reads would keep it in memory for ever.
+const STALLED: Duration = Duration::from_secs(300);
+
+impl Line {
+    fn written(&mut self, cx: &mut Context<'_>, written: Poll<io::Result<usize>>) -> Poll<io::Result<usize>> {
+        if written.is_ready() {
+            self.stalled = None;
+            return written;
+        }
+        ready!(self.stalled.get_or_insert_with(|| Box::pin(sleep(STALLED))).as_mut().poll(cx));
+        Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
+    }
 }
 
 impl AsyncRead for Line {
@@ -352,11 +392,13 @@ impl AsyncRead for Line {
 
 impl AsyncWrite for Line {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(cx, buf)
+        let written = Pin::new(&mut self.stream).poll_write(cx, buf);
+        self.written(cx, written)
     }
 
     fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[IoSlice<'_>]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write_vectored(cx, bufs)
+        let written = Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
+        self.written(cx, written)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -385,13 +427,19 @@ impl AsyncWrite for Line {
     }
 }
 
-async fn connection(state: &'static AppState, stream: TcpStream, peer: IpAddr) {
+async fn connection(state: &'static AppState, stream: TcpStream, peer: IpAddr, mut open: watch::Receiver<()>) {
     let _ = stream.set_nodelay(true);
     let mut server = http1::Builder::new();
     // A client that closes its side after its request still gets its answer.
     server.timer(TokioTimer::new()).header_read_timeout(IDLE).title_case_headers(true).max_buf_size(64 * 1024).half_close(true);
+    let serving = server.serve_connection(TokioIo::new(Line { stream, stalled: None, ending: None }), service_fn(|req| handle(state, peer, req))).with_upgrades();
+    let mut serving = std::pin::pin!(serving);
     // An error here is a client gone, or one that speaks no HTTP: nobody to tell.
-    let _ = server.serve_connection(TokioIo::new(Line { stream, ending: None }), service_fn(|req| handle(state, peer, req))).with_upgrades().await;
+    tokio::select! {
+        _ = serving.as_mut() => return,
+        _ = open.changed() => serving.as_mut().graceful_shutdown(),
+    }
+    let _ = serving.await;
 }
 
 async fn handle(state: &'static AppState, peer: IpAddr, req: Request<Incoming>) -> Result<Res, Infallible> {

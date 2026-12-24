@@ -3,7 +3,6 @@
 use crate::{
     db::{all, exec},
     error::{ApiError, Result, fail},
-    http::Reply,
     value::{Value, parse},
 };
 use rusqlite::Connection;
@@ -135,19 +134,6 @@ pub fn filter(query: &HashMap<String, String>) -> Result<Filter> {
         return Err(ApiError::validation());
     }
     Ok(Filter { puzzle: id, solve_mode: mode.into(), scramble_type: kind })
-}
-
-/// The catalogue's cases or sets of the filter's puzzle, written from where they are: thousands of them.
-pub fn catalog(values: &Value, filter: &Filter) -> Reply {
-    let mut out = vec![b'['];
-    for value in values.items().iter().filter(|value| puzzle_of(value) == filter.puzzle) {
-        if out.len() > 1 {
-            out.push(b',');
-        }
-        value.write(&mut out);
-    }
-    out.push(b']');
-    Reply::Text(out)
 }
 
 pub fn migrate(db: &Connection) -> Result<()> {

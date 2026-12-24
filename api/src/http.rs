@@ -1,6 +1,7 @@
 //! Requests and answers: bodies read under a limit, JSON written once, files served as a web server does.
 
 use crate::{
+    catalog::Page,
     error::{ApiError, Result},
     pack,
     value::{Value, hex, json},
@@ -184,6 +185,8 @@ pub enum Reply {
     Json(Value),
     /// JSON already written.
     Text(Vec<u8>),
+    /// A part of the catalogue, kept written and gzipped.
+    Kept(Page),
     /// A packed page (pack.rs).
     Packed(Vec<u8>),
 }
@@ -218,15 +221,27 @@ pub async fn answer(zip: bool, result: Result<Reply>) -> Res {
     let body = match result {
         Err(error) => return error_answer(&error),
         Ok(Reply::Packed(body)) => return held(StatusCode::OK, pack::TYPE, body),
+        Ok(Reply::Kept(page)) => {
+            let zipped = (zip && page.text.len() > GZIP_MIN).then_some(page.zipped);
+            return json_in(zipped.is_some(), zipped.unwrap_or(page.text));
+        }
         Ok(Reply::Json(value)) => value.to_bytes(),
         Ok(Reply::Text(body)) => body,
     };
-    if body.len() <= GZIP_MIN || !zip {
-        return with(json_answer(StatusCode::OK, body), [(header::VARY, "accept-encoding")]);
-    }
-    let headers = [(header::VARY, "accept-encoding"), (header::CONTENT_ENCODING, "gzip")];
-    with(json_answer(StatusCode::OK, pack_up(body).await), headers)
+    let zip = zip && body.len() > GZIP_MIN;
+    json_in(zip, if zip { pack_up(body).await } else { body })
 }
+
+/// JSON, `zipped` or not, which depends on what the client accepts.
+fn json_in(zipped: bool, body: impl Into<Bytes>) -> Res {
+    let mut res = with(held(StatusCode::OK, JSON, body), [(header::VARY, "accept-encoding")]);
+    if zipped {
+        res.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    res
+}
+
+const JSON: &str = "application/json";
 
 pub fn error_answer(error: &ApiError) -> Res {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -234,7 +249,7 @@ pub fn error_answer(error: &ApiError) -> Res {
 }
 
 pub fn json_answer(status: StatusCode, body: Vec<u8>) -> Res {
-    held(status, "application/json", body)
+    held(status, JSON, body)
 }
 
 pub fn plain(status: StatusCode, body: impl Into<Bytes>) -> Res {

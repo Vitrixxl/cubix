@@ -62,7 +62,7 @@ pub fn migrate(db: &Connection) -> Result<()> {
 
 /// Latest change sequence owned by a user; devices compare it with their local cursor.
 pub fn cursor(db: &Connection, uid: &str) -> Result<i64> {
-    Ok(cell(db, "SELECT coalesce(max(seq),0) FROM sync_changes WHERE user_id=?", [uid])?.as_i64().unwrap_or(0))
+    Ok(cell(db, "SELECT coalesce(max(seq),0) FROM sync_changes WHERE user_id=?||''", [uid])?.as_i64().unwrap_or(0))
 }
 
 /// Reads a JSON column, `fallback` when it is null; a malformed one is an internal error.
@@ -80,7 +80,7 @@ pub fn pull(db: &Connection, uid: &str, after: i64, learning_groups: bool, journ
 }
 
 fn page(db: &Connection, uid: &str, after: i64, limit: usize, learning_groups: bool, journey: bool) -> Result<Value> {
-    let rows = all(db, "SELECT * FROM sync_changes WHERE user_id=? AND seq>? ORDER BY seq LIMIT ?", params![uid, after, limit as i64])?;
+    let rows = all(db, "SELECT * FROM sync_changes WHERE user_id=?||'' AND seq>?+0 ORDER BY seq LIMIT ?+0", params![uid, after, limit as i64])?;
     let cursor = rows.last().and_then(|row| row["seq"].as_i64()).unwrap_or(after);
     let more = rows.len() == limit;
     // Older clients interpret unknown entities as solves. Only opted-in clients receive orders and entries.

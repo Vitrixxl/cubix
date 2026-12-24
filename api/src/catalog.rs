@@ -1,12 +1,38 @@
-use crate::value::{Value, parse};
-use std::collections::HashMap;
+use crate::{
+    http::gzip,
+    practice::puzzle_of,
+    value::{Value, parse},
+};
+use hyper::body::Bytes;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, PoisonError},
+};
+
+/// A part of the catalogue as it is sent, and gzipped.
+#[derive(Clone)]
+pub struct Page {
+    pub text: Bytes,
+    pub zipped: Bytes,
+}
 
 pub struct Catalog {
     pub cases: Value,
     pub sets: Value,
-    pub moves: Value,
+    moves: Value,
     /// Where each case is in `cases`.
     places: HashMap<String, usize>,
+    /// The parts asked for so far, by list and puzzle: thousands of cases, the same for everyone, are written and gzipped
+    /// once.
+    pages: Mutex<HashMap<(List, String), Page>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum List {
+    Cases,
+    Sets,
+    /// Every move, whatever the puzzle.
+    Moves,
 }
 
 impl Catalog {
@@ -15,7 +41,7 @@ impl Catalog {
         let mut doc = parse(include_bytes!("../../data/catalog.json")).expect("catalog.json");
         let cases = doc["cases"].take();
         let places = cases.items().iter().enumerate().map(|(i, case)| (case["id"].text().to_owned(), i)).collect();
-        Self { cases, sets: doc["sets"].take(), moves: doc["moves"].take(), places }
+        Self { cases, sets: doc["sets"].take(), moves: doc["moves"].take(), places, pages: Mutex::default() }
     }
 
     /// How many cases there are.
@@ -25,5 +51,47 @@ impl Catalog {
 
     pub fn case(&self, id: &str) -> Option<&Value> {
         self.places.get(id).map(|&i| &self.cases[i])
+    }
+
+    /// The list's entries of `puzzle` (one of the registry), as they are sent.
+    pub fn page(&self, list: List, puzzle: &str) -> Page {
+        let pages = || self.pages.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (list, puzzle.to_owned());
+        if let Some(page) = pages().get(&key) {
+            return page.clone();
+        }
+        let of = |all: &Value| Value::list(all.items().iter().filter(|value| puzzle_of(value) == puzzle)).to_bytes();
+        let text = match list {
+            List::Cases => of(&self.cases),
+            List::Sets => of(&self.sets),
+            List::Moves => self.moves.to_bytes(),
+        };
+        let page = Page { zipped: gzip(&text).into(), text: text.into() };
+        pages().insert(key, page.clone());
+        page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn a_page_holds_the_entries_of_its_puzzle_both_ways() {
+        let catalog = Catalog::load();
+        for (list, all) in [(List::Cases, &catalog.cases), (List::Sets, &catalog.sets)] {
+            for puzzle in ["333", "222", "skewb"] {
+                let expected = Value::list(all.items().iter().filter(|value| puzzle_of(value) == puzzle)).to_bytes();
+                // Asked for twice: written, then kept.
+                for page in [catalog.page(list, puzzle), catalog.page(list, puzzle)] {
+                    assert_eq!(page.text, expected, "{puzzle}");
+                    let mut text = Vec::new();
+                    flate2::read::GzDecoder::new(&page.zipped[..]).read_to_end(&mut text).unwrap();
+                    assert_eq!(text, expected, "{puzzle}");
+                }
+            }
+        }
+        assert_eq!(catalog.page(List::Moves, "").text, catalog.moves.to_bytes());
     }
 }

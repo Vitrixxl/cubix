@@ -31,6 +31,9 @@ const READERS: usize = 4;
 const TUNING: &str = "PRAGMA cache_size=-8000; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=5000;";
 
 /// Every statement of the program stays prepared: their texts are constants, values go as parameters.
+/// With its statistics (sqlite_stat4), SQLite still plans one again at each run when a value could change its plan: that
+/// was a fifth of the server's work. The statements most requests run, whose plan is always the same, keep it: `=?||''`
+/// hides the value.
 const STATEMENTS: usize = 1024;
 
 /// SQLite counts its memory under one lock for the whole process, which the readers spent their time waiting for. Nothing
@@ -286,10 +289,12 @@ pub fn all(db: &Connection, sql: &str, params: impl Params) -> Result<Vec<Value>
 /// The first row, if any.
 pub fn one(db: &Connection, sql: &str, params: impl Params) -> Result<Option<Value>> {
     let mut stmt = db.prepare_cached(sql)?;
-    let columns = columns(stmt.column_names().collect());
+    let (columns, reads) = (columns(stmt.column_names().collect()), stmt.readonly());
     let mut rows = stmt.query(params)?;
     let Some(row) = rows.next()? else { return Ok(None) };
     let members = columns.iter().map(|&(name, i)| Ok((Key::Borrowed(name), value(row.get_ref(i)?)))).collect::<Result<_>>()?;
+    // A write that returns its row is committed at its end: only there does it say that it could not be (a full disk).
+    while !reads && rows.next()?.is_some() {}
     Ok(Some(Value::Object(Map::from_sorted(members))))
 }
 
@@ -364,8 +369,12 @@ pub mod tests {
             assert_eq!(row["username"], "sam");
             assert!(db.read(|c| exec(c, "UPDATE users SET username='x' WHERE id='u'", [])).await.is_err());
         }
-        // A job that panics fails alone.
-        assert!(db.call(|_| -> Result<()> { panic!("on purpose") }).await.is_err());
+        // A job that panics fails alone, and what it had begun goes with it.
+        let halfway = |c: &Connection| -> Result<()> {
+            c.execute_batch("BEGIN IMMEDIATE; INSERT INTO users(id,username) VALUES('v','max')")?;
+            panic!("on purpose")
+        };
+        assert!(db.call(halfway).await.is_err());
         assert_eq!(db.call(|c| cell(c, "SELECT count(*) FROM users", [])).await.unwrap(), 1);
         // So does one within a transaction: what is written next is committed.
         let left_open = |c: &Connection| -> Result<()> {
@@ -391,6 +400,17 @@ pub mod tests {
         crate::accounts::open(&db, crate::accounts::Key::Name, "tim").unwrap();
         writing.join().unwrap();
         assert_eq!(cell(&db, "SELECT count(*) FROM users", []).unwrap(), 2);
+    }
+
+    /// A row is not given back for a write that could not be committed: here, a foreign key checked at the commit alone.
+    #[test]
+    fn a_returned_row_is_committed() {
+        let db = memory();
+        db.execute_batch("CREATE TABLE late(id INTEGER PRIMARY KEY, up INTEGER REFERENCES late(id) DEFERRABLE INITIALLY DEFERRED)").unwrap();
+        let insert = |id: i64, up: i64| one(&db, "INSERT INTO late VALUES(?,?) RETURNING id", [id, up]);
+        assert!(insert(1, 2).is_err());
+        assert_eq!(insert(1, 1).unwrap().unwrap()["id"], 1);
+        assert_eq!(cell(&db, "SELECT count(*) FROM late", []).unwrap(), 1);
     }
 
     /// Stored times are kept to the hundredth; a migration run again changes nothing more.

@@ -4,6 +4,7 @@ use crate::{
     AppState,
     accounts::{self, Key, by_username, now, public},
     activity::Actor,
+    catalog::List,
     coaching, connect, daily,
     db::{all, cell, exec, one, required},
     error::{ApiError, Result, fail},
@@ -330,9 +331,9 @@ async fn respond(state: &'static AppState, req: &Req, bytes: &[u8], actor: &mut 
         // What the sign-in dialog offers: Google with this client ID, the WCA, and the dev sign-in.
         ("GET", "auth/config") => return Ok(json!({"google": google_client(), "wca": state.wca_auth.configured(), "dev": dev_login()}).into()),
         ("GET", "mobile/release") => return tokio::task::spawn_blocking(release::info).await.map(Reply::from).map_err(ApiError::internal),
-        ("GET", "moves") => return Ok(Reply::Text(state.catalog.moves.to_bytes())),
-        ("GET", "sets") => return Ok(practice::catalog(&state.catalog.sets, &practice::filter(&query)?)),
-        ("GET", "cases") => return Ok(practice::catalog(&state.catalog.cases, &practice::filter(&query)?)),
+        ("GET", "moves") => return Ok(Reply::Kept(state.catalog.page(List::Moves, ""))),
+        ("GET", "sets") => return Ok(Reply::Kept(state.catalog.page(List::Sets, &practice::filter(&query)?.puzzle))),
+        ("GET", "cases") => return Ok(Reply::Kept(state.catalog.page(List::Cases, &practice::filter(&query)?.puzzle))),
         ("GET", path) => {
             let under = |prefix| path.strip_prefix(prefix).filter(|id: &&str| !id.contains('/'));
             // A solve shared by its link: what it was, by whom, for anyone holding the link.
@@ -530,7 +531,7 @@ pub fn route(db: &Connection, state: &AppState, method: &str, path: &str, query:
         ("PUT", ["journey"]) => journey::put(db, uid, body, state.wca_auth.configured())?,
         ("PUT", ["learning-group-order"]) => order_groups(db, state, uid, body)?,
         ("GET", ["learned"]) => {
-            let rows = all(db, "SELECT case_id FROM learned_cases WHERE user_id=? AND learned=1 ORDER BY case_id", [uid])?;
+            let rows = all(db, "SELECT case_id FROM learned_cases WHERE user_id=?||'' AND learned=1 ORDER BY case_id", [uid])?;
             Value::list(rows.into_iter().map(|mut row| row["case_id"].take()))
         }
         ("GET", ["algorithm-choices"]) => algorithm_choices(db, query)?,

@@ -930,7 +930,7 @@ mod tests {
             Ok(match self.wca.answer(&Client::new(&self.attempts, "ip"), path, &query(asked))? {
                 Reply::Json(value) => value.to_string(),
                 Reply::Text(text) => String::from_utf8(text).unwrap(),
-                Reply::Packed(_) => panic!("packed"),
+                Reply::Kept(_) | Reply::Packed(_) => panic!("not from the WCA"),
             })
         }
 
