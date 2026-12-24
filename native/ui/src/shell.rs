@@ -47,7 +47,6 @@ pub const REST: [(Section, char, &str, &str); 5] = [
 /// The shell's motion, owned by the app.
 pub struct Motion {
     pub drawer: f32,
-    pub content: f32,
     pub enter: f32,
     pub toast: f32,
     /// A phone's menu of pages or sections, rising, and whether it is on its way up.
@@ -321,7 +320,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     pen.end(Part::Foot);
     pen.finish();
     if changing { set_tone(own) }
-    if let Some(d) = sheet { bottom_sheet(ui, window, d, motion.drawer, motion.content, out) }
+    if let Some(d) = sheet { bottom_sheet(ui, window, d, motion.drawer, out) }
     if phone && !solo && menu == Menu::Sections {
         // Closing, it says what it said: what was chosen in it has changed the page.
         let key = egui::Id::unique("sections-said");
@@ -341,7 +340,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             }
         });
     }
-    if let Some(d) = opened { drawer_dialog(ui, window, d, motion.drawer, motion.content, out) }
+    if let Some(d) = opened { drawer_dialog(ui, window, d, motion.drawer, out) }
     if let Some(o) = overlay { area(ui, window, window, |ui| o(ui, out)) }
 }
 
@@ -473,10 +472,20 @@ fn sections<M>(ui: &mut Ui, section: Section, user: String, signed_in: bool, syn
 /// Where a coffee is offered to the one making the app.
 const COFFEE: &str = "https://buymeacoffee.com/vitrixxl";
 
-fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: Option<M>, close: M, f: f32, out: &mut Vec<M>) {
+/// What a drawer shows, its title over it. Another pane of it comes in from the side, as another page does: from the right
+/// when it goes back to the one it opened from, from the left as it does.
+fn drawer_pane<M: Clone>(ui: &mut Ui, d: Drawer<'_, M>, out: &mut Vec<M>) {
+    let way = vec2(if d.back.is_some() { 1.0 } else { -1.0 }, 0.0);
+    crate::swap::swap(ui, "drawer-pane", d.key, Some(way), |ui| {
+        drawer_head(ui, d.title, d.sub, d.back, d.close, out);
+        (d.body)(ui, out);
+    });
+}
+
+fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: Option<M>, close: M, out: &mut Vec<M>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        let round = |g| press(Look::Soft, vec![Bit::Icon(g, 17.0, fade(ink2(), f))]).width(40.0).padding(0.0, 0.0);
+        let round = |g| press(Look::Soft, vec![Bit::Icon(g, 17.0, ink2())]).width(40.0).padding(0.0, 0.0);
         if let Some(b) = back
             && round(icon::BACK).show(ui).clicked()
         {
@@ -487,8 +496,8 @@ fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: 
             |ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    kit::tx(ui, title, 20.0, 600, fade(ink(), f));
-                    if let Some(s) = sub { kit::tx(ui, s, 13.0, 500, fade(ink3(), f)); }
+                    kit::tx(ui, title, 20.0, 600, ink());
+                    if let Some(s) = sub { kit::tx(ui, s, 13.0, 500, ink3()); }
                 });
             },
             |ui| {
@@ -506,38 +515,33 @@ const FOOT: f32 = 24.0;
 
 /// A page's drawer on the desktop: a dialog over the page, its title and the way back at its top, what it shows under
 /// them; it comes in from 0.8 of its size, transparent, and leaves the same way, as every dialog does.
-fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, content: f32, out: &mut Vec<M>) {
+fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, out: &mut Vec<M>) {
     let m = open.clamp(0.0, 1.0);
     if m <= 0.002 { return }
-    let c = content.clamp(0.0, 1.0);
-    let f = c * c;
     if scrim(ui, window, 0.45 * m, egui::Id::unique("drawer")) { out.push(d.close.clone()) }
     let w = (if d.wide { DRAWER_WIDE } else { DRAWER }).min(window.width() - 64.0);
     let h = if low(window) { window.height() - 24.0 } else { (window.height() * 0.84).min(780.0) };
-    let rect = Rect::from_center_size(window.center(), vec2(w, h));
+    // As wide as the pane shown, which it follows; what it shows is laid out at once in the width it will have.
+    let whole = Rect::from_center_size(window.center(), vec2(w, h));
+    let rect = Rect::from_center_size(window.center(), vec2(crate::shelf::follow(ui, "drawer-width", w), h));
     float(ui, egui::Id::unique("drawer-layer"), rect, m, |ui| {
         // The pane's colour, under which its cards and lists were made to show.
         draw_surface(ui.painter(), &dialog_surface(), rect, 1.0);
         ui.interact(rect, egui::Id::unique("drawer-panel"), Sense::click());
-        let inner = rect.shrink2(vec2(24.0, if low(window) { 14.0 } else { 22.0 }));
+        let inner = whole.shrink2(vec2(24.0, if low(window) { 14.0 } else { 22.0 }));
         let ctx = ui.ctx().clone();
         kit::modal(&ctx, || {
             area(ui, inner, rect, |ui| {
                 ui.spacing_mut().item_spacing.y = 18.0;
-                drawer_head(ui, d.title, d.sub, d.back, d.close, f, out);
-                let below = ui.available_rect_before_wrap();
-                (d.body)(ui, out);
-                // A change of what it shows fades in under a veil of the dialog's colour.
-                if f < 1.0 { fill(ui.painter(), below, 0.0, fade(ground(), (1.0 - f) * 0.9)) }
+                drawer_pane(ui, d, out);
             })
         });
     });
 }
 
-fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, content: f32, out: &mut Vec<M>) {
+fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, out: &mut Vec<M>) {
     let o = open.clamp(0.0, 1.2);
     if o <= 0.002 { return }
-    let c = content.clamp(0.0, 1.0);
     // Across the whole screen and against its bottom: only its top corners show, its foot hangs under the screen.
     let top = window.top() + window.height() / 8.0 + FOOT + window.height() * 0.9 * (1.0 - o);
     let pane = Rect::from_min_max(pos2(window.left(), top), pos2(window.right(), window.bottom() + FOOT));
@@ -554,8 +558,7 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
         afloat(ui, inner, Rect::from_min_max(pos2(pane.left(), inner.top() - 2.0), pos2(pane.right(), inner.bottom() + 2.0)), |ui| {
             ui.spacing_mut().item_spacing.y = 16.0;
             grab(ui);
-            drawer_head(ui, d.title, d.sub, d.back, d.close, c, out);
-            (d.body)(ui, out);
+            drawer_pane(ui, d, out);
         })
     });
 }

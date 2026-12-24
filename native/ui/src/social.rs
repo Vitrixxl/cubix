@@ -7,7 +7,8 @@ use crate::kit::{self, tx1};
 use crate::page::{Drawer, View, piece};
 use crate::press::{Bit, Look, W, press};
 use crate::spring::Spring;
-use crate::swap::{self, How};
+use crate::shelf::lines;
+use crate::swap;
 use crate::task::Task;
 use crate::theme::*;
 use crate::tournaments::{n, s};
@@ -367,7 +368,7 @@ impl Page {
                 Side::Coach(id, _) => (self.coach(id).map_or_else(|| t("Coach"), |c| s(c, "username")), format!("coach:{id}")),
             };
             let body = piece(move |ui: &mut Ui, out: &mut Vec<Msg>| match side {
-                Side::Group(id, group) => swap::swap(ui, ("group", *id), shown(group), How::Fade, |ui| match group {
+                Side::Group(id, group) => swap::fold(ui, ("group", *id), shown(group), |ui| match group {
                     None => swap::waiting(ui, t("Loading…")),
                     Some(Err(e)) => failed(ui, "group-error", t("Group"), e, Msg::Group(*id), out),
                     Some(Ok(v)) => self.group_view(ui, v, out),
@@ -414,7 +415,7 @@ impl Page {
 
     fn conversation_list(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let list = &self.conversations;
-        swap::swap(ui, "conversations", (shown(list), list.as_ref().is_some_and(|l| l.as_ref().is_ok_and(Vec::is_empty))), How::Fade, |ui| match list {
+        swap::fold(ui, "conversations", (shown(list), list.as_ref().is_some_and(|l| l.as_ref().is_ok_and(Vec::is_empty))), |ui| match list {
             None => kit::middle(ui, "conversations-loading", |ui| swap::waiting(ui, t("Loading…"))),
             Some(Err(e)) => failed(ui, "conversations-error", t("Messages"), e, Msg::Tab(Tab::Messages), out),
             Some(Ok(list)) if list.is_empty() => kit::middle(ui, "no-conversation", |ui| kit::empty(ui, t("No conversation yet"), t("Add friends or join a group to talk."))),
@@ -423,7 +424,7 @@ impl Page {
                     let mut aside = |ui: &mut Ui| kit::aside(ui, if ctx.online { t("Syncing live") } else { t("Offline") });
                     kit::sec(ui, t("Conversations"), Some(&mut aside), |ui| {
                         let ids: Vec<i64> = list.iter().map(|c| n(c, "id")).collect();
-                        swap::rows(ui, "conversations", 6.0, &ids, |ui, i| {
+                        lines(ui, "conversations", 6.0, &ids, |ui, i| {
                             let c = &list[i];
                             let id = ids[i];
                             let name = Self::conversation_name(c);
@@ -463,7 +464,7 @@ impl Page {
                 // Clear of the colour under it.
                 ui.add_space(if ctx.phone { 2.0 } else { 10.0 });
             },
-            |ui, out| swap::swap(ui, "thread", (id, shown(&self.messages)), How::Fade, |ui| match &self.messages {
+            |ui, out| swap::fold(ui, "thread", (id, shown(&self.messages)), |ui| match &self.messages {
                 None => kit::middle(ui, "thread-loading", |ui| swap::waiting(ui, t("Loading…"))),
                 Some(Err(e)) => failed(ui, "thread-error", t("Messages"), e, Msg::Open(id), out),
                 Some(Ok(msgs)) => kit::scroll_of(ui, &format!("thread:{id}"), true, |ui| {
@@ -471,7 +472,7 @@ impl Page {
                         let sending: Vec<&Outgoing> = self.outgoing.iter().filter(|o| o.conversation == id).collect();
                         let keys: Vec<u64> = msgs.iter().map(|m| n(m, "id")).map(|i| self.keys.get(&i).copied().unwrap_or(i as u64)).chain(sending.iter().map(|o| o.key)).collect();
                         let wide = if ctx.phone { ui.available_width() * 0.76 } else { (ui.available_width() * 0.62).min(620.0) };
-                        swap::rows(ui, ("messages", id), 6.0, &keys, |ui, i| {
+                        lines(ui, ("messages", id), 6.0, &keys, |ui, i| {
                             let Some(m) = msgs.get(i) else {
                                 let o = sending[i - msgs.len()];
                                 if bubble(ui, keys[i], true, wide, Some(if o.failed { t("Not sent · press to try again") } else { t("Sending…") }), o.body.clone(), o.failed) { out.push(Msg::Again(o.key)) }
@@ -505,7 +506,7 @@ impl Page {
 
     /// What is shown of the account's friends and groups, once they are there.
     fn with_me(&self, ui: &mut Ui, id: &str, out: &mut Vec<Msg>, tab: Tab, add: impl FnOnce(&mut Ui, &Value, &mut Vec<Msg>)) {
-        swap::swap(ui, id, shown(&self.me), How::Fade, |ui| match &self.me {
+        swap::fold(ui, id, shown(&self.me), |ui| match &self.me {
             None => kit::middle(ui, "me", |ui| swap::waiting(ui, t("Loading…"))),
             Some(Err(e)) => failed(ui, "me-error", t(if tab == Tab::Groups { "Groups" } else { "Friends" }), e, Msg::Tab(tab), out),
             Some(Ok(me)) => add(ui, me, out),
@@ -521,13 +522,13 @@ impl Page {
             if r.changed() { out.push(Msg::Search(query)) }
             // Who is looked for is shown in place of one's friends, which come back once the field is empty.
             let looking = self.query.trim().len() >= 2;
-            swap::swap(ui, "friends-below", looking, How::Fade, |ui| if looking { self.found_view(ui, me, out) } else { self.friend_lists(ui, ctx, me, out) });
+            swap::fold(ui, "friends-below", looking, |ui| if looking { self.found_view(ui, me, out) } else { self.friend_lists(ui, ctx, me, out) });
         });
     }
 
     fn found_view(&self, ui: &mut Ui, me: &Value, out: &mut Vec<Msg>) {
         let Some(found) = &self.found else { return swap::waiting(ui, t("Loading…")) };
-        swap::swap(ui, "found", found.is_empty(), How::Fade, |ui| {
+        swap::fold(ui, "found", found.is_empty(), |ui| {
             if found.is_empty() {
                 kit::small(ui, t("No one found"));
                 return;
@@ -535,7 +536,7 @@ impl Page {
             let ids: Vec<String> = found.iter().map(|f| s(f, "id")).collect();
             let (friends, outgoing) = (Self::people(me, "friends").1, Self::people(me, "outgoing").1);
             kit::scroll(ui, "found", |ui| {
-                egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), bottom: 20, ..Margin::ZERO }).show(ui, |ui| swap::rows(ui, "found", 6.0, &ids, |ui, i| {
+                egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), bottom: 20, ..Margin::ZERO }).show(ui, |ui| lines(ui, "found", 6.0, &ids, |ui, i| {
                     let name = s(&found[i], "username");
                     let (friend, asked) = (friends.contains(&ids[i]), outgoing.contains(&ids[i]) || self.asked.contains(&name));
                     let mut add = false;
@@ -564,12 +565,12 @@ impl Page {
             out,
             |ui, out| {
                 let mut aside = |ui: &mut Ui| kit::aside(ui, count.clone());
-                kit::sec(ui, t("Friends"), Some(&mut aside), |ui| swap::swap(ui, "friend-rows", friends.is_empty(), How::Fade, |ui| {
+                kit::sec(ui, t("Friends"), Some(&mut aside), |ui| swap::fold(ui, "friend-rows", friends.is_empty(), |ui| {
                     if friends.is_empty() {
                         kit::small(ui, t("Find a cuber by their username to add them."));
                         return;
                     }
-                    swap::rows(ui, "friends", 6.0, &ids, |ui, i| {
+                    lines(ui, "friends", 6.0, &ids, |ui, i| {
                         let mut pressed = None;
                         Self::person(ui, &friends[i], None, |ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
@@ -583,12 +584,12 @@ impl Page {
                 }));
             },
             |ui, out| {
-                kit::sec(ui, t("Requests"), None, |ui| swap::swap(ui, "request-rows", requests.is_empty(), How::Fade, |ui| {
+                kit::sec(ui, t("Requests"), None, |ui| swap::fold(ui, "request-rows", requests.is_empty(), |ui| {
                     if requests.is_empty() {
                         kit::small(ui, t("No request waiting."));
                         return;
                     }
-                    swap::rows(ui, "requests", 6.0, &asking, |ui, i| {
+                    lines(ui, "requests", 6.0, &asking, |ui, i| {
                         if i >= incoming { return Self::person(ui, &requests[i], Some(t("Request sent · waiting")), |_| {}) }
                         let (mut pressed, free) = (None, !self.asked.contains(&asking[i]));
                         Self::person(ui, &requests[i], Some(t("Wants to be your friend")), |ui| {
@@ -617,12 +618,12 @@ impl Page {
                 |ui, out| {
                     kit::sec(ui, t("Your groups"), None, |ui| {
                         ui.spacing_mut().item_spacing.y = 14.0;
-                        swap::swap(ui, "group-rows", groups.is_empty(), How::Fade, |ui| {
+                        swap::fold(ui, "group-rows", groups.is_empty(), |ui| {
                             if groups.is_empty() {
                                 kit::small(ui, t("You are in no group yet: create one, or accept an invitation."));
                                 return;
                             }
-                            swap::rows(ui, "groups", 6.0, &ids, |ui, i| {
+                            lines(ui, "groups", 6.0, &ids, |ui, i| {
                                 let g = &groups[i];
                                 if kit::line(s(g, "name")).sub(format!("{} · {}", qbix_core::i18n::plural(n(g, "members") as usize, "{0} member", "{0} members"), role(g))).on(true).show(ui) { out.push(Msg::Group(ids[i])) }
                             });
@@ -631,12 +632,12 @@ impl Page {
                     });
                 },
                 |ui, out| {
-                    kit::sec(ui, t("Invitations"), None, |ui| swap::swap(ui, "invitation-rows", invitations.is_empty(), How::Fade, |ui| {
+                    kit::sec(ui, t("Invitations"), None, |ui| swap::fold(ui, "invitation-rows", invitations.is_empty(), |ui| {
                         if invitations.is_empty() {
                             kit::small(ui, t("No invitation waiting."));
                             return;
                         }
-                        swap::rows(ui, "invitations", 6.0, &invited, |ui, i| {
+                        lines(ui, "invitations", 6.0, &invited, |ui, i| {
                             let mut join = false;
                             kit::line(s(&invitations[i], "name")).sub(tf("invited by {0}", &[&s(&invitations[i], "invitedBy")])).right(|ui| join = kit::button(Look::Primary, None, t("Join"), true).show(ui).clicked()).show(ui);
                             if join { out.push(Msg::Join(invited[i])) }
@@ -662,7 +663,7 @@ impl Page {
                 kit::sec(ui, t("Group battle"), None, |ui| {
                     let battles: Vec<Value> = g["battles"].as_array().cloned().unwrap_or_default().into_iter().take(12).collect();
                     let keys: Vec<i64> = std::iter::once(0).chain(battles.iter().map(|b| n(b, "id"))).collect();
-                    swap::rows(ui, ("battles", id), 6.0, &keys, |ui, i| {
+                    lines(ui, ("battles", id), 6.0, &keys, |ui, i| {
                         if i == 0 {
                             let mut challenge = false;
                             kit::line(t("Challenge the group")).sub(t("A battle on the timer's event")).right(|ui| challenge = kit::button(Look::Soft, None, t("Challenge"), true).show(ui).clicked()).show(ui);
@@ -688,7 +689,7 @@ impl Page {
                         ui.spacing_mut().item_spacing.y = 12.0;
                         let ids: Vec<i64> = tournaments.iter().map(|x| n(x, "id")).collect();
                         if !ids.is_empty() {
-                            swap::rows(ui, ("group-tournaments", id), 6.0, &ids, |ui, i| {
+                            lines(ui, ("group-tournaments", id), 6.0, &ids, |ui, i| {
                                 let status = match tournaments[i]["status"].as_str().unwrap_or("") { "open" => t("Open for registration"), "running" => t("Running now"), "cancelled" => t("Cancelled"), _ => t("Finished") };
                                 kit::line(s(&tournaments[i], "name")).sub(status).show(ui);
                             });
@@ -704,7 +705,7 @@ impl Page {
                 kit::sec(ui, t("Members"), Some(&mut aside), |ui| {
                     ui.spacing_mut().item_spacing.y = 12.0;
                     let ids: Vec<String> = members.iter().map(|m| s(m, "id")).collect();
-                    swap::rows(ui, ("members", id), 6.0, &ids, |ui, i| {
+                    lines(ui, ("members", id), 6.0, &ids, |ui, i| {
                         let name = s(&members[i], "username");
                         let who = name.clone();
                         kit::line(name).lead(move |ui| { kit::avatar(ui, &who, 30.0); }).value(role(&members[i])).show(ui);
@@ -724,12 +725,12 @@ impl Page {
             0.0,
             out,
             |ui, out| {
-                kit::sec(ui, t("Coaches"), None, |ui| swap::swap(ui, "coaches", shown(&self.coaches), How::Fade, |ui| match &self.coaches {
+                kit::sec(ui, t("Coaches"), None, |ui| swap::fold(ui, "coaches", shown(&self.coaches), |ui| match &self.coaches {
                     None => swap::waiting(ui, t("Loading…")),
                     Some(Err(e)) => again(ui, e, Msg::Tab(Tab::Coaching), out),
                     Some(Ok(list)) => {
                         let ids: Vec<String> = list.iter().map(|c| s(c, "id")).collect();
-                        swap::rows(ui, "coaches", 6.0, &ids, |ui, i| {
+                        lines(ui, "coaches", 6.0, &ids, |ui, i| {
                             let c = &list[i];
                             let events = c["events"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(crate::challenges::label_of).collect::<Vec<_>>().join(", ")).unwrap_or_default();
                             let (price, stars) = (format!("{:.0} €", n(c, "priceCents") as f64 / 100.0), c["rating"].as_f64());
@@ -750,7 +751,7 @@ impl Page {
             },
             |ui, out| {
                 let empty = self.bookings.as_ref().is_some_and(|b| b.as_ref().is_ok_and(Vec::is_empty));
-                kit::sec(ui, t("My bookings"), None, |ui| swap::swap(ui, "bookings", (shown(&self.bookings), empty), How::Fade, |ui| match &self.bookings {
+                kit::sec(ui, t("My bookings"), None, |ui| swap::fold(ui, "bookings", (shown(&self.bookings), empty), |ui| match &self.bookings {
                     None => swap::waiting(ui, t("Loading…")),
                     Some(Err(e)) => again(ui, e, Msg::Tab(Tab::Coaching), out),
                     Some(Ok(_)) if empty => { kit::small(ui, t("No session booked yet.")); }
@@ -758,7 +759,7 @@ impl Page {
                         ui.spacing_mut().item_spacing.y = 10.0;
                         let (ids, now) = (list.iter().map(|b| s(b, "id")).collect::<Vec<_>>(), qbix_core::store::now_ms() as i64);
                         let ahead = |b: &Value| b["status"] == "booked" && n(b, "startsAt") > now;
-                        swap::rows(ui, "bookings", 6.0, &ids, |ui, i| {
+                        lines(ui, "bookings", 6.0, &ids, |ui, i| {
                             let b = &list[i];
                             let line = kit::line(b["with"]["username"].as_str().unwrap_or("")).sub(date::with_time(n(b, "startsAt")));
                             if b["status"] != "booked" {
@@ -788,12 +789,12 @@ impl Page {
                 }
                 let mut note = self.note.clone();
                 if kit::field(ui, &t("A note for your coach"), &mut note).changed() { out.push(Msg::Note(note)) }
-                swap::swap(ui, ("slots", id), slots.map(Result::is_ok), How::Fade, |ui| match slots {
+                swap::fold(ui, ("slots", id), slots.map(Result::is_ok), |ui| match slots {
                     None => swap::waiting(ui, t("Loading the free slots…")),
                     Some(Err(e)) => again(ui, e, Msg::Coach(id.to_string()), out),
                     Some(Ok(v)) => {
                         let slots: Vec<i64> = v["slots"].as_array().map(|a| a.iter().take(24).map(|x| n(x, "start")).collect()).unwrap_or_default();
-                        kit::sec(ui, tf("Free slots · {0} minutes", &[&n(v, "sessionMinutes")]), None, |ui| swap::rows(ui, ("slots", id), 6.0, &slots, |ui, i| {
+                        kit::sec(ui, tf("Free slots · {0} minutes", &[&n(v, "sessionMinutes")]), None, |ui| lines(ui, ("slots", id), 6.0, &slots, |ui, i| {
                             let mut book = false;
                             kit::line(date::with_time(slots[i])).right(|ui| book = kit::button(Look::Primary, None, t("Book"), true).show(ui).clicked()).show(ui);
                             if book { out.push(Msg::Book(id.to_string(), slots[i])) }

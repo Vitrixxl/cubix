@@ -24,6 +24,7 @@ mod page;
 mod picker;
 mod profile;
 mod press;
+mod shelf;
 mod shell;
 mod social;
 mod spring;
@@ -127,8 +128,6 @@ pub struct App {
     stand: block::Standing,
     drawer: Spring,
     menu: Spring,
-    content: Spring,
-    drawer_key: String,
     /// The section left with its drawer open, which goes away over the next one.
     drawer_of: Option<Section>,
     /// A section was just entered: its page is not a change of page.
@@ -258,8 +257,6 @@ impl App {
             stand: block::Standing::new(),
             drawer: Spring::dialog(0.0),
             menu: Spring::dialog(if std::env::var_os("QBIX_MENU").is_some() { 1.0 } else { 0.0 }),
-            content: Spring::smooth(1.0),
-            drawer_key: String::new(),
             drawer_of: None,
             place: (false, 0, 0),
             entered: true,
@@ -507,7 +504,7 @@ impl App {
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 7] { [&mut self.drawer, &mut self.content, &mut self.enter, &mut self.toast, &mut self.menu, &mut self.asking, &mut self.palette_m] }
+    fn springs(&mut self) -> [&mut Spring; 6] { [&mut self.drawer, &mut self.enter, &mut self.toast, &mut self.menu, &mut self.asking, &mut self.palette_m] }
 
     /// What Ctrl+K finds for `q`: the sections, the cases (the algorithms' puzzle's first), the guides that hold it.
     /// Each with its icon, its name, what it is, and what opens it.
@@ -931,18 +928,17 @@ impl App {
         Task::none()
     }
 
-    /// The page's drawer (whether it is open, and what it shows), which of the section's pages is shown (`place`).
-    fn page_state(&self) -> (bool, String, (bool, i32, usize)) {
+    /// Whether the page's drawer is open, which of the section's pages is shown (`place`).
+    fn page_state(&self) -> (bool, (bool, i32, usize)) {
         let v = self.page(self.section);
         let tab = v.tabs.iter().position(|t| t.2).unwrap_or(0);
-        let (open, key) = v.drawer.map_or((false, String::new()), |d| (d.open, d.key));
-        (open, key, (v.solo, v.depth, tab))
+        (v.drawer.is_some_and(|d| d.open), (v.solo, v.depth, tab))
     }
 
     /// After every message: the shell's springs follow the page, the toast shows what the page said.
     fn after(&mut self) {
         if self.section == Section::Training { self.training.refresh_stats(&self.ctx) }
-        let (open, key, place) = self.page_state();
+        let (open, place) = self.page_state();
         let was = std::mem::replace(&mut self.place, place);
         // Another section comes in from its side, as another page of the same one does; a training that takes the whole
         // window rises over it, and goes back down.
@@ -964,19 +960,12 @@ impl App {
         }
         self.entered = false;
         self.drawer.to(if open { 1.0 } else { 0.0 });
-        if key != self.drawer_key {
-            if self.drawer.value > 0.05 && !self.drawer_key.is_empty() && !key.is_empty() {
-                self.content.set(0.0);
-                self.content.to(1.0);
-            }
-            self.drawer_key = key;
-        }
         if let Some(t) = self.ctx.toast.take() {
             self.toast_text = Some(t);
             self.toast.to(1.0);
             self.toast_until = Some(qbix_core::clock::now() + Duration::from_secs(5));
         }
-        let shell_moving = [&self.drawer, &self.content, &self.enter, &self.toast, &self.menu].iter().any(|s| !s.settled());
+        let shell_moving = [&self.drawer, &self.enter, &self.toast, &self.menu].iter().any(|s| !s.settled());
         self.moving |= shell_moving || self.stand.restless() || self.toast_until.is_some() || self.timer.busy() || self.training.busy() || self.challenges.busy() || self.challenges.tournaments.busy();
         if !self.moving { self.last_frame = None }
     }
@@ -1075,7 +1064,7 @@ impl App {
             section: self.section,
             view,
             turn: &self.turn,
-            motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, menu_open: self.menu.target > 0.5 },
+            motion: shell::Motion { drawer: self.drawer.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, menu_open: self.menu.target > 0.5 },
             phone: self.ctx.phone,
             stand: &self.stand,
             toast: self.toast_text.clone().map(|(text, action)| (text, action.map(|a| (qbix_core::t(if a == ToastAction::Update { "Update" } else { "Undo" }), Message::Toast(a))))),

@@ -298,11 +298,11 @@ impl Before {
     }
 }
 
-pub fn faded(s: &mut egui::Shape, k: f32) { adjust_colors(s, move |c| if *c != Color32::PLACEHOLDER { *c = c.gamma_multiply(k) }) }
+pub(crate) fn faded(s: &mut egui::Shape, k: f32) { adjust_colors(s, move |c| if *c != Color32::PLACEHOLDER { *c = c.gamma_multiply(k) }) }
 
 /// What was drawn from `start` on takes the place of `old`: the same shapes stay, the others go in the first half of the
 /// way and come in the second.
-pub fn across(list: &mut PaintList, start: usize, old: &[ClippedShape], e: f32) {
+fn across(list: &mut PaintList, start: usize, old: &[ClippedShape], e: f32) {
     let new: Vec<ClippedShape> = list.all_entries().skip(start).cloned().collect();
     let (gone, come) = ((1.0 - e * 2.0).max(0.0), (e * 2.0 - 1.0).max(0.0));
     for (i, s) in new.iter().enumerate() {

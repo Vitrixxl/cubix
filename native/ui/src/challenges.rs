@@ -8,7 +8,8 @@ use crate::block::{self, Block};
 use crate::press::{Bit, Look, W, press};
 use crate::shell;
 use crate::spring::Spring;
-use crate::swap::{self, How};
+use crate::shelf::lines;
+use crate::swap;
 use crate::task::Task;
 use crate::task::keyboard::{self, Key, key::Named};
 use crate::theme::*;
@@ -626,7 +627,7 @@ impl Page {
             let b = swap::button(ui, "find", look, name, &[], false).width(if phone { W::Fill } else { W::Fixed(340.0) }).height(ui.available_height().min(54.0)).radius(12.0);
             if b.show(ui).clicked() { out.push(m) }
         };
-        let card = |ui: &mut Ui| swap::swap(ui, "lobby", search.is_some(), How::Fade, |ui| {
+        let card = |ui: &mut Ui| swap::fold(ui, "lobby", search.is_some(), |ui| {
             ui.spacing_mut().item_spacing.y = 14.0;
             ui.set_max_width(ui.available_width().min(460.0));
             if let Some((since, searching)) = search {
@@ -720,7 +721,7 @@ impl Page {
             ui,
             out,
             |ui, small| score(ui, "duel", sides, small),
-            |ui, out| swap::swap(ui, "race-stage", over, How::From(vec2(1.0, 0.0)), |ui| {
+            |ui, out| swap::swap(ui, "race-stage", over, Some(vec2(1.0, 0.0)), |ui| {
                 if over {
                     let (x, y) = (ao5(me), ao5(1 - me));
                     let (verdict, colour) = match (x, y) {
@@ -768,7 +769,7 @@ impl Page {
                 let from = r.chat.len().saturating_sub(40);
                 let keys: Vec<usize> = (from..r.chat.len()).collect();
                 let wide = (ui.available_width() * 0.8).min(300.0);
-                swap::rows(ui, "race-chat", 6.0, &keys, |ui, i| { crate::social::bubble(ui, keys[i] as u64, r.chat[from + i].0 == r.seat, wide, None, r.chat[from + i].1.clone(), false); });
+                lines(ui, "race-chat", 6.0, &keys, |ui, i| { crate::social::bubble(ui, keys[i] as u64, r.chat[from + i].0 == r.seat, wide, None, r.chat[from + i].1.clone(), false); });
             });
         });
     }

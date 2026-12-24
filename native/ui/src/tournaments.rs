@@ -8,7 +8,8 @@ use crate::page::{Drawer, View, piece};
 use crate::press::{Bit, Look, W, press};
 use crate::social::{failed, keep, shown};
 use crate::spring::Spring;
-use crate::swap::{self, How};
+use crate::shelf::lines;
+use crate::swap;
 use crate::task::Task;
 use crate::task::keyboard::{self, Key, key::Named};
 use crate::theme::*;
@@ -231,7 +232,7 @@ impl Play {
     /// The match: the score, the stage (the pad to solve on), the solves played. The messages of the pad and the fixes are
     /// the caller's.
     pub fn view<M: Clone>(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<M>, press_m: M, release_m: M, penalty_m: impl Fn(Penalty) -> M, forfeit: M, close: M) {
-        swap::swap(ui, "match", self.state.is_some(), How::Fade, |ui| {
+        swap::fold(ui, "match", self.state.is_some(), |ui| {
             let Some(m) = &self.state else {
                 return kit::middle(ui, "joining", |ui| match &self.error {
                     Some(e) => kit::empty(ui, t("Match"), e.clone()),
@@ -273,7 +274,7 @@ impl Play {
                 crate::challenges::score(ui, "match", sides, small);
                 kit::small(ui, rules);
             },
-            |ui, out| swap::swap(ui, "match-stage", (over, watching), How::From(vec2(1.0, 0.0)), |ui| {
+            |ui, out| swap::swap(ui, "match-stage", (over, watching), Some(vec2(1.0, 0.0)), |ui| {
                 if over {
                     let me = ctx.store.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
                     let won = s(m, "winner") == me;
@@ -309,7 +310,7 @@ impl Play {
                 // The solves played, the latest first: each player's time, the point's winner in green.
                 kit::sec(ui, t("Solves"), Some(&mut aside), |ui| kit::scroll(ui, "match-solves", |ui| {
                     let keys: Vec<usize> = (0..solves.len()).rev().take(40).collect();
-                    swap::rows(ui, "match-solves", 0.0, &keys, |ui, k| {
+                    lines(ui, "match-solves", 0.0, &keys, |ui, k| {
                         let x = &solves[keys[k]];
                         let w = x["winner"].as_i64();
                         kit::cells(ui, 42.0, &[0.2, 1.0, 1.0], |c, ui| {
@@ -453,7 +454,7 @@ impl Page {
         let mut view = View::new(t("Tournaments"), move |ui: &mut Ui, out: &mut Vec<Msg>| {
             if !ctx.store.signed_in() { return kit::middle(ui, "no-account", |ui| kit::empty(ui, t("Tournaments need an account"), t("Sign in from the profile to register and play your matches."))) }
             let empty = matches!(&self.list, Some(Ok(l)) if l.is_empty());
-            swap::swap(ui, "tournaments", (shown(&self.list), empty), How::Fade, |ui| match &self.list {
+            swap::fold(ui, "tournaments", (shown(&self.list), empty), |ui| match &self.list {
                 None => kit::middle(ui, "loading", |ui| swap::waiting(ui, t("Loading…"))),
                 Some(Err(e)) => failed(ui, "error", t("The tournaments could not be loaded"), e, Msg::Again, out),
                 Some(Ok(_)) if empty => kit::middle(ui, "none", |ui| kit::empty(ui, t("No tournament yet"), t("A group's organisers start tournaments; join a group in Social."))),
@@ -485,7 +486,7 @@ impl Page {
             // Its name is known before the rest.
             let known = self.list.as_ref().and_then(|l| l.as_ref().ok()).and_then(|l| l.iter().find(|x| n(x, "id") == id));
             let title = d.as_ref().and_then(|d| d.as_ref().ok()).or(known).map_or_else(|| t("Tournament"), |v| s(v, "name"));
-            view.drawer = Some(Drawer { wide: false, open: self.open, key: id.to_string(), title, sub: None, back: None, close: Msg::Drawer(false), body: piece(move |ui, out| swap::swap(ui, ("tournament", id), shown(d), How::Fade, |ui| match d {
+            view.drawer = Some(Drawer { wide: false, open: self.open, key: id.to_string(), title, sub: None, back: None, close: Msg::Drawer(false), body: piece(move |ui, out| swap::fold(ui, ("tournament", id), shown(d), |ui| match d {
                 None => swap::waiting(ui, t("Loading…")),
                 Some(Err(e)) => failed(ui, "tournament-error", t("Tournament"), e, Msg::Open(id), out),
                 Some(Ok(v)) => self.detail_view(ui, v, out),
@@ -498,7 +499,7 @@ impl Page {
     fn section(&self, ui: &mut Ui, title: &str, items: &[&Value], out: &mut Vec<Msg>) {
         kit::sec(ui, t(title), None, |ui| {
             let ids: Vec<i64> = items.iter().map(|x| n(x, "id")).collect();
-            swap::rows(ui, ("tournaments", title), 6.0, &ids, |ui, i| {
+            lines(ui, ("tournaments", title), 6.0, &ids, |ui, i| {
                 let (x, id) = (items[i], ids[i]);
                 let status = x["status"].as_str().unwrap_or("");
                 let sub = format!("{} · {} · {}", crate::challenges::label_of(&s(x, "event")), qbix_core::i18n::plural(n(x, "players") as usize, "{0} player", "{0} players"), if status == "open" { tf("starts {0}", &[&date::with_time(n(x, "startsAt"))]) } else if status == "running" { tf("round {0} of {1}", &[&n(x, "round"), &n(x, "rounds")]) } else { x["winner"]["username"].as_str().map_or_else(|| t("Finished"), |w| tf("won by {0}", &[&w])) });
@@ -564,7 +565,7 @@ impl Page {
                 });
             }
             let shown: Vec<String> = entrants.iter().take(40).map(|e| s(e, "username")).collect();
-            kit::sec(ui, qbix_core::i18n::plural(entrants.len(), "{0} player", "{0} players"), None, |ui| swap::rows(ui, ("entrants", id), 6.0, &shown, |ui, i| {
+            kit::sec(ui, qbix_core::i18n::plural(entrants.len(), "{0} player", "{0} players"), None, |ui| lines(ui, ("entrants", id), 6.0, &shown, |ui, i| {
                 let who = shown[i].clone();
                 kit::line(who.clone()).lead(move |ui| { kit::avatar(ui, &who, 30.0); }).show(ui);
             }));

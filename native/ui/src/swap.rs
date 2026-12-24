@@ -1,288 +1,177 @@
-//! What changes in a page that stays: something shown in the place of something else, rows that come and go, a name that
-//! follows what its button does. What goes is its drawing as it was last seen, and what follows glides to its new place.
-//! Seen for the first time (another page, a window resized), all of it is where it belongs at once.
-use crate::kit;
-use crate::press::Press;
+//! What takes another's place within a page: a list for the next one, words for others. What leaves is its drawing as it
+//! was last on the screen (as `turn` has it for whole pages), so it goes whole whatever has changed since, and a change
+//! made while another still moves carries on from what is seen.
 use crate::spring::Spring;
-use crate::theme::*;
-use crate::turn;
 use egui::emath::TSTransform;
 use egui::epaint::ClippedShape;
 use egui::layers::ShapeIdx;
 use egui::{Id, Rect, Ui, UiBuilder, Vec2, pos2, vec2};
-use std::fmt::Debug;
-use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
 
-fn hashed(key: impl Hash) -> u64 {
-    let mut h = std::hash::DefaultHasher::new();
-    key.hash(&mut h);
-    h.finish()
-}
-
-/// When something was last drawn, and since when without a frame missed.
-#[derive(Clone, Copy, Default)]
-struct Seen {
-    frame: u64,
-    since: u64,
-}
-
-impl Seen {
-    /// It is drawn now: the time gone since the last frame (none for a frame laid out again), and whether it is new. What
-    /// it holds is measured in its first frames, and is not to be seen moving for that.
-    fn now(&mut self, ui: &Ui) -> (f32, bool) {
-        let frame = ui.ctx().cumulative_frame_nr();
-        let dt = if self.frame == frame { 0.0 } else { ui.input(|i| i.stable_dt) };
-        if self.frame + 1 < frame || self.since == 0 { self.since = frame }
-        self.frame = frame;
-        (dt, frame < self.since + 3 || turn::arrives())
-    }
-}
-
-/// Where the next thing drawn goes in what is painted.
-fn at(ui: &Ui) -> usize {
-    let layer = ui.layer_id();
-    ui.ctx().graphics_mut(|g| g.entry(layer).next_idx().0)
-}
-
-fn drawn(ui: &Ui, from: usize) -> Vec<ClippedShape> {
-    let layer = ui.layer_id();
-    ui.ctx().graphics_mut(|g| g.entry(layer).all_entries().skip(from).cloned().collect())
-}
-
-fn shift(shapes: &mut [ClippedShape], by: Vec2) { if by != Vec2::ZERO { for s in shapes { s.transform(TSTransform::from_translation(by)) } } }
-
-fn whole(ui: &Ui, v: f32) -> f32 {
-    let px = ui.ctx().pixels_per_point();
-    (v * px).round() / px
-}
-
-/// How what comes takes the place of what was there.
-#[derive(Clone, Copy)]
-pub enum How {
-    /// What differs goes, then what is new comes, where they are.
-    Fade,
-    /// It comes in whole from that side and pushes the other out.
-    From(Vec2),
-}
-
-#[derive(Clone, Default)]
-struct Swap {
-    seen: Seen,
-    key: u64,
-    room: Option<Rect>,
+struct Kept {
+    key: Id,
+    /// The frame it was last drawn in: not the one before, and it is seen for the first time again.
+    at: u64,
+    /// The room it had, and the room what left had: one may be wider than the other.
+    room: Rect,
+    before: Rect,
     last: Vec<ClippedShape>,
     left: Vec<ClippedShape>,
-    from: Option<Vec2>,
-    /// How far what comes has come, and the height taken.
-    moves: Option<(Spring, Spring)>,
+    way: Option<Vec2>,
+    /// How far what comes has come.
+    k: Spring,
+    /// How tall what left was, how tall what is there is, how much of the page they take now.
+    tall: [f32; 3],
 }
 
-/// Draws what `key` names; another key, and it takes the place of what was drawn there, whose height glides to its own.
-pub fn swap<R>(ui: &mut Ui, id: impl Hash + Debug, key: impl Hash, how: How, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let (id, key) = (Id::unique(id).with("swap"), hashed(key));
-    let mut s: Swap = ui.data_mut(|d| d.remove_temp(id)).unwrap_or_default();
-    let (dt, new) = s.seen.now(ui);
+/// Draws `add` in the room left. When `key` changes, what was there slides out whole as the new slides in from `way`
+/// (in rooms: `x` 1 from the right, `y` 1 from the bottom), or, without a way, fades out, then the new fades in.
+pub fn swap<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, key: impl std::hash::Hash + std::fmt::Debug, way: Option<Vec2>, add: impl FnOnce(&mut Ui) -> R) -> R { run(ui, Id::unique(id), Id::unique(key), way, false, add) }
+
+/// `swap` among a page's lines: one fades for the other, and the room they take goes from the height of the first to the
+/// second's, taking what is under them along. What draws nothing takes no room.
+pub fn fold<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, key: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui) -> R) -> R { run(ui, Id::unique(id), Id::unique(key), None, true, add) }
+
+/// Goes on `takes` further down, the gap that follows with it: from nothing at all to what a thing as tall would take,
+/// nothing jumps under it. What is drawn after keeps its ids either way.
+pub(crate) fn takes_up(ui: &mut Ui, room: Rect, takes: f32, gap: f32) {
+    if takes <= 0.5 { return ui.skip_ahead_auto_ids(1) }
+    let bottom = room.top() - gap + takes;
+    ui.advance_cursor_after_rect(Rect::from_min_max(pos2(room.left(), room.top().min(bottom)), pos2(room.right(), bottom)));
+}
+
+fn run<R>(ui: &mut Ui, id: Id, key: Id, way: Option<Vec2>, fold: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
+    let kept = ui.data_mut(|d| d.get_temp_mut_or_insert_with(id.with("swap"), || Arc::new(Mutex::new(Kept { key, at: 0, room: Rect::NOTHING, before: Rect::NOTHING, last: vec![], left: vec![], way: None, k: Spring::smooth(1.0), tall: [0.0; 3] }))).clone());
     let room = ui.available_rect_before_wrap();
-    let new = new || s.room.is_none_or(|r| (r.width() - room.width()).abs() > 0.5);
-    if let Some(was) = s.room.replace(room) {
-        shift(&mut s.last, room.min - was.min);
-        shift(&mut s.left, room.min - was.min);
-    }
-    let (come, high) = s.moves.get_or_insert((Spring::smooth(1.0), Spring::smooth(0.0)));
-    if new {
-        come.set(1.0);
-        s.left.clear();
-    } else if key != s.key {
-        s.left = std::mem::take(&mut s.last);
-        s.from = match how { How::Fade => None, How::From(side) => Some(side) };
-        come.set(0.0);
-        come.to(1.0);
-    }
-    s.key = key;
-    let coming = come.step(dt);
-    let e = come.value.clamp(0.0, 1.0);
-    if !coming { s.left.clear() }
-    let start = at(ui);
-    let layout = *ui.layout();
-    let mut inner = ui.new_child(UiBuilder::new().scope_id(id.with(key)).max_rect(room).layout(layout));
-    let r = add(&mut inner);
-    let used = inner.min_rect();
-    if new { high.set(used.height()) } else { high.to(used.height()) }
-    let moving = high.step(dt) | coming;
-    let taken = Rect::from_min_size(used.min, vec2(used.width(), if high.settled() { used.height() } else { whole(ui, high.value.max(0.0)) }));
-    if coming {
-        let (layer, px) = (ui.layer_id(), ui.ctx().pixels_per_point());
-        let end = at(ui);
-        ui.ctx().graphics_mut(|g| {
+    let (now, dt, px) = (ctx.cumulative_frame_nr(), ui.input(|i| i.stable_dt).min(1.0 / 20.0), ctx.pixels_per_point());
+    let (k, come, from, clip) = {
+        let mut s = kept.lock().unwrap();
+        let s = &mut *s;
+        if crate::turn::arrives() || s.at + 1 < now || (s.key == key && (s.room.width() - room.width()).abs() > 0.5) {
+            s.k.set(1.0);
+        } else if s.key != key {
+            std::mem::swap(&mut s.left, &mut s.last);
+            (s.way, s.tall[0], s.before) = (way, s.tall[2], s.room);
+            s.k.set(0.0);
+            s.k.to(1.0);
+        }
+        (s.key, s.at, s.room) = (key, now, room);
+        if s.k.step(dt) { ctx.request_repaint() } else { s.left.clear() }
+        let k = if s.left.is_empty() && s.way.is_some() { 1.0 } else { s.k.value.clamp(0.0, 1.0) };
+        // Across, it goes past the page's margins, to the window's sides.
+        let clip = ui.clip_rect().intersect(if fold { Rect::EVERYTHING } else if k < 1.0 { room.union(s.before).expand2(vec2(crate::kit::margin(), 0.0)) } else { room.expand2(vec2(crate::kit::margin(), 0.0)) });
+        let whole = |v: Vec2| ((v * clip.size()) * px).round() / px;
+        let gone = s.way.map(|w| whole(w * -k));
+        // The two touch: what one leaves the other takes.
+        let come = s.way.filter(|_| k < 1.0).zip(gone).map(|(w, g)| g + whole(w));
+        let from = ctx.graphics_mut(|g| {
             let list = g.entry(layer);
-            // After nothing, it comes at once.
-            let Some(side) = s.from else { return turn::across(list, start, &s.left, if s.left.is_empty() { 0.5 + e / 2.0 } else { e }) };
-            let clip = Rect::from_min_max(room.min, pos2(room.right(), taken.bottom()));
-            let far = side * vec2(room.width(), taken.height());
-            let gone = (far * -e * px).round() / px;
-            for i in start..end { list.mutate_shape(ShapeIdx(i), |x| moved(x, gone + (far * px).round() / px, clip)) }
+            let from = list.next_idx().0;
             for old in &s.left {
+                let (to, seen) = gone.map_or((Vec2::ZERO, (1.0 - k * 2.0).max(0.0)), |g| (g, 1.0));
+                let cut = old.clip_rect.translate(to).intersect(clip);
+                if seen <= 0.0 || !cut.is_positive() { continue }
                 let at = list.next_idx();
-                list.add(old.clip_rect, old.shape.clone());
+                list.add(cut, old.shape.clone());
                 list.mutate_shape(at, |x| {
-                    x.transform_after_tessellation = old.transform_after_tessellation;
-                    moved(x, gone, clip)
+                    if seen < 1.0 { crate::turn::faded(&mut x.shape, seen) }
+                    x.transform_after_tessellation = TSTransform::from_translation(to) * old.transform_after_tessellation;
                 });
             }
+            from
         });
-    }
-    if moving { ui.ctx().request_repaint() }
-    s.last = drawn(ui, start);
-    ui.data_mut(|d| d.insert_temp(id, s));
-    ui.advance_cursor_after_rect(taken);
+        (k, come, from, clip)
+    };
+    let start = ctx.graphics_mut(|g| g.entry(layer).next_idx().0);
+    let draw = |ui: &mut Ui| {
+        if k < 1.0 && come.is_none() { ui.multiply_opacity((k * 2.0 - 1.0).max(0.0)) }
+        add(ui)
+    };
+    let r = if fold {
+        let mut inner = ui.new_child(UiBuilder::new().max_rect(room));
+        let tall = kept.lock().unwrap().tall;
+        if k < 1.0 { inner.set_clip_rect(clip.intersect(Rect::from_min_max(pos2(clip.left(), room.top() - 4.0), pos2(clip.right(), room.top() + tall[2].max(0.0))))) }
+        let r = draw(&mut inner);
+        let (gap, used) = (ui.spacing().item_spacing.y, inner.min_rect().height());
+        // The gap under it comes and goes with it.
+        let whole = |h: f32| if h > 0.5 { h + gap } else { 0.0 };
+        let takes = whole(tall[0]) + (whole(used) - whole(tall[0])) * k;
+        takes_up(ui, room, takes, gap);
+        kept.lock().unwrap().tall = [tall[0], used, (takes - gap).max(0.0)];
+        r
+    } else {
+        ui.scope(draw).inner
+    };
+    ctx.graphics_mut(|g| {
+        let list = g.entry(layer);
+        let end = list.next_idx().0;
+        if let Some(come) = come {
+            list.transform_after_rounding_range(ShapeIdx(start), ShapeIdx(end), TSTransform::from_translation(come));
+            for i in start..end { list.mutate_shape(ShapeIdx(i), |x| x.clip_rect = x.clip_rect.intersect(clip)) }
+        }
+        let mut s = kept.lock().unwrap();
+        s.last.clear();
+        s.last.extend(list.all_entries().skip(from).take(end - from).filter(|s| s.clip_rect.is_positive()).cloned());
+    });
     r
 }
 
-fn moved(s: &mut ClippedShape, by: Vec2, clip: Rect) {
-    s.clip_rect = s.clip_rect.translate(by).intersect(clip);
-    s.transform_after_tessellation = TSTransform::from_translation(by) * s.transform_after_tessellation;
+/// Whether what is kept of something was not drawn the frame before (`at`, the last one it was): it is seen for the first
+/// time again.
+fn anew(ui: &Ui, at: &mut u64) -> bool {
+    let now = ui.ctx().cumulative_frame_nr();
+    std::mem::replace(at, now) + 1 < now || crate::turn::arrives()
 }
-
-#[derive(Clone)]
-struct Row {
-    key: u64,
-    /// How far it is from the first one's place, and how much it is there.
-    y: Spring,
-    there: Spring,
-    shapes: Vec<ClippedShape>,
-}
-
-#[derive(Clone, Default)]
-struct Rows {
-    seen: Seen,
-    room: Option<Rect>,
-    high: Option<Spring>,
-    rows: Vec<Row>,
-    gone: Vec<Row>,
-}
-
-/// Rows one under the other, `gap` apart, each known by its key: one that comes appears in the place the others make for
-/// it, one that goes leaves them hers.
-pub fn rows<K: Hash>(ui: &mut Ui, id: impl Hash + Debug, gap: f32, keys: &[K], mut row: impl FnMut(&mut Ui, usize)) {
-    let id = Id::unique(id).with("rows");
-    let mut s: Rows = ui.data_mut(|d| d.remove_temp(id)).unwrap_or_default();
-    let (dt, new) = s.seen.now(ui);
-    let room = ui.available_rect_before_wrap();
-    let new = new || s.room.is_none_or(|r| (r.width() - room.width()).abs() > 0.5);
-    let by = s.room.replace(room).map_or(Vec2::ZERO, |was| room.min - was.min);
-    let keys: Vec<u64> = keys.iter().map(hashed).collect();
-    let mut was = std::mem::take(&mut s.rows);
-    s.gone.extend(was.extract_if(.., |r| !keys.contains(&r.key)));
-    if new { s.gone.clear() }
-    let mut moving = false;
-    // Those that go are under those that take their place.
-    s.gone.retain_mut(|r| {
-        r.there.to(0.0);
-        shift(&mut r.shapes, by);
-        r.there.step(dt)
-    });
-    let mut all = ui.new_child(UiBuilder::new().scope_id(id).max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)));
-    let layer = ui.layer_id();
-    for r in &s.gone {
-        moving = true;
-        let k = seen(r.there.value);
-        ui.ctx().graphics_mut(|g| {
-            let list = g.entry(layer);
-            for old in r.shapes.iter().filter(|_| k > 0.0) {
-                let at = list.next_idx();
-                list.add(old.clip_rect, old.shape.clone());
-                list.mutate_shape(at, |x| {
-                    x.transform_after_tessellation = old.transform_after_tessellation;
-                    turn::faded(&mut x.shape, k)
-                });
-            }
-        });
-    }
-    let mut y = 0.0;
-    for (i, key) in keys.into_iter().enumerate() {
-        let mut r = was.iter().position(|r| r.key == key).map_or_else(|| Row { key, y: Spring::smooth(y), there: Spring::smooth(if new { 1.0 } else { 0.0 }), shapes: vec![] }, |i| was.swap_remove(i));
-        if new { r.y.set(y) } else { r.y.to(y) }
-        r.there.to(1.0);
-        moving |= r.y.step(dt) | r.there.step(dt);
-        let top = room.top() + if r.y.settled() { y } else { whole(ui, r.y.value) };
-        let start = at(ui);
-        let mut inner = all.new_child(UiBuilder::new().scope_id(id.with(key)).max_rect(Rect::from_min_max(pos2(room.left(), top), pos2(room.right(), room.bottom().max(top)))));
-        let k = seen(r.there.value);
-        if k < 1.0 { inner.multiply_opacity(k) }
-        // The gap is this one's to give.
-        inner.spacing_mut().item_spacing.y = 0.0;
-        row(&mut inner, i);
-        let used = inner.min_rect();
-        all.advance_cursor_after_rect(used);
-        r.shapes = drawn(ui, start);
-        y += used.height() + gap;
-        s.rows.push(r);
-    }
-    let tall = (y - gap).max(0.0);
-    let high = s.high.get_or_insert(Spring::smooth(tall));
-    if new { high.set(tall) } else { high.to(tall) }
-    moving |= high.step(dt);
-    let taken = if high.settled() { tall } else { whole(ui, high.value.max(0.0)) };
-    if moving { ui.ctx().request_repaint() }
-    ui.data_mut(|d| d.insert_temp(id, s));
-    ui.advance_cursor_after_rect(Rect::from_min_size(room.min, vec2(room.width(), taken)));
-}
-
-/// How much a row is seen: it comes once the others have begun to make room, and is gone before they are done taking hers.
-fn seen(there: f32) -> f32 { ((there - 0.4) / 0.6).clamp(0.0, 1.0) }
 
 /// Says that something is on its way once it has been awaited a while: what comes at once is not announced.
 pub fn waiting(ui: &mut Ui, text: String) {
     let id = ui.next_auto_id().with("waiting");
     let now = ui.input(|i| i.time);
-    let (mut seen, mut since): (Seen, f64) = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-    let before = seen.since;
-    seen.now(ui);
-    if seen.since != before { since = now }
-    ui.data_mut(|d| d.insert_temp(id, (seen, since)));
+    let (mut at, mut since): (u64, f64) = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    if anew(ui, &mut at) { since = now }
+    ui.data_mut(|d| d.insert_temp(id, (at, since)));
     let k = (((now - since) as f32 - 0.3) / 0.16).clamp(0.0, 1.0);
     if k < 1.0 { ui.ctx().request_repaint_after_secs((0.3 - (now - since) as f32).max(0.0)) }
     ui.scope(|ui| {
         ui.multiply_opacity(k);
-        kit::small(ui, text)
+        crate::kit::small(ui, text)
     });
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Said {
-    seen: Seen,
+    at: u64,
     was: String,
     now: String,
-    k: Option<Spring>,
+    k: Spring,
 }
 
-/// What to write where `now` is said, and how much of it is seen: the words before go, then the new ones come.
-pub fn said(ui: &Ui, id: impl Hash + Debug, now: String) -> (String, f32) {
+/// What to write where `now` is said by hand, and how much of it is seen: the words before go, then the new ones come.
+pub fn said(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, now: String) -> (String, f32) {
     let id = Id::unique(id).with("said");
-    let mut s: Said = ui.data_mut(|d| d.remove_temp(id)).unwrap_or_default();
-    let (dt, new) = s.seen.now(ui);
-    let k = s.k.get_or_insert(Spring::smooth(1.0));
+    let mut s = ui.data_mut(|d| d.remove_temp::<Option<Said>>(id)).flatten().unwrap_or_else(|| Said { at: 0, was: String::new(), now: now.clone(), k: Spring::smooth(1.0) });
+    let anew = anew(ui, &mut s.at);
     if s.now != now {
         // Said again before the first words are gone, they are the ones that go.
-        if k.value >= 0.5 { s.was = std::mem::take(&mut s.now) }
+        let v = if s.k.value < 0.5 { s.k.value } else { s.was = std::mem::take(&mut s.now); 1.0 - s.k.value.min(1.0) };
         s.now = now;
-        let v = if k.value >= 0.5 { 1.0 - k.value.min(1.0) } else { k.value };
-        k.set(v);
-        k.to(1.0);
+        s.k.set(v);
+        s.k.to(1.0);
     }
-    if new { k.set(1.0) }
-    if k.step(dt) { ui.ctx().request_repaint() }
-    let e = k.value.clamp(0.0, 1.0);
-    let shown = if e < 0.5 { (s.was.clone(), 1.0 - e * 2.0) } else { (s.now.clone(), e * 2.0 - 1.0) };
-    ui.data_mut(|d| d.insert_temp(id, s));
+    if anew { s.k.set(1.0) }
+    if s.k.step(ui.input(|i| i.stable_dt).min(1.0 / 20.0)) { ui.ctx().request_repaint() }
+    let k = s.k.value.clamp(0.0, 1.0);
+    let shown = if k < 0.5 { (s.was.clone(), 1.0 - k * 2.0) } else { (s.now.clone(), k * 2.0 - 1.0) };
+    ui.data_mut(|d| d.insert_temp(id, Some(s)));
     shown
 }
 
 /// A button whose name follows what it does, as wide as the widest of the `names` it may have.
-pub fn button(ui: &Ui, id: impl Hash + Debug, look: crate::press::Look, name: String, names: &[String], small: bool) -> Press {
+pub fn button(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, look: crate::press::Look, name: String, names: &[String], small: bool) -> crate::press::Press {
     let id = Id::unique(id);
     let (text, k) = said(ui, id, name);
     let size = if small { 13.0 } else { 14.0 };
-    let wide = names.iter().map(|n| crate::press::galley(ui, n.clone(), size, 600, ink(), f32::INFINITY).size().x).fold(0.0, f32::max);
-    kit::button(look, None, text, small).written(k).width(crate::press::W::Fixed(wide + if small { 24.0 } else { 32.0 })).id(id)
+    let wide = names.iter().map(|n| crate::press::galley(ui, n.clone(), size, 600, crate::theme::ink(), f32::INFINITY).size().x).fold(0.0, f32::max);
+    crate::kit::button(look, None, text, small).written(k).width(crate::press::W::Fixed(wide + if small { 24.0 } else { 32.0 })).id(id)
 }
