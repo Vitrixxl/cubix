@@ -2464,7 +2464,7 @@ impl Page {
         let change = Self::change(changes.iter().map(|x| x.1));
         if means.len() < 2 && change.is_none() { return }
         let mut aside = |ui: &mut Ui| if let Some((text, better)) = &change { tx1(ui, text.clone(), 13.0, 600, if *better { ok() } else { bad() }); };
-        kit::sec(ui, t("Progress"), Some(&mut aside), |ui| if means.len() > 1 { crate::charts::trend(ui, means, means, true, 120.0) });
+        kit::sec(ui, t("Progress"), Some(&mut aside), |ui| if means.len() > 1 { crate::charts::line_of(ui, &crate::charts::Trend::of(means, means), true, 120.0, |i| qbix_core::time::fmt_time(means[i])) });
     }
 
     /// Recognition's groups from the fastest to the slowest, and the cases slower than the mean, side by side when

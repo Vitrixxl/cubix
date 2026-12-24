@@ -9,6 +9,7 @@ use crate::picker;
 use crate::press::{Bit, Look, W, press};
 use crate::shell;
 use crate::spring::Spring;
+use crate::swap::{Closing, fold, swap};
 use crate::task::Task;
 use crate::theme::*;
 use egui::{Align, Margin, Rect, Ui, pos2, vec2};
@@ -79,7 +80,9 @@ pub struct Page {
     revision: u64,
     /// The solve the statistics show in the drawer.
     pub solve: Option<i64>,
-    figures: Memo<(Context, String), Figures>,
+    figures: Memo<Context, Figures>,
+    /// The order the statistics list their solves in: the first ones, by their places in the figures.
+    order: Memo<(Context, String), Vec<usize>>,
     /// The overview's: the solves of each day, the days in a row (now, at best), the timer's event's records.
     activity: Memo<(Context, i64), (HashMap<i64, usize>, (u32, u32), [Option<f64>; 3])>,
     /// The training tab's, for a puzzle: each set's line (name, what is learned and trained, the share learned, all
@@ -89,48 +92,63 @@ pub struct Page {
     /// last twelve.
     climb: Memo<Context, Vec<Climbed>>,
     year: Memo<i64, Vec<(String, usize)>>,
+    /// What the solves of a smart cube say, cut into their stages.
+    stages: Memo<(), Stages>,
+    /// Where the awards of the category chosen come from: its place among the others, against the one before.
+    toward: f32,
 }
+
+/// Of each stage of a solve (cross, F2L, OLL, PLL): its time, its moves, its recognition, the last two in means only.
+struct Stages {
+    mean: [(f64, f64, f64); 4],
+    /// The last ones: their places in the store, their moves, the time of each stage.
+    solves: Vec<(usize, usize, [f64; 4])>,
+}
+
+/// The awards' categories: their id, their name.
+const CATEGORIES: [(&str, &str); 5] = [("knowledge", "Knowledge"), ("speed", "Speed"), ("average", "Average"), ("volume", "Volume"), ("dedication", "Dedication")];
 
 /// A record: its time, the month it was beaten in, the moment.
 type Climbed = (f64, String, i64);
 
 type TrainedFigures = (Vec<(String, String, String, f32, bool)>, usize, usize, usize, Vec<(&'static qbix_core::catalog::Case, f64)>);
 
-/// The statistics of an event, worked out once per change: every solve's time and its Ao5 and Ao12, the bests and
-/// current averages, the median, the sessions (the 30 newest: their first solve, their count, best and mean), the
-/// order the list is sorted in, and the line of the history.
+/// The statistics of an event, worked out once per change: its solves, by their places in the store, each one's time and
+/// its Ao5 and Ao12, the bests and current averages, the mean and the median, the sessions (the 30 newest: their first
+/// solve, their count, best and mean), and the line of the history, an average of `window` solves.
 struct Figures {
+    at: Vec<usize>,
     values: Vec<Option<f64>>,
     measures: [(String, Option<f64>, Option<f64>); 5],
-    kept: Vec<f64>,
-    median: Option<f64>,
+    /// The times kept, the fastest first.
+    sorted: Vec<f64>,
+    mean: Option<f64>,
     sessions: Vec<(i64, usize, usize, Option<f64>, Option<f64>)>,
-    order: Vec<usize>,
     ao5: Vec<Option<f64>>,
     ao12: Vec<Option<f64>>,
+    window: usize,
     averages: Vec<Option<f64>>,
+    trend: crate::charts::Trend,
 }
 
 impl Figures {
-    fn of(solves: &[&Solve], sort: &str) -> Self {
+    fn of(store: &qbix_core::store::Store, c: &Context) -> Self {
+        let at: Vec<usize> = store.solves.iter().enumerate().filter(|(_, s)| s.puzzle_id == c.puzzle && s.solve_mode == c.solve_mode && s.scramble_type == c.scramble_type && s.case_id.is_none()).map(|(i, _)| i).collect();
+        let solves: Vec<&Solve> = at.iter().map(|&i| &store.solves[i]).collect();
         let values: Vec<Option<f64>> = solves.iter().map(|s| s.value()).collect();
         let (ao5, ao12) = (rolling(&values, 5), rolling(&values, 12));
         let best_of = |n: usize| rolling(&values, n).into_iter().flatten().reduce(f64::min);
         let last = values.last().copied().flatten();
         let measures = [(t("Single"), best(&values), last), ("Ao5".to_string(), ao5.iter().flatten().copied().reduce(f64::min), last_average(&values, 5)), ("Ao12".to_string(), ao12.iter().flatten().copied().reduce(f64::min), last_average(&values, 12)), ("Ao50".to_string(), best_of(50), last_average(&values, 50)), ("Ao100".to_string(), best_of(100), last_average(&values, 100))];
         let n = values.len();
-        let kept: Vec<f64> = values.iter().flatten().copied().collect();
-        let median = {
-            let mut s = kept.clone();
-            s.sort_by(f64::total_cmp);
-            s.get(s.len() / 2).copied()
-        };
+        let mut sorted: Vec<f64> = values.iter().flatten().copied().collect();
+        sorted.sort_by(f64::total_cmp);
         // Sessions, newest first.
         let mut groups: Vec<(i64, Vec<usize>)> = vec![];
-        let mut at: HashMap<i64, usize> = HashMap::new();
+        let mut place: HashMap<i64, usize> = HashMap::new();
         for (i, s) in solves.iter().enumerate() {
             let key = s.session_id.unwrap_or(0);
-            let g = *at.entry(key).or_insert_with(|| {
+            let g = *place.entry(key).or_insert_with(|| {
                 groups.push((key, vec![]));
                 groups.len() - 1
             });
@@ -140,27 +158,37 @@ impl Figures {
             let v: Vec<Option<f64>> = list.iter().map(|&i| values[i]).collect();
             (*id, list[0], list.len(), best(&v), mean(&v))
         }).collect();
-        // Every solve, in the order its headers ask for: pressing one sorts by it, pressing it again turns it round.
-        let mut order: Vec<usize> = (0..n).collect();
-        match sort {
-            "old" => {}
+        let window = if n > 200 { 50 } else { 12.min(n.max(3)) };
+        let averages = rolling(&values, window);
+        let trend = crate::charts::Trend::of(&values, &averages);
+        Self { mean: mean(&values), at, values, measures, sorted, sessions, ao5, ao12, window, averages, trend }
+    }
+
+    /// The first `shown` solves in the order their headers ask for: pressing one sorts by it, pressing it again turns it
+    /// round.
+    fn order(&self, sort: &str, shown: usize) -> Vec<usize> {
+        let n = self.values.len();
+        let mut order: Vec<usize> = match sort {
+            "old" => (0..n.min(shown)).collect(),
             "fast" | "slow" => {
+                let mut all: Vec<usize> = (0..n).collect();
                 // A DNF has no time: last either way.
-                order.sort_by(|a, b| match (values[*a], values[*b]) {
+                all.sort_by(|a, b| match (self.values[*a], self.values[*b]) {
                     (Some(x), Some(y)) => if sort == "fast" { x.total_cmp(&y) } else { y.total_cmp(&x) },
                     (x, y) => y.is_some().cmp(&x.is_some()),
                 });
+                all
             }
-            _ => order.reverse(),
-        }
-        let averages = rolling(&values, if n > 200 { 50 } else { 12.min(n.max(3)) });
-        Self { values, measures, kept, median, sessions, order, ao5, ao12, averages }
+            _ => (0..n).rev().take(shown).collect(),
+        };
+        order.truncate(shown);
+        order
     }
 }
 
 impl Page {
     pub fn new() -> Self {
-        Self { config: None, web: None, unopened: false, with: "google", name: String::new(), busy: false, error: None, menu: Spring::dialog(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, solve: None, figures: Default::default(), activity: Default::default(), trained: Default::default(), climb: Default::default(), year: Default::default() }
+        Self { config: None, web: None, unopened: false, with: "google", name: String::new(), busy: false, error: None, menu: Spring::dialog(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, solve: None, figures: Default::default(), order: Default::default(), activity: Default::default(), trained: Default::default(), climb: Default::default(), year: Default::default(), stages: Default::default(), toward: 1.0 }
     }
 
     fn tab(ctx: &Ctx) -> Tab {
@@ -193,6 +221,8 @@ impl Page {
         if self.revision != ctx.store.revision {
             self.summary = Some(achievements::compute(&ctx.store));
             self.revision = ctx.store.revision;
+            // The solve open was deleted: its drawer closes.
+            if self.solve.is_some_and(|id| ctx.store.get(id).is_none()) { self.open = false }
         }
     }
 
@@ -213,8 +243,6 @@ impl Page {
             Msg::Pick(c) => {
                 ctx.store.settings.set_pref("profile.context", serde_json::to_string(&c).unwrap_or_default());
                 ctx.changed();
-                
-                
             }
             Msg::Sort(by) => {
                 ctx.store.settings.set_pref("profile.sort", by);
@@ -284,7 +312,11 @@ impl Page {
                     Err(e) => self.error = Some(e.message()),
                 }
             }
-            Msg::Category(c) => self.category = c,
+            Msg::Category(c) => {
+                let place = |c: &str| CATEGORIES.iter().position(|x| x.0 == c);
+                self.toward = if place(c) < place(self.category) { -1.0 } else { 1.0 };
+                self.category = c;
+            }
             Msg::Award(id) => {
                 self.award = Some(id);
                 self.solve = None;
@@ -375,7 +407,7 @@ impl Page {
         let last = climb.len().saturating_sub(1);
         let at = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(last).min(last);
         let big = if ctx.phone { (ctx.height * 0.15).clamp(84.0, 128.0) } else { 150.0 };
-        kit::inset(ui, |ui| {
+        kit::inset(ui, |ui| fold(ui, "record-said", at, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), big * 0.74 + 4.0), egui::Sense::hover());
             let digits = fmt_time(climb.get(at).map(|x| x.0));
@@ -386,17 +418,31 @@ impl Page {
                 Some((_, _, when)) => format!("{} · {}", tf("Your {0} record", &[&c.label()]), date::ago(*when)),
             };
             tx(ui, said, 17.0, 500, acc_ink());
+        }));
+        // The steps come up under the record once there are two, which signing in brings.
+        fold(ui, "record-climb", climb.len() < 2, |ui| if climb.len() < 2 {
+            ui.add_space(24.0);
+            ui.allocate_space(vec2(1.0, 0.0));
+        } else {
+            ui.add_space(18.0);
+            Self::climbed(ui, ctx, climb, at);
         });
-        if climb.len() < 2 { return }
-        ui.add_space(18.0);
+    }
+
+    /// The records of `climb`, a step each, the ball on the one told.
+    fn climbed(ui: &mut Ui, ctx: &Ctx, climb: &[Climbed], at: usize) {
+        let (id, last) = (egui::Id::unique("record-step"), climb.len() - 1);
         let n = climb.len();
         let high = if ctx.phone { (ctx.height * 0.3).clamp(180.0, 290.0) } else { 300.0 };
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), high), egui::Sense::click());
         let wide = rect.width() / n as f32;
+        // The lowest has room for its two lines.
+        let low = (62.0 / (high - 34.0)).max(0.3);
+        let tall_of = |i: f32| (high - 34.0) * (low + (1.0 - low) * i / last as f32);
         let p = ui.painter();
         for (i, (v, month, _)) in climb.iter().enumerate() {
             let k = 0.26 + 0.74 * (i as f32 / last as f32).powf(1.25);
-            let tall = (high - 34.0) * (0.3 + 0.7 * i as f32 / last as f32);
+            let tall = tall_of(i as f32);
             let step = Rect::from_min_max(pos2((rect.left() + wide * i as f32).round(), rect.bottom() - tall), pos2((rect.left() + wide * (i + 1) as f32).round(), rect.bottom() + 1.0));
             p.rect_filled(step, 0.0, shade_of(k));
             crate::press::label_at(p, pos2(step.center().x, step.top() + 12.0), egui::Align2::CENTER_TOP, fmt_time(Some(*v)), (wide * 0.24).clamp(13.0, 20.0), 600, on_shade(k));
@@ -404,7 +450,7 @@ impl Page {
         }
         // Whose record is told: a ball on its step.
         let x = kit::glide(ui.ctx(), id.with("x"), at as f32, Some(at as f32), |v| Spring::with(v, 300.0, 0.7));
-        let y = rect.bottom() - (high - 34.0) * (0.3 + 0.7 * x / last as f32);
+        let y = rect.bottom() - tall_of(x);
         let hop = (std::f32::consts::PI * (x - x.floor())).sin() * 12.0;
         p.circle_filled(pos2(rect.left() + wide * (x + 0.5), y - 15.0 - hop), 9.0, ink());
         if r.clicked() && let Some(q) = r.interact_pointer_pos() { ui.data_mut(|d| { d.insert_temp(id, (((q.x - rect.left()) / wide) as usize).min(last)); }) }
@@ -423,8 +469,11 @@ impl Page {
             Some(i) => (tf("{0} solves", &[&grouped(year[i].1)]), year[i].0.clone()),
             None => (tf("{0} solves in a year", &[&grouped(total)]), if most > 0 { tf("The most in {0}", &[&year[top].0]) } else { String::new() }),
         };
-        tx(ui, title, if ctx.phone { 28.0 } else { 32.0 }, 600, ink());
-        tx(ui, sub, 16.0, 500, acc_ink());
+        fold(ui, "months-said", picked, |ui| {
+            tx(ui, title, if ctx.phone { 28.0 } else { 32.0 }, 600, ink());
+            // A year without a solve keeps its line.
+            tx(ui, if sub.is_empty() { " ".into() } else { sub }, 16.0, 500, acc_ink());
+        });
         ui.add_space(10.0);
         let per = if ctx.phone { 4 } else { 12 };
         let w = ui.available_width() / per as f32;
@@ -462,36 +511,37 @@ impl Page {
     fn sign_in(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         ui.spacing_mut().item_spacing.y = 10.0;
         kit::body(ui, t("Qbix works offline and without an account. An account only syncs your data between devices."));
-        match &self.config {
-            None => {
-                kit::small(ui, tf("Connecting to {0}…", &[&ctx.store.settings.server]));
-            }
-            Some(c) => {
-                if c.google.is_some() && kit::button(Look::Primary, None, t("Continue with Google"), false).width(W::Fill).enabled(!self.busy).show(ui).clicked() { out.push(Msg::Web("google")) }
-                if c.wca && kit::button(if c.google.is_some() { Look::Soft } else { Look::Primary }, None, t("Continue with WCA"), false).width(W::Fill).enabled(!self.busy).show(ui).clicked() { out.push(Msg::Web("wca")) }
-                if self.web.is_some() {
-                    kit::small(ui, if self.unopened { t("No browser could be opened. Copy the link, open it in your browser, then come back here.") } else { t("Finish signing in in your browser, then come back here.") });
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if kit::button(Look::Soft, None, t("Copy the link"), true).show(ui).clicked() { out.push(Msg::WebCopy) }
-                        if kit::button(Look::Ghost, None, t("Cancel"), true).show(ui).clicked() { out.push(Msg::WebCancel) }
-                    });
-                }
-                if c.dev {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let mut name = self.name.clone();
-                        let w = ui.available_width() - 130.0;
-                        let r = ui.allocate_ui(vec2(w, 40.0), |ui| kit::field(ui, &t("Username"), &mut name)).inner;
-                        if r.changed() { out.push(Msg::Name(name)) }
-                        let ready = self.name.len() >= 3 && !self.busy;
-                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && ready { out.push(Msg::SignIn) }
-                        if kit::button(Look::Soft, None, if self.busy { t("Signing in…") } else { t("Test sign-in") }, false).enabled(ready).show(ui).clicked() { out.push(Msg::SignIn) }
-                    });
-                }
-            }
-        }
-        if let Some(e) = &self.error { tx(ui, e.clone(), 13.0, 500, bad()); }
+        // What the server offers, then what the browser is asked, come in under one another, and take along what follows.
+        fold(ui, "sign-in-ways", self.config.is_some(), |ui| {
+            let Some(c) = &self.config else { return drop(kit::small(ui, tf("Connecting to {0}…", &[&ctx.store.settings.server]))) };
+            if c.google.is_some() && kit::button(Look::Primary, None, t("Continue with Google"), false).width(W::Fill).enabled(!self.busy).show(ui).clicked() { out.push(Msg::Web("google")) }
+            if c.wca && kit::button(if c.google.is_some() { Look::Soft } else { Look::Primary }, None, t("Continue with WCA"), false).width(W::Fill).enabled(!self.busy).show(ui).clicked() { out.push(Msg::Web("wca")) }
+        });
+        fold(ui, "sign-in-web", (self.web.is_some(), self.unopened), |ui| if self.web.is_some() {
+            kit::small(ui, if self.unopened { t("No browser could be opened. Copy the link, open it in your browser, then come back here.") } else { t("Finish signing in in your browser, then come back here.") });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if kit::button(Look::Soft, None, t("Copy the link"), !ctx.phone).show(ui).clicked() { out.push(Msg::WebCopy) }
+                if kit::button(Look::Ghost, None, t("Cancel"), !ctx.phone).show(ui).clicked() { out.push(Msg::WebCancel) }
+            });
+        });
+        let dev = self.config.as_ref().is_some_and(|c| c.dev);
+        fold(ui, "sign-in-name", dev, |ui| if dev {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let mut name = self.name.clone();
+                let label = if self.busy { t("Signing in…") } else { t("Test sign-in") };
+                // The button as wide whatever it says: the field beside it does not move.
+                let wide = [t("Signing in…"), t("Test sign-in")].map(|s| crate::press::galley(ui, s, 14.0, 600, ink(), f32::INFINITY).size().x).into_iter().fold(0.0, f32::max) + 32.0;
+                let w = ui.available_width() - wide - 8.0;
+                let r = ui.allocate_ui(vec2(w, 40.0), |ui| kit::field(ui, &t("Username"), &mut name)).inner;
+                if r.changed() { out.push(Msg::Name(name)) }
+                let ready = self.name.len() >= 3 && !self.busy;
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && ready { out.push(Msg::SignIn) }
+                if kit::button(Look::Soft, None, label, false).width(wide).enabled(ready).show(ui).clicked() { out.push(Msg::SignIn) }
+            });
+        });
+        fold(ui, "sign-in-error", &self.error, |ui| if let Some(e) = &self.error { tx(ui, e.clone(), 13.0, 500, bad()); });
         kit::small(ui, t("Everything you do as a guest is kept and attached to your account when you sign in."));
     }
 
@@ -553,7 +603,7 @@ impl Page {
                     level(ui);
                 }
                 ui.add_space(32.0);
-                if !signed_in {
+                fold(ui, "account", signed_in, |ui| if !signed_in {
                     // A desktop's buttons stay the size of what they say, not the window's. In a block of its own: the section's is already as
                     // wide as its line, and egui never makes one narrower than what it holds.
                     kit::sec(ui, t("Account"), None, |ui| ui.vertical(|ui| {
@@ -561,10 +611,10 @@ impl Page {
                         self.sign_in(ui, ctx, out)
                     }));
                     ui.add_space(30.0);
-                }
+                    ui.allocate_space(vec2(1.0, 0.0));
+                });
             });
             Self::record_steps(ui, ctx, &c, &climb);
-            if climb.len() < 2 { ui.add_space(24.0) }
             // The last step goes on into what else is one's own: the averages, the days in a row.
             kit::band(ui, 0, 18.0, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -638,49 +688,69 @@ impl Page {
 
     fn statistics(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let c = Self::context(ctx);
-        let solves: Vec<&Solve> = ctx.store.solves_in(&c).filter(|s| s.case_id.is_none()).collect();
-        if solves.is_empty() {
+        let figures = self.figures.get(ctx, c.clone(), || Figures::of(&ctx.store, &c));
+        let none = figures.values.is_empty();
+        swap(ui, "statistics", none, None, |ui| if none {
             kit::middle(ui, "no-stats", |ui| kit::empty(ui, t("No times yet"), tf("Your {0} solves will be counted here.", &[&c.label()])));
-            return;
-        }
-        let sort = ctx.store.settings.pref("profile.sort").unwrap_or("new");
-        let figures = self.figures.get(ctx, (c.clone(), sort.to_string()), || Figures::of(&solves, sort));
-        let Figures { values, measures, kept, median, sessions, order, ao5, ao12, averages } = &*figures;
-        let dnf = values.iter().filter(|v| v.is_none()).count();
-        let n = values.len();
-        let record = best(&values);
+        } else {
+            self.figures_of(ui, ctx, &c, &figures, out)
+        });
+    }
+
+    /// The statistics of an event that has solves. Another one chosen, the charts go from the first's to the second's and
+    /// the words change places.
+    fn figures_of(&self, ui: &mut Ui, ctx: &Ctx, c: &Context, figures: &Figures, out: &mut Vec<Msg>) {
+        let Figures { at, values, measures, sorted, mean: average, sessions, ao5, ao12, window, averages, trend } = figures;
         // ponytail: the first 300 of the order are listed, a row a solve; a list drawing only what shows if more are wanted.
         const SHOWN: usize = 300;
+        let sort = ctx.store.settings.pref("profile.sort").unwrap_or("new");
+        let order = self.order.get(ctx, (c.clone(), sort.to_string()), || figures.order(sort, SHOWN));
+        let solve = |i: usize| &ctx.store.solves[at[i]];
+        let n = values.len();
+        let (record, slowest) = (sorted.first().copied(), sorted.last().copied());
         let wide = !ctx.phone;
         let portions: &[f32] = if wide { &[3.0, 2.0, 2.0, 2.0] } else { &[3.0, 2.0, 2.0] };
+        // The times of a column end at the same place, as wide as the longest: their figures lie under one another.
+        let widest = |ui: &Ui, size: f32| crate::press::galley(ui, fmt_time(slowest), size, 600, ink(), f32::INFINITY).size().x.max(size * 2.6);
         let heads = |ui: &mut Ui, out: &mut Vec<Msg>| {
-            egui::Frame::new().inner_margin(Margin::symmetric(8, 0)).show(ui, |ui| kit::cells(ui, 34.0, portions, |i, ui| {
+            let ends = 8.0 + widest(ui, 15.0);
+            egui::Frame::new().inner_margin(Margin::symmetric(8, 0)).show(ui, |ui| kit::cells(ui, if wide { 34.0 } else { 40.0 }, portions, |i, ui| {
                 let head = |ui: &mut Ui, label: String, first: &'static str, second: &'static str, out: &mut Vec<Msg>| {
                     let on = sort == first || sort == second;
                     let glyph = if sort == second { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN };
-                    if press(Look::Ghost, vec![Bit::Text(label, 12.0, 600, if on { ink() } else { ink3() }), Bit::Icon(glyph, 12.0, if on { ink() } else { Color::TRANSPARENT })]).height(30.0).padding(8.0, 0.0).radius(8.0).spacing(4.0).show(ui).clicked() { out.push(Msg::Sort(if sort == first { second } else { first })) }
+                    if press(Look::Ghost, vec![Bit::Text(label, 12.0, 600, if on { ink() } else { ink3() }), Bit::Icon(glyph, 12.0, if on { ink() } else { Color::TRANSPARENT })]).height(if wide { 30.0 } else { 40.0 }).padding(8.0, 0.0).radius(8.0).spacing(4.0).show(ui).clicked() { out.push(Msg::Sort(if sort == first { second } else { first })) }
                 };
+                let width = |ui: &Ui, s: &str| crate::press::galley(ui, s.to_string(), 12.0, 600, ink(), f32::INFINITY).size().x;
                 match i {
                     0 => head(ui, t("Date"), "new", "old", out),
-                    1 => head(ui, t("Time"), "fast", "slow", out),
-                    2 => { ui.add_space(8.0); tx1(ui, "Ao5", 12.0, 600, ink3()); }
-                    _ => { ui.add_space(8.0); tx1(ui, "Ao12", 12.0, 600, ink3()); }
+                    1 => {
+                        let label = t("Time");
+                        ui.add_space((ends - width(ui, &label) - 8.0).max(0.0));
+                        head(ui, label, "fast", "slow", out)
+                    }
+                    _ => { crate::press::label_at(ui.painter(), pos2(ui.max_rect().left() + ends, ui.max_rect().center().y), egui::Align2::RIGHT_CENTER, if i == 2 { "Ao5" } else { "Ao12" }, 12.0, 600, ink3()); }
                 }
             }));
         };
         // A row a solve, across the card: the pointer over it tints it and shows what is done to a solve at once.
         let lines = |ui: &mut Ui, out: &mut Vec<Msg>| {
-            for &i in order.iter().take(SHOWN) {
-                let s = solves[i];
+            let ends = 8.0 + widest(ui, 15.0);
+            let closing = Closing::of(ui, ctx.store.revision, (c, sort), order.iter().map(|&i| solve(i).id));
+            for (row, &i) in order.iter().enumerate() {
+                let s = solve(i);
                 let on = self.open && self.solve == Some(s.id);
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), egui::Sense::click());
+                if row == closing.at { closing.gone(ui, rect) }
                 // A row scrolled out of sight takes its room and nothing more.
                 if !ui.is_rect_visible(rect) {
                     kit::rule(ui);
                     continue;
                 }
+                let begins = Closing::begins(ui);
                 let over = ui.rect_contains_pointer(rect) && !crate::ctx::android();
                 let (h, p) = crate::press::springs(ui, response.id, over, response.is_pointer_button_down_on());
+                let rect = rect.translate(vec2(0.0, closing.shift(row)));
+                let seen = closing.seen(row);
                 let fill = if on { raised() } else { fade(mix(track(), line2(), p), h.max(p) * 0.7) };
                 ui.painter().rect_filled(rect, 0.0, fill);
                 let inner = rect.shrink2(vec2(8.0, 0.0));
@@ -690,24 +760,32 @@ impl Page {
                     let w = inner.width() * part / total;
                     let y = rect.center().y;
                     let p = ui.painter();
+                    let number = |x: f32, s: String, size: f32, weight: u16, colour: Color| {
+                        // What follows a time (the + of a penalty) hangs after it.
+                        let bare = s.trim_end_matches('+');
+                        let r = crate::press::label_at(p, pos2(x + ends, y), egui::Align2::RIGHT_CENTER, bare, size, weight, fade(colour, seen));
+                        if bare.len() < s.len() { crate::press::label_at(p, pos2(r.right(), y), egui::Align2::LEFT_CENTER, "+", size, weight, fade(colour, seen)); }
+                    };
                     match k {
                         0 => {
-                            crate::press::label_at(p, pos2(x + 8.0, y), egui::Align2::LEFT_CENTER, format!("{}", i + 1), 13.0, 400, ink3());
-                            crate::press::label_at(p, pos2(x + 52.0, y), egui::Align2::LEFT_CENTER, if wide { date::with_time(s.at()) } else { date::short(s.at()) }, 14.0, 400, ink2());
+                            crate::press::label_at(p, pos2(x + 8.0, y), egui::Align2::LEFT_CENTER, format!("{}", i + 1), 13.0, 400, fade(ink3(), seen));
+                            crate::press::label_at(p, pos2(x + 52.0, y), egui::Align2::LEFT_CENTER, if wide { date::with_time(s.at()) } else { date::short(s.at()) }, 14.0, 400, fade(ink2(), seen));
                         }
-                        1 => { crate::press::label_at(p, pos2(x + 8.0, y), egui::Align2::LEFT_CENTER, qbix_core::time::fmt_solve(s.time_ms, s.penalty), 15.0, 600, if values[i].is_some() && values[i] == record { ok() } else { ink() }); }
-                        2 => { crate::press::label_at(p, pos2(x + 8.0, y), egui::Align2::LEFT_CENTER, fmt_time(ao5[i]), 14.0, 400, ink3()); }
-                        _ => if !(wide && over) { crate::press::label_at(p, pos2(x + 8.0, y), egui::Align2::LEFT_CENTER, fmt_time(ao12[i]), 14.0, 400, ink3()); },
+                        1 => number(x, qbix_core::time::fmt_solve(s.time_ms, s.penalty), 15.0, 600, if values[i].is_some() && values[i] == record { ok() } else { ink() }),
+                        2 => number(x, fmt_time(ao5[i]), 14.0, 400, ink3()),
+                        _ => number(x, fmt_time(ao12[i]), 14.0, 400, fade(ink3(), if inner.right() - 184.0 < x + ends { 1.0 - h } else { 1.0 })),
                     }
                     x += w;
                 }
-                // Its quick actions, over the last column.
+                // Its quick actions, at its end.
                 let mut acted = false;
-                if wide && over {
+                if wide && h > 0.02 {
                     let actions = Rect::from_min_max(pos2(inner.right() - 180.0, rect.top() + 6.0), pos2(inner.right() - 4.0, rect.bottom() - 6.0));
                     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(actions).layout(egui::Layout::right_to_left(Align::Center)));
+                    row.multiply_opacity(h);
                     row.spacing_mut().item_spacing.x = 4.0;
                     if press(Look::Ghost, vec![Bit::Icon(icon::TRASH, 15.0, bad())]).width(W::Fixed(28.0)).height(28.0).radius(8.0).padding(0.0, 0.0).id(("delete", s.id)).show(&mut row).clicked() {
+                        closing.doom(s.id);
                         out.push(Msg::Delete(s.id));
                         acted = true;
                     }
@@ -719,67 +797,62 @@ impl Page {
                         }
                     }
                 }
+                if closing.doomed(s.id) || self.solve == Some(s.id) { closing.keep(ui, s.id, begins, rect) }
                 if response.clicked() && !acted { out.push(Msg::Solve(s.id)) }
                 kit::rule(ui);
             }
         };
         let count = if n > SHOWN { tf("{0} of {1}", &[&SHOWN, &n]) } else { n.to_string() };
-        let solves_head = |ui: &mut Ui| {
-            egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 4 }).show(ui, |ui| egui::Sides::new().show(ui, |ui| tx1(ui, t("Solves"), 13.0, 600, ink3()), |ui| tx1(ui, count.clone(), 13.0, 500, ink3())));
-        };
         // The solves' table: a card of its own, its rows reaching its edges.
         let table = |ui: &mut Ui, out: &mut Vec<Msg>, scroll: bool| {
             egui::Frame::new().fill(sunken().into()).corner_radius(16).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 0.0;
-                solves_head(ui);
+                egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 4 }).show(ui, |ui| {
+                    egui::Sides::new().show(ui, |ui| tx1(ui, t("Solves"), 13.0, 600, ink3()), |ui| swap(ui, "solves-count", c, None, |ui| tx1(ui, count.clone(), 13.0, 500, ink3())));
+                });
                 heads(ui, out);
                 kit::rule(ui);
-                if scroll { kit::scroll(ui, "all-statistics", |ui| lines(ui, out)) } else { lines(ui, out) }
+                if scroll { swap(ui, "solves-list", (c, sort), None, |ui| kit::scroll(ui, "all-statistics", |ui| lines(ui, out))) } else { lines(ui, out) }
             });
         };
-        let range = format!("{} – {}", fmt_time(best(&values)), fmt_time(values.iter().flatten().copied().reduce(f64::max)));
         let history = |ui: &mut Ui| {
-            let mut aside = |ui: &mut Ui| kit::aside(ui, range.clone());
-            kit::sec(ui, t("History"), Some(&mut aside), |ui| crate::charts::trend(ui, &values, &averages, true, if ctx.phone { 150.0 } else { 170.0 }));
+            let mut aside = |ui: &mut Ui| swap(ui, "history-range", c, None, |ui| kit::aside(ui, format!("{} – {}", fmt_time(record), fmt_time(slowest))));
+            kit::sec(ui, t("History"), Some(&mut aside), |ui| crate::charts::line_of(ui, trend, true, if ctx.phone { 150.0 } else { 170.0 }, |i| {
+                let ao = averages[i].filter(|_| *window >= 12).map_or_else(String::new, |a| format!(" · Ao{window} {}", fmt_time(Some(a))));
+                format!("{}{ao} · {}", qbix_core::time::fmt_solve(solve(i).time_ms, solve(i).penalty), date::short(solve(i).at()))
+            }));
         };
         let distribution = |ui: &mut Ui| {
-            let mut aside = |ui: &mut Ui| kit::aside(ui, format!("{} {} · {} {}", t("mean"), fmt_time(mean(&values)), t("median"), fmt_time(*median)));
-            kit::sec(ui, t("Distribution"), Some(&mut aside), |ui| crate::charts::spread(ui, &kept, if ctx.phone { 110.0 } else { 170.0 }));
+            let mut aside = |ui: &mut Ui| swap(ui, "distribution-means", c, None, |ui| kit::aside(ui, format!("{} {} · {} {}", t("mean"), fmt_time(*average), t("median"), fmt_time(sorted.get(sorted.len() / 2).copied()))));
+            kit::sec(ui, t("Distribution"), Some(&mut aside), |ui| crate::charts::spread(ui, sorted, average.unwrap_or(0.0), if ctx.phone { 110.0 } else { 170.0 }));
         };
         let narrow = ctx.width < 1140.0;
-        let numbers = |ui: &mut Ui| {
+        let numbers = |ui: &mut Ui| swap(ui, "bests", c, None, |ui| {
             kit::sec(ui, format!("{} · {}", t("Bests and current"), c.label()), None, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                kit::rule(ui);
-                kit::cells(ui, 34.0, &[1.0, 1.0, 1.0], |i, ui| {
-                    tx1(ui, ["", &t("Best"), &t("Current")][i].to_string(), 12.0, 500, ink3());
-                });
-                kit::rule(ui);
-                for (label, b, now) in measures {
-                    kit::cells(ui, 46.0, &[1.0, 1.0, 1.0], |i, ui| {
-                        match i {
-                            0 => tx1(ui, label.clone(), 16.0, 500, ink2()),
-                            1 => tx1(ui, fmt_time(*b), 21.0, 600, ink()),
-                            _ => tx1(ui, fmt_time(*now), 17.0, 500, ink3()),
-                        };
-                    });
-                    kit::rule(ui);
-                }
-            });
-        };
-        let side = |ui: &mut Ui| {
-            ui.spacing_mut().item_spacing.y = 32.0;
-            if !narrow { kit::on_colour(ui, numbers) }
-            kit::sec(ui, t("Volume"), None, |ui| kit::stats(ui, vec![(t("Solves"), n.to_string()), (t("Mean"), fmt_time(mean(&values))), ("DNF".into(), format!("{:.1}%", dnf as f64 * 100.0 / n as f64))]));
-            let mut aside = |ui: &mut Ui| kit::aside(ui, format!("{} · {}", t("best"), t("mean")));
-            kit::sec(ui, t("Sessions"), Some(&mut aside), |ui| {
-                kit::rows(ui, |ui| {
-                    for &(id, first, count, b, m) in sessions {
-                        kit::line(crate::timer::session_title(&ctx.store, Some(id))).sub(format!("{} · {}", date::short(solves[first].at()), qbix_core::i18n::plural(count, "{0} solve", "{0} solves"))).value(format!("{} · {}", fmt_time(b), fmt_time(m))).show(ui);
+                // Three columns, the two of times ending under their names.
+                let line = |ui: &mut Ui, h: f32, cells: [(String, f32, u16, Color); 3]| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
+                    for (i, (s, size, weight, colour)) in cells.into_iter().enumerate() {
+                        let x = [0.0, 0.62, 1.0][i];
+                        crate::press::label_at(ui.painter(), pos2(rect.left() + rect.width() * x, rect.center().y), if i == 0 { egui::Align2::LEFT_CENTER } else { egui::Align2::RIGHT_CENTER }, s, size, weight, colour);
                     }
-                });
+                    kit::rule(ui);
+                };
+                kit::rule(ui);
+                line(ui, 34.0, [(String::new(), 12.0, 500, ink3()), (t("Best"), 12.0, 500, ink3()), (t("Current"), 12.0, 500, ink3())]);
+                for (label, b, now) in measures { line(ui, 46.0, [(label.clone(), 16.0, 500, ink2()), (fmt_time(*b), 21.0, 600, ink()), (fmt_time(*now), 17.0, 500, ink3())]) }
             });
+        });
+        let volume = |ui: &mut Ui| kit::sec(ui, t("Volume"), None, |ui| kit::stats(ui, vec![(t("Solves"), n.to_string()), (t("Mean"), fmt_time(*average)), ("DNF".into(), format!("{:.1}%", (n - sorted.len()) as f64 * 100.0 / n as f64))]));
+        let sessions = |ui: &mut Ui| {
+            let mut aside = |ui: &mut Ui| kit::aside(ui, format!("{} · {}", t("best"), t("mean")));
+            kit::sec(ui, t("Sessions"), Some(&mut aside), |ui| kit::rows(ui, |ui| {
+                for &(id, first, count, b, m) in sessions {
+                    kit::line(crate::timer::session_title(&ctx.store, Some(id))).sub(format!("{} · {}", date::short(solve(first).at()), qbix_core::i18n::plural(count, "{0} solve", "{0} solves"))).value(format!("{} · {}", fmt_time(b), fmt_time(m))).show(ui);
+                }
+            }));
         };
         // One column on a phone, and where the window is too narrow for two.
         if narrow {
@@ -788,10 +861,18 @@ impl Page {
                 kit::band(ui, 0, 20.0, numbers);
                 kit::inset(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 32.0;
-                    history(ui);
-                    side(ui);
-                    distribution(ui);
-                    table(ui, out, false);
+                    if ctx.phone {
+                        history(ui);
+                        distribution(ui);
+                    } else {
+                        halves(ui, history, distribution);
+                    }
+                    fold(ui, "statistics-rest", (c, sort), |ui| {
+                        ui.spacing_mut().item_spacing.y = 32.0;
+                        volume(ui);
+                        sessions(ui);
+                        table(ui, out, false);
+                    });
                     ui.add_space(0.0);
                 });
             });
@@ -812,7 +893,15 @@ impl Page {
             ui.add_space(12.0);
             table(ui, out, true);
         });
-        kit::place(ui, pane, Align::Min, |ui| kit::scroll(ui, "statistics-side", |ui| egui::Frame::new().inner_margin(kit::PANE).show(ui, |ui| side(ui))));
+        kit::place(ui, pane, Align::Min, |ui| kit::scroll(ui, "statistics-side", |ui| egui::Frame::new().inner_margin(kit::PANE).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 32.0;
+            kit::on_colour(ui, numbers);
+            fold(ui, "statistics-side", c, |ui| {
+                ui.spacing_mut().item_spacing.y = 32.0;
+                volume(ui);
+                sessions(ui);
+            });
+        })));
     }
 
     fn training(&self, ui: &mut Ui, ctx: &Ctx) {
@@ -840,7 +929,8 @@ impl Page {
         // The slowest cases as bars, as long as their time; each set as a band as full as it is learned.
         let slowest = |ui: &mut Ui| {
             if slow.is_empty() { return drop(kit::small(ui, t("Each case's figures show here once trained."))) }
-            let shown = &slow[..slow.len().min(7)];
+            // As many as a desktop's window is tall enough for.
+            let shown = &slow[..slow.len().min(if ctx.phone { 7 } else { (((ctx.height - 220.0) / 62.0) as usize).clamp(7, 20) })];
             let (hi, lo) = (shown[0].1, shown[shown.len() - 1].1 * 0.45);
             let w = ui.available_width();
             ui.spacing_mut().item_spacing.y = 6.0;
@@ -866,7 +956,7 @@ impl Page {
             if ctx.phone { kit::inset(ui, said); } else { said(ui); }
             ui.add_space(8.0);
         };
-        let figures = |ui: &mut Ui| kit::stats(ui, vec![(t("Tries"), tries.to_string()), (t("Cases trained"), trained.to_string()), (t("Due for review"), due.to_string())]);
+        let figures = |ui: &mut Ui| kit::stats(ui, vec![(t("Tries"), tries.to_string()), (t("Cases trained"), trained.to_string()), (t("Due"), due.to_string())]);
         if ctx.phone {
             return kit::wide_scroll(ui, "profile-training", |ui| {
                 ui.spacing_mut().item_spacing.y = 26.0;
@@ -878,7 +968,7 @@ impl Page {
                 });
             });
         }
-        kit::cols(ui, false, "profile-training", &mut (), |ui, _| {
+        kit::split(ui, false, "profile-training", aside_width(ctx), &mut (), |ui, _| {
             ui.spacing_mut().item_spacing.y = 32.0;
             kit::on_colour(ui, |ui| kit::sec(ui, t("Training numbers"), None, figures));
             kit::sec(ui, t("Cases learned"), None, |ui| kit::grid(ui, sets.len(), 340.0, 14.0, |i, ui| set(ui, i)));
@@ -886,101 +976,131 @@ impl Page {
     }
 
     /// The level, a medal per category (bronze, silver, gold by the share of its awards won), then the chosen
-    /// category's awards.
+    /// category's awards, which take the rest of a desktop's page.
     fn awards(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let Some(summary) = &self.summary else { return };
+        let phone = ctx.phone;
+        // A window too low for both scrolls them as one, as a phone does.
+        if phone || ui.available_height() < 460.0 {
+            let picked = std::cell::Cell::new(false);
+            let all = |ui: &mut Ui| {
+                ui.spacing_mut().item_spacing.y = 32.0;
+                let before = out.len();
+                self.medals(ui, ctx, summary, out);
+                picked.set(out.len() > before);
+                let top = ui.cursor().min;
+                fold(ui, "awards-list", self.category, |ui| self.award_groups(ui, summary, out));
+                // Chosen from over them, they come up to be read.
+                if picked.get() && top.y > ui.clip_rect().center().y { ui.scroll_to_rect(Rect::from_min_size(top, vec2(10.0, ui.clip_rect().height() - 20.0)), Some(Align::Min)) }
+                ui.add_space(0.0);
+            };
+            if phone { kit::wide_scroll(ui, "awards", |ui| kit::inset(ui, all)) } else { kit::scroll(ui, "awards", |ui| egui::Frame::new().inner_margin(kit::PANE).show(ui, all).inner) }
+            return;
+        }
+        ui.spacing_mut().item_spacing.y = 24.0;
+        egui::Frame::new().inner_margin(Margin { top: 10, right: 10, ..Margin::ZERO }).show(ui, |ui| self.medals(ui, ctx, summary, out));
+        swap(ui, "awards-list", self.category, Some(vec2(self.toward, 0.0)), |ui| {
+            kit::scroll(ui, &format!("awards-{}", self.category), |ui| egui::Frame::new().inner_margin(Margin { top: 0, ..kit::PANE }).show(ui, |ui| self.award_groups(ui, summary, out)))
+        });
+    }
+
+    /// The level and the medals, the one of the category shown marked.
+    fn medals(&self, ui: &mut Ui, ctx: &Ctx, summary: &Summary, out: &mut Vec<Msg>) {
+        let phone = ctx.phone;
         let (lvl, into, span) = achievements::level(summary.xp);
-        let cats: [(&'static str, &str); 5] = [("knowledge", "Knowledge"), ("speed", "Speed"), ("average", "Average"), ("volume", "Volume"), ("dedication", "Dedication")];
-        let mut groups: Vec<(String, Vec<&Award>)> = vec![];
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 24.0;
+            kit::sec(ui, t("Level"), None, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    tx1(ui, lvl.to_string(), 48.0, 600, ink());
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.add_space(12.0);
+                        egui::Sides::new().show(ui, |ui| tx1(ui, format!("{} XP", crate::wca::grouped(summary.xp as i64)), 15.0, 600, ink()), |ui| tx1(ui, tf("{0} XP to level {1}", &[&(span - into), &(lvl + 1)]), 13.0, 400, ink3()));
+                        kit::bar(ui, into as f32 / span as f32, acc(), 4.0);
+                    });
+                });
+            });
+            let mut aside = |ui: &mut Ui| kit::aside(ui, t("Bronze · silver · gold"));
+            kit::sec(ui, t("Medals"), Some(&mut aside), |ui| {
+                // A card a category, its medal by the share of its awards won; the one shown is marked.
+                kit::grid(ui, CATEGORIES.len(), 180.0, if phone { 6.0 } else { 10.0 }, |i, ui| {
+                    let (id, name) = CATEGORIES[i];
+                    let list: Vec<&Award> = summary.awards.iter().filter(|a| a.category == id).collect();
+                    let won = list.iter().filter(|a| a.unlocked).count();
+                    let share = won as f32 / list.len().max(1) as f32;
+                    let tier = if won == 0 { None } else if share >= 1.0 { Some("gold") } else if share >= 0.5 { Some("silver") } else { Some("bronze") };
+                    let next = list.iter().filter(|a| !a.unlocked).max_by(|a, b| a.ratio.total_cmp(&b.ratio));
+                    let what = next.map_or_else(|| t("All won"), |a| format!("{} {}", t("next:"), a.title));
+                    let count = tf("{0} of {1}", &[&won, &list.len()]);
+                    let cut = |ui: &mut Ui, s: String| ui.add(egui::Label::new(kit::rich(s, 13.0, 400, ink3())).truncate().selectable(false));
+                    let pressed = kit::card_button(ui, ("medal", id), id == self.category, |ui| {
+                        ui.spacing_mut().item_spacing.y = 10.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            kit::medal(ui, tier);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                tx1(ui, t(name), 15.0, 600, ink());
+                                // A phone's cards are lower: the awards are reached sooner.
+                                cut(ui, if phone { format!("{count} · {what}") } else { count.clone() });
+                            });
+                        });
+                        kit::bar(ui, next.map_or(1.0, |a| a.ratio as f32), if next.is_none() { ok() } else { acc() }, 4.0);
+                        if !phone { cut(ui, what); }
+                    });
+                    if pressed { out.push(Msg::Category(id)) }
+                });
+            });
+        });
+    }
+
+    /// The awards of the category chosen, by group.
+    fn award_groups(&self, ui: &mut Ui, summary: &Summary, out: &mut Vec<Msg>) {
+        let mut groups: Vec<(&str, Vec<&Award>)> = vec![];
         for a in summary.awards.iter().filter(|a| a.category == self.category) {
             match groups.iter_mut().find(|g| g.0 == a.group) {
                 Some(g) => g.1.push(a),
-                None => groups.push((a.group.clone(), vec![a])),
+                None => groups.push((&a.group, vec![a])),
             }
         }
-        let phone = ctx.phone;
-        kit::cols(
-            ui,
-            phone,
-            "awards",
-            out,
-            |ui, out| {
-                ui.spacing_mut().item_spacing.y = 32.0;
-                kit::sec(ui, t("Level"), None, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 14.0;
-                        tx1(ui, lvl.to_string(), 48.0, 600, ink());
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 8.0;
-                            egui::Sides::new().show(ui, |ui| tx1(ui, format!("{} XP", summary.xp), 15.0, 600, ink()), |ui| kit::small(ui, tf("{0} XP to level {1}", &[&(span - into), &(lvl + 1)])));
-                            kit::bar(ui, into as f32 / span as f32, acc(), 4.0);
-                        });
-                    });
-                });
-                let mut aside = |ui: &mut Ui| kit::aside(ui, t("Bronze · silver · gold"));
-                kit::sec(ui, t("Medals"), Some(&mut aside), |ui| {
-                    // A card a category, its medal by the share of its awards won; the one shown is marked.
-                    kit::grid(ui, cats.len(), 200.0, 10.0, |i, ui| {
-                        let (id, name) = cats[i];
-                        let list: Vec<&Award> = summary.awards.iter().filter(|a| a.category == id).collect();
-                        let won = list.iter().filter(|a| a.unlocked).count();
-                        let share = won as f32 / list.len().max(1) as f32;
-                        let tier = if won == 0 { None } else if share >= 1.0 { Some("gold") } else if share >= 0.5 { Some("silver") } else { Some("bronze") };
-                        let next = list.iter().filter(|a| !a.unlocked).max_by(|a, b| a.ratio.total_cmp(&b.ratio));
-                        let pressed = kit::card_button(ui, ("medal", id), id == self.category, |ui| {
-                            ui.spacing_mut().item_spacing.y = 10.0;
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                kit::medal(ui, tier);
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    tx1(ui, t(name), 15.0, 600, ink());
-                                    kit::small(ui, tf("{0} of {1}", &[&won, &list.len()]));
-                                });
-                            });
-                            kit::bar(ui, next.map_or(1.0, |a| a.ratio as f32), if next.is_none() { ok() } else { acc() }, 4.0);
-                            let what = next.map_or_else(|| t("All won"), |a| format!("{} {}", t("next:"), a.title));
-                            ui.add(egui::Label::new(kit::rich(what, 13.0, 400, ink3())).truncate().selectable(false));
-                        });
-                        if pressed { out.push(Msg::Category(id)) }
-                    });
-                });
-            },
-            |ui, out| {
-                ui.spacing_mut().item_spacing.y = 32.0;
-                for (group, list) in groups {
-                    let done = list.iter().filter(|a| a.unlocked).count();
-                    let total = list.len();
-                    let mut aside = |ui: &mut Ui| kit::aside(ui, format!("{done}/{total}"));
-                    kit::sec(ui, format!("{} · {group}", t(cats.iter().find(|c| c.0 == self.category).map_or("", |c| c.1))), Some(&mut aside), |ui| self.award_cards(ui, &list, out));
-                }
-            },
-        );
+        ui.spacing_mut().item_spacing.y = 32.0;
+        for (group, list) in groups {
+            let (done, total) = (list.iter().filter(|a| a.unlocked).count(), list.len());
+            let mut aside = |ui: &mut Ui| kit::aside(ui, format!("{done}/{total}"));
+            kit::sec(ui, format!("{} · {group}", t(CATEGORIES.iter().find(|c| c.0 == self.category).map_or("", |c| c.1))), Some(&mut aside), |ui| self.award_cards(ui, &list, out));
+        }
     }
 
     /// The solves turned on a smart cube, cut into their CFOP stages: each stage's mean, then each solve.
     fn analysis(&self, ui: &mut Ui, ctx: &Ctx) {
-        let solves: Vec<(&Solve, Vec<qbix_core::analysis::Step>)> = ctx.store.solves.iter().rev().filter(|s| s.puzzle_id == "333" && s.case_id.is_none()).filter_map(|s| {
-            let turns = qbix_core::analysis::read(s.solution.as_deref()?)?;
-            Some((s, qbix_core::analysis::cfop(s.scramble.as_deref()?, &turns)?))
-        }).take(50).collect();
+        // The four stages, each with its hue: the same in the bars, the legend and every solve.
+        const STAGES: [(&str, usize); 4] = [("Cross", 0), ("F2L", 6), ("OLL", 2), ("PLL", 5)];
+        let stages = self.stages.get(ctx, (), || {
+            let mut mean = [(0.0, 0.0, 0.0); 4];
+            let mut solves = vec![];
+            for (i, s) in ctx.store.solves.iter().enumerate().rev().filter(|(_, s)| s.puzzle_id == "333" && s.case_id.is_none()) {
+                let Some(steps) = s.solution.as_deref().and_then(qbix_core::analysis::read).zip(s.scramble.as_deref()).and_then(|(turns, scramble)| qbix_core::analysis::cfop(scramble, &turns)) else { continue };
+                let mut time = [0.0; 4];
+                for st in &steps {
+                    let k = STAGES.iter().position(|x| st.name.starts_with(x.0)).unwrap_or(1);
+                    time[k] += st.ms.unwrap_or(0) as f64;
+                    mean[k].1 += st.turns as f64;
+                    mean[k].2 += st.recognition.unwrap_or(0) as f64;
+                }
+                for (m, t) in mean.iter_mut().zip(time) { m.0 += t }
+                solves.push((i, steps.iter().map(|x| x.turns).sum(), time));
+                if solves.len() == 50 { break }
+            }
+            let n = solves.len().max(1) as f64;
+            Stages { mean: mean.map(|m| (m.0 / n, m.1 / n, m.2 / n)), solves }
+        });
+        let Stages { mean: mean_of, solves } = &*stages;
         if solves.is_empty() {
             kit::middle(ui, "no-analysis", |ui| kit::empty(ui, t("No smart cube solve yet"), t("Solve on a connected cube from the timer: each solve is cut into its cross, F2L pairs, OLL and PLL.")));
             return;
         }
-        // The four stages, each with its hue: the same in the bars, the legend and every solve.
-        const STAGES: [(&str, usize); 4] = [("Cross", 0), ("F2L", 6), ("OLL", 2), ("PLL", 5)];
-        let stage_of = |name: &str| STAGES.iter().position(|s| name.starts_with(s.0)).unwrap_or(1);
-        let sums = |steps: &[qbix_core::analysis::Step]| -> [(f64, f64, f64); 4] {
-            let mut out = [(0.0, 0.0, 0.0); 4];
-            for st in steps {
-                let o = &mut out[stage_of(&st.name)];
-                o.0 += st.ms.unwrap_or(0) as f64;
-                o.1 += st.turns as f64;
-                o.2 += st.recognition.unwrap_or(0) as f64;
-            }
-            out
-        };
         // The stages side by side, each as long as its share, 2 apart.
         let stack = |ui: &mut Ui, parts: [f64; 4], height: f32| {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
@@ -994,66 +1114,45 @@ impl Page {
                 x += wide + 2.0;
             }
         };
-        let count = solves.len() as f64;
-        let mut mean_of = [(0.0, 0.0, 0.0); 4];
-        for (_, steps) in &solves {
-            for (i, v) in sums(steps).into_iter().enumerate() {
-                mean_of[i].0 += v.0 / count;
-                mean_of[i].1 += v.1 / count;
-                mean_of[i].2 += v.2 / count;
-            }
-        }
         let phone = ctx.phone;
-        kit::cols(
+        // Where the window is wide enough, the solves take the other half of it, in columns.
+        let side = if ctx.width >= 1240.0 { 0.0 } else { aside_width(ctx) };
+        kit::split(
             ui,
             phone,
             "analysis",
+            side,
             &mut (),
             |ui, _| {
                 let mut aside = |ui: &mut Ui| kit::aside(ui, qbix_core::i18n::plural(solves.len(), "{0} smart cube solve", "{0} smart cube solves"));
                 kit::sec(ui, t("Average per stage"), Some(&mut aside), |ui| {
                     ui.spacing_mut().item_spacing.y = 12.0;
                     stack(ui, mean_of.map(|v| v.0), 8.0);
-                    kit::cells(ui, 40.0, &[1.0, 1.0, 1.0, 1.0], |i, ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0;
-                                let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), egui::Sense::hover());
-                                crate::surface::fill(ui.painter(), dot, 2.0, hue(STAGES[i].1));
-                                tx1(ui, t(STAGES[i].0), 12.0, 400, ink3());
-                            });
-                            tx1(ui, fmt_time(Some(mean_of[i].0)), 15.0, 600, ink());
-                        });
-                    });
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    kit::rule(ui);
-                    let widths = [1.0, 0.0, 0.0, 0.0];
-                    let fixed = |ui: &mut Ui, cells: [(String, u16, Color); 4], h: f32| {
+                    // The stage with its hue, then what is counted of it, each column ending under its name.
+                    let line = |ui: &mut Ui, h: f32, dot: Option<Color>, cells: [(String, u16, Color); 4]| {
                         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
-                        let xs = [rect.left(), rect.right() - 204.0, rect.right() - 144.0, rect.right() - 84.0];
+                        let y = rect.center().y;
+                        if let Some(c) = dot { crate::surface::fill(ui.painter(), Rect::from_center_size(pos2(rect.left() + 4.0, y), vec2(8.0, 8.0)), 2.0, c) }
                         for (k, (s, w, c)) in cells.into_iter().enumerate() {
-                            crate::press::label_at(ui.painter(), pos2(xs[k], rect.center().y), egui::Align2::LEFT_CENTER, s, if h < 40.0 { 12.0 } else { 14.0 }, w, c);
+                            let (x, anchor) = if k == 0 { (rect.left() + if dot.is_some() { 18.0 } else { 0.0 }, egui::Align2::LEFT_CENTER) } else { (rect.left() + rect.width() * [0.0, 0.52, 0.74, 1.0][k], egui::Align2::RIGHT_CENTER) };
+                            crate::press::label_at(ui.painter(), pos2(x, y), anchor, s, if dot.is_none() { 12.0 } else { 15.0 }, w, c);
                         }
-                        let _ = widths;
-                    };
-                    fixed(ui, [(t("Stage"), 500, ink3()), (t("Moves"), 500, ink3()), (t("Time"), 500, ink3()), (t("Recognition"), 500, ink3())], 34.0);
-                    kit::rule(ui);
-                    for (i, s) in STAGES.iter().enumerate() {
-                        fixed(ui, [(t(s.0), 400, ink()), (format!("{:.0}", mean_of[i].1), 600, ink()), (fmt_time(Some(mean_of[i].0)), 400, ink3()), (fmt_time(Some(mean_of[i].2)), 400, ink3())], 42.0);
                         kit::rule(ui);
+                    };
+                    line(ui, 34.0, None, [(t("Stage"), 500, ink3()), (t("Moves"), 500, ink3()), (t("Time"), 500, ink3()), (t("Recognition"), 500, ink3())]);
+                    for (i, s) in STAGES.iter().enumerate() {
+                        line(ui, 46.0, Some(hue(s.1)), [(t(s.0), 500, ink()), (format!("{:.0}", mean_of[i].1), 500, ink3()), (fmt_time(Some(mean_of[i].0)), 600, ink()), (fmt_time(Some(mean_of[i].2)), 500, ink3())]);
                     }
                 });
             },
             |ui, _| {
                 kit::sec(ui, t("Solves"), None, |ui| {
-                    kit::rows(ui, |ui| {
-                        for (s, steps) in solves.iter().take(30) {
-                            let turns: usize = steps.iter().map(|x| x.turns).sum();
-                            let tps = turns as f64 / (s.time_ms.max(1) as f64 / 1000.0);
-                            let parts = sums(steps).map(|v| v.0);
-                            kit::line(crate::timer::fmt_solve_of(s)).sub(format!("{} · {}", tf("{0} moves", &[&turns]), tf("{0} TPS", &[&format!("{tps:.1}")]))).right(move |ui| { ui.allocate_ui(vec2(if phone { 90.0 } else { 120.0 }, 8.0), |ui| stack(ui, parts, 8.0)); }).show(ui);
-                        }
+                    kit::grid(ui, solves.len(), 300.0, 6.0, |i, ui| {
+                        let (at, turns, parts) = solves[i];
+                        let s = &ctx.store.solves[at];
+                        let tps = turns as f64 / (s.time_ms.max(1) as f64 / 1000.0);
+                        kit::line(crate::timer::fmt_solve_of(s)).sub(format!("{} · {}", tf("{0} moves", &[&turns]), tf("{0} TPS", &[&format!("{tps:.1}")]))).right(move |ui| { ui.allocate_ui(vec2(if phone { 90.0 } else { 120.0 }, 8.0), |ui| stack(ui, parts, 8.0)); }).show(ui);
                     });
                 });
             },
@@ -1069,23 +1168,19 @@ impl Page {
         let (w, l) = (list.iter().filter(|r| r.result == "win").count(), list.iter().filter(|r| r.result == "loss").count());
         let total = list.len();
         kit::scroll(ui, "battles", |ui| {
-            egui::Frame::new().inner_margin(Margin { top: 8, right: 12, bottom: 24, left: 0 }).show(ui, |ui| {
-                ui.set_max_width(820.0);
+            egui::Frame::new().inner_margin(Margin { top: 8, right: kit::bar_room(), bottom: 24, left: 0 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 32.0;
                 kit::stats(ui, vec![(t("Duels won"), w.to_string()), (t("Duels lost"), l.to_string()), (t("Duels"), total.to_string())]);
-                kit::sec(ui, t("History"), None, |ui| {
-                    kit::rows(ui, |ui| {
-                        for r in list {
-                            let (word, colour) = match r.result.as_str() {
-                                "win" => (t("Won"), ok()),
-                                "loss" => (t("Lost"), bad()),
-                                _ => (t("Draw"), ink3()),
-                            };
-                            let who = r.opponent.clone();
-                            kit::line(r.opponent.clone()).lead(move |ui| { kit::avatar(ui, &who, 36.0); }).sub(format!("{} · {} vs {} · {}", crate::challenges::label_of(&r.event), fmt_time(qbix_core::time::average_of(&r.mine)), fmt_time(qbix_core::time::average_of(&r.theirs)), date::short(r.at))).right(move |ui| { tx1(ui, word, 14.0, 700, colour); }).show(ui);
-                        }
-                    });
-                });
+                kit::sec(ui, t("History"), None, |ui| kit::grid(ui, list.len(), 380.0, 6.0, |i, ui| {
+                    let r = &list[i];
+                    let (word, colour) = match r.result.as_str() {
+                        "win" => (t("Won"), ok()),
+                        "loss" => (t("Lost"), bad()),
+                        _ => (t("Draw"), ink3()),
+                    };
+                    let who = r.opponent.clone();
+                    kit::line(r.opponent.clone()).lead(move |ui| { kit::avatar(ui, &who, 36.0); }).sub(format!("{} · {} vs {} · {}", crate::challenges::label_of(&r.event), fmt_time(qbix_core::time::average_of(&r.mine)), fmt_time(qbix_core::time::average_of(&r.theirs)), date::short(r.at))).right(move |ui| { tx1(ui, word, 14.0, 700, colour); }).show(ui);
+                }));
             });
         });
     }
@@ -1102,6 +1197,9 @@ pub fn bests(ctx: &Ctx, c: &Context) -> [Option<f64>; 3] {
     let best_of = |n: usize| rolling(&times, n).into_iter().flatten().reduce(f64::min);
     [best(&times), best_of(5), best_of(12)]
 }
+
+/// How wide the second column is: 400, or half the room (0) where that would leave too little to the first.
+fn aside_width(ctx: &Ctx) -> f32 { if ctx.width < 1000.0 { 0.0 } else { 400.0 } }
 
 /// Two things side by side, sharing the width.
 fn halves(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {

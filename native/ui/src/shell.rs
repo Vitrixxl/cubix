@@ -461,28 +461,27 @@ fn sections<M>(ui: &mut Ui, section: Section, user: String, signed_in: bool, syn
 const COFFEE: &str = "https://buymeacoffee.com/vitrixxl";
 
 fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: Option<M>, close: M, f: f32, out: &mut Vec<M>) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let round = |g| press(Look::Soft, vec![Bit::Icon(g, 17.0, fade(ink2(), f))]).width(40.0).padding(0.0, 0.0);
-        if let Some(b) = back
-            && round(icon::BACK).show(ui).clicked()
-        {
-            out.push(b)
-        }
-        egui::Sides::new().shrink_left().show(
-            ui,
-            |ui| {
+    let round = |g| press(Look::Soft, vec![Bit::Icon(g, 17.0, fade(ink2(), f))]).width(40.0).padding(0.0, 0.0);
+    egui::Sides::new().shrink_left().show(
+        ui,
+        // One title for the other, on as many lines as it takes: the way back that comes with it moves nothing at once.
+        |ui| ui.vertical(|ui| crate::swap::fold(ui, "drawer-head", (&title, back.is_some()), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if let Some(b) = back
+                    && round(icon::BACK).show(ui).clicked()
+                {
+                    out.push(b)
+                }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    kit::tx(ui, title, 20.0, 600, fade(ink(), f));
+                    kit::tx(ui, title.clone(), 20.0, 600, fade(ink(), f));
                     if let Some(s) = sub { kit::tx(ui, s, 13.0, 500, fade(ink3(), f)); }
                 });
-            },
-            |ui| {
-                if round(icon::CLOSE).show(ui).clicked() { out.push(close) }
-            },
-        );
-    });
+            });
+        })),
+        |ui| ui.push_id("close", |ui| round(icon::CLOSE).show(ui).clicked()).inner,
+    ).1.then(|| out.push(close));
 }
 
 /// A drawer's dialog, as wide as it is (on the desktop), or wider for what is seen better large.
