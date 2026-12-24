@@ -174,7 +174,7 @@ impl Ctx {
         stats.clone()
     }
 
-    pub fn api(&self) -> Api { Api::new(&self.store.settings.server, self.store.token.clone()) }
+    pub fn api(&self) -> Api { Api { live: self.live.clone(), ..Api::new(&self.store.settings.server, self.store.token.clone()) } }
 
     pub fn toast(&mut self, text: String) { self.toast = Some((text, None)) }
 

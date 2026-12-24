@@ -4,23 +4,16 @@
  * come together as the page scrolls to it, and jump apart when it is solved (pieces.ts). It leans toward the pointer and
  * turns under a drag; it rests out of sight, and waits for a click when the reader asked for less motion.
  *
- * Without scripts, the page's HTML shows it scrambled, as a picture (`CubeStill`).
+ * What draws it is fetched as it nears the window (player.ts); until then, and without scripts, it is shown scrambled, as
+ * a picture (CubeStill.tsx).
  */
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { hexOf } from "../../../src/shared/cubeAppearance";
 import { Pause, Play } from "lucide-react";
-import { CUBE_PITCH, CUBE_YAW, cubeOrientation, cubeSceneDuration, cubeShapes, cubeViewRadius, type CubeOrientation, type CubeScene } from "../../../src/shared/cubeScene";
-import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
-import { paintShapes } from "../paint";
-import { said } from "../base";
+import { clsx as cn } from "cn/lite";
+import { buttonVariants } from "@/components/ui/button";
 import { clamp, reduced } from "./moves";
-import { apartShapes } from "./pieces";
-import { INSPECTION, RECORD, SCRAMBLE, SOLUTION, STEP_TURNS, TURN_BACK, TURNS, loopScene, solveScene } from "./solve";
-import { tr } from "../../../src/client/i18n";
-
-/** The solve alone (from the scrambled cube), for the cubes that only solve it (the duel's). */
-export const SCENE = solveScene();
+import { INSPECTION, RECORD, SCRAMBLE, SOLUTION, STEP_TURNS, TURN_BACK, TURNS } from "./solve";
+import { said, tr } from "../../../src/client/i18n";
 
 /** Whether the reader asked for less motion; false until the page runs. */
 export function useCalm() {
@@ -35,57 +28,22 @@ export function useCalm() {
   return calm;
 }
 
-/** Whether the element is in the window: what is out of sight does not move. */
-export function useInView(ref: RefObject<Element | null>) {
+/** Whether the element is in the window, or in what is `around` it: what is out of sight does not move. */
+export function useInView(ref: RefObject<Element | null>, around = "-10%") {
   const [seen, setSeen] = useState(false);
   useEffect(() => {
-    const watched = new IntersectionObserver(([entry]) => setSeen(entry!.isIntersecting), { rootMargin: "-10% 0px" });
+    const watched = new IntersectionObserver(([entry]) => setSeen(entry!.isIntersecting), { rootMargin: `${around} 0px` });
     watched.observe(ref.current!);
     return () => watched.disconnect();
   }, [ref]);
   return seen;
 }
 
-/** Paints `scene` `moves` into it on a square canvas, as sharp as the screen, `scale` times its usual size, its pieces `apart`. */
-function paintScene(canvas: HTMLCanvasElement, scene: CubeScene, moves: number, orientation: CubeOrientation, scale: number, apart: number) {
-  const side = canvas.clientWidth,
-    ratio = Math.min(devicePixelRatio || 1, 2),
-    pixels = Math.round(side * ratio);
-  if (!side) return;
-  if (canvas.width !== pixels) canvas.width = canvas.height = pixels;
-  const ctx = canvas.getContext("2d")!;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, pixels, pixels);
-  ctx.setTransform(ratio * scale, 0, 0, ratio * scale, (pixels * (1 - scale)) / 2, (pixels * (1 - scale)) / 2);
-  const seconds = (moves / scene.moves.length) * cubeSceneDuration(scene);
-  paintShapes(ctx, apart > 0.002 ? apartShapes(scene, moves, orientation, apart) : cubeShapes(scene, seconds, undefined, undefined, orientation), side, cubeViewRadius(scene));
-}
-
-/** The cube as the page's HTML draws it, scrambled or `solved`: for a reader without scripts, and before the canvas. */
-export function CubeStill({ solved = false, className }: { solved?: boolean; className?: string }) {
-  const radius = cubeViewRadius(SCENE);
-  return (
-    <svg viewBox={`${-radius} ${-radius} ${radius * 2} ${radius * 2}`} className={className} aria-hidden="true" data-still>
-      {cubeShapes(SCENE, solved ? cubeSceneDuration(SCENE) : 0).map(({ points, color, line }, i) => (
-        <polygon
-          key={i}
-          points={points.map((v) => `${v[0]!.toFixed(2)},${(-v[1]!).toFixed(2)}`).join(" ")}
-          fill={line ? "none" : hexOf(color)}
-          stroke={line ? hexOf(color) : undefined}
-          strokeWidth={line ? 1 : undefined}
-          vectorEffect="non-scaling-stroke"
-        />
-      ))}
-    </svg>
-  );
-}
-
 /**
  * The loop the cube plays (`loopScene`): turned back as the WCA holds it, scrambled, inspected, solved. It starts on the
  * scrambled cube (what the page's HTML shows), solves it, rests, scrambles it again.
  */
-const LOOP = loopScene(),
-  BACK = TURN_BACK.split(" ").length,
+const BACK = TURN_BACK.split(" ").length,
   SCRAMBLE_MOVES = BACK + SCRAMBLE.split(" ").length,
   SOLVE_FROM = SCRAMBLE_MOVES + INSPECTION.split(" ").length,
   COUNTS = STEP_TURNS.map((turns) => turns.length),
@@ -99,7 +57,7 @@ interface Part { phase: Phase; step: number; ms: number; from: number; to: numbe
 const PARTS: Part[] = [
   { phase: "inspect", step: -1, ms: INSPECT, from: SCRAMBLE_MOVES, to: SOLVE_FROM },
   ...COUNTS.map((count, step) => ({ phase: "solve" as const, step, ms: count * TURN, from: SOLVE_FROM + STARTS[step]!, to: SOLVE_FROM + STARTS[step]! + count })),
-  { phase: "solved", step: COUNTS.length, ms: REST, from: LOOP.moves.length, to: LOOP.moves.length },
+  { phase: "solved", step: COUNTS.length, ms: REST, from: SOLVE_FROM + TURNS, to: SOLVE_FROM + TURNS },
   // Scrambled again: turned back, then the scramble's moves, played from where the solve left it (the start of the scene).
   { phase: "scramble", step: -1, ms: SCRAMBLE_MOVES * SCRAMBLING, from: 0, to: SCRAMBLE_MOVES },
 ];
@@ -133,6 +91,8 @@ export function HeroCube({ className }: { className?: string }) {
     whole = useRef(false),
     fills = useRef<(HTMLSpanElement | null)[]>([]),
     seen = useInView(box),
+    near = useInView(box, "100%"),
+    [player, setPlayer] = useState<typeof import("./player")>(),
     calm = useCalm(),
     // Whether it plays: on its own unless asked for less motion; the button takes over from there.
     [chosen, choose] = useState<boolean>(),
@@ -141,6 +101,11 @@ export function HeroCube({ className }: { className?: string }) {
     [shown, setShown] = useState({ phase: "inspect" as Phase, step: -1, move: SCRAMBLE_MOVES, ms: 0 });
 
   useEffect(() => {
+    if (near) void import("./player").then(setPlayer);
+  }, [near]);
+  useEffect(() => {
+    if (!player) return;
+    const { CUBE_PITCH, CUBE_YAW, LOOP, cubeOrientation, paintScene } = player;
     const target = canvas.current!, held = frameBox.current!;
     // The pointer from the window's middle (-1 to 1), and what a drag turned it.
     const lean = { x: 0, y: 0, toX: 0, toY: 0 }, drag = { yaw: 0, pitch: 0, from: null as null | [number, number] };
@@ -215,7 +180,7 @@ export function HeroCube({ className }: { className?: string }) {
       removeEventListener("pointermove", point);
       removeEventListener("scroll", wake);
     };
-  }, [playing, seen]);
+  }, [playing, seen, player]);
 
   const { phase, step, move } = shown,
     turns = phase === "solve" ? STEP_TURNS[step]! : phase === "inspect" ? INSPECTION.split(" ") : SCRAMBLE.split(" "),
@@ -226,7 +191,7 @@ export function HeroCube({ className }: { className?: string }) {
     <div ref={box} className={cn("flex flex-col items-center", className)}>
       <div ref={frameBox} className="relative aspect-square w-full max-w-[min(40rem,64svh)] cursor-grab touch-pan-y active:cursor-grabbing">
         {/* Until the page runs, the scrambled cube as a picture. */}
-        {!live && <CubeStill className="absolute inset-[4%] size-[92%]" />}
+        {!live && <img src="/assets/landing/cube.svg" alt="" loading="lazy" className="absolute inset-[4%] size-[92%]" />}
         <canvas ref={canvas} role="img" aria-label={tr("A cube solved step by step")} className="pointer-events-none absolute -inset-1/4 size-[150%] max-w-none" />
       </div>
       <div className="grid w-full max-w-[34rem] grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-x-4 gap-y-3">
@@ -243,9 +208,9 @@ export function HeroCube({ className }: { className?: string }) {
                 ))}
           </p>
         </div>
-        <Button variant="ghost" size="icon" aria-label={playing ? tr("Pause the cube") : tr("Play the cube")} onClick={() => choose(!playing)} className="mb-1 text-muted-foreground">
+        <button type="button" aria-label={playing ? tr("Pause the cube") : tr("Play the cube")} onClick={() => choose(!playing)} className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "mb-1 text-muted-foreground")}>
           {playing ? <Pause /> : <Play />}
-        </Button>
+        </button>
         <div aria-hidden="true" className="col-span-3 flex h-1.5 w-full gap-1">
           {SOLUTION.map((part, i) => (
             <span key={part.id} className="relative overflow-hidden rounded-full bg-muted" style={{ flexGrow: COUNTS[i], flexBasis: 0 }}>
