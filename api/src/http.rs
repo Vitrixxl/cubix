@@ -154,7 +154,7 @@ pub async fn store(
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temporary = Temporary(path.with_file_name(format!("{name}.{}.tmp", crate::accounts::uuid())));
     let mut file = tokio::fs::File::create_new(&temporary.0).await.map_err(failed)?;
-    let (mut head, mut size, mut hash) = (Vec::new(), 0, ring::digest::Context::new(&ring::digest::SHA256));
+    let (mut head, mut size, mut hash) = (Vec::new(), 0, aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256));
     loop {
         let data = match &mut req.body {
             Sent::Held(body) => Some(std::mem::take(body)).filter(|b| !b.is_empty()),

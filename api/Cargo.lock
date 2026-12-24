@@ -150,6 +150,7 @@ name = "cubix-api"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "aws-lc-rs",
  "base64ct",
  "flate2",
  "getrandom 0.4.4",
@@ -159,7 +160,6 @@ dependencies = [
  "jiff",
  "libc",
  "rand",
- "ring",
  "rusqlite",
  "tokio",
  "ureq",

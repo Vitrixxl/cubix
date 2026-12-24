@@ -565,7 +565,7 @@ impl Socket {
                 return reply(head, &body);
             }
             if reads && ok {
-                let etag = hex(&ring::digest::digest(&ring::digest::SHA256, &body).as_ref()[..8]);
+                let etag = hex(&aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &body).as_ref()[..8]);
                 if held == etag {
                     return reply(json!({"status": 304}), b"");
                 }

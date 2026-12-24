@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 argon2 = "0.5"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 base64ct = { version = "1", features = ["alloc"] }
 # zlib-rs: three times as quick as the default at the sizes of the answers, and still without a C library.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
@@ -16,7 +17,6 @@ httpdate = "1"
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
 libc = "0.2"
 rand = { version = "0.8", optional = true }
-ring = "0.17"
 rusqlite = { version = "0.44", features = ["bundled"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["gzip", "rustls"] }

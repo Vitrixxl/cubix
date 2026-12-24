@@ -34,7 +34,7 @@ pub fn upgrade(req: &mut Req) -> Result<(Res, OnUpgrade), Res> {
     if !names(header::SEC_WEBSOCKET_VERSION, "13") || !Base64::decode_vec(key).is_ok_and(|key| key.len() == 16) {
         return Err(refuse(StatusCode::BAD_REQUEST));
     }
-    let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes());
     let mut res = empty(StatusCode::SWITCHING_PROTOCOLS);
     crate::http::set(&mut res, header::SEC_WEBSOCKET_ACCEPT, &Base64::encode_string(digest.as_ref()));
     res.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));

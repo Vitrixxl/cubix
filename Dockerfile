@@ -3,7 +3,7 @@
 # Compiled by the machine that builds, for the one the image is for: an emulated compiler takes ten times as long.
 FROM --platform=$BUILDPLATFORM rust:1.100-slim-bookworm AS backend
 ARG TARGETARCH
-# The C compiler (SQLite's and ring's) and the linker of that architecture; the image's own when it is the same.
+# The C compiler (SQLite's and aws-lc's) and the linker of that architecture; the image's own when it is the same.
 RUN case "$TARGETARCH" in arm64) arch=aarch64 ;; amd64) arch=x86_64 ;; *) echo "No build for $TARGETARCH" >&2; exit 1 ;; esac \
     && echo $arch-unknown-linux-gnu > /target \
     && if [ $arch != "$(uname -m)" ]; then \

@@ -13,7 +13,7 @@ cd api && cargo build --release           # pour mesurer, ou mettre en service s
 api/target/debug/cubix-api --port 3000    # ou `bun run start` (port 47129 par défaut)
 ```
 
-Il faut un compilateur C (SQLite, `ring`). `data/{catalog,puzzles,method-ids}.json`, `schema.sql` et
+Il faut un compilateur C (SQLite, `aws-lc`). `data/{catalog,puzzles,method-ids}.json`, `schema.sql` et
 `query-indexes.sql` sont dans le binaire, comme les autorités de certification : il n’a besoin d’aucun autre fichier.
 
 Le binaire se lance depuis tout répertoire. La base est choisie par `CUBIX_DB` ; initialisation et

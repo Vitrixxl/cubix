@@ -7,9 +7,9 @@ use crate::{
     http::{fetch, text},
     value::{Value, parse},
 };
-use hyper::header::CACHE_CONTROL;
+use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
 use base64ct::{Base64UrlUnpadded, Encoding as _};
-use ring::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
+use hyper::header::CACHE_CONTROL;
 use std::{
     collections::HashMap,
     sync::{Mutex, PoisonError},

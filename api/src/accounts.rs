@@ -60,7 +60,7 @@ pub fn parse_uuid(text: &str) -> Option<String> {
 }
 
 pub fn digest(token: &str) -> String {
-    hex(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref())
+    hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, token.as_bytes()).as_ref())
 }
 
 /// An account as its owner reads it; its WCA ID only as the WCA's sign-in vouches for it (wca_auth.rs).
