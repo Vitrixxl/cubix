@@ -110,10 +110,21 @@ fn paint_icon_in(painter: &egui::Painter, centre: Pos2, g: Arc<egui::Galley>, co
 pub struct RowLayout {
     bits: Vec<Sized>,
     spacing: f32,
+    /// The colours its first bits are written in.
+    inks: Inks,
 }
+
+type Inks = [Color; 3];
 
 impl RowLayout {
     pub fn new(ui: &Ui, bits: Vec<Bit>, spacing: f32, wrap: f32) -> Self {
+        let mut inks = [Color::TRANSPARENT; 3];
+        let written = bits.iter().filter_map(|b| match b {
+            Bit::Text(_, _, _, c) | Bit::Icon(_, _, c) => Some(*c),
+            Bit::Lines(lines, _) => lines.first().map(|l| l.3),
+            _ => None,
+        });
+        for (i, c) in inks.iter_mut().zip(written) { *i = c }
         // Lines have what the rest of the row leaves: the bits beside them are measured first.
         let count = bits.iter().filter(|b| !matches!(b, Bit::Fill)).count();
         let beside: f32 = bits.iter().map(|b| match b {
@@ -132,7 +143,7 @@ impl RowLayout {
             Bit::Lines(lines, gap) => Sized::Stack(lines.into_iter().map(|(s, size, w, c)| galley(ui, s, size, w, c, wrap)).collect(), gap),
             Bit::Paint(size, f) => Sized::Paint(size, f),
         }).collect();
-        RowLayout { bits, spacing }
+        RowLayout { bits, spacing, inks }
     }
 
     /// The size the row needs (`Fill`s take none).
@@ -142,15 +153,17 @@ impl RowLayout {
         vec2(w, self.bits.iter().map(|b| b.size().y).fold(0.0, f32::max))
     }
 
-    /// Draws the row in `rect`, all of it of `colour` when given; with no `Fill` it sits in the middle.
-    fn paint(self, painter: &egui::Painter, rect: Rect, colour: Option<Color>) {
-        let write = |at: Pos2, g: Arc<egui::Galley>| match colour { Some(c) => painter.galley_with_override_text_color(at, g, c.into()), None => painter.galley(at, g, egui::Color32::WHITE) };
+    /// Draws the row in `rect`, all of it of `colour` when given, or its first bits in `inks` while they change; with no
+    /// `Fill` it sits in the middle.
+    fn paint(self, painter: &egui::Painter, rect: Rect, colour: Option<Color>, inks: Option<Inks>) {
+        let write = |at: Pos2, g: Arc<egui::Galley>, colour: Option<Color>| match colour { Some(c) => painter.galley_with_override_text_color(at, g, c.into()), None => painter.galley(at, g, egui::Color32::WHITE) };
         let need = self.size();
         let fills = self.bits.iter().filter(|b| matches!(b, Sized::Fill)).count();
         let spare = (rect.width() - need.x).max(0.0);
         let mut x = if fills == 0 { rect.left() + spare / 2.0 } else { rect.left() };
         let cy = rect.center().y;
         let mut first = true;
+        let mut inks = inks.into_iter().flatten();
         for bit in self.bits {
             if matches!(bit, Sized::Fill) {
                 x += spare / fills as f32;
@@ -159,14 +172,15 @@ impl RowLayout {
             if !first { x += self.spacing }
             first = false;
             let s = bit.size();
+            let colour = if matches!(bit, Sized::Paint(..)) { None } else { colour.or(inks.next()) };
             match bit {
-                Sized::Galley(g) => { write(pos2(x, cy - s.y / 2.0), g); }
+                Sized::Galley(g) => { write(pos2(x, cy - s.y / 2.0), g, colour); }
                 Sized::Icon(g) => paint_icon_in(painter, pos2(x + s.x / 2.0, cy), g, colour),
                 Sized::Stack(lines, gap) => {
                     let mut y = cy - s.y / 2.0;
-                    for g in lines {
+                    for (i, g) in lines.into_iter().enumerate() {
                         let h = g.size().y;
-                        write(pos2(x, y), g);
+                        write(pos2(x, y), g, colour.filter(|_| i == 0));
                         y += h + gap;
                     }
                 }
@@ -294,6 +308,37 @@ pub fn springs(ui: &Ui, id: egui::Id, hover: bool, down: bool) -> (f32, f32) {
     (h, p)
 }
 
+/// What a button wore the frame before.
+#[derive(Clone, Copy)]
+struct Worn {
+    look: Look,
+    from: (Color, Inks),
+    shown: (Color, Inks),
+    k: Spring,
+}
+
+/// The fill of `look` at rest and the colours written on it: chosen or let go, a button goes from one to the other.
+pub fn worn(ui: &Ui, id: egui::Id, look: Look, fill: Color, inks: Inks) -> (Color, Option<Inks>) {
+    let dt = ui.input(|i| i.stable_dt).min(1.0 / 20.0);
+    let fresh = crate::turn::arrives();
+    let (shown, moving) = ui.data_mut(|d| {
+        let w = d.get_temp_mut_or_insert_with(id.with("worn"), || Worn { look, from: (fill, inks), shown: (fill, inks), k: Spring::quick(1.0) });
+        if w.look != look {
+            w.look = look;
+            w.from = w.shown;
+            w.k.set(0.0);
+            w.k.to(1.0);
+        }
+        if fresh { w.k.set(1.0) }
+        let moving = w.k.step(dt);
+        let k = w.k.value;
+        w.shown = if moving { (mix(w.from.0, fill, k), std::array::from_fn(|i| mix(w.from.1[i], inks[i], k))) } else { (fill, inks) };
+        (w.shown, moving)
+    });
+    if moving { ui.ctx().request_repaint() }
+    (shown.0, moving.then_some(shown.1))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, r: f32, opacity: f32, rect: Rect, response: &Response, layout: RowLayout, padding: Vec2) {
     if !ui.is_rect_visible(rect) { return }
@@ -308,6 +353,7 @@ fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, r: f32, opacity: f32,
     let corner = ((if r == 10.0 && rect.height() <= 34.0 { 8.0 } else { r }) * 1.4).min(rect.height() / 2.0) * s;
     let strength = if enabled { 1.0 } else { 0.45 } * opacity;
     let (rest, over, pressed) = fills(look);
+    let (rest, inks) = worn(ui, id, look, rest, layout.inks);
     let colour = fade(mix(mix(rest, over, h), pressed, p), strength);
     let painter = ui.painter();
     let quiet = matches!(look, Look::Ghost | Look::Tab { on: false } | Look::Nav { on: false });
@@ -323,7 +369,7 @@ fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, r: f32, opacity: f32,
     }
     // One that cannot be pressed has lost its fill: what was written to be read on it is written for the page.
     let faint = (!enabled && matches!(look, Look::Primary | Look::Alarm)).then(ink);
-    layout.paint(painter, rect.shrink2(vec2(padding.x, 0.0)), faint);
+    layout.paint(painter, rect.shrink2(vec2(padding.x, 0.0)), faint, inks);
     // What cannot be pressed is washed out by its own fill (or the page's, if it has none).
     if !enabled {
         let veil = if colour.a > 0.5 { colour } else { sheet() };

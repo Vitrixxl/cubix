@@ -53,7 +53,7 @@ impl Film {
         for (i, c) in self.changes.iter().enumerate() {
             let near = |k: usize| self.changes.get(k).map_or(0.0, |c| c.2);
             let around = if i == 0 { near(1) } else { near(i - 1).max(near(i + 1)) };
-            if c.2 > 0.35 && c.2 > around * 3.0 { said += &format!("  JUMP at {:.3}: {:.1}% of the window at once\n", c.0, c.1 * 100.0) }
+            if c.1 >= 0.005 && c.2 > 0.35 && c.2 > around * 3.0 { said += &format!("  JUMP at {:.3}: {:.1}% of the window at once\n", c.0, c.1 * 100.0) }
         }
         said += "  frame: share of the window that changed, how much\n";
         // Not the still ones at the end.

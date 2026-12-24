@@ -124,6 +124,19 @@ impl<'a> Line<'a> {
         let [lead_s, words_s, right_s] = keys.map(|k| remembered(ui, k, None));
         let has_right = self.on || self.right.is_some() || self.value.is_some();
         let row_h = lead_s.y.max(words_s.y).max(right_s.y);
+        // Out of sight, a line only keeps its place: as high as it was or, not seen yet, as the last of its kind.
+        let kind = egui::Id::unique("line-height").with((self.lead.is_some(), self.sub.is_some()));
+        let kept = if words_s.y > 0.0 { row_h } else { ui.data(|d| d.get_temp(kind)).unwrap_or(0.0) };
+        let whole = Rect::from_min_size(card.min, vec2(card.width(), kept + 2.0 * pad));
+        if kept > 0.0 && !ui.is_rect_visible(whole) {
+            ui.add_space(pad);
+            ui.allocate_exact_size(vec2(card.width(), kept), Sense::hover());
+            ui.add_space(pad);
+            // As many ids as its parts would take: those of what follows do not depend on what is seen.
+            ui.skip_ahead_auto_ids(2 + usize::from(self.lead.is_some()) + usize::from(has_right));
+            return false;
+        }
+        if words_s.y > 0.0 { ui.data_mut(|d| d.insert_temp(kind, row_h)); }
         ui.add_space(pad);
         let (rect, _) = ui.allocate_exact_size(vec2(card.width(), row_h), Sense::hover());
         let rect = rect.shrink2(vec2(14.0, 0.0));
@@ -295,6 +308,7 @@ pub fn tile(ui: &mut Ui, size: f32, r: f32, bg: Color, draw: impl FnOnce(&egui::
 /// An icon centred at a point.
 /// A value that follows `target` on a spring egui keeps under `id`, from `from` the first time it is asked for;
 /// `None` leaves it going where it went. Asks for frames while it moves.
+#[track_caller]
 pub fn glide(ctx: &egui::Context, id: egui::Id, from: f32, target: Option<f32>, make: fn(f32) -> crate::spring::Spring) -> f32 {
     let dt = ctx.input(|i| i.stable_dt).min(1.0 / 20.0);
     let (v, moving) = ctx.data_mut(|d| {
@@ -362,7 +376,8 @@ pub fn big_field(ui: &mut Ui, placeholder: &str, value: &mut String, size: f32) 
 pub fn field_of(ui: &mut Ui, placeholder: &str, value: &mut String, size: f32, margin: Margin) -> Response {
     let id = ui.next_auto_id().with("field");
     let focused = ui.memory(|m| m.has_focus(id));
-    Frame::new().fill(sunken().into()).corner_radius(14).stroke(Stroke::new(if focused { 1.5 } else { 1.0 }, if focused { acc() } else { crate::theme::line() })).inner_margin(margin).show(ui, |ui| {
+    let k = glide(ui.ctx(), id.with("focus"), 0.0, Some(focused as u8 as f32), crate::spring::Spring::quick).clamp(0.0, 1.0);
+    Frame::new().fill(sunken().into()).corner_radius(14).stroke(Stroke::new(1.0 + 0.5 * k, mix(crate::theme::line(), acc(), k))).inner_margin(margin).show(ui, |ui| {
         let r = ui.add(egui::TextEdit::singleline(value).id(id).font(egui::FontId::new(size, text(400))).text_color(ink().into()).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
         // What it is for, in the colour it is given: egui would wash its own out.
         if value.is_empty() { press::label_at(ui.painter(), r.rect.left_center(), egui::Align2::LEFT_CENTER, placeholder, size, 400, if lies_on_block() { ink2() } else { ink3() }); }
@@ -374,35 +389,67 @@ pub fn field_of(ui: &mut Ui, placeholder: &str, value: &mut String, size: f32, m
 /// A time laid out character by character, close together: its width, each character and where it stands. Running, every
 /// digit takes the widest one's place, so that the time does not tremble.
 fn spaced(ui: &Ui, s: &str, size: f32, running: bool) -> (f32, Vec<(f32, std::sync::Arc<egui::Galley>)>) {
-    let glyph = |c: char| ui.fonts_mut(|f| f.layout_no_wrap(c.to_string(), egui::FontId::new(size, display(600)), egui::Color32::PLACEHOLDER));
-    let wide = if running { ('0'..='9').map(|c| glyph(c).size().x).fold(0.0, f32::max) } else { 0.0 };
+    let (width, places) = places(ui, s, size, running);
+    (width, s.chars().zip(places).map(|(c, x)| (x, digit(ui, c, size))).collect())
+}
+
+fn digit(ui: &Ui, c: char, size: f32) -> std::sync::Arc<egui::Galley> { ui.fonts_mut(|f| f.layout_no_wrap(c.to_string(), egui::FontId::new(size, display(600)), egui::Color32::PLACEHOLDER)) }
+
+/// Where each character stands and how wide they are together, from the font alone: no picture is made of any.
+fn places(ui: &Ui, s: &str, size: f32, running: bool) -> (f32, Vec<f32>) {
+    let font = egui::FontId::new(size, display(600));
+    let width = |c: char| ui.fonts_mut(|f| f.glyph_width(&font, c));
+    let wide = if running { ('0'..='9').map(width).fold(0.0, f32::max) } else { 0.0 };
     let (mut x, mut out) = (0.0, vec![]);
     for c in s.chars() {
-        let g = glyph(c);
-        let own = g.size().x;
+        let own = width(c);
         let w = if c.is_ascii_digit() { own.max(wide) } else { own };
-        out.push((x + (w - own) / 2.0, g));
+        out.push(x + (w - own) / 2.0);
         x += w - size * 0.045;
     }
     (x + size * 0.045, out)
+}
+
+/// Makes the pictures of the digits of these sizes, one a frame, while the page stands: a time then runs without one to make.
+pub fn digits_ready(ui: &Ui, sizes: [f32; 2]) {
+    const ALL: &str = "0123456789.:";
+    let id = egui::Id::unique("digits-ready");
+    let (of, next) = ui.data(|d| d.get_temp::<([f32; 2], usize)>(id)).unwrap_or_default();
+    let next = if of == sizes { next } else { 0 };
+    // A window being resized has a new size every frame: they are made once it stands.
+    if of == sizes && let Some(c) = ALL.chars().nth(next / 2) { digit(ui, c, sizes[next % 2]); }
+    if next < 2 * ALL.len() {
+        ui.data_mut(|d| d.insert_temp(id, (sizes, next + usize::from(of == sizes))));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// The room a first digit keeps at its left: large digits stand where their ink begins, under what is over them. Not
 /// while they run, where each would move the others.
 fn bearing(glyphs: &[(f32, std::sync::Arc<egui::Galley>)], running: bool) -> f32 { glyphs.first().filter(|_| !running).and_then(|(_, g)| g.rows.first()?.row.glyphs.first().map(|g| g.uv_rect.offset.x)).unwrap_or(0.0) }
 
-pub fn digits_width(ui: &Ui, s: &str, size: f32, running: bool) -> f32 { spaced(ui, s, size, running).0 }
+pub fn digits_width(ui: &Ui, s: &str, size: f32, running: bool) -> f32 { places(ui, s, size, running).0 }
 
 /// The colour of a time that is less, as much or more than the one before.
 pub fn change_colour(order: std::cmp::Ordering) -> fn() -> Color { match order { std::cmp::Ordering::Less => ok, std::cmp::Ordering::Equal => ink3, std::cmp::Ordering::Greater => bad } }
 
 /// A time in large digits, its left and its middle at `at`, whatever the page's colour covers of it: over the edge in
 /// the ground's ink, under it in the colour's (`colour` is asked on each side).
-pub fn digits(ui: &Ui, at: egui::Pos2, s: &str, size: f32, running: bool, colour: impl Fn() -> Color) {
+pub fn digits(ui: &Ui, at: egui::Pos2, s: &str, size: f32, running: bool, colour: impl Fn() -> Color) { digits_from(ui, at, s, size, 1.0, running, colour) }
+
+/// The digits of a size drawn at another, `scale` times as large: a picture is kept of every digit at every size, and a
+/// time that grows would have each of its frames make new ones, until the texture that holds them all is full.
+pub fn digits_from(ui: &Ui, at: egui::Pos2, s: &str, size: f32, scale: f32, running: bool, colour: impl Fn() -> Color) {
     let glyphs = spaced(ui, s, size, running).1;
-    let at = at - vec2(bearing(&glyphs, running), 0.0);
+    let at = at - vec2(bearing(&glyphs, running) * scale, 0.0);
+    let shapes: Vec<_> = glyphs.into_iter().map(|(x, g)| {
+        let from = egui::pos2(x, -g.size().y / 2.0);
+        let mut shape = egui::epaint::TextShape::new(if scale == 1.0 { at + from.to_vec2() } else { from }, g, egui::Color32::PLACEHOLDER);
+        if scale != 1.0 { shape.transform(egui::emath::TSTransform::new(at.to_vec2(), scale)) }
+        shape
+    }).collect();
     crate::block::split(&crate::block::painter(ui), |p| {
-        for (x, g) in &glyphs { p.galley_with_override_text_color(egui::pos2(at.x + x, at.y - g.size().y / 2.0), g.clone(), colour().into()); }
+        for shape in &shapes { p.add(shape.clone().with_override_text_color(colour().into())); }
     });
 }
 
@@ -455,7 +502,6 @@ pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<
     } else {
         (14.0 * (room - 14.0 * n) / names.max(1.0)).clamp(11.0, 14.0)
     };
-    let names: Vec<_> = items.iter().map(|(name, on)| crate::press::galley(ui, name.clone(), size, if *on { 600 } else { 500 }, ink(), f32::INFINITY)).collect();
     // Each segment as wide as its name in bold, chosen or not: the track keeps its width from one choice to the next,
     // and the thumb slides rather than jump.
     let widths: Vec<f32> = items.iter().map(|(name, _)| crate::press::galley(ui, name.clone(), size, 600, ink(), f32::INFINITY).size().x).collect();
@@ -496,11 +542,18 @@ pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<
         crate::surface::fill(painter, thumb, corner, raised());
     }
     let mut pressed = None;
-    for (i, (g, r)) in names.into_iter().zip(&rects).enumerate() {
+    for (i, ((name, on), r)) in items.iter().zip(&rects).enumerate() {
         let response = ui.interact(*r, id.with(i), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let (over, _) = crate::press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), false);
-        let colour = if items[i].1 { ink() } else { mix(ink3(), ink(), over * 0.7) };
-        ui.painter().galley_with_override_text_color(r.center() - g.size() / 2.0, g, colour.into());
+        // Its name thickens as the thumb comes, and thins as it leaves.
+        let on = *on as u8 as f32;
+        let k = glide(ui.ctx(), response.id.with("on"), on, Some(on), crate::spring::Spring::quick).clamp(0.0, 1.0);
+        let colour = mix(ink3(), ink(), k.max(over * 0.7));
+        for (weight, share) in [(500, 1.0 - k), (600, k)] {
+            if share < 0.01 { continue }
+            let g = crate::press::galley(ui, name.clone(), size, weight, ink(), f32::INFINITY);
+            ui.painter().galley_with_override_text_color(r.center() - g.size() / 2.0, g, fade(colour, share).into());
+        }
         if response.clicked() { pressed = Some(i) }
     }
     pressed
@@ -525,6 +578,9 @@ pub fn bar(ui: &mut Ui, ratio: f32, colour: Color, height: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     fill_rect(ui.painter(), rect, height, track());
     let r = ratio.clamp(0.0, 1.0);
+    let key = response.id.with("bar");
+    if crate::turn::arrives() { ui.data_mut(|d| { d.remove::<crate::spring::Spring>(key); }) }
+    let r = glide(ui.ctx(), key, r, Some(r), crate::spring::Spring::smooth).clamp(0.0, 1.0);
     if r > 0.0 { fill_rect(ui.painter(), Rect::from_min_size(rect.min, vec2(rect.width() * r, height)), height, colour) }
     response
 }
@@ -837,11 +893,15 @@ pub fn slide(ui: &mut Ui, name: &str, value: f32, range: std::ops::RangeInclusiv
         next += by as f32 * step;
     }
     let next = (((next - lo) / step).round() * step + lo).clamp(lo, hi);
-    let x = left + width * ((next - lo) / (hi - lo)).clamp(0.0, 1.0);
+    // Under the finger it is where the finger is; pressed further along, or moved by the arrows, it goes there.
+    let at = ((next - lo) / (hi - lo)).clamp(0.0, 1.0);
+    let key = r.id.with("at");
+    if r.dragged() { ui.data_mut(|d| { d.insert_temp(key, crate::spring::Spring::quick(at)); }) }
+    let x = left + width * glide(ui.ctx(), key, at, Some(at), crate::spring::Spring::quick).clamp(0.0, 1.0);
     let line = |to: f32| Rect::from_min_max(egui::pos2(left - 3.0, y - 3.0), egui::pos2(to, y + 3.0));
     fill_rect(ui.painter(), line(left + width + 3.0), 3.0, track());
     fill_rect(ui.painter(), line(x), 3.0, acc());
-    let knob = if r.dragged() || r.has_focus() { 12.0 } else { 10.0 };
+    let knob = glide(ui.ctx(), r.id.with("knob"), 10.0, Some(if r.dragged() || r.has_focus() { 12.0 } else { 10.0 }), crate::spring::Spring::quick);
     ui.painter().circle_filled(egui::pos2(x, y), knob, ink());
     r.on_hover_cursor(egui::CursorIcon::PointingHand);
     ((next - value).abs() > step / 4.0).then_some(next)
@@ -973,7 +1033,49 @@ pub fn card_button(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, on: 
     }).response.rect;
     let response = ui.interact(rect, id, Sense::click());
     let (h, p) = crate::press::springs(ui, id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
-    let fill = if on { acc_tint2() } else { mix(sunken(), mix(track(), crate::theme::line2(), p), h.max(p)) };
+    let (rest, _) = press::worn(ui, id, Look::Chip { on }, if on { acc_tint2() } else { sunken() }, [Color::TRANSPARENT; 3]);
+    let fill = if on { rest } else { mix(rest, mix(track(), crate::theme::line2(), p), h.max(p)) };
     ui.painter().set(ground, egui::epaint::RectShape::filled(rect, 14, fill));
     response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lines out of sight take the place and the ids of those that are seen.
+    #[test]
+    fn lines_out_of_sight_keep_their_place() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let mut told = vec![];
+        for (frame, clip) in [(0, 2000.0), (1, 2000.0), (2, 130.0), (3, 2000.0)] {
+            let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 2000.0))), ..Default::default() }, |ui| {
+                ui.set_clip_rect(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, clip)));
+                rows(ui, |ui| for i in 0..12 {
+                    line(format!("Line {i}")).sub("under it").value("12.34").show(ui);
+                    line("Pressed").on(true).show(ui);
+                    line("Its lead").lead(|ui| { icon_label(ui, icon::TIMER, 20.0, ink()); }).value("12.34").show(ui);
+                    if frame > 0 && ui.ctx().will_discard() { continue }
+                    if i == 11 { told.push((frame, ui.next_auto_id(), ui.min_rect().height())) }
+                });
+            });
+        }
+        let last: Vec<_> = told.iter().filter(|t| t.0 > 0).map(|t| (t.1, t.2)).collect();
+        assert!(last.len() >= 3 && last.iter().all(|t| *t == last[0]), "{told:?}");
+    }
+
+    /// A time is as wide by the font's own figures as by the pictures of its digits.
+    #[test]
+    fn digits_are_measured_without_being_made() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| for size in [100.0, 187.3, 41.7] {
+            for c in "0123456789.:DNF+–".chars() {
+                let (told, made) = (places(ui, &c.to_string(), size, false).0, digit(ui, c, size).size().x);
+                assert!((told - made).abs() < 0.05, "{c} at {size}: {told}, {made}");
+            }
+        });
+    }
 }

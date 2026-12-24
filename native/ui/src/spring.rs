@@ -53,7 +53,10 @@ impl Spring {
             self.value += self.velocity * h;
             left -= h;
         }
-        if (self.value - self.target).abs() < 0.0004 && self.velocity.abs() < 0.004 {
+        // Far from zero (a place, in pixels), a step can be too small for the number to hold it: the last thousandths would
+        // never be made, and frames would be asked for without end.
+        let near = 0.0004_f32.max(self.target.abs() * 4e-6);
+        if (self.value - self.target).abs() < near && self.velocity.abs() < near * 10.0 {
             self.value = self.target;
             self.velocity = 0.0;
         }
@@ -74,5 +77,22 @@ mod tests {
         }
         assert_eq!(s.value, 1.0);
         assert!(frames < 120, "takes {frames} frames");
+    }
+
+    #[test]
+    fn settles_far_from_zero() {
+        for make in [super::Spring::smooth, super::Spring::dialog, super::Spring::quick, |v| super::Spring::with(v, 380.0, 0.78)] {
+            for fps in [60.0, 144.0] {
+                for i in 0..400 {
+                    let mut s = make(3.7 * i as f32);
+                    s.to(4000.0 - 9.3 * i as f32);
+                    let mut frames = 0;
+                    while s.step(1.0 / fps) {
+                        frames += 1;
+                        assert!(frames < 400, "to {} is still at {}", s.target, s.value);
+                    }
+                }
+            }
+        }
     }
 }
