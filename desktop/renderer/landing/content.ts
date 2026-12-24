@@ -15,6 +15,9 @@ export const TAGLINE = "One app to time, learn and get faster on every WCA puzzl
 export const PUZZLES = ["2×2", "3×3", "4×4", "5×5", "6×6", "7×7", "3×3 One-Handed", "3×3 Blindfolded", "4×4 and 5×5 Blindfolded", "Square-1", "Pyraminx", "Skewb", "Megaminx"];
 export const IMPORTS = ["csTimer", "Twisty Timer", "Cubic Timer", "CubeTime", "CubeDesk", "ZKT Timer", "Cubeast", "acubemy", "Speedcuber Timer"];
 
+/** The characters the page writes, in any of its languages: its font holds no other (desktop/scripts/subset-fonts.ts). */
+export const LANDING_CHARACTERS = String.fromCharCode(...Array.from({ length: 95 }, (_, i) => 0x20 + i)) + "\u00a0\u202f’‘“”„«»–—…·×−±€°¿¡ÀÂÄÇÈÉÊËÎÏÔÖÙÛÜŒÆÑÁÍÓÚÌÒßàâäçèéêëîïôöùûüœæñáíóúìò";
+
 export interface Feature {
   id: string;
   /** What it lets you do, in a few words: the page's big titles, one for each step of the cube's solve. */

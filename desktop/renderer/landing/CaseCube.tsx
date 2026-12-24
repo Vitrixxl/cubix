@@ -1,19 +1,18 @@
 /**
  * A case of the first two layers as the native app draws it (native/ui/src/cube3d.rs): the pair the case is about in full
  * colour, the rest of the two layers faded into the deep colour, the last layer in that colour's own hue. Plain SVG,
- * three faces of nine stickers, light enough to be written in the page's HTML. `solveCase` plays its solution over it.
+ * three faces of nine stickers, light enough to be written in the page's HTML. `solveCase` (player.ts) plays its solution over it.
  */
 import type { Ref } from "react";
-import { SLOTS, applyAlg, applyMove, faceOfSlot, invertAlg, parseAlg, solved, uprightRotation, type Face } from "../../../src/shared/cube";
-import { cn } from "@/lib/utils";
-import { CUBE_BODY, cubeSceneDuration, cubeShapes, type CubeScene } from "../../../src/shared/cubeScene";
+import { SLOTS, applyAlg, faceOfSlot, solved, uprightRotation, type Face } from "../../../src/shared/cube";
+import { clsx as cn } from "cn/lite";
 
 /** The app's stickers, yellow on top and blue in front. */
 export const STICKER: Record<Face, string> = { U: "#ffd95c", D: "#fff2ee", F: "#5c93ff", B: "#3ecf8e", R: "#f2465f", L: "#ff8d2a" };
 /** The faces of the piece each sticker belongs to, by the sticker's solved slot. */
 const PIECE = SLOTS.map(({ p }) => SLOTS.filter((s) => s.p.every((v, i) => v === p[i])).map((s) => s.face));
 
-function fill(sticker: number) {
+export function fill(sticker: number) {
   const faces = PIECE[sticker]!, colour = STICKER[faceOfSlot(sticker)];
   if (faces.includes("U")) return "var(--cube-hidden)";
   return faces.length > 1 && faces.includes("F") && faces.includes("R") ? colour : `color-mix(in srgb, var(--deep), ${colour})`;
@@ -40,52 +39,10 @@ const SIGHT: [Face, number, number, number][] = [["U", 1, 0, 2], ["F", 2, 0, 1],
 const AROUND = [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const;
 
 /** A case's setup, its cube then turned the usual way up when it ends on a turn of the whole cube. */
-const upright = (setup: string) => `${setup} ${uprightRotation(applyAlg(solved(3), setup)) ?? ""}`.trim();
+export const upright = (setup: string) => `${setup} ${uprightRotation(applyAlg(solved(3), setup)) ?? ""}`.trim();
 
 /** How far past the picture's sides the solving cube is drawn, in the picture's units: its corners swing out. */
-const ROOM = 16;
-/** Plays a case's solution once on the canvas laid over its picture, holds it solved, then sets the case up again. */
-export function solveCase(canvas: HTMLCanvasElement, setup: string) {
-  if (canvas.dataset.playing || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  canvas.dataset.playing = "";
-  const moves = parseAlg(invertAlg(upright(setup)));
-  let state = applyAlg(solved(3), upright(setup));
-  const states = [Array.from(state)];
-  for (const move of moves) states.push(Array.from((state = applyMove(state, move))));
-  // Each sticker by its number, painted in the page's own colours.
-  const scene: CubeScene = { size: 3, colors: SLOTS.map((_, i) => i), states, moves };
-  const ctx = canvas.getContext("2d")!, value = (colour: string) => {
-    canvas.style.color = colour;
-    return getComputedStyle(canvas).color;
-  };
-  const colours = SLOTS.map((_, i) => value(fill(i))), body = value("var(--cube-body)");
-  const width = canvas.clientWidth, ratio = Math.min(devicePixelRatio || 1, 2), unit = (width * ratio) / (92 + 2 * ROOM);
-  canvas.width = width * ratio;
-  canvas.height = (99 + 2 * ROOM) * unit;
-  const solve = moves.length * 130, rest = 700, back = moves.length * 45, born = performance.now();
-  const draw = (now: number) => {
-    const t = now - born, at = t < solve ? t / solve : t < solve + rest ? 1 : Math.max(0, 1 - (t - solve - rest) / back);
-    // Solved, it jumps.
-    const jump = t > solve && t < solve + rest * 0.7 ? Math.sin((Math.PI * (t - solve)) / (rest * 0.7)) * 7 : 0;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    for (const { points, color, line } of cubeShapes(scene, at * cubeSceneDuration(scene))) {
-      ctx.beginPath();
-      for (const [x, y] of points) ctx.lineTo((46 + ROOM + x! * 20) * unit, (46 + ROOM - y! * 20 - jump) * unit);
-      if (line) {
-        ctx.strokeStyle = body;
-        ctx.lineWidth = unit;
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = color === CUBE_BODY ? body : colours[color]!;
-        ctx.fill();
-      }
-    }
-    if (t < solve + rest + back) return void requestAnimationFrame(draw);
-    delete canvas.dataset.playing;
-    canvas.width = 0;
-  };
-  requestAnimationFrame(draw);
-}
+export const ROOM = 16;
 
 export function CaseCube({ setup, canvas, className }: { setup: string; canvas?: Ref<HTMLCanvasElement>; className?: string }) {
   const state = applyAlg(solved(3), upright(setup));
