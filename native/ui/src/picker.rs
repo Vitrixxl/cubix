@@ -30,7 +30,9 @@ pub fn menu(ui: &mut Ui, current: &Context, width: Option<f32>) -> Option<Contex
                 col.spacing_mut().item_spacing.y = 2.0;
                 for p in all.iter().skip(c * per).take(per) {
                     let on = p.id == current.puzzle;
-                    let bits = vec![Bit::Text(t(&p.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill, Bit::Icon(icon::CHECK, 15.0, if on { ink() } else { fade(ink(), 0.0) })];
+                    let mut bits = vec![Bit::Text(t(&p.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill];
+                    // Its fill tells it already: a name too long for both has the room of the mark.
+                    if crate::press::width(col, &t(&p.label), 14.0, 600) + 43.0 <= col.available_width() { bits.push(Bit::Icon(icon::CHECK, 15.0, if on { ink() } else { fade(ink(), 0.0) })) }
                     if press(Look::Tab { on }, bits).width(W::Fill).height(36.0).radius(8.0).padding(10.0, 0.0).show(col).clicked() {
                         let mut next = current.clone();
                         next.puzzle = p.id.clone();

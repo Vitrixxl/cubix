@@ -247,7 +247,7 @@ impl Page {
             Ok("sessions") => (page.open, page.pane) = (Some(true), Pane::Sessions),
             Ok("cross") => (page.open, page.pane) = (Some(true), Pane::Cross),
             Ok("menu") => {
-                page.menu_open = true;
+                (page.menu_open, page.picking) = (true, true);
                 page.menu.set(1.0);
             }
             _ => {}
@@ -978,7 +978,7 @@ impl Page {
         let at = self.time(ui, ctx, room, edge, &l);
         if let Some(p) = self.party { kit::confetti(ui.ctx(), at, p, if phone { 0.7 } else { 1.0 }) }
         // What is said of it, under it: from its left at rest, in the middle once it runs, where its width changes.
-        let (said, colour) = self.said(ctx);
+        let (said, colour) = self.said(ui, ctx);
         let phase = self.timer.phase;
         let ((said, colour), k) = kit::relay(ui.ctx(), egui::Id::unique("timer-said"), &said, (said.clone(), colour), matches!(phase, Phase::Running | Phase::Ready) || self.risen.get() < 0.02);
         let words = crate::press::galley(ui, said, if phone { 17.0 } else { 18.0 }, 500, Color::WHITE, room.width());
@@ -1139,6 +1139,9 @@ impl Page {
         if r.clicked() { out.push(Msg::Drawer(Some(Pane::Session))) }
     }
 
+    /// The scramble to show now and how much of it shows, as another one takes its place.
+    fn scramble_seen(&self, ui: &Ui) -> (String, f32) { kit::relay(ui.ctx(), egui::Id::unique("scramble"), &self.scramble, self.scramble.clone(), self.chrome() < 0.5) }
+
     /// The scramble, in the `tall` it has over the colour: a new one takes the place of the last at once. It leaves as the
     /// solve is held: from there on, only the time is left to look at.
     fn scrambles(&self, ui: &mut Ui, ctx: &Ctx, tall: f32) {
@@ -1155,8 +1158,11 @@ impl Page {
             tx(ui, t("The scrambles are in the session drawer."), 14.0, 400, fade(ink3(), a));
             return;
         }
+        // Another one asked for: the first goes, then it comes. After a solve it is there as the page comes back.
+        let (moves, k) = self.scramble_seen(ui);
+        let a = a * k;
         // Smaller where it would run into the time (a Megaminx's seven lines on a small phone).
-        let long = self.scramble.len() > 180;
+        let long = moves.len() > 180;
         let width = ui.available_width();
         let most = if ctx.phone { if long { 14.5 } else { 20.0 } } else if long { 18.0 } else { 26.0 };
         let fit = |moves: &str| {
@@ -1168,7 +1174,7 @@ impl Page {
             words
         };
         // Lines too many for the height follow each other.
-        let words = Some(fit(&self.scramble)).filter(|w| w.size().y <= tall || !self.scramble.contains('\n')).unwrap_or_else(|| fit(&self.scramble.replace('\n', " ")));
+        let words = Some(fit(&moves)).filter(|w| w.size().y <= tall || !moves.contains('\n')).unwrap_or_else(|| fit(&moves.replace('\n', " ")));
         let (rect, _) = ui.allocate_exact_size(words.size(), Sense::hover());
         ui.painter().galley_with_override_text_color(rect.min, words, fade(ink2(), a).into());
     }
@@ -1252,22 +1258,21 @@ impl Page {
 
     /// Under the time: what is said of the last solve, else what to do; while a solve runs, the memorisation or the phases.
     /// And its colour, as it is where it is drawn.
-    fn said(&self, ctx: &Ctx) -> (String, fn() -> Color) {
+    fn said(&self, ui: &Ui, ctx: &Ctx) -> (String, fn() -> Color) {
         if matches!(self.timer.phase, Phase::Idle | Phase::Stopped) {
             let worth = self.worth(ctx);
             if !worth.0.is_empty() { return (*worth).clone() }
         }
         match (self.memo, Self::mode(ctx) == "blindfolded" && self.timer.phase == Phase::Running) {
             (Some(m), true) => (tf("Memorised in {0}", &[&fmt_time(Some(m as f64))]), acc_ink),
-            (None, true) => (t("Any key when memorised"), ink3),
+            (None, true) => (t(if kit::touched(ui) { "Tap when memorised" } else { "Any key when memorised" }), ink3),
             _ if self.timer.phase == Phase::Running && !self.splits.is_empty() => (self.splits.iter().enumerate().map(|(i, s)| format!("{} {}", tf("Phase {0}", &[&(i + 1)]), fmt_time(Some(*s as f64)))).collect::<Vec<_>>().join(" · "), ink3),
-            _ => (self.hint(ctx), ink3),
+            _ => (self.hint(ui), ink3),
         }
     }
 
-    fn hint(&self, ctx: &Ctx) -> String {
-        // A tablet, a phone on its side: touched too.
-        let touched = ctx.phone || crate::ctx::android();
+    fn hint(&self, ui: &Ui) -> String {
+        let touched = kit::touched(ui);
         match self.timer.phase {
             Phase::Inspecting if touched => t("Inspection · hold to start"),
             Phase::Inspecting => t("Inspection · hold Space to start"),
@@ -1322,9 +1327,10 @@ impl Page {
             ui.spacing_mut().item_spacing.y = gap;
             kit::tx1(ui, clock, if ctx.phone || low { 60.0 } else { (ctx.height * 0.16).clamp(72.0, 190.0) }, 600, colour);
             kit::sec(ui, t("Scramble"), None, |ui| {
-                let words = moves_laid(ui, &self.scramble, if ctx.phone { 20.0 } else if low { 17.0 } else { 26.0 }, ui.available_width());
+                let (moves, k) = self.scramble_seen(ui);
+                let words = moves_laid(ui, &moves, if ctx.phone { 20.0 } else if low { 17.0 } else { 26.0 }, ui.available_width());
                 let (rect, _) = ui.allocate_exact_size(words.size(), Sense::hover());
-                ui.painter().galley_with_override_text_color(rect.min, words, ink2().into());
+                ui.painter().galley_with_override_text_color(rect.min, words, fade(ink2(), k).into());
             });
             if !low { rule(ui); }
         };
@@ -1469,57 +1475,81 @@ impl Page {
         let mut three: Vec<(String, String)> = three.into_iter().map(|(label, v)| (t(label), fmt_time(v))).collect();
         if three.len() < 3 { three.push((t("Solves"), n.to_string())) }
         kit::stats(ui, three);
+        let trend = |ui: &mut Ui, h: f32| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
+                kit::label(ui, t("Trend"));
+                if n >= 2 {
+                    crate::charts::trend(ui, trend, false, h);
+                } else {
+                    ui.allocate_ui(vec2(ui.available_width(), h), |ui| kit::middle(ui, "no-trend", |ui| ui.vertical_centered(|ui| kit::small(ui, t("Two solves draw a trend")))));
+                }
+            });
+        };
+        let soft = |g, label: String, w: f32| press(Look::Soft, vec![Bit::Icon(g, 16.0, ink()), Bit::Text(label, 14.0, 600, ink())]).width(w).spacing(8.0).padding(12.0, 0.0);
+        let sessions = |ui: &mut Ui, w: f32, out: &mut Vec<Msg>| if soft(icon::LAYERS, t("Sessions"), w).show(ui).clicked() { out.push(Msg::Drawer(Some(Pane::Sessions))) };
+        let all = |ui: &mut Ui, w: f32, out: &mut Vec<Msg>| if soft(icon::LIST, t("All solves"), w).show(ui).clicked() { out.push(Msg::Drawer(Some(Pane::Solves))) };
+        let list = |ui: &mut Ui, out: &mut Vec<Msg>| {
+            if Self::mode(ctx) == "multi-blind" {
+                kit::scroll(ui, "multi-scrambles", |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    for (i, l) in self.scramble.lines().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.allocate_ui(vec2(26.0, 18.0), |ui| tx1(ui, format!("{}", i + 1), 13.5, 600, ink3()));
+                            tx(ui, l.to_string(), 13.5, 500, ink2());
+                        });
+                    }
+                });
+            } else if solves.is_empty() {
+                kit::small(ui, t("No times yet"));
+            } else {
+                kit::scroll(ui, "session-solves", |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    egui::Frame::new().inner_margin(egui::Margin { right: kit::bar_room(), ..Default::default() }).show(ui, |ui| {
+                        for (i, s) in solves.iter().take(200) {
+                            let colour = match s.penalty {
+                                Penalty::Dnf => bad(),
+                                _ if s.value() == best_value => ok(),
+                                _ => ink(),
+                            };
+                            if solve_row(ui, *i, s, colour, ao5[*i], false, 32.0) { out.push(Msg::Drawer(Some(Pane::Solve(s.id)))) }
+                        }
+                    });
+                });
+            }
+        };
+        if Self::low(ctx) {
+            // A phone on its side: the times beside the rest, which would leave them no room above it.
+            ui.columns(2, |cols| {
+                cols[0].spacing_mut().item_spacing.y = 8.0;
+                list(&mut cols[0], out);
+                let ui = &mut cols[1];
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let (w, h) = (ui.available_width(), (ui.available_height() - 124.0).clamp(40.0, 96.0));
+                trend(ui, h);
+                sessions(ui, w, out);
+                all(ui, w, out);
+            });
+            return;
+        }
         kit::with_foot(
             ui,
             "session-foot",
             18.0,
-                out,
+            out,
             |ui, out| {
                 ui.spacing_mut().item_spacing.y = 18.0;
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 10.0;
-                    kit::label(ui, t("Trend"));
-                    if n >= 2 {
-                        crate::charts::trend(ui, trend, false, 96.0);
-                    } else {
-                        ui.allocate_ui(vec2(ui.available_width(), 96.0), |ui| ui.centered_and_justified(|ui| kit::small(ui, t("Two solves draw a trend"))));
-                    }
-                });
-                ui.columns(2, |cols| {
-                    let soft = |g, label: String| press(Look::Soft, vec![Bit::Icon(g, 16.0, ink()), Bit::Text(label, 14.0, 600, ink())]).width(W::Fill).spacing(8.0);
-                    if soft(icon::LAYERS, t("Sessions")).show(&mut cols[0]).clicked() { out.push(Msg::Drawer(Some(Pane::Sessions))) }
-                    if soft(icon::LIST, t("All solves")).show(&mut cols[1]).clicked() { out.push(Msg::Drawer(Some(Pane::Solves))) }
+                trend(ui, 96.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    // Half the width each, or what the longer one needs to be written in full.
+                    let (room, need) = (ui.available_width() - 8.0, |s: &str| crate::press::width(ui, &t(s), 14.0, 600) + 16.0 + 8.0 + 24.0);
+                    let w = (room / 2.0).max(need("Sessions")).min(room - need("All solves"));
+                    sessions(ui, w, out);
+                    all(ui, room - w, out);
                 });
             },
-            |ui, out| {
-                if Self::mode(ctx) == "multi-blind" {
-                    kit::scroll(ui, "multi-scrambles", |ui| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        for (i, l) in self.scramble.lines().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.allocate_ui(vec2(26.0, 18.0), |ui| tx1(ui, format!("{}", i + 1), 13.5, 600, ink3()));
-                                tx(ui, l.to_string(), 13.5, 500, ink2());
-                            });
-                        }
-                    });
-                } else if solves.is_empty() {
-                    kit::small(ui, t("No times yet"));
-                } else {
-                    kit::scroll(ui, "session-solves", |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        egui::Frame::new().inner_margin(egui::Margin { right: kit::bar_room(), ..Default::default() }).show(ui, |ui| {
-                            for (i, s) in solves.iter().take(200) {
-                                let colour = match s.penalty {
-                                    Penalty::Dnf => bad(),
-                                    _ if s.value() == best_value => ok(),
-                                    _ => ink(),
-                                };
-                                if solve_row(ui, *i, s, colour, ao5[*i], false, 32.0) { out.push(Msg::Drawer(Some(Pane::Solve(s.id)))) }
-                            }
-                        });
-                    });
-                }
-            },
+            list,
         );
     }
 
