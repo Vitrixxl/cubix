@@ -52,6 +52,8 @@ pub fn start(report: impl Fn(Report) -> bool + Send + 'static) -> Handle {
     let (tx, rx) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
         #[cfg(not(target_os = "android"))]
+        if let Ok(kind) = std::env::var("QBIX_RADIO") { return pretend(rx, report, &kind) }
+        #[cfg(not(target_os = "android"))]
         let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         #[cfg(not(target_os = "android"))]
         rt.block_on(run(rx, report));
@@ -64,6 +66,58 @@ pub fn start(report: impl Fn(Report) -> bool + Send + 'static) -> Handle {
         }
     });
     Handle(tx)
+}
+
+/// A radio without cubes, for the captures (QBIX_RADIO): it finds three, connects the first, asks the second's
+/// identifier, never hears from the third. `lost`: the cube connected goes out of reach after a few turns; `off`: there
+/// is no radio.
+#[cfg(not(target_os = "android"))]
+fn pretend(mut rx: mpsc::UnboundedReceiver<Command>, report: impl Fn(Report) -> bool, kind: &str) {
+    if kind == "off" {
+        report(Report::Unavailable(qbix_core::t("No Bluetooth adapter on this device")));
+        return;
+    }
+    let cubes = ["GANi3-7F2A", "MHC-81B4", "GoCube_1D09"];
+    let wait = || std::thread::sleep(Duration::from_millis(60));
+    let connect = |name: &str| {
+        report(Report::Connected { name: name.into() });
+        report(Report::Cube(Event::Battery(82)));
+        let mut cube = qbix_core::cube::Cube::solved(3);
+        cube.apply("R U F2 L' D B U2 R'");
+        report(Report::Cube(Event::Facelets(smart::facelets_of(&cube))));
+        for (i, turn) in ["R", "U'", "F2", "L"].iter().enumerate() {
+            wait();
+            report(Report::Cube(Event::Move { turn: turn.to_string(), at: qbix_core::store::now_ms() as i64 + i as i64 }));
+        }
+        if kind == "lost" {
+            wait();
+            report(Report::Disconnected(Some(qbix_core::t("The cube went out of reach"))));
+        }
+    };
+    while let Some(cmd) = rx.blocking_recv() {
+        wait();
+        match cmd {
+            Command::Scan => for name in cubes {
+                report(Report::Found { id: name.into(), name: name.into() });
+                wait();
+            },
+            Command::Connect(id) => {
+                report(Report::Connecting(id.clone()));
+                wait();
+                match cubes.iter().position(|c| *c == id) {
+                    Some(0) => connect(&id),
+                    Some(1) => { report(Report::NeedMac { name: id, guess: Some("CF:30:16:00:81:B4".into()) }); }
+                    _ => { report(Report::Disconnected(Some(qbix_core::t("The cube did not answer")))); }
+                }
+            }
+            Command::Mac(m) => {
+                report(Report::Connecting(cubes[1].into()));
+                wait();
+                if smart::parse_mac(&m).is_some() { connect(cubes[1]) } else { report(Report::NeedMac { name: cubes[1].into(), guess: None }); }
+            }
+            Command::Disconnect => { report(Report::Disconnected(None)); }
+        }
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -81,7 +135,13 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Command>, report: impl Fn(Report) -
             return;
         }
     };
-    let Ok(mut events) = adapter.events().await else { return };
+    let mut events = match adapter.events().await {
+        Ok(e) => e,
+        Err(e) => {
+            report(Report::Unavailable(e.to_string()));
+            return;
+        }
+    };
     let names: Vec<&str> = smart::protocols().iter().flat_map(|p| p.names.iter().copied()).collect();
     let mut seen: HashMap<String, PeripheralId> = HashMap::new();
     let mut adverts: HashMap<String, HashMap<u16, Vec<u8>>> = HashMap::new();
@@ -124,6 +184,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Command>, report: impl Fn(Report) -
                         report(Report::NeedMac { name, guess: None });
                         continue;
                     };
+                    if !report(Report::Connecting(name.clone())) { return }
                     match Session::open(p.clone(), &name, Some(mac), None).await {
                         Ok(Opened::Ready(s)) => {
                             report(Report::Connected { name });

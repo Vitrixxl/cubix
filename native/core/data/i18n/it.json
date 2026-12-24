@@ -603,5 +603,11 @@
  "Your {0} record": "Il tuo record in {0}",
  "Member": "Membro",
  "{0} is still solving…": "{0} sta ancora risolvendo…",
- "Not sent · press to try again": "Non inviato · premi per riprovare"
+ "Not sent · press to try again": "Non inviato · premi per riprovare",
+ "[A, B] is A, B, then A and B undone: A B A' B'. [A: B] is A, B, then A undone: A B A'.": "[A, B] vuol dire A, B, poi A e B annullati: A B A' B'. [A: B] vuol dire A, B, poi A annullato: A B A'.",
+ "(x, y) turns the top layer by x and the bottom layer by y, in twelfths of a turn (one small wedge); positive is clockwise, negative counter-clockwise.": "(x, y) gira lo strato superiore di x e quello inferiore di y, in dodicesimi di giro (uno spicchio piccolo); positivo in senso orario, negativo al contrario.",
+ "/ turns the right half of the puzzle a half turn. It only works when both layers line up along the slice.": "/ gira di mezzo giro la metà destra del puzzle. Funziona solo se i due strati sono allineati sul taglio.",
+ "R++ and R-- turn everything but the left part two fifths of a turn (D++ and D-- the same for everything but the top); U and U' turn the top face a fifth of a turn. Each scramble line ends with a U.": "R++ e R-- girano tutto tranne la parte sinistra di due quinti (D++ e D-- lo stesso, tutto tranne sopra); U e U' girano la faccia superiore di un quinto. Ogni riga dello scramble finisce con U.",
+ "UR, DR, DL and UL put the pin of that corner up; U, R, D, L two pins on a side; ALL every pin. The number then turns those dials by that many hours, + clockwise, - counter-clockwise.": "UR, DR, DL e UL alzano il pin di quell’angolo; U, R, D e L i due pin di un lato; ALL tutti. Il numero gira poi quei quadranti di altrettante ore, + in senso orario, - al contrario.",
+ "y2 turns the clock over to work on its back; the moves after it are read on that side.": "y2 capovolge il clock per lavorare sul retro; le mosse che seguono si leggono da quel lato."
 }

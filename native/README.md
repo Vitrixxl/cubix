@@ -38,7 +38,7 @@ person has signed in there. The server is set in Settings › Account (the produ
 `http://127.0.0.1:47130`: Profile signs in with any seeded username (dev, coach, lena_speed…).
 
 Development helpers: `QBIX_SECTION=algs|training|challenges|social|profile|settings|help|devices` opens on a page,
-`QBIX_STATE=session|solves|sessions|cross|menu` on the timer's drawer or menu, `QBIX_CASE="OLL 27"` on a case, `QBIX_SETUP=0|1|2` on a step of the training's setup, `QBIX_PANE=daily|choose` on its daily settings or the choice of cases, `QBIX_MODULE=ready:pll` runs a training module, `QBIX_EDIT=ready:pll` opens its settings;
+`QBIX_STATE=session|solves|sessions|cross|menu` on the timer's drawer or menu, `QBIX_CASE="OLL 27"` on a case, `QBIX_SETUP=0|1|2` on a step of the training's setup, `QBIX_PANE=daily|choose` on its daily settings or the choice of cases, `QBIX_MODULE=ready:pll` runs a training module, `QBIX_EDIT=ready:pll` opens its settings; `QBIX_RADIO=demo|lost|off` plays a Bluetooth radio (three cubes to connect to, one that goes out of reach, none);
 `./desk.sh out.png` runs it full screen on Hyprland and captures it.
 
 `bench/` is the app without a window, on a clock moved by hand: a script presses, waits and looks. It films a motion
@@ -49,7 +49,12 @@ with them (cut, out of the window, one over another), and times the frames. Run 
 cargo build --profile quick -p qbix-bench
 target/quick/qbix-bench --size 392x844 "tap @TARGET; settle; texts; film menu 0.05; tap @ELLIPSIS; settle; cut"
 target/quick/qbix-bench --data ~/some/folder "settle; time algs; tap Algs; wait 1; end"   # a copy of its qbix.json
+bench/audit.sh ~/some/folder /tmp/audit "settings|help" "360x640 844x390" "de"            # nothing after the folders: everything
 ```
+
+`bench/audit.sh` opens every screen, tab, panel and dialog at eight sizes in English, French and German, and lists what is
+cut, one over another or out of the window, with a picture of each such window: run it after a change of layout, and add
+a line to its `screens` with a new screen.
 
 ## Android
 
