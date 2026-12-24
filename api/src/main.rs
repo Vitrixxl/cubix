@@ -55,7 +55,6 @@ use std::{
     env, fs,
     io::{self, IoSlice},
     net::IpAddr,
-    os::fd::AsRawFd as _,
     path::{Path, PathBuf},
     pin::Pin,
     process::ExitCode,
@@ -64,7 +63,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpSocket, TcpStream, lookup_host},
     signal::unix::{SignalKind, signal},
     time::{Sleep, sleep},
 };
@@ -167,7 +166,7 @@ fn load_env() {
     let Ok(dir) = env::current_dir() else { return };
     let Some(text) = dir.ancestors().find_map(|dir| fs::read(dir.join(".env")).ok()) else { return };
     for (name, value) in String::from_utf8_lossy(&text).lines().filter_map(variable) {
-        if env::var_os(name).is_none() {
+        if !name.is_empty() && env::var_os(name).is_none() {
             // SAFETY: called first in `main`, before there is another thread to read the environment.
             unsafe { env::set_var(name, value) };
         }
@@ -276,11 +275,7 @@ async fn serve(host: &str, port: &str, path: PathBuf) -> Result<(), String> {
     let extra = setting("CUBIX_EXTRA_PORTS", "");
     for port in [port].into_iter().chain(extra.split(',').filter(|port| !port.is_empty())) {
         let address = format!("{host}:{port}");
-        let listener = TcpListener::bind(&address).await.map_err(|error| format!("listen {address}: {error}"))?;
-        // A restart brings every app's socket back at once; past the 128 connections the library lets wait, one tries again
-        // a second or two later.
-        // SAFETY: a socket held here, listening already: only the length of its queue changes.
-        unsafe { libc::listen(listener.as_raw_fd(), 4096) };
+        let listener = bind(&address).await.map_err(|error| format!("listen {address}: {error}"))?;
         println!("Cubix API: http://{} (db: {})", listener.local_addr().map_or(address, |address| address.to_string()), path.display());
         tokio::spawn(listen(state, listener));
     }
@@ -309,6 +304,21 @@ async fn orphaned() {
     }
 }
 
+/// Listens at an address. As many connections as the system allows may wait to be accepted: every app comes back at once
+/// after a restart, and one turned away tries again a second later.
+async fn bind(address: &str) -> io::Result<TcpListener> {
+    let mut failed = io::Error::other("no such address");
+    for address in lookup_host(address).await? {
+        let socket = if address.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
+        socket.set_reuseaddr(true)?;
+        match socket.bind(address).and_then(|()| socket.listen(4096)) {
+            Ok(listener) => return Ok(listener),
+            Err(error) => failed = error,
+        }
+    }
+    Err(failed)
+}
+
 async fn listen(state: &'static AppState, listener: TcpListener) {
     loop {
         match listener.accept().await {
@@ -324,7 +334,7 @@ async fn listen(state: &'static AppState, listener: TcpListener) {
     }
 }
 
-/// How long a connection may wait for its next request, and take to send a request's headers.
+/// How long a connection may wait for its next request, take to send a request's headers, and stop in the middle of a file.
 const IDLE: Duration = Duration::from_secs(120);
 
 /// A connection that ends gently. Closed with bytes still unread (an upload refused halfway), it would be reset, and its

@@ -5,7 +5,7 @@ use crate::{
     error::{ApiError, Result},
     value::{Key, Map, Value},
 };
-use rusqlite::{Connection, Params, types::ValueRef};
+use rusqlite::{Connection, Params, TransactionBehavior, types::ValueRef};
 use std::{
     cell::RefCell,
     collections::HashSet,
@@ -65,6 +65,10 @@ fn lane(name: &str, connections: Vec<Connection>) -> Result<mpsc::Sender<Job>> {
                 let Ok(job) = job else { return };
                 // A job that panics fails its own request (its answer never comes), not the ones after it.
                 let _ = catch_unwind(AssertUnwindSafe(|| job(&db)));
+                // Nor does the transaction it was in: left open, it would hold back every write after it, lost at the next stop.
+                if !db.is_autocommit() {
+                    let _ = db.execute_batch("ROLLBACK");
+                }
             }
         };
         std::thread::Builder::new().name(name.into()).spawn(run).map_err(ApiError::internal)?;
@@ -86,7 +90,10 @@ pub fn open(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(ApiError::internal)?;
     }
-    let db = connect(path, "")?;
+    let mut db = connect(path, "")?;
+    // A transaction takes the right to write as it begins, waiting for it: one that reads first is refused at once when it
+    // comes to write while another process does (`cubix-api backup` beside the server).
+    db.set_transaction_behavior(TransactionBehavior::Immediate);
     migrate(&db)?;
     Ok(db)
 }
@@ -94,6 +101,8 @@ pub fn open(path: &Path) -> Result<Connection> {
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let db = open(path)?;
+        // Not of `migrate`, which commands run beside the server: a file just received has no message yet.
+        crate::coaching::sweep_media(&db)?;
         let readers = (0..READERS).map(|_| connect(path, "PRAGMA query_only=1;")).collect::<Result<_>>()?;
         Ok(Self { writer: lane("sqlite-write", vec![db])?, readers: lane("sqlite-read", readers)? })
     }
@@ -150,7 +159,7 @@ pub fn migrate(db: &Connection) -> Result<()> {
     // Several algorithms per case arrived after one: the single choice becomes a list of one.
     if !has_column(db, "learned_cases", "algs")? {
         db.execute_batch(
-            "ALTER TABLE learned_cases ADD COLUMN algs TEXT; UPDATE learned_cases SET algs=json_array(alg) WHERE alg IS NOT NULL;",
+            "BEGIN; ALTER TABLE learned_cases ADD COLUMN algs TEXT; UPDATE learned_cases SET algs=json_array(alg) WHERE alg IS NOT NULL; COMMIT;",
         )?;
     }
     // How far a case still being learned has come: discovered, then guided.
@@ -180,7 +189,6 @@ pub fn migrate(db: &Connection) -> Result<()> {
     // Daily results made on a connected cube are verified, their moves kept.
     add_column(db, "daily_results", "verified", "INTEGER NOT NULL DEFAULT 0")?;
     add_column(db, "daily_results", "solution", "TEXT")?;
-    crate::coaching::sweep_media(db)?;
     crate::practice::migrate(db)?;
     crate::sync::migrate(db)?;
     crate::activity::migrate(db)?;
@@ -359,6 +367,30 @@ pub mod tests {
         // A job that panics fails alone.
         assert!(db.call(|_| -> Result<()> { panic!("on purpose") }).await.is_err());
         assert_eq!(db.call(|c| cell(c, "SELECT count(*) FROM users", [])).await.unwrap(), 1);
+        // So does one within a transaction: what is written next is committed.
+        let left_open = |c: &Connection| -> Result<()> {
+            c.execute_batch("BEGIN IMMEDIATE; INSERT INTO users(id,username) VALUES('v','tim')")?;
+            panic!("on purpose")
+        };
+        assert!(db.call(left_open).await.is_err());
+        db.call(|c| exec(c, "INSERT INTO users(id,username) VALUES('w','zoe')", [])).await.unwrap();
+        assert_eq!(db.read(|c| cell(c, "SELECT group_concat(id) FROM users", [])).await.unwrap(), "u,w");
+    }
+
+    /// A command beside the server (`cubix-api backup`) makes it wait, not fail.
+    #[test]
+    fn a_transaction_that_reads_first_waits_to_write() {
+        let dir = TempDir::new();
+        let path = dir.file("cubix.db");
+        let (db, other) = (open(&path).unwrap(), open(&path).unwrap());
+        other.execute_batch("BEGIN IMMEDIATE; INSERT INTO users(id,username) VALUES('u','sam')").unwrap();
+        let writing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        crate::accounts::open(&db, crate::accounts::Key::Name, "tim").unwrap();
+        writing.join().unwrap();
+        assert_eq!(cell(&db, "SELECT count(*) FROM users", []).unwrap(), 2);
     }
 
     /// Stored times are kept to the hundredth; a migration run again changes nothing more.

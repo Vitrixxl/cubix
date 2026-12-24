@@ -158,7 +158,8 @@ pub async fn store(
     loop {
         let data = match &mut req.body {
             Sent::Held(body) => Some(std::mem::take(body)).filter(|b| !b.is_empty()),
-            Sent::Network(body) => next_data(body).await?,
+            // No limit on the whole, which may take minutes on a phone; but a client gone without a word would leave its file.
+            Sent::Network(body) => tokio::time::timeout(crate::IDLE, next_data(body)).await.unwrap_or_else(|_| Err(unread("i/o timeout")))?,
         };
         let Some(data) = data else { break };
         size += data.len() as u64;
@@ -479,17 +480,17 @@ pub fn serve(request: &HeaderMap, headers: HeaderMap, modified: SystemTime, cont
         Some(date.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs())
     };
     // The conditions of RFC 9110, section 13.2.2, in its order.
-    let wanted = match request.get(header::IF_MATCH) {
-        Some(_) => matches_etag(text(request, header::IF_MATCH), &etag, true),
-        None => since(header::IF_UNMODIFIED_SINCE).is_none_or(|date| seconds <= date),
+    let wanted = match text(request, header::IF_MATCH) {
+        "" => since(header::IF_UNMODIFIED_SINCE).is_none_or(|date| seconds <= date),
+        tags => matches_etag(tags, &etag, true),
     };
     if !wanted {
         *res.status_mut() = StatusCode::PRECONDITION_FAILED;
         return Ok(res);
     }
-    let held_already = match request.get(header::IF_NONE_MATCH) {
-        Some(_) => matches_etag(text(request, header::IF_NONE_MATCH), &etag, false),
-        None => since(header::IF_MODIFIED_SINCE).is_some_and(|date| seconds <= date),
+    let held_already = match text(request, header::IF_NONE_MATCH) {
+        "" => since(header::IF_MODIFIED_SINCE).is_some_and(|date| seconds <= date),
+        tags => matches_etag(tags, &etag, false),
     };
     if held_already {
         *res.status_mut() = StatusCode::NOT_MODIFIED;
@@ -775,6 +776,8 @@ pub mod tests {
             (&[("if-modified-since", date)], 304, ""),
             (&[("if-modified-since", "Mon, 21 Sep 2026 14:13:19 GMT")], 200, "0123456789"),
             (&[("if-match", "\"v0\"")], 412, ""),
+            (&[("if-match", "")], 200, "0123456789"),
+            (&[("if-none-match", ""), ("if-modified-since", date)], 304, ""),
             (&[("if-unmodified-since", "Mon, 21 Sep 2026 14:13:19 GMT")], 412, ""),
         ] {
             let (got, text, _) = file(headers);

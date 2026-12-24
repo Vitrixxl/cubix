@@ -17,9 +17,10 @@ COPY api ./
 # compose.dev.yaml adds `seed` (development data); production builds keep none.
 ARG FEATURES=""
 # The crates and what they compile to outlive the image (BuildKit cache mounts): a change to the API recompiles its own
-# package, never SQLite.
+# package, never SQLite. Cargo tells a change by the files' dates, here the commit's: one older than the last build (a
+# branch merged later, a step back) would ship that build's program again without `touch`.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked --mount=type=cache,target=/app/api/target,sharing=locked \
-    cargo build --release --locked --target "$(cat /target)" --features "$FEATURES" \
+    touch src/main.rs && cargo build --release --locked --target "$(cat /target)" --features "$FEATURES" \
     && cp "target/$(cat /target)/release/cubix-api" /cubix-api
 
 # The Debian of the image above: the same C library. The certificate authorities are in the program; curl asks after its health.
