@@ -153,6 +153,8 @@ struct Told {
 
 /// How long a record's confetti falls, in seconds.
 const PARTY: f32 = 2.4;
+/// How much larger the time is while it runs.
+const GROWN: f32 = 1.14;
 
 fn seed() -> u64 { qbix_core::store::now_ms().rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15 }
 
@@ -1056,7 +1058,7 @@ impl Page {
         let f = self.focus.value.clamp(0.0, 1.0);
         let window = ui.ctx().viewport_rect();
         let w = kit::digits_width(ui, &digits, 100.0, running);
-        let size = (big * (1.0 + 0.14 * f)).min(100.0 * room.width() / w.max(1.0));
+        let size = (big * (1.0 + (GROWN - 1.0) * f)).min(100.0 * room.width() / w.max(1.0));
         // As tall as the digits: the line's room above and below them is not the time's.
         let s = vec2(w * size / 100.0, size * 0.74);
         let rest = pos2(room.left(), edge + if ctx.phone { 26.0 } else { 28.0 });
@@ -1064,7 +1066,10 @@ impl Page {
         let rect = Rect::from_min_size(rest + (run - rest) * f, s);
         // Held, the time turns red; ready, green; it warns as the inspection ends.
         let warned = counted.is_some_and(|left| left <= 3);
-        kit::digits(ui, pos2(rect.left(), rect.center().y), &digits, size * pop, running, || mix(mix(if warned { warn() } else { ink() }, bad(), self.hold.value), ok(), self.ready.value));
+        // On the move, the time is the largest it gets, made smaller: only one that stands has pictures of its size.
+        let from = if f > 0.0 { big * GROWN } else { size };
+        if f == 0.0 && !running { kit::digits_ready(ui, [big * GROWN, big]) }
+        kit::digits_from(ui, pos2(rect.left(), rect.center().y), &digits, from, size * pop / from, running, || mix(mix(if warned { warn() } else { ink() }, bad(), self.hold.value), ok(), self.ready.value));
         rect
     }
 
