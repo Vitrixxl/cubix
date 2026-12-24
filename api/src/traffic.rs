@@ -24,7 +24,7 @@ const MAX_IPS: usize = 20_000;
 /// An allowance: `cap` at once, refilled over some seconds.
 #[derive(Clone)]
 pub struct Bucket {
-    tokens: f64,
+    pub tokens: f64,
     pub at: i64,
 }
 

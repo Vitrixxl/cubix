@@ -11,7 +11,7 @@ use crate::{
     pack, practice,
     value::{Map, Value, parse},
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
 
 const TABLES: [&str; 5] = ["sessions", "solves", "learned_cases", "learning_group_orders", "personal_entries"];
@@ -98,7 +98,8 @@ fn page(db: &Connection, uid: &str, after: i64, limit: usize, learning_groups: b
         if ids.items().is_empty() {
             continue;
         }
-        let sql = format!("SELECT * FROM {table} WHERE id IN (SELECT value FROM json_each(?1)) AND user_id=?2");
+        // "+" keeps the owner out of the choice of an index: with it, SQLite plans the statement again at each page.
+        let sql = format!("SELECT * FROM {table} WHERE id IN (SELECT value FROM json_each(?1)) AND +user_id=?2");
         for value in all(db, &sql, params![ids.to_string(), uid])? {
             entities.insert((table, value["id"].as_i64()), value);
         }
@@ -155,14 +156,29 @@ pub fn prune(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Runs `f`, undone however it ends but by its commit, a panic included: left open, a transaction would take in every
+/// write after it, and none would ever be kept.
+fn transact<T>(db: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    let value = f()?;
+    tx.commit()?;
+    Ok(value)
+}
+
 pub fn push(db: &Connection, state: &AppState, uid: &str, caller: &Caller, body: &Value) -> Result<Value> {
     let operations = body["operations"].items();
     if operations.is_empty() || operations.len() > 100 {
         return Err(ApiError::validation());
     }
-    db.execute_batch("BEGIN IMMEDIATE")?;
-    let results = operations.iter().map(|op| apply(db, state, uid, caller, op)).collect::<Result<Vec<_>>>();
-    db.execute_batch(if results.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+    // On the disk before the answer: the app then drops its copy to send. The other writes wait for a checkpoint, and a
+    // power cut undoes them, their ids and their place in the feed given again to other rows.
+    db.execute_batch("PRAGMA synchronous=FULL")?;
+    let results = transact(db, || operations.iter().map(|op| apply(db, state, uid, caller, op)).collect::<Result<Vec<_>>>());
+    db.execute_batch("PRAGMA synchronous=NORMAL")?;
+    if results.is_err() {
+        // Kept, a refused batch sent again every few seconds would never find the tokens it needs.
+        state.allowances.give_back(&format!("solves:{uid}"), caller.taken.take());
+    }
     Ok(Map::from_iter([("results", results?)]).into())
 }
 
@@ -295,6 +311,30 @@ mod tests {
         exec(&device.db, "UPDATE sync_receipts SET at=?", [now() - 31 * DAY_MS]).unwrap();
         prune(&device.db).unwrap();
         assert_eq!(cell(&device.db, "SELECT count(*) FROM sync_receipts", []).unwrap(), 0);
+    }
+
+    /// A push that panics halfway leaves nothing behind it, an open transaction least of all.
+    #[test]
+    fn a_push_that_panics_is_undone() {
+        let device = Device::new();
+        let halfway = || transact(&device.db, || -> Result<()> { exec(&device.db, "UPDATE users SET username='x'", []).and_then(|_| panic!("on purpose")) });
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(halfway)).is_err());
+        assert!(device.db.is_autocommit());
+        assert_eq!(cell(&device.db, "SELECT username FROM users", []).unwrap(), "sam");
+        assert!(device.solve("after", json!({"timeMs": 9000})).is_ok());
+    }
+
+    /// What the app is told is kept is on the disk; the writes after it go back to waiting for a checkpoint.
+    #[test]
+    fn a_push_waits_for_the_disk() {
+        let device = Device::new();
+        let level = || cell(&device.db, "PRAGMA synchronous", []).unwrap();
+        device.db.execute_batch("CREATE TABLE levels(at INTEGER); CREATE TRIGGER told AFTER INSERT ON sync_receipts BEGIN INSERT INTO levels SELECT synchronous FROM pragma_synchronous; END;").unwrap();
+        device.solve("a", json!({"timeMs": 9000})).unwrap();
+        assert_eq!(cell(&device.db, "SELECT at FROM levels", []).unwrap(), 2);
+        assert_eq!(level(), 1);
+        assert!(device.solve("b", json!({"timeMs": -1})).is_err());
+        assert_eq!(level(), 1);
     }
 
     /// A solve timed in phases keeps its splits, rising and within the solve, and other devices pull them as a list.

@@ -17,6 +17,7 @@ use crate::{
 use hyper::header;
 use rusqlite::{Connection, params};
 use std::{
+    cell::Cell,
     collections::HashMap,
     sync::{Mutex, PoisonError},
 };
@@ -170,6 +171,13 @@ impl Allowances {
             *left >= 0
         }))
     }
+
+    /// Gives back what writes took that were then undone.
+    pub fn give_back(&self, key: &str, tokens: u32) {
+        if let Some(bucket) = self.buckets.lock().unwrap_or_else(PoisonError::into_inner).get_mut(key) {
+            bucket.tokens += f64::from(tokens);
+        }
+    }
 }
 
 /// A shared solve's id, 10 random letters and digits (59 bits), the link's only key.
@@ -287,7 +295,7 @@ pub async fn dispatch(state: &'static AppState, mut req: Req) -> Res {
 async fn respond(state: &'static AppState, req: &Req, bytes: &[u8], actor: &mut Option<Actor>) -> Result<Reply> {
     let path = String::from_utf8(route_path(req.path())).map_err(|_| ApiError::validation())?;
     let body = if bytes.is_empty() { json!({}) } else { parse(bytes).ok_or_else(ApiError::validation)? };
-    let query = query(req.query());
+    let mut query = query(req.query());
     let token = req.header(header::AUTHORIZATION).to_owned();
     let client = || key(req.ip).to_string();
     match (req.method(), path.as_str()) {
@@ -344,6 +352,9 @@ async fn respond(state: &'static AppState, req: &Req, bytes: &[u8], actor: &mut 
     }
     let method = req.method().to_owned();
     let reads = method == "GET";
+    // The page that goes with an upload is read once the writer is free again: a year of solves takes it long to pack.
+    let packs = !reads && path == "sync" && query.remove("packed").is_some_and(|v| v == "1");
+    let after = query.get("after").and_then(|after| after.parse().ok()).unwrap_or(0);
     let run = move |db: &Connection| {
         // Looked up before the route runs, so a sign-out still names its account.
         let caller = Caller::new(db, &token)?;
@@ -365,7 +376,13 @@ async fn respond(state: &'static AppState, req: &Req, bytes: &[u8], actor: &mut 
     // GET routes only read: they run on a read-only connection, beside the writer (a stray write fails there).
     let (who, result) = if reads { state.db.read(run).await? } else { state.db.call(run).await? };
     *actor = who;
-    result
+    match (result, actor) {
+        (Ok(Reply::Json(pushed)), Some(who)) if packs => {
+            let uid = who.user.clone();
+            state.db.read(move |db| sync::packed(db, &uid, after, &pushed)).await
+        }
+        (result, _) => result,
+    }
 }
 
 /// Who sends a request: the digest of its bearer token and the account that token opens, resolved once per request.
@@ -373,13 +390,15 @@ async fn respond(state: &'static AppState, req: &Req, bytes: &[u8], actor: &mut 
 pub struct Caller {
     token_hash: Option<String>,
     pub user: Option<Value>,
+    /// The tokens its new solves took.
+    pub taken: Cell<u32>,
 }
 
 impl Caller {
     pub fn new(db: &Connection, authorization: &str) -> Result<Self> {
         let token_hash = accounts::bearer_hash(authorization);
         let user = token_hash.as_ref().map_or(Ok(None), |hash| accounts::by_token_hash(db, hash))?;
-        Ok(Self { token_hash, user })
+        Ok(Self { token_hash, user, ..Self::default() })
     }
 
     /// The account's id, "" for none.
@@ -487,7 +506,7 @@ pub fn route(db: &Connection, state: &AppState, method: &str, path: &str, query:
             );
             all(db, &sql, params![uid, filter.puzzle, filter.solve_mode, filter.scramble_type, mode, limit])?.into()
         }
-        ("POST", ["solves"]) => new_solve(db, state, uid, body)?,
+        ("POST", ["solves"]) => new_solve(db, state, uid, body, caller)?,
         ("PATCH", ["solves", id]) => {
             // Either field may be edited on its own; the other keeps its value.
             let penalty = body.get("penalty").map(|_| choice(body, "penalty", &PENALTIES)).transpose()?;
@@ -565,7 +584,7 @@ fn new_session(db: &Connection, state: &AppState, uid: &str, body: &Value) -> Re
     session_row(required(db, sql, values, "Unknown session")?)
 }
 
-fn new_solve(db: &Connection, state: &AppState, uid: &str, body: &Value) -> Result<Value> {
+fn new_solve(db: &Connection, state: &AppState, uid: &str, body: &Value, caller: &Caller) -> Result<Value> {
     let number = |key: &str| match &body[key] {
         Value::Null => Ok(None),
         v => v.as_f64().map(Some).ok_or_else(ApiError::validation),
@@ -604,6 +623,7 @@ fn new_solve(db: &Connection, state: &AppState, uid: &str, body: &Value) -> Resu
     if !state.allowances.allow(format!("solves:{uid}"), 1000., 60.) {
         return fail(429, "Too many solves at once. Try again in a minute.");
     }
+    caller.taken.set(caller.taken.get() + 1);
     if !state.allowances.solve(db, uid, MAX_SOLVES)? {
         return fail(409, "This account holds 200,000 solves, the most it can keep. Delete old ones to add more.");
     }

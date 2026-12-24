@@ -217,7 +217,7 @@ impl Value {
             Value::Float(f) => Some(Class::Float(*f)),
             Value::Number(raw) => match raw.parse::<i128>() {
                 Ok(n) if (i64::MIN as i128..=u64::MAX as i128).contains(&n) => Some(Class::Int(n)),
-                _ => raw.parse().ok().map(Class::Float),
+                _ => self.as_f64().map(Class::Float),
             },
             _ => None,
         }
@@ -297,12 +297,19 @@ fn write_float(out: &mut Vec<u8>, f: f64) {
         return out.extend_from_slice(b"null");
     }
     let size = f.abs();
-    let text = if size != 0. && !(1e-6..1e21).contains(&size) {
-        let text = format!("{f:e}");
-        if text.contains("e-") { text } else { text.replace('e', "e+") }
-    } else {
-        f.to_string()
-    };
+    let exponent = size != 0. && !(1e-6..1e21).contains(&size);
+    let mut text = if exponent { format!("{f:e}") } else { f.to_string() };
+    // Of two decimals as short and as near, JavaScript writes the even one, and Rust the greater.
+    if let Some(dot) = text.find('.') {
+        let digits = text[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
+        let even = if exponent { format!("{f:.digits$e}") } else { format!("{f:.digits$}") };
+        if even.parse() == Ok(f) {
+            text = even;
+        }
+    }
+    if exponent && !text.contains("e-") {
+        text = text.replace('e', "e+");
+    }
     out.extend_from_slice(text.as_bytes());
 }
 
@@ -766,6 +773,9 @@ mod tests {
         assert_eq!(again(r#" { "b" : 1.0, "a": [1e3, -0, 12345678901234567890, -7], "b": 2.50 } "#), r#"{"a":[1e3,-0,12345678901234567890,-7],"b":2.50}"#);
         let floats = [5., 0.1, 1e20, 1e21, 1.5e-7, 1e-6, -0., 66.7, f64::NAN];
         assert_eq!(json!(floats).to_string(), "[5,0.1,100000000000000000000,1e+21,1.5e-7,0.000001,-0,66.7,null]");
+        // Two decimals as short and as near: the even one, as JavaScript.
+        let ties = ["787513425806537.25", "-166858028853312.125", "8796093022208.0625", "0.50000762939453125", "5.9604644775390625e-7"].map(|text| text.parse::<f64>().unwrap());
+        assert_eq!(json!(ties).to_string(), "[787513425806537.2,-166858028853312.12,8796093022208.062,0.5000076293945312,5.960464477539062e-7]");
         let id = String::from("x");
         assert_eq!(
             json!({"z": null, "id": id, "list": [{"n": 1}, [], null, 2 + 3], "none": None::<i64>}).to_string(),
@@ -795,6 +805,8 @@ mod tests {
         let v = parse(b"[1, 1.0, 1e0, 18446744073709551615, -1, 1e400]").unwrap();
         assert_eq!((v[0].as_i64(), v[1].as_i64(), v[2].as_i64()), (Some(1), None, None));
         assert_eq!((v[1].as_f64(), v[3].as_i64(), v[3].as_u64(), v[4].as_u64(), v[5].as_f64()), (Some(1.), None, Some(u64::MAX), None, None));
+        // Past every float, a number equals nothing, itself included.
+        assert!(v[5] != v[5].clone());
         assert!(v[0] != v[1] && v[1] == v[2] && v[1] == Value::Float(1.) && v[0] == Value::Int(1) && v[0] == 1);
         assert!(json!({"a": 1, "b": [2]}) == parse(br#"{"b":[2],"a":1}"#).unwrap());
     }
