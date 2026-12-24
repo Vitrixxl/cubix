@@ -251,7 +251,7 @@ impl Page {
         if due > self.beeped { crate::ctx::beep() }
         self.beeped = due;
         self.follow();
-        (moving || self.timer.needs_ticks() || self.fmc.is_some(), task)
+        (moving || self.timer.needs_ticks(), task)
     }
 
     fn values(&self, store: &Store) -> Vec<Option<f64>> { self.current_session(store).map_or_else(Vec::new, |s| store.solves_of(s).map(Solve::value).collect()) }
@@ -605,7 +605,13 @@ impl Page {
 
     /// Whether the timer is in the middle of something a page change would lose.
     pub fn running(&self) -> bool { self.timer.phase == Phase::Running }
-    pub fn busy(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Inspecting | Phase::Holding | Phase::Ready) || self.fmc.is_some() }
+    pub fn busy(&self) -> bool { self.timer.needs_ticks() }
+
+    /// How soon what the page shows changes by itself, when nothing of it moves: a time that counts, an attempt's clock.
+    pub fn beat(&self, ctx: &Ctx) -> Option<Duration> {
+        if self.running() { return Some(if ctx.store.settings.hide_running { Duration::from_millis(250) } else { qbix_core::timer::BEAT }) }
+        self.fmc.map(|_| Duration::from_millis(250))
+    }
 
     fn is_open(&self) -> bool { self.open.unwrap_or(false) }
 

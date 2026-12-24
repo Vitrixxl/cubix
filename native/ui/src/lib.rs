@@ -78,6 +78,8 @@ enum Message {
     Key(keyboard::Event),
     Resized(Vec2),
     Dropped(std::path::PathBuf),
+    /// What was pressed or let go of, with when it was.
+    At(Instant, Box<Message>),
     Toast(ToastAction),
     ToastClose,
     /// The build the server offers.
@@ -155,6 +157,8 @@ pub struct App {
     palette_at: usize,
     palette_m: Spring,
     toast_until: Option<Instant>,
+    /// When each of the next frame's events came, in their order, as the window saw them.
+    came: Vec<Instant>,
     last_frame: Option<Instant>,
     moving: bool,
     // The synchronisation.
@@ -252,6 +256,7 @@ impl App {
             palette_m: Spring::dialog(if std::env::var_os("QBIX_PALETTE").is_some() { 1.0 } else { 0.0 }),
             confirmed: false,
             toast_until: None,
+            came: vec![],
             last_frame: None,
             moving: true,
             syncing: false,
@@ -306,7 +311,7 @@ impl App {
 
     /// Sets egui up for the app: its faces and its look. Called before the first frame, and when the theme changes.
     pub fn setup(&mut self, ctx: &egui::Context) {
-        ctx.set_fonts(theme::fonts());
+        if self.egui.is_none() { ctx.set_fonts(theme::fonts()) }
         ctx.all_styles_mut(|style| {
             style.visuals = if theme::is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
             style.visuals.panel_fill = theme::ground().into();
@@ -337,9 +342,14 @@ impl App {
         }
     }
 
+    /// When the events the next frame is given came: a solve is timed on its presses, not on the frames that answer them.
+    pub fn came(&mut self, at: Vec<Instant>) { self.came = at }
+
     /// One frame: what came back from threads, the window's input, the page drawn, what was pressed.
     pub fn ui(&mut self, ui: &mut Ui) {
         if self.egui.is_none() { self.setup(ui.ctx()) }
+        words::begin(ui.ctx());
+        drawn::begin();
         self.subscriptions();
         let now = qbix_core::clock::now();
         let size = ui.max_rect().size();
@@ -348,8 +358,6 @@ impl App {
             self.queue.push_back(Message::Resized(size));
         }
         // The window says it, or the platform did (Linux's comes from the portal, in `new`).
-        words::begin(ui.ctx());
-        drawn::begin();
         let told = match SYSTEM_DARK.load(Ordering::Relaxed) {
             0 => ui.input(|i| i.raw.system_theme).map(|t| t == egui::Theme::Dark).filter(|_| !cfg!(target_os = "linux")),
             v => Some(v == 2),
@@ -360,33 +368,48 @@ impl App {
             self.dark = Some(dark);
             self.queue.push_back(Message::SystemTheme(dark));
         }
+        let events = ui.input(|i| i.events.clone());
+        let came = Some(std::mem::take(&mut self.came)).filter(|c| c.len() == events.len());
+        let when = |i: usize| came.as_ref().map_or(now, |c| c[i]);
         // Keys typed in a field are the field's.
         if !ui.ctx().egui_wants_keyboard_input() {
-            for event in ui.input(|i| i.events.clone()) {
-                if let egui::Event::Key { key, pressed, repeat, modifiers, .. } = event {
+            for (i, event) in events.iter().enumerate() {
+                if let egui::Event::Key { key, pressed, repeat, modifiers, .. } = *event {
                     let key = keyboard::of(key);
-                    self.queue.push_back(Message::Key(if pressed { keyboard::Event::KeyPressed { key, modifiers: keyboard::Modifiers { command: modifiers.command, alt: modifiers.alt }, repeat } } else { keyboard::Event::KeyReleased { key } }));
+                    let key = Message::Key(if pressed { keyboard::Event::KeyPressed { key, modifiers: keyboard::Modifiers { command: modifiers.command, alt: modifiers.alt }, repeat } } else { keyboard::Event::KeyReleased { key } });
+                    self.queue.push_back(Message::At(when(i), Box::new(key)));
                 }
             }
         }
         for file in ui.input(|i| i.raw.dropped_files.clone()) {
             self.queue.push_back(Message::Dropped(file.path().to_path_buf()))
         }
-        if self.moving { self.queue.push_back(Message::Frame(now)) }
+        if self.moving || self.beat().is_some() || self.toast_until.is_some_and(|u| now >= u) { self.queue.push_back(Message::Frame(now)) }
         self.drain();
 
         let mut out = Vec::new();
         self.draw(ui, &mut out);
         // The page may have asked its colour elsewhere: it goes there.
         self.moving |= self.stand.restless();
-        self.queue.extend(out);
+        // What a press did counts from the press, the rest from when it was let go.
+        let button = |down: bool| events.iter().rposition(|e| matches!(e, egui::Event::PointerButton { pressed, .. } if *pressed == down)).map(when);
+        let (pressed, released) = (button(true), button(false));
+        self.queue.extend(out.into_iter().map(|m| match if m.presses() { pressed } else { released.or(pressed) } {
+            Some(at) => Message::At(at, Box::new(m)),
+            None => m,
+        }));
         self.drain();
-        if self.moving {
-            ui.ctx().request_repaint()
-        } else if let Some(u) = self.toast_until {
-            ui.ctx().request_repaint_after(u.saturating_duration_since(qbix_core::clock::now()))
-        }
+        if self.moving { return ui.ctx().request_repaint() }
+        // At rest, a frame only when something is due: the time that counts, the end of what the app had to say.
+        let gone = qbix_core::clock::now() - now;
+        for due in [self.beat(), self.toast_until.map(|u| u - now)].into_iter().flatten() { ui.ctx().request_repaint_after(due.saturating_sub(gone)) }
     }
+
+    /// Whether the next frame is due now, for something on the page moves.
+    pub fn moving(&self) -> bool { self.moving }
+
+    /// How soon a time shown changes by itself.
+    fn beat(&self) -> Option<Duration> { [self.timer.beat(&self.ctx), self.training.beat(), self.challenges.beat()].into_iter().flatten().min() }
 
     fn drain(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
@@ -481,6 +504,7 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        if let Message::At(at, m) = message { return qbix_core::clock::at(at, || self.update(*m)) }
         if let Message::Pick(m) = message {
             self.menu.to(0.0);
             self.moving = true;
@@ -509,7 +533,7 @@ impl App {
             self.before = self.ctx.store.settings.prefs.clone();
         }
         let task = match message {
-            Message::Pick(_) | Message::Confirm(_) => Task::none(),
+            Message::Pick(_) | Message::Confirm(_) | Message::At(..) => Task::none(),
             Message::SubMenu(open) => {
                 // A menu closing keeps what it shows until it is gone.
                 if open != shell::Menu::Closed { self.sub_menu = open }
@@ -568,7 +592,6 @@ impl App {
                     self.toast_until = None;
                     self.toast.to(0.0);
                 }
-                moving |= self.toast_until.is_some();
                 self.moving = moving;
                 Task::batch([task.map(Message::Timer), training_task.map(Message::Training), challenges_task.map(Message::Challenges)])
             }
@@ -906,8 +929,8 @@ impl App {
             self.toast_until = Some(qbix_core::clock::now() + Duration::from_secs(5));
         }
         let shell_moving = [&self.drawer, &self.content, &self.enter, &self.toast, &self.menu].iter().any(|s| !s.settled());
-        self.moving |= shell_moving || self.stand.restless() || self.toast_until.is_some() || self.timer.busy() || self.training.busy() || self.challenges.busy() || self.challenges.tournaments.busy();
-        if !self.moving { self.last_frame = None }
+        self.moving |= shell_moving || self.stand.restless() || self.timer.busy() || self.training.busy() || self.challenges.busy() || self.challenges.tournaments.busy();
+        if !self.moving && self.beat().is_none() { self.last_frame = None }
     }
 
     fn page(&self, section: Section) -> page::View<'_, Message> {
@@ -1047,6 +1070,14 @@ impl App {
             if self.intro < intro::REVEAL { out.clear() }
             intro::paint(ui.ctx(), self.intro, self.ctx.phone);
         }
+    }
+}
+
+impl Message {
+    /// Whether it is a timer's pad pressed: what else a pointer does is done as it is let go.
+    fn presses(&self) -> bool {
+        use challenges::Msg::Tournaments;
+        matches!(self, Message::Timer(timer::Msg::Press) | Message::Training(training::Msg::Press) | Message::Challenges(challenges::Msg::Press | Tournaments(tournaments::Msg::Press)))
     }
 }
 

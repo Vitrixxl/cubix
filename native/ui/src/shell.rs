@@ -762,7 +762,8 @@ pub fn dialog_at<M>(ui: &mut Ui, m: f32, close: M, width: f32, top: Option<f32>,
     let w = width.min(window.width() - 32.0 - 2.0 * DIALOG_PAD) + 2.0 * DIALOG_PAD;
     // As tall as what it holds, within the window: past that, what it says scrolls between its title and its answers.
     let room = window.height() - 48.0 - top.map_or(0.0, |y| y - window.top());
-    let h = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(200.0).min(room.max(160.0));
+    let held = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(200.0);
+    let h = held.min(room.max(160.0));
     let rect = match top { Some(y) => Rect::from_min_size(pos2(window.center().x - w / 2.0, y), vec2(w, h)), None => Rect::from_center_size(window.center(), vec2(w, h)) };
     let ctx = ui.ctx().clone();
     let used = kit::modal(&ctx, || float(ui, egui::Id::unique("dialog-layer"), rect, m, |ui| {
@@ -788,7 +789,7 @@ pub fn dialog_at<M>(ui: &mut Ui, m: f32, close: M, width: f32, top: Option<f32>,
         });
         used + 2.0 * DIALOG_PAD + foot_h
     }));
-    if (used - h).abs() > 0.5 {
+    if (used - held).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, used));
         ui.ctx().request_repaint();
     }

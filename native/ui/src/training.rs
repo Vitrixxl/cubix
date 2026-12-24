@@ -717,7 +717,10 @@ impl Page {
 
     /// Whether a try is being timed: the whole window then stops it.
     pub fn running(&self) -> bool { self.timer.phase == Phase::Running }
-    pub fn busy(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready) }
+    pub fn busy(&self) -> bool { self.timer.needs_ticks() }
+
+    /// How soon a time that counts changes, when nothing moves.
+    pub fn beat(&self) -> Option<Duration> { self.running().then_some(qbix_core::timer::BEAT) }
 
     pub fn update(&mut self, msg: Msg, ctx: &mut Ctx) -> Task<Msg> {
         let now = qbix_core::clock::now();

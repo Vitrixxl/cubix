@@ -53,7 +53,10 @@ impl Spring {
             self.value += self.velocity * h;
             left -= h;
         }
-        if (self.value - self.target).abs() < 0.0004 && self.velocity.abs() < 0.004 {
+        // Near enough for what it moves: a place far along the window, in points, has no finer steps left to take, and
+        // would ask for frames for ever.
+        let hair = (self.target.abs() * 1e-5).max(0.0004);
+        if (self.value - self.target).abs() < hair && self.velocity.abs() < hair * 10.0 {
             self.value = self.target;
             self.velocity = 0.0;
         }
@@ -74,5 +77,17 @@ mod tests {
         }
         assert_eq!(s.value, 1.0);
         assert!(frames < 120, "takes {frames} frames");
+    }
+
+    /// Places in the window are far from nought, where numbers are coarser.
+    #[test]
+    fn settles_far_along() {
+        for (from, to) in [(0.0, 411.3), (900.5, 380.0), (2000.0, 1999.0), (3840.0, 1.0)] {
+            for fps in [30.0, 60.0, 90.0, 120.0, 144.0] {
+                let mut s = super::Spring::smooth(from);
+                s.to(to);
+                assert!((0..240).any(|_| !s.step(1.0 / fps)), "{from} to {to} at {fps} a second still moves");
+            }
+        }
     }
 }

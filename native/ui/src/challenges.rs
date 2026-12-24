@@ -205,7 +205,10 @@ impl Page {
         (moving || self.timer.needs_ticks() || matches!(self.duel, Duel::Searching { .. }), task)
     }
 
-    pub fn busy(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready) || matches!(self.duel, Duel::Searching { .. }) }
+    pub fn busy(&self) -> bool { self.timer.needs_ticks() || matches!(self.duel, Duel::Searching { .. }) }
+
+    /// How soon a time that counts changes, when nothing moves.
+    pub fn beat(&self) -> Option<std::time::Duration> { (self.timer.phase == Phase::Running || self.tournaments.running()).then_some(qbix_core::timer::BEAT) }
 
     fn follow(&mut self, ctx: &Ctx) {
         let phase = self.timer.phase;
