@@ -247,8 +247,10 @@ impl Play {
     fn playing_view<M: Clone>(&self, ui: &mut Ui, ctx: &Ctx, m: &Value, out: &mut Vec<M>, press_m: M, release_m: M, penalty_m: impl Fn(Penalty) -> M, forfeit: M, close: M) {
         let players: Vec<String> = (0..2).map(|i| m["players"][i]["username"].as_str().unwrap_or("?").to_string()).collect();
         let score = &m["score"];
-        let (sets, points) = (|i: usize| score["sets"][i].as_i64().unwrap_or(0), |i: usize| score["points"][i].as_i64().unwrap_or(0));
         let status = m["status"].as_str().unwrap_or("");
+        // The points are those of the set being played: once the match is over, what it ended on.
+        let sets = |i: usize| score["sets"][i].as_i64().unwrap_or(0);
+        let points = |i: usize| if matches!(status, "done" | "cancelled") { tally(m)[i] } else { score["points"][i].as_i64().unwrap_or(0) };
         let solves = self.solves();
         let current = self.current();
         let running = self.timer.needs_ticks();
@@ -549,11 +551,10 @@ impl Page {
                 kit::sec(ui, name, None, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     for m in matches.iter().filter(|m| n(m, "round") == round) {
-                        let sc = &m["score"]["sets"];
-                        let (a, b) = (sc[0].as_i64().unwrap_or(0), sc[1].as_i64().unwrap_or(0));
+                        let [a, b] = tally(m);
                         let live = matches!(m["status"].as_str(), Some("ready" | "live"));
                         let player = |i: usize, mine: i64, theirs: i64| {
-                            let won = mine > theirs;
+                            let won = m["winner"].as_str().map_or(mine > theirs, |w| m["players"][i]["id"] == w);
                             (m["players"][i]["username"].as_str().unwrap_or("—").to_string(), 14.0, if won { 600 } else { 400 }, if won { ink() } else { ink3() })
                         };
                         let (p0, p1) = (player(0, a, b), player(1, b, a));
@@ -571,6 +572,12 @@ impl Page {
             }));
         }));
     }
+}
+
+/// What a match stands at: the sets won by each, or the solves where a single set decides.
+fn tally(m: &Value) -> [i64; 2] {
+    let of = &m["score"][if n(m, "sets") > 1 { "sets" } else { "solves" }];
+    [0, 1].map(|i| of[i].as_i64().unwrap_or(0))
 }
 
 /// What registers to a tournament, or leaves it. A phone's line only says that one is registered: its sheet is where one

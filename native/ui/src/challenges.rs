@@ -121,6 +121,8 @@ pub struct Page {
     pub tournaments: tournaments::Page,
     /// The records shown over a phone's duel card while there is no duel yet.
     bests: crate::ctx::Ahead<qbix_core::puzzles::Context, [Option<f64>; 3]>,
+    /// The day's scramble, by the day and the event: a whole cube is solved to find it.
+    scramble: crate::ctx::Ahead<(String, String), String>,
 }
 
 /// The WCA's id of the event chosen (Blindfolded's 333bf for the 3×3's blindfolded mode).
@@ -152,6 +154,7 @@ impl Page {
             wca: crate::wca::Page::new(),
             tournaments: tournaments::Page::new(),
             bests: Default::default(),
+            scramble: Default::default(),
         }
     }
 
@@ -824,7 +827,11 @@ impl Page {
     /// own the full colour; one's time and place on it, then the days before.
     fn daily_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let (day, phone, low) = (daily::today(), ctx.phone, Self::low(ctx));
-        let scramble = daily::scramble(&day, &Self::daily_event(ctx));
+        let key = (day.clone(), Self::daily_event(ctx));
+        let scramble = self.scramble.get(ctx, key.clone(), move |_| daily::scramble(&key.0, &key.1));
+        // The first one comes a few frames after the page.
+        let there = kit::glide(ui.ctx(), egui::Id::unique("daily-scramble"), 0.0, Some(scramble.is_some() as u8 as f32), Spring::smooth).clamp(0.0, 1.0);
+        let scramble = scramble.map(|s| s.to_string()).unwrap_or_default();
         let a = self.chrome();
         let room = kit::rest(ui);
         let (began, ended) = kit::hold(ui, room, "daily-pad");
@@ -840,7 +847,7 @@ impl Page {
             let left = edge - ui.cursor().top() - 8.0;
             let first = match (phone, scramble.len() > 180) { (true, true) => 14.5, (true, false) => 20.0, (false, true) => 18.0, _ => 26.0 };
             let lay = |size: f32| {
-                let mut job = egui::text::LayoutJob::simple(scramble.replace(' ', "\u{2002}"), egui::FontId::new(size, crate::theme::text(500)), fade(ink2(), a).into(), ui.available_width());
+                let mut job = egui::text::LayoutJob::simple(scramble.replace(' ', "\u{2002}"), egui::FontId::new(size, crate::theme::text(500)), fade(ink2(), a * there).into(), ui.available_width());
                 for section in &mut job.sections { section.format.line_height = Some(size * if low { 1.3 } else { 1.5 }) }
                 ui.fonts_mut(|f| f.layout_job(job))
             };
@@ -927,7 +934,11 @@ pub fn race<S: ?Sized>(ui: &mut Ui, state: &mut S, score: impl FnOnce(&mut Ui, b
     let aside = Rect::from_min_max(pos2(main.right() + 32.0, room.top()), room.max);
     let ((), used) = kit::place(ui, if low { aside } else { main }, Align::Min, |ui| score(ui, room.height() < 620.0));
     let (left, beside) = if low { (main, Rect::from_min_max(pos2(aside.left(), aside.top() + used.y + gap), aside.max)) } else { (Rect::from_min_max(pos2(main.left(), main.top() + used.y + gap), main.max), aside) };
-    kit::place(ui, left, Align::Min, |ui| stage(ui, state));
+    kit::place(ui, left, Align::Min, |ui| {
+        // What takes its place slides within it, clear of what is beside.
+        if !kit::phone() { ui.shrink_clip_rect(left) }
+        stage(ui, state)
+    });
     // The words of a chat need some height.
     if !kit::phone() && beside.height() > 120.0 { kit::place(ui, beside, Align::Min, |ui| side(ui, state)); }
 }
