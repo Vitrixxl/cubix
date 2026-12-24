@@ -565,6 +565,12 @@ impl Store {
         self.solves.insert(i, solve);
     }
 
+    /// Where the solve `id`, made at `at`, is: they are in the order they were made in.
+    pub fn place_of(&self, id: i64, at: Stamp) -> Option<usize> {
+        let from = self.solves.partition_point(|s| s.created_at < at);
+        (from..self.solves.len()).map_while(|i| Some((i, self.solves.get(i).filter(|s| s.created_at == at)?.id))).find(|s| s.1 == id).map(|s| s.0).or_else(|| self.solves.place(&id))
+    }
+
     pub fn session_row(&self, id: i64) -> Option<&Session> { self.sessions.find(&id) }
 
     /// The solves of a session, oldest first.

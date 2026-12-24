@@ -1,6 +1,7 @@
 //! The account's synchronisation: the outbox goes up a batch at a time (POST /sync), the changes since the device's
 //! cursor come down (GET /sync). The interface runs the calls away from its thread; these functions say what to send
 //! and fold the answers into the store.
+use crate::date::Stamp;
 use crate::store::{Op, Session, Solve, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -155,7 +156,7 @@ pub fn merge(store: &mut Store, page: Page) {
     changes.sort_by_key(|c| c.kind == "solves");
     let mut sessions: HashMap<i64, i64> = store.sessions.iter().filter_map(|s| Some((s.server_id?, s.id))).collect();
     let asked: HashSet<i64> = changes.iter().filter(|c| c.kind == "solves").map(|c| c.id).collect();
-    let mut solves: HashMap<i64, i64> = if asked.is_empty() { HashMap::new() } else { store.solves.iter().map(|s| (s.server_id.unwrap_or(s.id), s.id)).filter(|s| asked.contains(&s.0)).collect() };
+    let mut solves: HashMap<i64, (i64, Stamp)> = if asked.is_empty() { HashMap::new() } else { store.solves.iter().map(|s| (s.server_id.unwrap_or(s.id), (s.id, s.created_at))).filter(|s| asked.contains(&s.0)).collect() };
     for change in changes {
         match change.kind.as_str() {
             "sessions" => {
@@ -173,20 +174,29 @@ pub fn merge(store: &mut Store, page: Page) {
             }
             "solves" => {
                 let here = solves.get(&change.id).copied();
-                let local = here.unwrap_or(change.id);
+                let local = here.map_or(change.id, |h| h.0);
+                let place = |store: &Store| here.and_then(|(id, at)| store.place_of(id, at));
                 match change.value.and_then(|v| serde_json::from_value::<Solve>(v).ok()) {
                     Some(mut s) => {
                         if waits.contains(&(false, local)) { continue }
                         s.id = local;
                         s.server_id = Some(change.id);
                         if let Some(sid) = s.session_id { s.session_id = Some(sessions.get(&sid).copied().unwrap_or(sid)) }
-                        if here.is_some() && let Some(i) = store.solves.place(&local) { store.solves.remove(i); }
-                        store.insert(s);
-                        solves.insert(change.id, local);
+                        solves.insert(change.id, (local, s.created_at));
+                        match place(store) {
+                            // What this device sent up comes back as it is: nothing changes.
+                            Some(i) if store.solves.get(i) == Some(&s) => {}
+                            Some(i) if here.is_some_and(|h| h.1 == s.created_at) => if let Some(row) = store.solves.get_mut(i) { *row = s },
+                            i => {
+                                if let Some(i) = i { store.solves.remove(i); }
+                                store.insert(s);
+                            }
+                        }
                     }
                     None => {
                         // A deletion on another device wins over an edit waiting here.
-                        if solves.remove(&change.id).is_some() && let Some(i) = store.solves.place(&local) { store.solves.remove(i); }
+                        if let Some(i) = place(store) { store.solves.remove(i); }
+                        solves.remove(&change.id);
                         if waits.contains(&(false, local)) { store.outbox.retain(|o| !(o.local == local && matches!(o.kind.as_str(), "penalty" | "comment" | "solution" | "delete"))) }
                     }
                 }
@@ -266,6 +276,15 @@ mod tests {
         assert_eq!((s.solves.len(), s.get(901).unwrap().time_ms), (1, 8_600));
         merge(&mut s, page(3, json!([{ "kind": "solves", "id": 901, "value": null }, solve(901, 9_000)])));
         assert_eq!((s.solves.len(), s.get(901).unwrap().time_ms), (1, 9_000));
+        // Told as it is here, nothing changes; made at another time, it goes in its place.
+        merge(&mut s, page(4, json!([solve(902, 7_000), solve(903, 6_000)])));
+        let before = s.state();
+        merge(&mut s, page(5, json!([solve(902, 7_000)])));
+        assert_eq!(s.state(), before);
+        let mut later = solve(901, 9_100);
+        later["value"]["created_at"] = json!("2026-11-23T10:00:00.000Z");
+        merge(&mut s, page(6, json!([later, solve(902, 7_200)])));
+        assert_eq!(s.solves.iter().map(|x| (x.id, x.time_ms)).collect::<Vec<_>>(), [(902, 7_200), (903, 6_000), (901, 9_100)]);
     }
 
     #[test]
