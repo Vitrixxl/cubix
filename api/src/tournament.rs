@@ -114,6 +114,10 @@ fn seat_of(row: &Value, uid: &str) -> Option<usize> {
     ["player_a", "player_b"].iter().position(|seat| row[*seat] == uid)
 }
 
+fn ids(db: &Connection, sql: &str, params: impl Params) -> Result<Vec<i64>> {
+    Ok(all(db, sql, params)?.iter().filter_map(|row| row["id"].as_i64()).collect())
+}
+
 fn players_of(row: &Value) -> Vec<String> {
     ["player_a", "player_b"].iter().filter_map(|seat| row[*seat].as_str().map(str::to_owned)).collect()
 }
@@ -141,7 +145,7 @@ pub fn match_list(db: &Connection, sql: &str, params: impl Params) -> Result<Vec
     let matches = all(db, &format!("{MATCHES} {sql}"), params)?;
     let ids = Value::list(matches.iter().map(|m| m["id"].clone())).to_string();
     let mut solves: HashMap<i64, Vec<Value>> = HashMap::new();
-    for solve in all(db, "SELECT * FROM match_solves WHERE match_id IN (SELECT value FROM json_each(?)) ORDER BY match_id,number", [ids])? {
+    for solve in all(db, "SELECT match_id,a_ms,a_penalty,b_ms,b_penalty FROM match_solves WHERE match_id IN (SELECT value FROM json_each(?)) ORDER BY match_id,number", [ids])? {
         solves.entry(solve["match_id"].as_i64().unwrap_or(0)).or_default().push(solve);
     }
     let of = |m: &Value| solves.get(&m["id"].as_i64()?).map(Vec::as_slice);
@@ -237,7 +241,9 @@ fn group_changed(db: &Connection, state: &AppState, row: &Value) -> Result<()> {
 
 /// Sends the match as it stands to whoever has it open.
 fn publish(db: &Connection, state: &AppState, id: i64) -> Result<()> {
-    state.matches.publish(id, match_view(db, &match_row(db, id)?, true)?);
+    if state.matches.open(id) {
+        state.matches.publish(id, match_view(db, &match_row(db, id)?, true)?);
+    }
     Ok(())
 }
 
@@ -329,9 +335,9 @@ fn tournament_row(db: &Connection, id: i64) -> Result<Value> {
     required(db, &format!("{} WHERE t.id=?", tournaments("")), [id], UNKNOWN_TOURNAMENT)
 }
 
-/// `tournaments`' columns for the account ?2: whether it is registered, and its match to play.
+/// `tournaments`' columns for the account ?2: whether it is registered, and its match to play (only one under way has any).
 const MINE: &str = ",EXISTS(SELECT 1 FROM tournament_players p WHERE p.tournament_id=t.id AND p.user_id=?2) registered,
-      (SELECT id FROM matches m WHERE m.tournament_id=t.id AND m.status IN ('ready','live') AND (m.player_a=?2 OR m.player_b=?2)) my_match";
+      (SELECT id FROM matches m WHERE t.status='running' AND m.tournament_id=t.id AND m.status IN ('ready','live') AND (m.player_a=?2 OR m.player_b=?2)) my_match";
 
 /// A tournament, for the account `uid` ("" for none).
 fn view(db: &Connection, t: &Value, uid: &str) -> Result<Value> {
@@ -391,11 +397,9 @@ pub fn list(db: &Connection, group: Option<i64>, uid: &str) -> Result<Value> {
         Some(_) => "t.group_id IS ?1",
         None => "(t.group_id IS NULL OR t.group_id IN (SELECT group_id FROM group_members WHERE user_id=?2 AND role!='invited'))",
     };
-    let sql = format!(
-        "{} WHERE {scope} ORDER BY CASE WHEN t.status IN ('open','running') THEN 0 ELSE 1 END,
-          CASE WHEN t.status IN ('open','running') THEN t.starts_at ELSE -t.starts_at END LIMIT 100",
-        tournaments(MINE)
-    );
+    let order = "ORDER BY CASE WHEN t.status IN ('open','running') THEN 0 ELSE 1 END,CASE WHEN t.status IN ('open','running') THEN t.starts_at ELSE -t.starts_at END";
+    // The ones shown first, then what is counted and joined for each.
+    let sql = format!("{} WHERE t.id IN (SELECT t.id FROM tournaments t WHERE {scope} {order} LIMIT 100) {order}", tournaments(MINE));
     let rows = all(db, &sql, params![group, uid])?;
     Ok(rows.iter().map(|t| view(db, t, uid)).collect::<Result<Vec<_>>>()?.into())
 }
@@ -481,7 +485,9 @@ fn register(db: &Connection, state: &AppState, id: i64, uid: &str, join: bool) -
         return fail(409, "Registration is closed: the tournament has started.");
     }
     if join {
-        if t["max_players"].as_i64().is_some_and(|limit| t["players"].as_i64().unwrap_or(0) >= limit) {
+        // Asked again (its answer lost), a registration stands, even in a tournament now full.
+        let registered = one(db, "SELECT 1 FROM tournament_players WHERE tournament_id=? AND user_id=?", params![id, uid])?.is_some();
+        if !registered && t["max_players"].as_i64().is_some_and(|limit| t["players"].as_i64().unwrap_or(0) >= limit) {
             return fail(409, "The tournament is full.");
         }
         exec(db, "INSERT OR IGNORE INTO tournament_players(tournament_id,user_id,registered_at) VALUES(?,?,?)", params![id, uid, now()])?;
@@ -598,18 +604,89 @@ fn withdraw(db: &Connection, state: &AppState, id: i64, uid: &str) -> Result<Val
     required(db, "SELECT 1 FROM tournament_players WHERE tournament_id=? AND user_id=?", params![id, uid], UNKNOWN_TOURNAMENT)?;
     match t["status"].text() {
         "open" => return register(db, state, id, uid, false),
-        "running" => {}
+        "running" => give_up(db, state, &t, uid)?,
         _ => return fail(409, "This tournament is over."),
     }
-    exec(db, "UPDATE tournament_players SET withdrawn=1 WHERE tournament_id=? AND user_id=?", params![id, uid])?;
-    if let Some(playing) = playing_in(db, &t["id"], uid)?.as_i64() {
-        let row = match_row(db, playing)?;
-        finish(db, state, &row, 1 - seat_of(&row, uid).unwrap_or(0), true)?;
-        publish(db, state, playing)?;
-    } else {
-        changed(db, state, &t)?;
-    }
     detail(db, id, uid)
+}
+
+fn give_up(db: &Connection, state: &AppState, t: &Value, uid: &str) -> Result<()> {
+    exec(db, "UPDATE tournament_players SET withdrawn=1 WHERE tournament_id=? AND user_id=?", params![t["id"], uid])?;
+    let Some(playing) = playing_in(db, &t["id"], uid)?.as_i64() else { return changed(db, state, t) };
+    let row = match_row(db, playing)?;
+    finish(db, state, &row, 1 - seat_of(&row, uid).unwrap_or(0), true)?;
+    publish(db, state, playing)
+}
+
+/// An account leaves a group (or, by none, goes with everything it owns) and what it plays there: its app would stay in a
+/// competition it can no longer open, and its opponents would wait for it for ever.
+pub fn leave(db: &Connection, state: &AppState, uid: &str, group: Option<i64>) -> Result<()> {
+    if group.is_none() {
+        for own in ids(db, "SELECT id FROM social_groups WHERE owner_id=?", [uid])? {
+            close(db, state, own)?;
+        }
+    }
+    let sql = "SELECT t.* FROM tournament_players p JOIN tournaments t ON t.id=p.tournament_id
+         WHERE p.user_id=?1 AND p.withdrawn=0 AND t.status IN ('open','running') AND (?2 IS NULL OR t.group_id=?2)";
+    for t in all(db, sql, params![uid, group])? {
+        if t["status"] == "running" {
+            give_up(db, state, &t, uid)?;
+        } else {
+            exec(db, "DELETE FROM tournament_players WHERE tournament_id=? AND user_id=?", params![t["id"], uid])?;
+            changed(db, state, &t)?;
+        }
+    }
+    let sql = format!("{MATCHES} WHERE m.tournament_id IS NULL AND m.status IN ('waiting','ready','live') AND (m.player_a=?1 OR m.player_b=?1) AND (?2 IS NULL OR m.group_id=?2)");
+    for battle in all(db, &sql, params![uid, group])? {
+        if battle["status"] == "live" {
+            finish(db, state, &battle, 1 - seat_of(&battle, uid).unwrap_or(0), true)?;
+            publish(db, state, battle["id"].as_i64().unwrap_or(0))?;
+        } else {
+            call_off(db, state, &battle)?;
+        }
+    }
+    Ok(())
+}
+
+/// A group about to be deleted: its tournaments and battles stop first, so that the players' apps let them go.
+pub fn close(db: &Connection, state: &AppState, group: i64) -> Result<()> {
+    for t in ids(db, "SELECT id FROM tournaments WHERE group_id=? AND status IN ('open','running')", [group])? {
+        cancel(db, state, t)?;
+    }
+    let sql = format!("{MATCHES} WHERE m.group_id=? AND m.tournament_id IS NULL AND m.status IN ('waiting','ready','live')");
+    all(db, &sql, [group])?.iter().try_for_each(|battle| call_off(db, state, battle))
+}
+
+fn call_off(db: &Connection, state: &AppState, battle: &Value) -> Result<()> {
+    exec(db, "UPDATE matches SET status='cancelled',finished_at=? WHERE id=?", params![now(), battle["id"]])?;
+    announce(db, state, battle, "cancelled")?;
+    group_changed(db, state, battle)?;
+    publish(db, state, battle["id"].as_i64().unwrap_or(0))
+}
+
+/// What would wait for ever, looked for when the server starts: players gone without giving up what they played (before
+/// `leave` did it for them), and rounds over but not closed (the server stopped between the two).
+fn mend(db: &Connection, state: &AppState) -> Result<()> {
+    let sql = "SELECT p.user_id,t.group_id FROM tournaments t JOIN tournament_players p ON p.tournament_id=t.id
+         WHERE t.status IN ('open','running') AND t.group_id IS NOT NULL AND p.withdrawn=0
+         UNION SELECT u.id,m.group_id FROM matches m JOIN users u ON u.id IN (m.player_a,m.player_b)
+         WHERE m.status IN ('waiting','ready','live') AND m.tournament_id IS NULL AND m.group_id IS NOT NULL";
+    for row in all(db, sql, [])? {
+        if let (Some(uid), Some(group)) = (row["user_id"].as_str(), row["group_id"].as_i64())
+            && social::member(db, group, uid, false).is_err()
+        {
+            leave(db, state, uid, Some(group))?;
+        }
+    }
+    // A deleted account leaves its seat empty.
+    let sql = format!("{MATCHES} WHERE m.status IN ('ready','live') AND (m.player_a IS NULL OR m.player_b IS NULL) OR m.status='waiting' AND m.tournament_id IS NULL AND m.player_a IS NULL");
+    for row in all(db, &sql, [])? {
+        match ["player_a", "player_b"].iter().position(|seat| !row[*seat].is_null()) {
+            Some(seat) if playing(&row) => finish(db, state, &row, seat, true)?,
+            _ => call_off(db, state, &row)?,
+        }
+    }
+    ids(db, "SELECT id FROM tournaments WHERE status='running'", [])?.into_iter().try_for_each(|id| advance(db, state, id))
 }
 
 /// What the account is in the middle of, which the app keeps it in until it is over or given up: a battle ready or under
@@ -629,8 +706,10 @@ pub fn cancel(db: &Connection, state: &AppState, id: i64) -> Result<()> {
     if t["status"] != "open" && t["status"] != "running" {
         return fail(409, "This tournament is over.");
     }
+    let stopped = ids(db, "SELECT id FROM matches WHERE tournament_id=? AND status NOT IN ('done','cancelled')", [id])?;
     exec(db, "UPDATE tournaments SET status='cancelled',finished_at=? WHERE id=?", [now(), id])?;
     exec(db, "UPDATE matches SET status='cancelled' WHERE tournament_id=? AND status NOT IN ('done','cancelled')", [id])?;
+    stopped.into_iter().try_for_each(|id| publish(db, state, id))?;
     changed(db, state, &t)
 }
 
@@ -648,8 +727,8 @@ pub fn award(db: &Connection, state: &AppState, id: i64, winner: &str) -> Result
 
 /// Starts every tournament whose date has come.
 fn due(db: &Connection, state: &AppState) -> Result<()> {
-    let rows = all(db, "SELECT id FROM tournaments WHERE status='open' AND starts_at<=?", [now()])?;
-    rows.iter().filter_map(|row| row["id"].as_i64()).try_for_each(|id| start(db, state, id))
+    let due = ids(db, "SELECT id FROM tournaments WHERE status='open' AND starts_at<=?", [now()])?;
+    due.into_iter().try_for_each(|id| start(db, state, id))
 }
 
 /// The administration's view: every tournament open to all, the latest first, with its entrants.
@@ -660,6 +739,9 @@ pub fn admin_list(db: &Connection) -> Result<Value> {
 
 pub fn delete(db: &Connection, state: &AppState, id: i64) -> Result<Value> {
     let (t, users) = (tournament_row(db, id)?, entrants(db, id)?);
+    if t["status"] == "running" {
+        cancel(db, state, id)?;
+    }
     exec(db, "DELETE FROM tournaments WHERE id=?", [id])?;
     social::notify(db, state, &users, "tournament", json!({"tournament": id, "deleted": true}));
     group_changed(db, state, &t)?;
@@ -668,8 +750,9 @@ pub fn delete(db: &Connection, state: &AppState, id: i64) -> Result<Value> {
 
 /// A group's latest battles, the ones under way first.
 pub fn battles(db: &Connection, group: i64) -> Result<Vec<Value>> {
-    let sql = "WHERE m.group_id=? AND m.tournament_id IS NULL ORDER BY CASE WHEN m.status IN ('waiting','ready','live') THEN 0 ELSE 1 END,m.created_at DESC LIMIT 30";
-    match_list(db, sql, [group])
+    let order = "ORDER BY CASE WHEN m.status IN ('waiting','ready','live') THEN 0 ELSE 1 END,m.created_at DESC";
+    // The ones shown first, then what is joined for each.
+    match_list(db, &format!("WHERE m.id IN (SELECT m.id FROM matches m WHERE m.group_id=? AND m.tournament_id IS NULL {order} LIMIT 30) {order}"), [group])
 }
 
 /// A new battle, waiting for its opponent; its card goes to the conversation it was launched from.
@@ -769,15 +852,12 @@ pub fn route(db: &Connection, state: &AppState, method: &str, parts: &[&str], bo
         }
         // A battle withdrawn by its challenger, or declined by the member challenged, before it starts.
         ("DELETE", ["matches", m]) => {
-            let m = id(m)?;
-            let row = match_row(db, m)?;
+            let row = match_row(db, id(m)?)?;
             let waiting = row["status"] == "waiting" || row["status"] == "ready";
             if !row["tournament_id"].is_null() || seat_of(&row, uid).is_none() || !waiting {
                 return fail(409, "This battle cannot be called off.");
             }
-            exec(db, "UPDATE matches SET status='cancelled',finished_at=? WHERE id=?", [now(), m])?;
-            announce(db, state, &row, "cancelled")?;
-            group_changed(db, state, &row)?;
+            call_off(db, state, &row)?;
             Ok(json!({"ok": true}))
         }
         // A group's organisers give a match of its tournament to a player (a no-show).
@@ -799,6 +879,9 @@ pub fn route(db: &Connection, state: &AppState, method: &str, parts: &[&str], bo
 
 /// Starts the tournaments whose date has come, every few seconds.
 pub async fn run(state: &'static AppState) {
+    if let Err(error) = state.db.call(|db| mend(db, state)).await {
+        eprintln!("Tournaments: {}", error.message);
+    }
     let mut interval = tokio::time::interval(Duration::from_secs(5));
     loop {
         interval.tick().await;
@@ -823,11 +906,14 @@ struct Room {
 }
 
 impl Room {
-    fn send(&mut self, value: Value) {
-        self.last = value;
+    /// Tells everyone here how the match stands, unless they know: someone who watches comes and goes unseen.
+    fn send(&mut self, mut value: Value) {
         let present = [0, 1].map(|seat| self.viewers.iter().any(|viewer| viewer.seat == Some(seat)));
-        self.last.set("present", json!(present));
-        self.tell(None, json!({"type": "state", "match": self.last}));
+        value.set("present", json!(present));
+        if value != self.last {
+            self.last = value;
+            self.tell(None, json!({"type": "state", "match": self.last}));
+        }
     }
 
     /// A message to everyone here, written once, but the one it comes from.
@@ -848,6 +934,10 @@ impl Live {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn open(&self, id: i64) -> bool {
+        self.rooms().contains_key(&id)
+    }
+
     /// The match changed: everyone who has it open hears.
     fn publish(&self, id: i64, value: Value) {
         if let Some(room) = self.rooms().get_mut(&id) {
@@ -858,11 +948,15 @@ impl Live {
     fn join(&self, id: i64, viewer: Viewer, value: Value) {
         let mut rooms = self.rooms();
         let room = rooms.entry(id).or_default();
-        // The same app opening the match again (in another tab) hears its state again, in the same seat.
-        if !room.viewers.iter().any(|known| known.id == viewer.id) {
-            room.viewers.push(viewer);
-        }
+        // The same app opening the match again (in another tab, or once its player) hears its state again, in its seat.
+        room.viewers.retain(|known| known.id != viewer.id);
+        let (known, tx) = (room.last.clone(), viewer.tx.clone());
+        room.viewers.push(viewer);
         room.send(value);
+        // Nothing new for the others: told alone.
+        if room.last == known {
+            let _ = tx.send(message("match", json!({"type": "state", "match": known})));
+        }
     }
 
     pub fn leave(&self, id: i64, viewer: &str) {
@@ -874,8 +968,7 @@ impl Live {
             rooms.remove(&id);
             return;
         }
-        let last = room.last.take();
-        room.send(last);
+        room.send(room.last.clone());
         if let Some(seat) = seat {
             room.tell(None, json!({"type": "timer", "match": id, "seat": seat, "phase": "idle"}));
         }
@@ -896,15 +989,18 @@ pub async fn received(client: &mut Client, body: Value) {
     let seat = client.matches.get(&id).copied();
     let result = match (body["type"].text(), seat) {
         ("join", _) => {
-            let token = client.token.clone();
-            let join = state.db.read(move |db| {
+            let (token, app, tx) = (client.token.clone(), client.id.clone(), client.tx.clone());
+            // Among the moves (`call`, not `read`): everyone is sent the match as read here, which must not be older than the
+            // last move they saw.
+            let join = state.db.call(move |db| {
                 let user = signed_in(db, &token)?;
                 let row = match_row(db, id)?;
                 visible(db, &row, user["id"].text())?;
-                Ok((seat_of(&row, user["id"].text()), match_view(db, &row, true)?))
+                let seat = seat_of(&row, user["id"].text());
+                state.matches.join(id, Viewer { id: app, seat, tx }, match_view(db, &row, true)?);
+                Ok(seat)
             });
-            join.await.map(|(seat, value)| {
-                state.matches.join(id, Viewer { id: client.id.clone(), seat, tx: client.tx.clone() }, value);
+            join.await.map(|seat| {
                 client.matches.insert(id, seat);
             })
         }
@@ -992,5 +1088,120 @@ mod tests {
         let over = detail(&db, id, "a").unwrap();
         assert!(over["status"] == "finished" && over["winner"]["id"] == last["winner"]);
         assert_eq!(cancel(&db, state, id).unwrap_err().status, 409);
+    }
+
+    /// A group (1) whose owner is "o", with these members, and a tournament of theirs already started.
+    fn cup(players: &[&str]) -> (Connection, &'static AppState, i64) {
+        let (db, state) = (crate::db::tests::memory(), AppState::test());
+        for id in players.iter().chain(&["o"]) {
+            exec(&db, "INSERT INTO users(id,username) VALUES(?1,?1)", [id]).unwrap();
+        }
+        exec(&db, "INSERT INTO social_groups(id,name,owner_id,created_at) VALUES(1,'Club','o',1)", []).unwrap();
+        for id in players {
+            exec(&db, "INSERT INTO group_members(group_id,user_id,role,joined_at) VALUES(1,?,'member',1)", [id]).unwrap();
+        }
+        let body = json!({"name": "Club cup", "event": "333", "points": 1, "sets": 1, "startsAt": now(), "maxPlayers": players.len()});
+        let id = create(&db, state, &body, Some(1), None).unwrap()["id"].as_i64().unwrap();
+        for uid in players {
+            register(&db, state, id, uid, true).unwrap();
+        }
+        // Registered again: still in, though the tournament is full.
+        assert_eq!(register(&db, state, id, players[0], true).unwrap()["registered"], true);
+        start(&db, state, id).unwrap();
+        (db, state, id)
+    }
+
+    fn battle_of(db: &Connection, a: &str, b: &str, status: &str) -> i64 {
+        let sql = "INSERT INTO matches(group_id,event,points,sets,player_a,player_b,status,created_by,created_at) VALUES(1,'333',1,1,?1,?2,?3,?1,1)";
+        exec(db, sql, [a, b, status]).unwrap();
+        db.last_insert_rowid()
+    }
+
+    fn held(db: &Connection, uid: &str) -> [Option<i64>; 2] {
+        let current = current(db, uid).unwrap();
+        ["match", "tournament"].map(|kind| current[kind].as_i64())
+    }
+
+    #[test]
+    fn a_player_gone_gives_up_what_they_play() {
+        let (db, state, id) = cup(&["a", "b", "c", "d"]);
+        let (live, ready) = (battle_of(&db, "b", "a", "live"), battle_of(&db, "a", "c", "ready"));
+        assert_eq!(held(&db, "a"), [Some(ready), Some(id)]);
+        exec(&db, "DELETE FROM group_members WHERE user_id='a'", []).unwrap();
+        leave(&db, state, "a", Some(1)).unwrap();
+        assert_eq!(held(&db, "a"), [None, None]);
+        let (won, off) = (match_row(&db, live).unwrap(), match_row(&db, ready).unwrap());
+        assert!(won["winner"] == "b" && won["forfeit"] == 1 && off["status"] == "cancelled");
+        // Their opponent is through; the round waits for the other match, whose player's account goes: the final opens.
+        let other = one(&db, "SELECT player_a FROM matches WHERE tournament_id=? AND status='ready'", [id]).unwrap().unwrap();
+        leave(&db, state, other["player_a"].text(), None).unwrap();
+        let last = all(&db, "SELECT status,winner FROM matches WHERE tournament_id=? AND round=2", [id]).unwrap();
+        assert!(last[0]["status"] == "ready" && tournament_row(&db, id).unwrap()["round"] == 2);
+    }
+
+    #[test]
+    fn a_group_deleted_lets_its_players_go() {
+        let (db, state, id) = cup(&["a", "b"]);
+        let battle = battle_of(&db, "a", "b", "live");
+        let (tx, _seen) = tokio::sync::mpsc::unbounded_channel();
+        let open = ids(&db, "SELECT id FROM matches WHERE tournament_id=?", [id]).unwrap()[0];
+        state.matches.join(open, Viewer { id: "app".into(), seat: None, tx }, Value::Null);
+        // With its owner's account.
+        leave(&db, state, "o", None).unwrap();
+        assert_eq!((held(&db, "a"), held(&db, "b")), ([None; 2], [None; 2]));
+        assert_eq!(match_row(&db, battle).unwrap()["status"], "cancelled");
+        // Whoever has the match open sees it stop.
+        assert_eq!(state.matches.rooms()[&open].last["status"], "cancelled");
+    }
+
+    #[test]
+    fn a_server_that_stopped_takes_its_tournaments_up_again() {
+        // The match was over, the tournament not closed yet.
+        let (db, state, id) = cup(&["a", "b"]);
+        exec(&db, "UPDATE matches SET status='done',winner='a' WHERE tournament_id=?", [id]).unwrap();
+        mend(&db, state).unwrap();
+        let t = tournament_row(&db, id).unwrap();
+        assert!(t["status"] == "finished" && t["winner_id"] == "a");
+        // An account deleted and a member gone, before they gave anything up.
+        let (db, state, id) = cup(&["a", "b", "c", "d", "e"]);
+        let battle = battle_of(&db, "a", "b", "live");
+        exec(&db, "DELETE FROM users WHERE id='a'", []).unwrap();
+        exec(&db, "DELETE FROM group_members WHERE user_id='c'", []).unwrap();
+        mend(&db, state).unwrap();
+        assert_eq!((held(&db, "c"), match_row(&db, battle).unwrap()["winner"].text()), ([None, None], "b"));
+        assert!(all(&db, "SELECT 1 FROM matches WHERE tournament_id=? AND status='ready' AND (player_a IS NULL OR player_b IS NULL)", [id]).unwrap().is_empty());
+        // Nothing left to do: the tournament is as the first pass left it.
+        let before = detail(&db, id, "").unwrap().to_string();
+        mend(&db, state).unwrap();
+        assert_eq!(detail(&db, id, "").unwrap().to_string(), before);
+    }
+
+    #[test]
+    fn a_watcher_who_becomes_a_player_takes_their_seat() {
+        let (live, (tx, _seen)) = (Live::default(), tokio::sync::mpsc::unbounded_channel());
+        for seat in [None, Some(1)] {
+            live.join(7, Viewer { id: "app".into(), seat, tx: tx.clone() }, json!({"id": 7}));
+        }
+        assert_eq!(live.rooms()[&7].last["present"], json!([false, true]));
+        assert_eq!(live.rooms()[&7].viewers.len(), 1);
+    }
+
+    /// Only whoever arrives hears a match that has not changed; a player's coming or going is told to all.
+    #[test]
+    fn who_watches_comes_and_goes_unseen() {
+        let (live, state) = (Live::default(), json!({"id": 7}));
+        let enter = |app: &str, seat| {
+            let (tx, heard) = tokio::sync::mpsc::unbounded_channel();
+            live.join(7, Viewer { id: app.into(), seat, tx }, state.clone());
+            heard
+        };
+        let (first, second) = (enter("a", None), enter("b", None));
+        assert_eq!((first.len(), second.len()), (1, 1));
+        live.leave(7, "b");
+        assert_eq!(first.len(), 1);
+        let player = enter("c", Some(0));
+        assert_eq!((first.len(), player.len()), (2, 1));
+        live.leave(7, "c");
+        assert!(first.len() > 2);
     }
 }

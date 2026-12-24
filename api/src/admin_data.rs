@@ -548,35 +548,15 @@ pub async fn revoke(state: &'static AppState, id: String) -> Result<Value> {
     state.db.call(revoke).await
 }
 
-/// An account about to go leaves what it plays, or its opponents would stay in a match against nobody: the tournament and
-/// the battle under way are theirs, and its challenges are called off. None of it may keep the account from going.
-fn leave(db: &Connection, state: &AppState, id: &str) -> Result<()> {
-    let user = json!({"id": id});
-    let play = |method: &str, parts: &[&str]| {
-        let _ = tournament::route(db, state, method, parts, &Value::Null, &user);
-    };
-    let tournaments = "SELECT p.tournament_id id FROM tournament_players p JOIN tournaments t ON t.id=p.tournament_id WHERE p.user_id=? AND p.withdrawn=0 AND t.status='running'";
-    for t in all(db, tournaments, [id])? {
-        play("POST", &["tournaments", &t["id"].to_string(), "withdraw"]);
-    }
-    let battles = "SELECT id,status,CASE player_a WHEN ?1 THEN player_b ELSE player_a END other FROM matches WHERE (player_a=?1 OR player_b=?1) AND tournament_id IS NULL AND status IN ('waiting','ready','live')";
-    for battle in all(db, battles, [id])? {
-        match (battle["id"].as_i64(), battle["other"].as_str()) {
-            (Some(id), Some(other)) if battle["status"] == "live" => {
-                let _ = tournament::award(db, state, id, other);
-            }
-            _ => play("DELETE", &["matches", &battle["id"].to_string()]),
-        }
-    }
-    Ok(())
-}
-
 /// Deletes the account and everything it owns in one transaction (see `purge`).
 pub async fn delete(state: &'static AppState, id: String) -> Result<Value> {
     // Requests already answered are stored first, so none re-adds the account's id afterwards.
     state.traffic.log.flush().await;
     let delete = move |db: &Connection| {
-        leave(db, state, &id)?;
+        // What it plays goes to its opponents. None of it may keep the account from going.
+        if let Err(error) = tournament::leave(db, state, &id, None) {
+            eprintln!("Deleting an account: {}", error.message);
+        }
         let tx = db.unchecked_transaction()?;
         let account = required(db, "SELECT username,avatar FROM users WHERE id=?", [&id], UNKNOWN)?;
         let (solves, sessions) = purge(db, &id)?;
@@ -621,7 +601,7 @@ mod tests {
         let matches = state.db.read(read).await.unwrap();
         assert_eq!(
             matches,
-            "1 done a, 2 done b, 3 ready -, 4 done b, 5 cancelled -, 6 cancelled -, 7 cancelled -, 8 live -, 9 live -"
+            "1 done a, 2 done b, 3 ready -, 4 done b, 5 cancelled -, 6 cancelled -, 7 cancelled -, 8 live -, 9 done -"
         );
         assert_eq!(delete(state, "gone".into()).await.unwrap_err().status, 404);
     }

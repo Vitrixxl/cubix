@@ -40,7 +40,8 @@ fn place(times: &[Option<f64>], time: Option<f64>, own: bool) -> Value {
     let rank = |t: Option<f64>| t.unwrap_or(f64::INFINITY);
     let faster = times.iter().filter(|o| rank(**o) < rank(time)).count();
     let slower = times.iter().filter(|o| rank(**o) > rank(time)).count();
-    let others = times.len() - own as usize;
+    // Its own result may have been cancelled since the field was read.
+    let others = times.len().saturating_sub(own as usize);
     let beats = match time {
         None => 0.,
         Some(_) if others > 0 => (slower as f64 * 1000. / others as f64).round() / 10.,
@@ -85,14 +86,35 @@ fn timed(mut place: Value, time: Value, penalty: Value) -> Value {
     place
 }
 
+/// The results of a day on an event, as they count.
+struct Field {
+    /// Only the verified ones when asked so.
+    times: Vec<Option<f64>>,
+    total: usize,
+    verified: usize,
+}
+
+/// Read straight from the statement: a day may hold thousands of results.
+/// ponytail: the whole field is read per request; a cached histogram when a day holds tens of thousands.
+fn field(db: &Connection, day: &str, event: &str, only_verified: bool) -> Result<Field> {
+    let mut stmt = db.prepare_cached("SELECT time_ms,penalty,verified FROM daily_results WHERE day=? AND event=?")?;
+    let mut rows = stmt.query([day, event])?;
+    let mut field = Field { times: Vec::new(), total: 0, verified: 0 };
+    while let Some(row) = rows.next()? {
+        let verified = row.get(2)?;
+        field.total += 1;
+        field.verified += verified as usize;
+        if verified || !only_verified {
+            field.times.push(effective_ms(row.get(0)?, row.get_ref(1)?.as_str().map_err(ApiError::internal)?));
+        }
+    }
+    Ok(field)
+}
+
 /// The day's field for an event (only its verified results when `verified`): its histogram, its size, the caller's ranked
 /// result if any (placed among them when the view leaves it out), and where `placed` would stand.
 fn board(db: &Connection, day: &str, event: &str, user: &str, placed: Option<(f64, &str)>, verified: bool) -> Result<Value> {
-    // ponytail: the whole field is read per request; a cached histogram when a day holds tens of thousands.
-    let only = if verified { " AND verified=1" } else { "" };
-    let rows = all(db, &format!("SELECT time_ms,penalty FROM daily_results WHERE day=? AND event=?{only}"), [day, event])?;
-    let times: Vec<_> = rows.iter().map(effective).collect();
-    let shown = one(db, "SELECT count(*) n,coalesce(sum(verified),0) v FROM daily_results WHERE day=? AND event=?", [day, event])?.unwrap_or_default();
+    let Field { times, total, verified: verified_total } = field(db, day, event, verified)?;
     let own = one(db, "SELECT time_ms,penalty,verified,created_at FROM daily_results WHERE day=? AND event=? AND user_id=?", [day, event, user])?;
     let mine = own.map(|own| {
         let is_verified = own["verified"] != 0;
@@ -103,8 +125,8 @@ fn board(db: &Connection, day: &str, event: &str, user: &str, placed: Option<(f6
     });
     let placed = placed.map(|(ms, penalty)| timed(place(&times, effective_ms(ms, penalty), false), ms.into(), penalty.into()));
     Ok(json!({
-        "day": day, "event": event, "total": rows.len(), "dnf": times.iter().filter(|t| t.is_none()).count(), "buckets": buckets(&times),
-        "verifiedTotal": shown["v"], "allTotal": shown["n"], "mine": mine, "placed": placed,
+        "day": day, "event": event, "total": times.len(), "dnf": times.iter().filter(|t| t.is_none()).count(), "buckets": buckets(&times),
+        "verifiedTotal": verified_total, "allTotal": total, "mine": mine, "placed": placed,
     }))
 }
 
@@ -118,25 +140,18 @@ fn cancellable(db: &Connection, day: &str, event: &str, user: &str, at: &str) ->
 /// `verified`, then only its verified results), over the last 120 days.
 fn history(db: &Connection, event: &str, user: &str, verified: bool) -> Result<Value> {
     let only = if verified { " AND verified=1" } else { "" };
-    // The fields of every day the account took part in, in one read. ponytail: a stored rank per result if the history
-    // grows past months of large fields.
-    let sql = format!(
-        "SELECT day,user_id,time_ms,penalty,verified FROM daily_results WHERE event=?1{only} AND day IN (SELECT day FROM daily_results WHERE event=?1 AND user_id=?2 AND day>=?3{only}) ORDER BY day DESC"
-    );
-    let rows = all(db, &sql, params![event, user, day(now() - 120 * DAY_MS)])?;
-    let mut fields: HashMap<&str, Vec<Option<f64>>> = HashMap::new();
-    for row in &rows {
-        fields.entry(row["day"].text()).or_default().push(effective(row));
-    }
+    let sql = format!("SELECT day,time_ms,penalty,verified FROM daily_results WHERE event=? AND user_id=? AND day>=?{only} ORDER BY day DESC");
+    // ponytail: the field of every day is read; a stored rank per result if the history grows past months of large fields.
     let entry = |row: &Value| {
-        let field = &fields[row["day"].text()];
-        let mut entry = timed(place(field, effective(row), true), row["time_ms"].clone(), row["penalty"].clone());
+        let times = field(db, row["day"].text(), event, verified)?.times;
+        let mut entry = timed(place(&times, effective(row), true), row["time_ms"].clone(), row["penalty"].clone());
         entry["day"] = row["day"].clone();
         entry["verified"] = (row["verified"] != 0).into();
-        entry["total"] = field.len().into();
-        entry
+        entry["total"] = times.len().into();
+        Ok(entry)
     };
-    Ok(Value::list(rows.iter().filter(|row| row["user_id"] == user).map(entry)))
+    let own = all(db, &sql, params![event, user, day(now() - 120 * DAY_MS)])?;
+    Ok(own.iter().map(entry).collect::<Result<Vec<_>>>()?.into())
 }
 
 /// Whether a text is a real date, `2026-12-31`.
@@ -188,8 +203,10 @@ pub fn route(db: &Connection, method: &str, parts: &[&str], query: &HashMap<Stri
             if !cancellable(db, day, event, uid, own["created_at"].text()) {
                 return fail(409, "This time can no longer be cancelled: once a day, within two minutes of the solve.");
             }
+            let tx = db.unchecked_transaction()?;
             exec(db, "INSERT INTO daily_cancelled(day,event,user_id,time_ms,penalty) VALUES(?,?,?,?,?)", params![day, event, uid, own["time_ms"], own["penalty"]])?;
             exec(db, "DELETE FROM daily_results WHERE day=? AND event=? AND user_id=?", [day, event, uid])?;
+            tx.commit()?;
             board(db, day, event, uid, None, false)
         }
         "POST" => {
@@ -229,6 +246,8 @@ mod tests {
         assert_eq!(place(&times, None, true).to_string(), r#"{"beats":0,"rank":4}"#);
         assert_eq!(place(&times, Some(8000.), false).to_string(), r#"{"beats":100,"rank":1}"#);
         assert_eq!(place(&[Some(8000.)], Some(8000.), true).to_string(), r#"{"beats":100,"rank":1}"#);
+        // The result cancelled just before its field was read.
+        assert_eq!(place(&[], Some(8000.), true).to_string(), r#"{"beats":100,"rank":1}"#);
         assert_eq!(buckets(&times).to_string(), r#"{"counts":[1,0,0,0,0,1,0,0,0,0,0,0,0,0,0,1],"from":9000,"width":200}"#);
         assert_eq!(buckets(&[None]).to_string(), r#"{"counts":[],"from":0,"width":0}"#);
     }

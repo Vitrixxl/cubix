@@ -527,6 +527,7 @@ pub fn route(db: &Connection, state: &AppState, method: &str, parts: &[&str], qu
                 return fail(403, "Only the group's owner can delete it.");
             }
             let users = user_ids(db, "SELECT user_id FROM group_members WHERE group_id=?", [id])?;
+            tournament::close(db, state, id)?;
             exec(db, "DELETE FROM social_groups WHERE id=?", [id])?;
             notify(db, state, &users, "groups", json!({"deleted": id}));
             ok()
@@ -580,6 +581,7 @@ pub fn route(db: &Connection, state: &AppState, method: &str, parts: &[&str], qu
                 return fail(403, "Only the group's owner and admins can remove members.");
             }
             exec(db, "DELETE FROM group_members WHERE group_id=? AND user_id=?", params![id, other])?;
+            tournament::leave(db, state, other, Some(id))?;
             // An invitation declined or taken back: the group waits before inviting them again.
             if theirs == "invited" {
                 decline(db, other, "", id)?;
