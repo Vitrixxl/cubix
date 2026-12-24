@@ -248,9 +248,10 @@ fn conversation_view(db: &Connection, id: i64, uid: &str) -> Result<Value> {
 
 /// Messages of others the account has not read, in all its conversations.
 fn unread(db: &Connection, uid: &str) -> Result<i64> {
-    let sql = "SELECT count(*) n FROM social_messages m JOIN social_conversations c ON c.id=m.conversation_id
-         LEFT JOIN social_reads r ON r.conversation_id=c.id AND r.user_id=?1
-         WHERE m.sender_id!=?1 AND m.id>COALESCE(r.message_id,0)
+    // How far each conversation was read comes first: only what came after it is looked at, never the whole chat.
+    let sql = "SELECT count(*) n FROM social_conversations c LEFT JOIN social_reads r ON r.conversation_id=c.id AND r.user_id=?1
+         JOIN social_messages m ON m.conversation_id=c.id AND m.id>COALESCE(r.message_id,0)
+         WHERE m.sender_id!=?1
            AND (c.user_a=?1 OR c.user_b=?1 OR c.group_id IN (SELECT group_id FROM group_members WHERE user_id=?1 AND role!='invited'))";
     count(db, sql, [uid])
 }
@@ -313,9 +314,10 @@ pub fn post(db: &Connection, state: &AppState, conversation: &Value, user: &Valu
     Ok(message)
 }
 
+/// Marks a conversation read up to `message`; nothing is written when it already was, which the apps often say again.
 fn read(db: &Connection, conversation: Option<i64>, uid: &str, message: i64) -> Result<()> {
     let sql = "INSERT INTO social_reads(conversation_id,user_id,message_id) VALUES(?1,?2,?3)
-         ON CONFLICT(conversation_id,user_id) DO UPDATE SET message_id=max(message_id,excluded.message_id)";
+         ON CONFLICT(conversation_id,user_id) DO UPDATE SET message_id=excluded.message_id WHERE excluded.message_id>message_id";
     exec(db, sql, params![conversation, uid, message])?;
     Ok(())
 }
@@ -440,7 +442,8 @@ pub fn route(db: &Connection, state: &AppState, method: &str, parts: &[&str], qu
         // Everything the community page opens with.
         ("GET", ["me"]) => me(db, uid),
         ("GET", ["users"]) => {
-            let q = query.get("q").map_or("", String::as_str).trim().to_lowercase();
+            // Letter by letter, each its one small letter: "İlker" finds "ilker".
+            let q: String = query.get("q").map_or("", String::as_str).trim().chars().filter_map(|c| c.to_lowercase().next()).collect();
             if !(1..=24).contains(&q.chars().count()) {
                 return Ok(json!([]));
             }
@@ -576,15 +579,82 @@ pub fn route(db: &Connection, state: &AppState, method: &str, parts: &[&str], qu
             if !own && (matches!(mine.as_str(), "member" | "invited") || (mine == "admin" && theirs == "admin")) {
                 return fail(403, "Only the group's owner and admins can remove members.");
             }
-            changed(db, state, id, true)?;
             exec(db, "DELETE FROM group_members WHERE group_id=? AND user_id=?", params![id, other])?;
             // An invitation declined or taken back: the group waits before inviting them again.
             if theirs == "invited" {
                 decline(db, other, "", id)?;
             }
+            // Once they are out: the others hear of the group as it is now.
+            changed(db, state, id, true)?;
             notify(db, state, &[other], "groups", json!({"left": id}));
             if own { ok() } else { group(db, id, uid) }
         }
         _ => fail(404, "Unknown community route"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{cell, tests::memory};
+
+    struct Club {
+        db: Connection,
+        state: &'static AppState,
+    }
+
+    impl Club {
+        /// Ada's club, whose members are Ada, Bob and Cid; Ilker is not in it.
+        fn new() -> Self {
+            let db = memory();
+            db.execute_batch(
+                "INSERT INTO users(id,username) VALUES('a','ada'),('b','bob'),('c','cid'),('i','ilker');
+                INSERT INTO social_groups(id,name,owner_id,created_at) VALUES(1,'Club','a',1);
+                INSERT INTO group_members(group_id,user_id,role,joined_at) VALUES(1,'a','owner',1),(1,'b','member',1),(1,'c','member',1);
+                INSERT INTO social_conversations(id,group_id,updated_at) VALUES(1,1,1);",
+            )
+            .unwrap();
+            Self { db, state: AppState::test() }
+        }
+
+        fn ask(&self, user: &str, method: &str, path: &str, body: Value) -> Value {
+            let user = required(&self.db, "SELECT * FROM users WHERE id=?", [user], UNKNOWN_USER).unwrap();
+            let (path, query) = path.split_once('?').unwrap_or((path, ""));
+            route(&self.db, self.state, method, &path.split('/').collect::<Vec<_>>(), &crate::http::query(query), &body, &user).unwrap()
+        }
+    }
+
+    /// Someone out of a group: the others' apps are told of the group without them.
+    #[test]
+    fn a_group_is_told_as_it_is_without_who_left() {
+        let club = Club::new();
+        let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        club.state.coaching.add("a", "socket", tx);
+        club.ask("a", "DELETE", "groups/1/members/b", json!({}));
+        let crate::ws::Message::Text(text) = heard.try_recv().unwrap() else { panic!("not a text") };
+        let event = crate::value::parse(&text).unwrap();
+        assert!(event["type"] == "group" && event["me"]["groups"][0]["members"] == 2, "{event}");
+    }
+
+    /// Unread messages are the others', after the last one read, in every conversation; reading again writes nothing.
+    #[test]
+    fn unread_messages_are_counted_after_the_last_read() {
+        let club = Club::new();
+        for (user, text) in [("a", "one"), ("b", "two"), ("a", "three")] {
+            club.ask(user, "POST", "conversations/1/messages", json!({"body": text}));
+        }
+        let left = |user| club.ask(user, "GET", "me", json!({}))["unread"].as_i64().unwrap();
+        assert_eq!((left("a"), left("b"), left("c"), left("i")), (0, 1, 3, 0));
+        assert_eq!(club.ask("c", "POST", "conversations/1/read", json!({}))["unread"], 0);
+        let changes = || cell(&club.db, "SELECT total_changes()", []).unwrap().as_i64();
+        let before = changes();
+        club.ask("c", "POST", "conversations/1/read", json!({}));
+        assert_eq!((changes(), left("c")), (before, 0));
+    }
+
+    #[test]
+    fn a_name_is_found_whatever_its_capitals() {
+        let club = Club::new();
+        assert_eq!(club.ask("a", "GET", "users?q=%C4%B0LK", json!({}))[0]["username"], "ilker");
     }
 }

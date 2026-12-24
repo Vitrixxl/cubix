@@ -11,7 +11,7 @@
 //! hour, the results of a competition over a week); an expired answer still serves while a source is down. A request
 //! counts once against its client's allowance, and only when something was not kept.
 //!
-//! All of it waits on the network: `route` runs it off the server's own tasks.
+//! What is not kept waits on the network: `route` runs it off the server's own tasks.
 
 use crate::{
     AppState,
@@ -26,12 +26,14 @@ use hyper::HeaderMap;
 use std::{
     any::Any,
     collections::{HashMap, HashSet},
+    num::IntErrorKind,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
+use tokio::sync::Semaphore;
 
 /// The WCA's current events, in its order.
 const EVENTS: [&str; 17] =
@@ -50,12 +52,21 @@ const CONTINENTS: [(&str, &str); 6] = [
 /// Room for two world rankings and what is read around them.
 const BUDGET: usize = 48 << 20;
 const PAGE: usize = 50;
-const HOUR: i64 = 3_600_000;
+const MINUTE: i64 = 60_000;
+const HOUR: i64 = 60 * MINUTE;
+
+/// How many requests wait on the sources at once. Each holds a thread of the pool the site's files are read on, which a slow
+/// WCA would otherwise take whole.
+static WAITING: Semaphore = Semaphore::const_new(32);
+
+type Shared = Arc<dyn Any + Send + Sync>;
 
 pub struct Wca {
     site: String,
     ranks: String,
     cache: Mutex<Cache>,
+    /// What is being read, by its key: whoever asks for the same meanwhile waits for that answer.
+    flights: Mutex<HashMap<String, Arc<OnceLock<Result<Shared>>>>>,
     /// The names and countries of the people the rankings and records showed.
     /// ponytail: never expire, emptied whole past 50,000; names and nationalities hardly change.
     names: Mutex<HashMap<String, Who>>,
@@ -70,7 +81,7 @@ struct Cache {
 }
 
 struct Kept {
-    value: Arc<dyn Any + Send + Sync>,
+    value: Shared,
     size: usize,
     until: i64,
     used: u64,
@@ -93,14 +104,14 @@ impl Weighed for Text {
 }
 
 impl Cache {
-    fn get(&mut self, key: &str) -> Option<(Arc<dyn Any + Send + Sync>, i64)> {
+    fn get(&mut self, key: &str) -> Option<(Shared, i64)> {
         self.clock += 1;
         let kept = self.entries.get_mut(key)?;
         kept.used = self.clock;
         Some((kept.value.clone(), kept.until))
     }
 
-    fn put(&mut self, key: &str, value: Arc<dyn Any + Send + Sync>, size: usize, until: i64) {
+    fn put(&mut self, key: &str, value: Shared, size: usize, until: i64) {
         self.clock += 1;
         self.size += size;
         let old = self.entries.insert(key.to_owned(), Kept { value, size, until, used: self.clock });
@@ -119,7 +130,19 @@ struct Client<'a> {
     asked: OnceLock<Result<()>>,
 }
 
-impl Client<'_> {
+/// The status of a `Client` that may fetch nothing: what it asks for was not kept.
+const NOT_KEPT: u16 = 0;
+
+impl<'a> Client<'a> {
+    fn new(attempts: &'a Attempts, ip: &'a str) -> Self {
+        Self { attempts, ip, asked: OnceLock::new() }
+    }
+
+    /// One answered from what is kept alone.
+    fn of_kept(attempts: &'a Attempts, ip: &'a str) -> Self {
+        Self { attempts, ip, asked: Err(ApiError::new(NOT_KEPT, "")).into() }
+    }
+
     fn ask(&self) -> Result<()> {
         self.asked.get_or_init(|| self.attempts.count(format!("wca@{}", self.ip), 120)).clone()
     }
@@ -214,6 +237,87 @@ impl Weighed for Competition {
     }
 }
 
+/// What a source answers, for the fields read here. An answer of another shape is not one (an error, a page saying it is
+/// down): it is never kept for hours in the place of one. A null stands for nothing.
+enum Shape {
+    Words,
+    Whole,
+    Real,
+    List(&'static Shape),
+    /// An object whose members are all alike.
+    Table(&'static Shape),
+    Object(&'static [(&'static str, Shape)]),
+}
+use Shape::{List, Object, Real, Table, Whole, Words};
+
+impl Shape {
+    fn fits(&self, v: &Value) -> bool {
+        v.is_null()
+            || match self {
+                Words => v.as_str().is_some(),
+                Whole => v.as_i64().is_some(),
+                Real => v.as_f64().is_some(),
+                List(each) => v.as_array().is_some_and(|items| items.iter().all(|v| each.fits(v))),
+                Table(each) => v.as_object().is_some_and(|map| map.iter().all(|(_, v)| each.fits(v))),
+                Object(fields) => v.as_object().is_some() && fields.iter().all(|(key, shape)| shape.fits(&v[*key])),
+            }
+    }
+}
+
+const WHO: Shape = Object(&[("wca_id", Words), ("name", Words), ("country_iso2", Words)]);
+const PEOPLE: Shape = List(&Object(&[("person", WHO)]));
+const FOUND: Shape = Object(&[("result", List(&WHO))]);
+const COUNTRIES: Shape = List(&Object(&[("id", Words), ("name", Words), ("iso2", Words), ("continent_id", Words)]));
+const PERSON: Shape = Object(&[
+    ("person", Object(&[("name", Words), ("gender", Words), ("wca_id", Words), ("country", Object(&[("name", Words), ("iso2", Words)]))])),
+    ("competition_count", Whole),
+    ("personal_records", Table(&Table(&Object(&[("best", Whole), ("world_rank", Whole), ("continent_rank", Whole), ("country_rank", Whole)])))),
+]);
+const RESULTS: Shape = List(&Object(&[
+    ("pos", Whole),
+    ("best", Whole),
+    ("average", Whole),
+    ("attempts", List(&Whole)),
+    ("name", Words),
+    ("country_iso2", Words),
+    ("wca_id", Words),
+    ("event_id", Words),
+    ("round_type_id", Words),
+    ("format_id", Words),
+    ("competition_id", Words),
+    ("regional_single_record", Words),
+    ("regional_average_record", Words),
+]));
+const ROUNDS: Shape = Object(&[("rounds", List(&Object(&[("roundTypeId", Words), ("results", RESULTS)])))]);
+const COMPETITION: Shape = Object(&[
+    ("id", Words),
+    ("name", Words),
+    ("city", Words),
+    ("country_iso2", Words),
+    ("start_date", Words),
+    ("end_date", Words),
+    ("event_ids", List(&Words)),
+    ("cancelled_at", Words),
+    ("results_posted_at", Words),
+    ("venue", Words),
+    ("venue_address", Words),
+    ("venue_details", Words),
+    ("website", Words),
+    ("url", Words),
+    ("competitor_limit", Whole),
+    ("latitude_degrees", Real),
+    ("longitude_degrees", Real),
+]);
+const RECORDS: Shape = Object(&[
+    ("world_records", Table(&Table(&Whole))),
+    ("continental_records", Table(&Table(&Table(&Whole)))),
+    ("national_records", Table(&Table(&Table(&Whole)))),
+]);
+const RANKING: Shape = Object(&[
+    ("total", Whole),
+    ("items", List(&Object(&[("personId", Words), ("best", Whole), ("rank", Object(&[("world", Whole), ("continent", Whole), ("country", Whole)]))]))),
+]);
+
 fn number(v: &Value) -> i64 {
     v.as_i64().unwrap_or(0)
 }
@@ -238,7 +342,7 @@ fn round_order(round: &str) -> i64 {
 /// A result as the apps show it.
 fn row(result: &Value) -> impl Iterator<Item = (&'static str, Value)> {
     let whole = |key: &str| Value::from(number(&result[key]));
-    let fixed = [("pos", whole("pos")), ("best", whole("best")), ("average", whole("average")), ("attempts", Value::list(result["attempts"].items()))];
+    let fixed = [("pos", whole("pos")), ("best", whole("best")), ("average", whole("average")), ("attempts", Value::list(result["attempts"].items().iter().map(number)))];
     let records = [some("single", result["regional_single_record"].clone()), some("avg", result["regional_average_record"].clone())];
     fixed.into_iter().chain(records.into_iter().flatten())
 }
@@ -254,7 +358,7 @@ fn brief(c: &Value) -> impl Iterator<Item = (&'static str, Value)> {
         ("country", text("country_iso2")),
         ("start", text("start_date")),
         ("end", text("end_date")),
-        ("events", Value::list(c["event_ids"].items())),
+        ("events", Value::list(c["event_ids"].items().iter().map(Value::text))),
     ];
     fixed.into_iter().chain(cancelled)
 }
@@ -284,12 +388,21 @@ fn continent(region: &str) -> Option<&'static str> {
     CONTINENTS.iter().find(|(name, _)| *name == region).map(|(_, wca)| *wca)
 }
 
+/// A code in capitals. A letter that takes several ("ß", "ﬁ") stays: no code has it, and "ﬁ" is not Finland.
+fn capitals(text: &str) -> String {
+    let capital = |c: char| {
+        let mut letters = c.to_uppercase();
+        letters.next().filter(|_| letters.next().is_none()).unwrap_or(c)
+    };
+    text.chars().map(capital).collect()
+}
+
 /// "world", a continent as the rankings name it ("europe"), or a country's ISO 2 code ("FR").
 fn region(query: &HashMap<String, String>) -> Result<String> {
     match query.get("region").map_or("", String::as_str) {
         "" | "world" => Ok("world".into()),
         region if continent(region).is_some() => Ok(region.into()),
-        region => Some(region.to_uppercase()).filter(|region| is_country(region)).ok_or_else(ApiError::validation),
+        region => Some(capitals(region)).filter(|region| is_country(region)).ok_or_else(ApiError::validation),
     }
 }
 
@@ -301,8 +414,13 @@ fn link(venue: &str) -> Option<(&str, &str)> {
     (!site.is_empty() && !site.contains(|c: char| c == ')' || c.is_ascii_whitespace())).then_some((name, address))
 }
 
+/// The page asked for: past any for a number too long, 0 for none.
 fn page_of(query: &HashMap<String, String>) -> usize {
-    query.get("page").and_then(|page| page.parse().ok()).unwrap_or(0)
+    match query.get("page").map_or("", String::as_str).parse() {
+        Ok(page) => page,
+        Err(error) if *error.kind() == IntErrorKind::PosOverflow => usize::MAX,
+        Err(_) => 0,
+    }
 }
 
 impl Default for Wca {
@@ -313,20 +431,23 @@ impl Default for Wca {
 
 impl Wca {
     fn at(site: &str, ranks: &str) -> Self {
-        Self { site: site.into(), ranks: ranks.into(), cache: Mutex::default(), names: Mutex::default() }
+        Self { site: site.into(), ranks: ranks.into(), cache: Mutex::default(), flights: Mutex::default(), names: Mutex::default() }
     }
 
     fn cache(&self) -> MutexGuard<'_, Cache> {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn flights(&self) -> MutexGuard<'_, HashMap<String, Arc<OnceLock<Result<Shared>>>>> {
+        self.flights.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn names(&self) -> MutexGuard<'_, HashMap<String, Who>> {
         self.names.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `build`'s value for `key`, kept `ttl` milliseconds. A miss first asks the client's allowance; a source down serves
-    /// the value kept before, expired or not.
-    /// ponytail: two clients missing the same key at once both build it; a lock per key if the Pi ever notices.
+    /// `build`'s value for `key`, kept `ttl` milliseconds, built once however many ask for it meanwhile. A miss first asks the
+    /// client's allowance; a source down serves the value kept before, expired or not.
     fn memo<T: Weighed>(&self, key: &str, ttl: i64, client: &Client, build: impl FnOnce() -> Result<T>) -> Result<Arc<T>> {
         let kept = self.cache().get(key).and_then(|(value, until)| Some((value.downcast::<T>().ok()?, until)));
         let old = match kept {
@@ -334,32 +455,40 @@ impl Wca {
             kept => kept.map(|(value, _)| value),
         };
         client.ask()?;
-        match build() {
-            Ok(value) => {
-                let value = Arc::new(value);
+        let flight = self.flights().entry(key.to_owned()).or_default().clone();
+        let answer = flight.get_or_init(|| {
+            let found = match (build(), old) {
+                (Ok(value), _) => Ok((Arc::new(value), ttl)),
+                // It serves a minute more before the source is tried again: each try can wait 25 s for nothing.
+                (Err(error), Some(old)) if error.status == 503 => Ok((old, MINUTE)),
+                (Err(error), _) => Err(error),
+            };
+            let answer = found.map(|(value, ttl)| {
                 self.cache().put(key, value.clone(), value.weight() + key.len(), now() + ttl);
-                Ok(value)
-            }
-            Err(error) if error.status == 503 => old.ok_or(error),
-            Err(error) => Err(error),
-        }
+                value as Shared
+            });
+            self.flights().remove(key);
+            answer
+        });
+        answer.clone()?.downcast().map_err(|_| ApiError::internal("two kinds of answers under one key"))
     }
 
-    /// The JSON at `address`, and its headers for the paging.
-    fn get(&self, address: &str) -> Result<(Value, HeaderMap)> {
+    /// The JSON of that shape at `address`, and its headers for the paging.
+    fn get(&self, address: &str, shape: &Shape) -> Result<(Value, HeaderMap)> {
         // A veteran's results (about 1 MB) can take the WCA close to 20 s.
         let answer = fetch(address, Duration::from_secs(25), None, None);
         match answer {
             Some(answer) if answer.status == 404 => fail(404, "Not found"),
             Some(answer) if answer.status == 200 => {
-                parse(&answer.body).map(|value| (value, answer.headers)).ok_or(ApiError::new(503, DOWN))
+                let value = parse(&answer.body).filter(|value| shape.fits(value));
+                value.map(|value| (value, answer.headers)).ok_or(ApiError::new(503, DOWN))
             }
             _ => fail(503, DOWN),
         }
     }
 
-    fn read(&self, path: &str) -> Result<Value> {
-        Ok(self.get(&format!("{}{path}", self.site))?.0)
+    fn read(&self, path: &str, shape: &Shape) -> Result<Value> {
+        Ok(self.get(&format!("{}{path}", self.site), shape)?.0)
     }
 
     fn remember(&self, people: &[Who]) {
@@ -384,7 +513,7 @@ impl Wca {
         }
         for chunk in missing.chunks(100) {
             client.ask()?;
-            let found = self.read(&format!("/persons?per_page=100&wca_ids={}", chunk.join(",")))?;
+            let found = self.read(&format!("/persons?per_page=100&wca_ids={}", chunk.join(",")), &PEOPLE)?;
             let people: Vec<Who> = found.items().iter().map(|found| Who::read(&found["person"])).collect();
             self.remember(&people);
             out.extend(people.into_iter().map(|who| (who.id.clone(), who)));
@@ -399,7 +528,7 @@ impl Wca {
     /// PRs with their ranks.
     fn person(&self, client: &Client, id: &str) -> Result<Arc<Text>> {
         self.memo(&format!("person/{id}"), 12 * HOUR, client, || {
-            let v = self.read(&format!("/persons/{id}")).map_err(|error| if error.status == 404 { unknown() } else { error })?;
+            let v = self.read(&format!("/persons/{id}"), &PERSON).map_err(|error| if error.status == 404 { unknown() } else { error })?;
             let person = &v["person"];
             if person["wca_id"] != id {
                 return fail(503, DOWN);
@@ -430,8 +559,8 @@ impl Wca {
         self.memo(&format!("results/{id}"), 12 * HOUR, client, || {
             // Both at once: each can take the WCA many seconds for a veteran.
             let (results, competitions) = std::thread::scope(|scope| {
-                let listed = scope.spawn(|| self.read(&format!("/persons/{id}/competitions")));
-                (self.read(&format!("/persons/{id}/results")), listed.join().unwrap_or_else(|_| fail(503, DOWN)))
+                let listed = scope.spawn(|| self.read(&format!("/persons/{id}/competitions"), &List(&COMPETITION)));
+                (self.read(&format!("/persons/{id}/results"), &RESULTS), listed.join().unwrap_or_else(|_| fail(503, DOWN)))
             });
             let results = results.map_err(|error| if error.status == 404 { unknown() } else { error })?;
             let competitions = competitions?;
@@ -464,7 +593,7 @@ impl Wca {
     fn competitions(&self, client: &Client, query: &HashMap<String, String>) -> Result<Arc<Text>> {
         let asked = |key: &str| query.get(key).map_or("", String::as_str);
         let page = page_of(query).clamp(1, 400);
-        let (mut from, mut to, country, text) = (asked("from").to_owned(), asked("to").to_owned(), asked("country").to_uppercase(), asked("q").trim());
+        let (mut from, mut to, country, text) = (asked("from").to_owned(), asked("to").to_owned(), capitals(asked("country")), asked("q").trim());
         let valid = [&from, &to].iter().all(|date| date.is_empty() || is_date(date)) && (country.is_empty() || is_country(&country)) && text.len() <= 60;
         if !valid {
             return Err(ApiError::validation());
@@ -486,7 +615,7 @@ impl Wca {
         let params: Vec<_> = params.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| format!("{k}={}", percent_encode(v))).collect();
         let params = params.join("&");
         self.memo(&format!("competitions?{params}"), HOUR, client, || {
-            let (list, headers) = self.get(&format!("{}/competitions?{params}", self.site))?;
+            let (list, headers) = self.get(&format!("{}/competitions?{params}", self.site), &List(&COMPETITION))?;
             // The WCA's `end` bounds the start: one still under way is not over.
             let shown = list.items().iter().filter(|c| !past || c["end_date"].text() <= to.as_str());
             let total: usize = crate::http::text(&headers, "total").parse().unwrap_or(0);
@@ -498,8 +627,11 @@ impl Wca {
     /// A competition's page: where, when, its events, and whether its results are posted.
     fn competition(&self, client: &Client, id: &str) -> Result<Arc<Competition>> {
         self.memo(&format!("competition/{id}"), 6 * HOUR, client, || {
-            let c = self.read(&format!("/competitions/{id}"))?;
+            let c = self.read(&format!("/competitions/{id}"), &COMPETITION)?;
             let text = |key: &str| c[key].text();
+            if text("id").is_empty() {
+                return fail(503, DOWN);
+            }
             let (venue, address) = link(text("venue")).unwrap_or((text("venue"), ""));
             let at = |key: &str| c[key].as_f64().unwrap_or(0.);
             let (latitude, longitude) = (at("latitude_degrees"), at("longitude_degrees"));
@@ -529,7 +661,7 @@ impl Wca {
     fn competition_results(&self, client: &Client, id: &str, event: &str) -> Result<Arc<Text>> {
         let ttl = if self.competition(client, id)?.posted { 7 * 24 * HOUR } else { HOUR };
         self.memo(&format!("competition/{id}/{event}"), ttl, client, || {
-            let v = self.read(&format!("/competitions/{id}/results/{event}"))?;
+            let v = self.read(&format!("/competitions/{id}/results/{event}"), &ROUNDS)?;
             let mut rounds: Vec<&Value> = v["rounds"].items().iter().collect();
             rounds.sort_by_key(|round| -round_order(round["roundTypeId"].text()));
             let round = |round: &Value| {
@@ -544,7 +676,7 @@ impl Wca {
 
     fn rank_list(&self, client: &Client, region: &str, kind: &str, event: &str) -> Result<Arc<RankList>> {
         self.memo(&format!("rank/{region}/{kind}/{event}"), DAY_MS, client, || {
-            let file = match self.get(&format!("{}/rank/{region}/{kind}/{event}.json", self.ranks)) {
+            let file = match self.get(&format!("{}/rank/{region}/{kind}/{event}.json", self.ranks), &RANKING) {
                 Ok((file, _)) => file,
                 // Nobody of that region in that event.
                 Err(error) if error.status == 404 => Value::Null,
@@ -573,7 +705,7 @@ impl Wca {
         let ranked = self.rank_list(client, &region, kind, event)?;
         let items = &ranked.items;
         let asked = |key: &str| query.get(key).map_or("", String::as_str);
-        let (text, person) = (asked("q").trim(), asked("person").to_uppercase());
+        let (text, person) = (asked("q").trim(), capitals(asked("person")));
         let pages = items.len().div_ceil(PAGE).max(1);
         let (page, shown): (usize, Vec<&Ranked>) = if !text.is_empty() {
             let named = self.search(client, text)?;
@@ -614,7 +746,7 @@ impl Wca {
             return Err(ApiError::validation());
         }
         self.memo(&format!("search/{}", text.to_lowercase()), HOUR, client, || {
-            let v = self.read(&format!("/search/persons?q={}", percent_encode(text)))?;
+            let v = self.read(&format!("/search/persons?q={}", percent_encode(text)), &FOUND)?;
             let people: Vec<Who> = v["result"].items().iter().map(Who::read).filter(|who| !who.id.is_empty()).collect();
             self.remember(&people);
             Ok(people)
@@ -625,7 +757,7 @@ impl Wca {
     /// several countries (XA, XE…).
     fn countries(&self, client: &Client) -> Result<Arc<Vec<Country>>> {
         self.memo("countries", 7 * DAY_MS, client, || {
-            let list = self.read("/countries")?;
+            let list = self.read("/countries", &COUNTRIES)?;
             let real = |c: &&Value| c["iso2"].text().len() == 2 && (!c["iso2"].text().starts_with('X') || c["iso2"] == "XK");
             let country = |c: &Value| {
                 let continent = c["continent_id"].text();
@@ -643,7 +775,7 @@ impl Wca {
     /// another country is in the region's file with their best of any time, not the record (`set_by`).
     fn records(&self, client: &Client, region: &str) -> Result<Arc<Text>> {
         self.memo(&format!("records/{region}"), DAY_MS, client, || {
-            let all = self.read("/records")?;
+            let all = self.read("/records", &RECORDS)?;
             let values = if region == "world" {
                 &all["world_records"]
             } else if let Some(continent) = continent(region) {
@@ -735,10 +867,9 @@ impl Wca {
     /// competitions/<id>/results/<event>    its results in that event, by round
     /// countries                            the countries, with their continents
     /// ```
-    fn answer(&self, attempts: &Attempts, ip: &str, path: &str, query: &HashMap<String, String>) -> Result<Reply> {
-        let client = &Client { attempts, ip, asked: OnceLock::new() };
+    fn answer(&self, client: &Client, path: &str, query: &HashMap<String, String>) -> Result<Reply> {
         let text = |text: Arc<Text>| Reply::Text(text.to_vec());
-        let person = |id: &str| Some(id.to_uppercase()).filter(|id| is_id(id)).ok_or_else(ApiError::validation);
+        let person = |id: &str| Some(capitals(id)).filter(|id| is_id(id)).ok_or_else(ApiError::validation);
         match path.split('/').collect::<Vec<_>>()[..] {
             ["countries"] => {
                 let countries = self.countries(client)?;
@@ -765,8 +896,18 @@ impl Wca {
 }
 
 pub async fn route(state: &'static AppState, client: &str, path: &str, query: &HashMap<String, String>) -> Result<Reply> {
+    // What is kept is answered at once, however many wait on the sources.
+    match state.wca.answer(&Client::of_kept(&state.attempts, client), path, query) {
+        Err(error) if error.status == NOT_KEPT => {}
+        answer => return answer,
+    }
+    let turn = WAITING.acquire().await.map_err(ApiError::internal)?;
     let (client, path, query) = (client.to_owned(), path.to_owned(), query.clone());
-    let answer = move || state.wca.answer(&state.attempts, &client, &path, &query);
+    let answer = move || {
+        // Held by the thread, which goes on when its client leaves.
+        let _turn = turn;
+        state.wca.answer(&Client::new(&state.attempts, &client), &path, &query)
+    };
     tokio::task::spawn_blocking(answer).await.map_err(ApiError::internal)?
 }
 
@@ -786,7 +927,7 @@ mod tests {
 
     impl Asked {
         fn text(&self, path: &str, asked: &[(&str, &str)]) -> Result<String> {
-            Ok(match self.wca.answer(&self.attempts, "ip", path, &query(asked))? {
+            Ok(match self.wca.answer(&Client::new(&self.attempts, "ip"), path, &query(asked))? {
                 Reply::Json(value) => value.to_string(),
                 Reply::Text(text) => String::from_utf8(text).unwrap(),
                 Reply::Packed(_) => panic!("packed"),
@@ -940,11 +1081,88 @@ mod tests {
         assert_eq!(asked.status("competitions/Gone", &[]), 404);
     }
 
+    fn asked(site: &str) -> Asked {
+        Asked { wca: Wca::at(site, site), attempts: Attempts::default() }
+    }
+
+    /// Several asking for the same at once: the source is asked once, and all have its answer.
+    #[test]
+    fn one_fetch_for_all_who_ask_at_once() {
+        let site = fake(|_, _| {
+            std::thread::sleep(Duration::from_millis(100));
+            Some(r#"[{"id":"France","name":"France","iso2":"FR","continent_id":"_Europe"}]"#.into())
+        });
+        let asked = asked(&site.origin);
+        let together = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    together.wait();
+                    assert_eq!(asked.text("countries", &[]).unwrap(), r#"[{"iso2":"FR","name":"France","continent":"europe"}]"#);
+                });
+            }
+        });
+        assert_eq!(site.asked().len(), 1);
+        assert!(asked.wca.flights().is_empty());
+    }
+
+    /// An answer that is not one is refused, never kept; what was kept serves instead, and the source is left alone for a
+    /// minute.
+    #[test]
+    fn an_answer_of_another_shape_is_not_one() {
+        let good = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let now_good = good.clone();
+        let site = fake(move |path, _| {
+            Some(match path {
+                "/persons/2010GOOD01/competitions" => "[]".into(),
+                "/persons/2010GOOD01/results" if now_good.load(Ordering::Relaxed) => r#"[{"event_id":"333","best":900,"attempts":[900,null]}]"#.into(),
+                "/competitions/Blank" => "{}".into(),
+                "/competitions/Words" => r#"{"id":"Words","competitor_limit":"120"}"#.into(),
+                _ => r#"{"error":"Something went wrong"}"#.into(),
+            })
+        });
+        let asked = asked(&site.origin);
+        let results = "persons/2010GOOD01/results";
+        let kept = asked.text(results, &[]).unwrap();
+        assert!(kept.contains(r#""attempts":[900,0]"#), "{kept}");
+        good.store(false, Ordering::Relaxed);
+        asked.wca.cache().entries.get_mut("results/2010GOOD01").unwrap().until = 0;
+        for _ in 0..3 {
+            assert_eq!(asked.text(results, &[]).unwrap(), kept);
+        }
+        assert_eq!(site.asked().iter().filter(|path| path.ends_with("GOOD01/results")).count(), 2);
+        for path in ["countries", "persons/2010ABCD01/results", "competitions", "competitions/Blank", "competitions/Words"] {
+            assert_eq!(asked.status(path, &[]), 503, "{path}");
+        }
+        assert_eq!(asked.wca.cache().entries.len(), 1);
+    }
+
+    /// A request answered from what is kept never waits for the sources, and one that is not says so without asking them.
+    #[test]
+    fn what_is_kept_is_told_apart() {
+        let site = fake(|_, _| Some("[]".into()));
+        let asked = asked(&site.origin);
+        let kept = || asked.wca.answer(&Client::of_kept(&asked.attempts, "ip"), "countries", &query(&[])).map(|_| ()).map_err(|error| error.status);
+        assert_eq!(kept(), Err(NOT_KEPT));
+        assert!(site.asked().is_empty());
+        asked.text("countries", &[]).unwrap();
+        assert_eq!(kept(), Ok(()));
+    }
+
+    #[test]
+    fn pages_and_codes_as_typed() {
+        for (text, page) in [("", 0), ("x", 0), ("-3", 0), ("+3", 3), ("7", 7), ("99999999999999999999999", usize::MAX)] {
+            assert_eq!(page_of(&query(&[("page", text)])), page, "{text}");
+        }
+        assert_eq!(region(&query(&[("region", "fr")])).unwrap(), "FR");
+        assert!(region(&query(&[("region", "ﬁ")])).is_err() && region(&query(&[("region", "ß")])).is_err());
+    }
+
     /// The cache keeps within its budget, the least recently used going first.
     #[test]
     fn the_cache_keeps_within_its_budget() {
         let (wca, attempts) = (Wca::default(), Attempts::default());
-        let client = Client { attempts: &attempts, ip: "ip", asked: OnceLock::new() };
+        let client = Client::new(&attempts, "ip");
         let keep = |key: &str| wca.memo(key, HOUR, &client, || Ok(vec![0u8; BUDGET / 4])).unwrap();
         for key in ["a", "b", "c"] {
             keep(key);
