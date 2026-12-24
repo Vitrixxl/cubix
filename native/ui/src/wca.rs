@@ -413,7 +413,7 @@ impl Page {
                     let cell = Rect::from_min_size(pos2(rect.left() + first + each * i as f32 - 8.0, rect.top() + 6.0), vec2(each - 4.0, rect.height() - 12.0));
                     let holders: Vec<&Value> = held["holders"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
                     let response = ui.interact(cell, ui.make_persistent_id(("record", &ev, k)), Sense::click());
-                    let (h, p) = crate::press::springs(ui, response.id, response.hovered() && !cfg!(target_os = "android"), response.is_pointer_button_down_on());
+                    let (h, p) = crate::press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
                     ui.painter().rect_filled(cell, 8.0, fade(mix(track(), line2(), p), h.max(p) * 0.7));
                     let value = galley1(ui, wca_result(&ev, k, n(held, "best")), 15.0, 600, ink(), cell.width() - 16.0);
                     let who = galley1(ui, holders.iter().map(|x| format!("{} {}", s(x, "country"), latin(&s(x, "name")))).collect::<Vec<_>>().join(", "), 12.0, 400, ink3(), cell.width() - 16.0);
@@ -717,7 +717,7 @@ fn head(ui: &mut Ui, left: &[(&str, f32)], middle: Option<String>, right: &str) 
 fn row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, height: f32, on: bool) -> (Rect, egui::Response) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let response = ui.interact(rect, ui.make_persistent_id(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let (h, p) = crate::press::springs(ui, response.id, response.hovered() && !cfg!(target_os = "android"), response.is_pointer_button_down_on());
+    let (h, p) = crate::press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
     let fill = if on { acc_tint() } else { fade(mix(track(), line2(), p), h.max(p) * 0.7) };
     ui.painter().rect_filled(rect, 0.0, fill);
     (rect, response)

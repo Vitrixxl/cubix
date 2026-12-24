@@ -71,7 +71,7 @@ pub fn heat(ui: &mut Ui, days: &std::collections::HashMap<i64, usize>, today: i6
         let held = ui.data(|d| d.get_temp::<i64>(id));
         ui.data_mut(|d| match touched { Some(t) if Some(t) != held => { d.insert_temp(id, t); } _ => { d.remove::<i64>(id); } });
     }
-    let over = if cfg!(target_os = "android") { None } else { response.hover_pos().and_then(at) };
+    let over = if crate::ctx::android() { None } else { response.hover_pos().and_then(at) };
     let picked = over.or_else(|| ui.data(|d| d.get_temp::<i64>(id)));
     let mut told = None;
     for w in 0..weeks {

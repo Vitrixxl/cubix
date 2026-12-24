@@ -166,7 +166,7 @@ impl<'a> Line<'a> {
         let (mut h, mut p) = (0.0, 0.0);
         let pressed = self.on && {
             let response = ui.interact(card, id.with("line"), Sense::click());
-            (h, p) = press::springs(ui, response.id, response.hovered() && !cfg!(target_os = "android"), response.is_pointer_button_down_on());
+            (h, p) = press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
             response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
         };
         // Under the content, drawn in the place kept for it.
@@ -498,7 +498,7 @@ pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<
     let mut pressed = None;
     for (i, (g, r)) in names.into_iter().zip(&rects).enumerate() {
         let response = ui.interact(*r, id.with(i), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let (over, _) = crate::press::springs(ui, response.id, response.hovered() && !cfg!(target_os = "android"), false);
+        let (over, _) = crate::press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), false);
         let colour = if items[i].1 { ink() } else { mix(ink3(), ink(), over * 0.7) };
         ui.painter().galley_with_override_text_color(r.center() - g.size() / 2.0, g, colour.into());
         if response.clicked() { pressed = Some(i) }
@@ -972,7 +972,7 @@ pub fn card_button(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, on: 
         add(ui)
     }).response.rect;
     let response = ui.interact(rect, id, Sense::click());
-    let (h, p) = crate::press::springs(ui, id, response.hovered() && !cfg!(target_os = "android"), response.is_pointer_button_down_on());
+    let (h, p) = crate::press::springs(ui, id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
     let fill = if on { acc_tint2() } else { mix(sunken(), mix(track(), crate::theme::line2(), p), h.max(p)) };
     ui.painter().set(ground, egui::epaint::RectShape::filled(rect, 14, fill));
     response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()

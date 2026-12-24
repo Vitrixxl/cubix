@@ -12,6 +12,7 @@ mod charts;
 mod ctx;
 #[cfg(target_os = "android")]
 pub use ctx::set_activity;
+pub use ctx::as_android;
 mod cube3d;
 mod devices;
 mod diagram;
@@ -338,7 +339,7 @@ impl App {
     pub fn ui(&mut self, ui: &mut Ui) {
         if self.egui.is_none() { self.setup(ui.ctx()) }
         self.subscriptions();
-        let now = Instant::now();
+        let now = qbix_core::clock::now();
         let size = ui.max_rect().size();
         if size != self.size {
             self.size = size;
@@ -379,7 +380,7 @@ impl App {
         if self.moving {
             ui.ctx().request_repaint()
         } else if let Some(u) = self.toast_until {
-            ui.ctx().request_repaint_after(u.saturating_duration_since(Instant::now()))
+            ui.ctx().request_repaint_after(u.saturating_duration_since(qbix_core::clock::now()))
         }
     }
 
@@ -664,11 +665,11 @@ impl App {
             }
             Message::Toast(ToastAction::UndoDelete) => {
                 self.timer.undo(&mut self.ctx);
-                self.toast_until = Some(Instant::now());
+                self.toast_until = Some(qbix_core::clock::now());
                 Task::none()
             }
             Message::ToastClose => {
-                self.toast_until = Some(Instant::now());
+                self.toast_until = Some(qbix_core::clock::now());
                 Task::none()
             }
             Message::Latest(build) => {
@@ -898,7 +899,7 @@ impl App {
         if let Some(t) = self.ctx.toast.take() {
             self.toast_text = Some(t);
             self.toast.to(1.0);
-            self.toast_until = Some(Instant::now() + Duration::from_secs(5));
+            self.toast_until = Some(qbix_core::clock::now() + Duration::from_secs(5));
         }
         let shell_moving = [&self.drawer, &self.content, &self.enter, &self.toast, &self.menu].iter().any(|s| !s.settled());
         self.moving |= shell_moving || self.stand.restless() || self.toast_until.is_some() || self.timer.busy() || self.training.busy() || self.challenges.busy() || self.challenges.tournaments.busy();

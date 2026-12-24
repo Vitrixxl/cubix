@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "ui", "host"]
+members = ["core", "ui", "host", "bench"]
 
 [workspace.package]
 edition = "2024"
@@ -14,6 +14,13 @@ serde_json = "1"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+# The workshop's (native/bench, a page tried): nearly as quick as what ships, built again in seconds.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
 
 [profile.dev.package."*"]
 opt-level = 2

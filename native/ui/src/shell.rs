@@ -96,7 +96,7 @@ pub fn area<R>(ui: &mut Ui, rect: Rect, clip: Rect, f: impl FnOnce(&mut Ui) -> R
 /// nothing is pressed: Android's, the iPhone's as it says (its notch, its home line), a phone-sized window's margins.
 fn bars(ui: &Ui, phone: bool) -> (f32, f32) {
     if !phone { return (0.0, 0.0) }
-    if cfg!(target_os = "android") { return (40.0, 18.0) }
+    if crate::ctx::android() { return (40.0, 18.0) }
     let (whole, safe) = (ui.ctx().viewport_rect(), ui.ctx().content_rect());
     ((safe.top() - whole.top()).max(0.0) + 12.0, (whole.bottom() - safe.bottom()).max(0.0) + 16.0)
 }
@@ -157,7 +157,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     if solo {
         stand.draw(ui.painter(), window, &block, 0.0);
         block::set_start_room(ui, None);
-        let (top, bottom, sides) = if !phone { (30.0, 24.0, 40.0) } else if cfg!(target_os = "android") { (40.0, 30.0, 20.0) } else { (12.0, 16.0, 20.0) };
+        let (top, bottom, sides) = if !phone { (30.0, 24.0, 40.0) } else if crate::ctx::android() { (40.0, 30.0, 20.0) } else { (12.0, 16.0, 20.0) };
         let rect = Rect::from_min_max(window.min + vec2(sides, top), window.max - vec2(sides, bottom));
         bodies(ui, rect, body, leaving, flip, &motion, out);
         // A training on its own has no navigation: at the end of its top line, what was there covered by the ground.
@@ -621,7 +621,7 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
     let window = ui.max_rect();
     if phone {
         let veil = ui.interact(window, egui::Id::unique("menu-scrim"), Sense::click()).clicked();
-        let foot = if cfg!(target_os = "android") { 30.0 } else { 16.0 } + FOOT;
+        let foot = if crate::ctx::android() { 30.0 } else { 16.0 } + FOOT;
         // Measured first: it rises from under the screen, whole, and leaves the same way.
         let id = egui::Id::unique("menu-height");
         let (measured, most) = (ui.data(|d| d.get_temp::<f32>(id)), window.height() * 0.875 + FOOT);

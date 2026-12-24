@@ -266,9 +266,9 @@ impl Page {
             session: None,
             asked: 0,
             solutions: None,
-            shown_at: Instant::now(),
+            shown_at: qbix_core::clock::now(),
             tries: Vec::new(),
-            answered_at: Instant::now(),
+            answered_at: qbix_core::clock::now(),
             armed: false,
             known: 0,
             missed: 0,
@@ -280,7 +280,7 @@ impl Page {
             hold: Spring::quick(0.0),
             ready: Spring::quick(0.0),
             swap: Spring::smooth(1.0),
-            now: Instant::now(),
+            now: qbix_core::clock::now(),
             stats: HashMap::new(),
             stats_revision: u64::MAX,
             module: None,
@@ -288,7 +288,7 @@ impl Page {
             zen: false,
             editing: false,
             done: 0,
-            counted_at: Instant::now(),
+            counted_at: qbix_core::clock::now(),
             solves: Vec::new(),
             course: None,
             draft: None,
@@ -407,7 +407,7 @@ impl Page {
         self.solutions = None;
         self.timer.reset();
         self.last = None;
-        self.shown_at = Instant::now();
+        self.shown_at = qbix_core::clock::now();
         self.armed = false;
         self.asked += 1;
         self.swap.set(0.0);
@@ -556,7 +556,7 @@ impl Page {
     fn go_on(&mut self, mut course: Course, ctx: &mut Ctx) -> Task<Msg> {
         while let Some(m) = course.modules.get(course.at).map(|m| m.id.clone()) {
             let task = self.start(&m, ctx);
-            course.since = Instant::now();
+            course.since = qbix_core::clock::now();
             if self.zen {
                 self.course = Some(course);
                 return task;
@@ -603,7 +603,7 @@ impl Page {
     fn count(&mut self, ctx: &mut Ctx) {
         let Some((id, minutes)) = ctx.store.settings.module.as_ref().filter(|_| self.zen).map(|m| (m.id.clone(), m.minutes)) else { return };
         let by = if minutes { self.counted_at.elapsed().as_secs().min(120) as u32 } else { 1 };
-        self.counted_at = Instant::now();
+        self.counted_at = qbix_core::clock::now();
         self.done += by;
         routine::add(&mut ctx.store, &id, by);
     }
@@ -717,7 +717,7 @@ impl Page {
     pub fn busy(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready) }
 
     pub fn update(&mut self, msg: Msg, ctx: &mut Ctx) -> Task<Msg> {
-        let now = Instant::now();
+        let now = qbix_core::clock::now();
         self.now = now;
         let mut task = Task::none();
         match msg {
@@ -1057,7 +1057,7 @@ impl Page {
     }
 
     pub fn key(&mut self, event: keyboard::Event, ctx: &mut Ctx) -> Task<Msg> {
-        let now = Instant::now();
+        let now = qbix_core::clock::now();
         let mut task = Task::none();
         match event {
             keyboard::Event::KeyPressed { repeat: true, .. } => {}
@@ -2039,7 +2039,7 @@ impl Page {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
         let r = ui.interact(rect, egui::Id::unique(("part", m)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, routine::name(store, m)));
-        let (over, down) = crate::press::springs(ui, r.id, r.hovered() && !cfg!(target_os = "android"), r.is_pointer_button_down_on());
+        let (over, down) = crate::press::springs(ui, r.id, r.hovered() && !crate::ctx::android(), r.is_pointer_button_down_on());
         let mut pressed = r.clicked();
         let draw = |ui: &mut Ui| {
             let fill = tone.map_or(ground(), |i| shade_of(TONES[i]));
@@ -2834,8 +2834,8 @@ mod tests {
         for (k, v) in [("training.kind", "recognition"), ("training.seconds", "2"), ("training.pause", "3")] { store.settings.set_pref(k, v) }
         let mut ctx = Ctx::new(store);
         let mut page = Page::new(&ctx);
-        let ago = |s| Instant::now() - Duration::from_secs(s);
-        let frame = |page: &mut Page, ctx: &mut Ctx, dt: f32| page.step(dt, Instant::now(), ctx).0;
+        let ago = |s| qbix_core::clock::now() - Duration::from_secs(s);
+        let frame = |page: &mut Page, ctx: &mut Ctx, dt: f32| page.step(dt, qbix_core::clock::now(), ctx).0;
         let _ = page.update(Msg::Begin, &mut ctx);
         let first = page.current.clone();
         assert!(first.is_some() && frame(&mut page, &mut ctx, 0.01) && !page.revealed);

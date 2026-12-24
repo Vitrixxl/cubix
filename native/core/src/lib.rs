@@ -7,6 +7,7 @@ pub mod analysis;
 pub mod api;
 pub mod bld;
 pub mod catalog;
+pub mod clock;
 pub mod cube;
 pub mod daily;
 pub mod date;

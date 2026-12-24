@@ -56,7 +56,7 @@ pub struct Play {
 impl Play {
     pub fn new(id: i64, ctx: &Ctx) -> Self {
         if let Some(live) = &ctx.live { live.send("match", json!({ "type": "join", "match": id })) }
-        Self { id, state: None, seat: None, timer: Timer::new(false), hold: Spring::quick(0.0), ready: Spring::quick(0.0), other: String::new(), asked: 0, now: Instant::now(), error: None }
+        Self { id, state: None, seat: None, timer: Timer::new(false), hold: Spring::quick(0.0), ready: Spring::quick(0.0), other: String::new(), asked: 0, now: qbix_core::clock::now(), error: None }
     }
 
     pub fn leave(&self, ctx: &Ctx) {
@@ -143,13 +143,13 @@ impl Play {
 
     pub fn press(&mut self, ctx: &Ctx) {
         if self.current().is_some_and(|c| !c.1) || self.timer.phase == Phase::Running {
-            if let Some(stop) = self.timer.press(Instant::now()) { self.stopped(stop, ctx) }
+            if let Some(stop) = self.timer.press(qbix_core::clock::now()) { self.stopped(stop, ctx) }
             self.timer_phase(ctx);
         }
     }
 
     pub fn release(&mut self, ctx: &Ctx) {
-        if let Some(stop) = self.timer.release(Instant::now()) { self.stopped(stop, ctx) }
+        if let Some(stop) = self.timer.release(qbix_core::clock::now()) { self.stopped(stop, ctx) }
         self.timer_phase(ctx);
     }
 

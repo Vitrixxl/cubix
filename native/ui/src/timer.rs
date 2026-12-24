@@ -172,7 +172,7 @@ impl Page {
             smart_ready: false,
             smart_start: 0,
             smart_solution: vec![],
-            now: Instant::now(),
+            now: qbix_core::clock::now(),
             record: None,
             // QBIX_PARTY=<seconds> shows a record's confetti at that moment, for the captures.
             party: std::env::var("QBIX_PARTY").ok().and_then(|v| v.parse().ok()),
@@ -320,7 +320,7 @@ impl Page {
     fn attempt_mode(ctx: &Ctx) -> bool { Self::mode(ctx) == "fewest-moves" }
 
     pub fn update(&mut self, msg: Msg, ctx: &mut Ctx) -> Task<Msg> {
-        let now = Instant::now();
+        let now = qbix_core::clock::now();
         self.now = now;
         let mut task = Task::none();
         match msg {
@@ -516,7 +516,7 @@ impl Page {
     pub fn smart_turn(&mut self, turn: &str, at: i64, ctx: &mut Ctx) {
         if Self::context(ctx).puzzle != "333" || Self::attempt_mode(ctx) { return }
         let Some(cube) = &ctx.smart.cube else { return };
-        let now = Instant::now();
+        let now = qbix_core::clock::now();
         match self.timer.phase {
             Phase::Running => {
                 self.smart_solution.push((turn.to_string(), at));
@@ -559,7 +559,7 @@ impl Page {
     }
 
     pub fn key(&mut self, event: keyboard::Event, ctx: &mut Ctx) -> Task<Msg> {
-        let now = Instant::now();
+        let now = qbix_core::clock::now();
         let mut task = Task::none();
         let attempt = Self::attempt_mode(ctx) || self.multi.is_some();
         match event {

@@ -102,6 +102,15 @@ impl Ctx {
     pub fn username(&self) -> String { self.store.user.as_ref().filter(|u| !u.is_guest).map_or_else(|| qbix_core::t("Guest"), |u| u.username.clone()) }
 }
 
+/// Whether the bench draws the app as Android has it.
+static AS_ANDROID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the app runs on Android: no pointer that hovers, bars of the system's over and under it.
+pub fn android() -> bool { cfg!(target_os = "android") || AS_ANDROID.load(std::sync::atomic::Ordering::Relaxed) }
+
+/// Draws the app as on Android, wherever it runs (the bench's films of a phone).
+pub fn as_android() { AS_ANDROID.store(true, std::sync::atomic::Ordering::Relaxed) }
+
 /// Runs a blocking call (the network, a long computation) away from the interface.
 pub fn spawn<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> crate::task::Work<T> { Box::new(work) }
 

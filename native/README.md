@@ -17,6 +17,7 @@ on wgpu, drawn by the app itself, no web view. It talks to the same Go API as th
   Smart cubes), their shared pieces (`kit.rs`: sections, lines under hairlines, stats, cards, two columns), the look
   (`theme.rs`: a flat neutral ground by night or by day, one accent out of seven, Hanken Grotesk; no gradient, no
   glow), the 3D cube and the case diagrams, the Bluetooth radio (btleplug, desktop only).
+- `bench/`: the workshop's tool, in nothing that ships (below).
 - `host/`: the app in a window of its own (winit, egui-winit, egui-wgpu), on the desktop and as Android's
   NativeActivity; the desktop binary is `qbix`.
 - `core/data/`: the methods and the guides exported from `src/` (`bun native/core/data/export-methods.ts`,
@@ -39,6 +40,16 @@ person has signed in there. The server is set in Settings › Account (the produ
 Development helpers: `QBIX_SECTION=algs|training|challenges|social|profile|settings|help|devices` opens on a page,
 `QBIX_STATE=session|solves|sessions|cross|menu` on the timer's drawer or menu, `QBIX_CASE="OLL 27"` on a case, `QBIX_SETUP=0|1|2` on a step of the training's setup, `QBIX_PANE=daily|choose` on its daily settings or the choice of cases, `QBIX_MODULE=ready:pll` runs a training module, `QBIX_EDIT=ready:pll` opens its settings;
 `./desk.sh out.png` runs it full screen on Hyprland and captures it.
+
+`bench/` is the app without a window, on a clock moved by hand: a script presses, waits and looks. It films a motion
+frame by frame (a sheet of pictures, how much changed at each frame, the jumps), reads the texts back with what is wrong
+with them (cut, out of the window, one over another), and times the frames. Run it with nothing for its steps.
+
+```sh
+cargo build --profile quick -p qbix-bench
+target/quick/qbix-bench --size 392x844 "tap @TARGET; settle; texts; film menu 0.05; tap @ELLIPSIS; settle; cut"
+target/quick/qbix-bench --data ~/some/folder "settle; time algs; tap Algs; wait 1; end"   # a copy of its qbix.json
+```
 
 ## Android
 

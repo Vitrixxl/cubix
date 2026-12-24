@@ -117,7 +117,7 @@ impl Page {
     pub fn new() -> Self {
         Self {
             timer: Timer::new(false),
-            now: Instant::now(),
+            now: qbix_core::clock::now(),
             menu: Spring::dialog(0.0),
             menu_open: false,
             focus: Spring::smooth(0.0),
@@ -251,7 +251,7 @@ impl Page {
     /// A message of the duel's channel.
     pub fn live(&mut self, v: &Value, ctx: &mut Ctx) -> Task<Msg> {
         match v["type"].as_str().unwrap_or("") {
-            "queued" => self.duel = Duel::Searching { since: Instant::now(), searching: 0 },
+            "queued" => self.duel = Duel::Searching { since: qbix_core::clock::now(), searching: 0 },
             "queue" | "waiting" => {
                 let n = v["searching"].as_i64().unwrap_or(0);
                 match &mut self.duel {
@@ -314,7 +314,7 @@ impl Page {
     }
 
     pub fn update(&mut self, msg: Msg, ctx: &mut Ctx) -> Task<Msg> {
-        let now = Instant::now();
+        let now = qbix_core::clock::now();
         self.now = now;
         let mut task = Task::none();
         match msg {
@@ -391,7 +391,7 @@ impl Page {
     }
 
     pub fn key(&mut self, event: keyboard::Event, ctx: &mut Ctx) -> Task<Msg> {
-        let now = Instant::now();
+        let now = qbix_core::clock::now();
         let mut task = Task::none();
         let timed = Self::tab(ctx) == Tab::Daily || matches!(&self.duel, Duel::Racing(r) if !r.scrambles.is_empty() && r.round() < 5);
         match event {

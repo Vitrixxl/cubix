@@ -242,7 +242,7 @@ impl Page {
                 match r {
                     Ok(s) => {
                         self.unopened = !crate::ctx::open_url(&account::app_page(&ctx.store.settings.server, &s.code, self.with));
-                        self.web = Some((s.code.clone(), std::time::Instant::now()));
+                        self.web = Some((s.code.clone(), qbix_core::clock::now()));
                         return self.poll(ctx, s.code);
                     }
                     Err(e) => self.error = Some(e.message()),
@@ -679,7 +679,7 @@ impl Page {
                     kit::rule(ui);
                     continue;
                 }
-                let over = ui.rect_contains_pointer(rect) && !cfg!(target_os = "android");
+                let over = ui.rect_contains_pointer(rect) && !crate::ctx::android();
                 let (h, p) = crate::press::springs(ui, response.id, over, response.is_pointer_button_down_on());
                 let fill = if on { raised() } else { fade(mix(track(), line2(), p), h.max(p) * 0.7) };
                 ui.painter().rect_filled(rect, 0.0, fill);

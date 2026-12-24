@@ -1,0 +1,16 @@
+[package]
+name = "qbix-bench"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+# The app without a window, on a clock moved by hand: films of its motions, its texts read back, its frames timed. A tool
+# of the workshop, in nothing that ships.
+[dependencies]
+qbix-core = { path = "../core" }
+qbix-ui = { path = "../ui" }
+egui = { version = "0.38", default-features = false }
+egui-wgpu = "0.38"
+image = { version = "0.25", default-features = false, features = ["png"] }
+pollster = "0.4"
+serde_json.workspace = true
