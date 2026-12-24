@@ -258,7 +258,7 @@ impl Page {
     fn about(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         kit::sec(ui, t("About"), None, |ui| {
             kit::rows(ui, |ui| {
-                kit::line(t("Licences")).sub("Onest (OFL) · Lucide (ISC)").show(ui);
+                kit::line(t("Licences")).sub("Onest, Noto Emoji (OFL) · Lucide (ISC)").show(ui);
                 if ctx.update {
                     kit::line(t("Version")).sub(t("A new version is available")).right(|ui| if kit::button(Look::Primary, None, t("Update"), true).show(ui).clicked() { out.push(Msg::Update) }).show(ui);
                 } else {

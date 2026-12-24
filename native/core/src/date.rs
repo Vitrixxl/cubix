@@ -116,6 +116,9 @@ pub fn short(ms: i64) -> String {
     if d.year() == local(crate::store::now_ms() as i64).year() { format!("{} {}", d.day(), month) } else { format!("{} {} {}", d.day(), month, d.year()) }
 }
 
+/// A day as the server names it ("2026-11-22"), as `short` writes it.
+pub fn short_of(day: &str) -> String { chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").map_or_else(|_| day.into(), |d| short(day_start(d.num_days_from_ce() as i64))) }
+
 /// A local day (as `day` counts them), as `short` writes it, its weekday first: "Mon 22 Nov".
 pub fn of_day(day: i64) -> String {
     let Some(d) = chrono::NaiveDate::from_num_days_from_ce_opt(day as i32) else { return String::new() };

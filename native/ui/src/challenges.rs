@@ -635,7 +635,7 @@ impl Page {
                 kit::small(ui, format!("{}:{:02} · {}", gone / 60, gone % 60, qbix_core::i18n::plural(searching as usize, "{0} other cuber searching", "{0} other cubers searching")));
             } else {
                 tx(ui, t("A live match against a cuber of your level. Both of you get the same 5 scrambles. The best Ao5 wins."), if phone { 16.0 } else { 18.0 }, 500, ink2());
-                let (now, k) = swap::said(ui, "lobby-count", if !ctx.online { t("Connecting…") } else if self.lobby_count > 0 { qbix_core::i18n::plural(self.lobby_count as usize, "{0} cuber searching", "{0} cubers searching") } else { t("finds an opponent in a few seconds") });
+                let (now, k) = swap::said(ui, "lobby-count", if !ctx.online { t("Connecting…") } else if self.lobby_count > 0 { qbix_core::i18n::plural(self.lobby_count as usize, "{0} cuber searching", "{0} cubers searching") } else { t("Finds an opponent in a few seconds") });
                 tx(ui, now, 13.0, 400, fade(ink3(), k));
             }
         });
@@ -833,7 +833,7 @@ impl Page {
         let ((), used) = kit::place(ui, Rect::from_min_max(room.min, pos2(room.right(), edge)), Align::Min, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add_space(if phone { 14.0 } else if low { 0.0 } else { 6.0 });
-            tx(ui, tf("{0} · same scramble for everyone", &[&day]), 15.0, 500, fade(acc_ink(), a));
+            tx(ui, tf("{0} · same scramble for everyone", &[&date::short_of(&day)]), 15.0, 500, fade(acc_ink(), a));
             // A long one is written smaller, so that it stays over the colour.
             let left = edge - ui.cursor().top() - 8.0;
             let first = match (phone, scramble.len() > 180) { (true, true) => 14.5, (true, false) => 20.0, (false, true) => 18.0, _ => 26.0 };
@@ -885,7 +885,7 @@ impl Page {
         // The days before: three under it on a phone, a line each beside it on the desktop. They come once they are known.
         let known = self.daily_history.is_some() || !ctx.store.signed_in();
         let a = a * kit::glide(ui.ctx(), egui::Id::unique("daily-past"), known as u8 as f32, Some(known as u8 as f32), Spring::smooth).clamp(0.0, 1.0);
-        let past = self.daily_history.iter().flatten().filter(|d| d.day != day).map(|d| (format!("{} · #{}", &d.day[5..], d.rank), fmt_solve(d.time_ms as u64, d.penalty)));
+        let past = self.daily_history.iter().flatten().filter(|d| d.day != day).map(|d| (format!("{} · #{}", date::short_of(&d.day), d.rank), fmt_solve(d.time_ms as u64, d.penalty)));
         if phone {
             let foot = Rect::from_min_max(pos2(room.left(), room.bottom() - 92.0), room.max);
             block::over(foot.center().y, || kit::place(ui, foot, Align::Min, |ui| {

@@ -328,7 +328,8 @@ pub fn text(w: u16) -> egui::FontFamily { face(match w { 0..=449 => 0, 450..=549
 
 pub fn icons() -> egui::FontFamily { face(4) }
 
-/// The app's faces: Onest at four weights, Lucide's icons (those of icon.rs alone).
+/// The app's faces: Onest at four weights, Lucide's icons (those of icon.rs alone), and the usual emoji for what people
+/// write to each other (desktop/scripts/cut-emoji.ts).
 pub fn fonts() -> egui::FontDefinitions {
     use std::sync::Arc;
     let mut defs = egui::FontDefinitions::empty();
@@ -341,9 +342,10 @@ pub fn fonts() -> egui::FontDefinitions {
     ];
     for (name, bytes) in FACES.into_iter().zip(files) {
         defs.font_data.insert(name.into(), Arc::new(egui::FontData::from_static(bytes)));
-        defs.families.insert(egui::FontFamily::Name(name.into()), vec![name.into(), "w400".into()]);
+        defs.families.insert(egui::FontFamily::Name(name.into()), vec![name.into(), "w400".into(), "emoji".into()]);
     }
-    defs.families.insert(egui::FontFamily::Proportional, vec!["w400".into(), "icons".into()]);
+    defs.font_data.insert("emoji".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/emoji.ttf"))));
+    defs.families.insert(egui::FontFamily::Proportional, vec!["w400".into(), "icons".into(), "emoji".into()]);
     defs.families.insert(egui::FontFamily::Monospace, vec!["w400".into()]);
     defs
 }
