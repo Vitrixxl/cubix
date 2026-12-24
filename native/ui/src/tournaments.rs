@@ -287,12 +287,8 @@ impl Play {
                     return crate::challenges::ending(ui, "match-watch", t("You are watching this match."), ink(), t("Both timers and the score follow live."), String::new(), |_| {});
                 }
                 let hint = match self.timer.phase {
-                    Phase::Holding => t("Keep holding…"),
-                    Phase::Ready => t("Release to start"),
-                    Phase::Running if crate::challenges::touched(ctx) => t("Tap to stop"),
-                    Phase::Running => t("Any key to stop"),
-                    _ if current.is_some_and(|c| !c.1) && self.sent.is_none() => if crate::challenges::touched(ctx) { t("Hold, then release to start") } else { t("Hold Space, release to start") },
-                    _ => t("Waiting for the next scramble…"),
+                    Phase::Idle | Phase::Stopped if current.is_none_or(|c| c.1) || self.sent.is_some() => t("Waiting for the next scramble…"),
+                    phase => kit::pad_hint(ui, phase),
                 };
                 // One's last time stays until the next begins; it is corrected while its solve is not over.
                 let last = self.seat.and_then(|seat| solves.iter().rev().find_map(|l| time(&l["results"][seat])));

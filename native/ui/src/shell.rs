@@ -834,6 +834,12 @@ pub const DIALOG_PAD: f32 = 20.0;
 #[track_caller]
 pub fn dialog<M>(ui: &mut Ui, m: f32, close: M, width: f32, out: &mut Vec<M>, content: impl FnOnce(&mut Ui, &mut Vec<M>), answers: impl FnOnce(&mut Ui, &mut Vec<M>)) { dialog_at(ui, m, close, width, None, out, content, answers) }
 
+/// The line of a dialog's answers.
+const ANSWERS: f32 = 36.0 + 2.0 * 12.0;
+
+/// How tall what a dialog holds may be before it scrolls.
+pub fn dialog_room(window: Rect, top: Option<f32>) -> f32 { window.height() - 48.0 - top.map_or(0.0, |y| y - window.top()) - ANSWERS - 2.0 * DIALOG_PAD }
+
 /// A dialog as `dialog` draws it, its top at `top` when given (what grows as it is used stays where it began).
 #[allow(clippy::too_many_arguments)]
 #[track_caller]
@@ -842,10 +848,9 @@ pub fn dialog_at<M>(ui: &mut Ui, m: f32, close: M, width: f32, top: Option<f32>,
     let window = ui.max_rect();
     let id = spot("dialog");
     if scrim(ui, window, 0.45 * m, id) { out.push(close) }
-    let foot_h = 36.0 + 2.0 * 12.0;
     let w = width.min(window.width() - 32.0 - 2.0 * DIALOG_PAD) + 2.0 * DIALOG_PAD;
     // As tall as what it holds, within the window: past that, what it says scrolls between its title and its answers.
-    let room = window.height() - 48.0 - top.map_or(0.0, |y| y - window.top());
+    let room = dialog_room(window, top) + ANSWERS + 2.0 * DIALOG_PAD;
     let h = grown(ui, id, vec2(0.0, 200.0)).y.min(room.max(160.0));
     let rect = match top { Some(y) => Rect::from_min_size(pos2(window.center().x - w / 2.0, y), vec2(w, h)), None => Rect::from_center_size(window.center(), vec2(w, h)) };
     let ctx = ui.ctx().clone();
@@ -853,7 +858,7 @@ pub fn dialog_at<M>(ui: &mut Ui, m: f32, close: M, width: f32, top: Option<f32>,
         let surface = dialog_surface();
         draw_surface(ui.painter(), &surface, rect, 1.0);
         ui.interact(rect, id.with("panel"), Sense::click());
-        let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - foot_h), rect.max);
+        let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - ANSWERS), rect.max);
         let r = surface.radius as u8;
         ui.painter().rect_filled(foot, egui::CornerRadius { nw: 0, ne: 0, sw: r, se: r }, fade(shade(), 0.22));
         ui.painter().hline(foot.x_range(), foot.top(), egui::Stroke::new(1.0, line2()));
@@ -870,7 +875,7 @@ pub fn dialog_at<M>(ui: &mut Ui, m: f32, close: M, width: f32, top: Option<f32>,
                 answers(ui, out)
             })
         });
-        used + 2.0 * DIALOG_PAD + foot_h
+        used + 2.0 * DIALOG_PAD + ANSWERS
     }));
     grow(ui, id, vec2(0.0, used));
 }

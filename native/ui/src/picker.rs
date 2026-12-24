@@ -60,7 +60,7 @@ pub fn menu(ui: &mut Ui, current: &Context, width: Option<f32>) -> Option<Contex
         crate::swap::fold(ui, "picker-scrambles", (&current.puzzle, &current.solve_mode), |ui| if types.len() > 1 {
             ui.spacing_mut().item_spacing.y = 10.0;
             kit::label(ui, t("Scrambles"));
-            let items: Vec<(String, bool)> = types.iter().map(|s| (t(puzzles::scramble_label(s)), *s == current.scramble_type)).collect();
+            let items: Vec<(String, bool)> = types.iter().map(|s| (puzzles::scramble_label(s), *s == current.scramble_type)).collect();
             if let Some(i) = kit::pills(ui, &items) {
                 let mut next = current.clone();
                 next.scramble_type = types[i].clone();

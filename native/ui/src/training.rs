@@ -1966,11 +1966,8 @@ impl Page {
     /// Whether the try just made was the last one asked: what comes next is the end.
     fn last_one(&self, ctx: &Ctx) -> bool { self.ended || self.reached(ctx) }
 
-    /// Whether it is pressed with a finger, a tablet as wide as a desktop's window too: what to press is said so.
-    fn touched(ctx: &Ctx) -> bool { ctx.phone || crate::ctx::android() }
-
-    fn next_hint(&self, ctx: &Ctx) -> String {
-        t(match (self.last_one(ctx), Self::touched(ctx)) {
+    fn next_hint(&self, ui: &Ui, ctx: &Ctx) -> String {
+        t(match (self.last_one(ctx), kit::touched(ui)) {
             (false, true) => "Tap for the next one",
             (false, false) => "Press Space for the next one",
             (true, true) => "Tap to finish",
@@ -1978,17 +1975,7 @@ impl Page {
         })
     }
 
-    fn pad_hint(&self, ctx: &Ctx) -> String {
-        match self.timer.phase {
-            _ if self.goes_on() => self.next_hint(ctx),
-            Phase::Holding => t("Keep holding…"),
-            Phase::Ready => t("Release to start"),
-            Phase::Running if Self::touched(ctx) => t("Tap to stop"),
-            Phase::Running => t("Any key to stop"),
-            _ if Self::touched(ctx) => t("Hold, then release to start"),
-            _ => t("Hold Space, release to start"),
-        }
-    }
+    fn pad_hint(&self, ui: &Ui, ctx: &Ctx) -> String { if self.goes_on() { self.next_hint(ui, ctx) } else { kit::pad_hint(ui, self.timer.phase) } }
 
     /// What the last try is worth, a penalty or nothing.
     fn judged(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
@@ -2851,7 +2838,7 @@ impl Page {
             kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "stage-picture", |ui| picture(ui, over.size())));
         });
         let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { last.clone().unwrap_or_else(|| "0.00".into()) };
-        let board = Board { digits, running, key: egui::util::hash((self.asked, last, self.timer.phase == Phase::Stopped, self.revealed, Self::solution_shown(ctx), self.solutions.is_some())), tries: if share.is_some() { tries.clone() } else { vec![] }, change: Self::change_of(&tries, just && !running), share: 0.36, foot: if tried { judge.top() } else { next.top() }, hint: Some((self.pad_hint(ctx), self.goes_on())), just };
+        let board = Board { digits, running, key: egui::util::hash((self.asked, last, self.timer.phase == Phase::Stopped, self.revealed, Self::solution_shown(ctx), self.solutions.is_some())), tries: if share.is_some() { tries.clone() } else { vec![] }, change: Self::change_of(&tries, just && !running), share: 0.36, foot: if tried { judge.top() } else { next.top() }, hint: Some((self.pad_hint(ui, ctx), self.goes_on())), just };
         self.board(ui, ctx, room, edge, board, || mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value), told);
         lying(ui, |ui| swap(ui, "foot", (tried, self.revealed), 0.0, self.cuts(), |ui| {
             if tried { kit::place(ui, judge, Align::Min, |ui| self.judged(ui, ctx, out)); }
@@ -2963,7 +2950,7 @@ impl Page {
         let shown = Self::shown(ctx);
         // With a smart cube, the case is first set up on it: its time runs once it stands there, until it is solved.
         let smart = seconds == 0 && ctx.smart.cube.is_some();
-        let done = if Self::touched(ctx) { t("Tap once it is solved") } else { t("Space once it is solved") };
+        let done = if kit::touched(ui) { t("Tap once it is solved") } else { t("Space once it is solved") };
         self.live_options(ui, ctx, c, false, out);
         let ui = &mut Self::under(ui, "stage");
         // The whole window under them is what is pressed: done, then the next case.
@@ -2978,7 +2965,7 @@ impl Page {
         // Answered: how this case has gone, and how far this time is from the one before.
         let (tries, just) = if self.revealed { self.tries_shown(ctx) } else { (vec![], false) };
         let change = Self::change_of(&tries, just);
-        let hint = if !self.revealed { (!waits).then(|| (if smart { t("Solve it: the cube stops the time") } else { done }, false)) } else { Some((self.next_hint(ctx), true)) };
+        let hint = if !self.revealed { (!waits).then(|| (if smart { t("Solve it: the cube stops the time") } else { done }, false)) } else { Some((self.next_hint(ui, ctx), true)) };
         let board = Board { digits, running: !self.revealed, key: egui::util::hash((self.asked, self.revealed, waits)), tries, just, change, share: 0.24, foot: room.bottom(), hint };
         self.board(ui, ctx, room, edge, board, ink, |ui| if self.revealed {
             Self::named(ui, ctx, format!("{}{}", c.said(), c.detail().map_or_else(String::new, |d| format!(" · {}", qbix_core::i18n::said(d)))), Self::alg_of(ctx, c));

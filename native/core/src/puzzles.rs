@@ -1,5 +1,6 @@
 //! The puzzles, events, solve modes and scramble types, from data/puzzles.json (the registry the web and the phone
 //! read too).
+use crate::{t, tf};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -51,9 +52,12 @@ pub fn puzzle(id: &str) -> &'static Puzzle { puzzles().iter().find(|p| p.id == i
 pub fn event(id: &str) -> Option<&'static Event> { events().iter().find(|e| e.id == id) }
 pub fn event_of(puzzle: &str, mode: &str) -> Option<&'static Event> { events().iter().find(|e| e.puzzle == puzzle && e.solve_mode == mode) }
 
-pub fn scramble_label(id: &str) -> &str {
-    if id == "case" { return "Algorithm case" }
-    registry().scrambles.iter().find(|s| s.id == id).map_or(id, |s| s.label.as_str())
+/// A kind of scramble in the interface's language: its parts each its own ("Cross · 4 moves").
+pub fn scramble_label(id: &str) -> String {
+    if id == "case" { return t("Algorithm case") }
+    let label = registry().scrambles.iter().find(|s| s.id == id).map_or(id, |s| s.label.as_str());
+    let part = |p: &str| p.strip_suffix(" moves").filter(|n| n.parse::<u32>().is_ok()).map_or_else(|| t(p), |n| tf("{0} moves", &[&n]));
+    label.split(" · ").map(part).collect::<Vec<_>>().join(" · ")
 }
 
 pub fn mode_label(id: &str) -> &str { solve_modes().iter().find(|m| m.id == id).map_or(id, |m| m.label.as_str()) }
@@ -76,9 +80,9 @@ impl Default for Context {
 impl Context {
     pub fn new(puzzle: &str, solve_mode: &str, scramble_type: &str) -> Self { Self { puzzle: puzzle.into(), solve_mode: solve_mode.into(), scramble_type: scramble_type.into() } }
 
-    /// The event's name ("3×3 One-Handed"), with the scramble type when it is not the normal one.
+    /// The event's name in the interface's language ("3×3 One-Handed"), with the scramble type when it is not the normal one.
     pub fn label(&self) -> String {
-        let base = event_of(&self.puzzle, &self.solve_mode).map_or_else(|| format!("{} {}", puzzle(&self.puzzle).label, mode_label(&self.solve_mode)), |e| e.label.clone());
+        let base = event_of(&self.puzzle, &self.solve_mode).map_or_else(|| format!("{} {}", t(&puzzle(&self.puzzle).label), t(mode_label(&self.solve_mode))), |e| t(&e.label));
         if self.scramble_type == "normal" { base } else { format!("{base} · {}", scramble_label(&self.scramble_type)) }
     }
 

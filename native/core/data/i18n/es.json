@@ -720,5 +720,15 @@
  "You have sent enough pictures and videos for today. Try again tomorrow.": "Ya has enviado suficientes fotos y vídeos por hoy. Vuelve a intentarlo mañana.",
  "Your application is already being reviewed.": "Tu solicitud ya se está revisando.",
  "Your pictures and videos already take all the space an account has.": "Tus fotos y vídeos ya ocupan todo el espacio de una cuenta.",
- "Your request is waiting for an answer.": "Tu solicitud está esperando respuesta."
+ "Your request is waiting for an answer.": "Tu solicitud está esperando respuesta.",
+ "Half turns": "Medias vueltas",
+ "Corners only": "Solo esquinas",
+ "OLL cases": "Casos OLL",
+ "PLL cases": "Casos PLL",
+ "F2L cases": "Casos F2L",
+ "Outer layers only": "Solo capas exteriores",
+ "Algorithm case": "Caso de algoritmo",
+ "All won": "Todos ganados",
+ "Duels": "Duelos",
+ "After centers and edges are reduced: {0}": "Con los centros y las aristas reducidos: {0}"
 }

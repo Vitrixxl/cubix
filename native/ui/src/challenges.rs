@@ -607,23 +607,11 @@ impl Page {
 
     fn tabs(&self, tab: Tab) -> Vec<(String, Msg, bool)> { [(Tab::Duel, "Duel"), (Tab::Tournaments, "Tournaments"), (Tab::Daily, "Daily"), (Tab::Wca, "WCA")].into_iter().map(|(k, n)| (t(n), Msg::Tab(k), k == tab)).collect() }
 
-    /// What says how to start, under the time.
-    fn pad_hint(&self, ctx: &Ctx) -> String {
-        match self.timer.phase {
-            Phase::Holding => t("Keep holding…"),
-            Phase::Ready => t("Release to start"),
-            Phase::Running if touched(ctx) => t("Tap to stop"),
-            Phase::Running => t("Any key to stop"),
-            _ if touched(ctx) => t("Hold, then release to start"),
-            _ => t("Hold Space, release to start"),
-        }
-    }
-
     fn duel_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         match &self.duel {
             Duel::Lobby => self.lobby_view(ui, ctx, None, out),
             Duel::Searching { since, searching } => self.lobby_view(ui, ctx, Some((*since, *searching)), out),
-            Duel::Racing(r) => self.race_view(ui, ctx, r, out),
+            Duel::Racing(r) => self.race_view(ui, r, out),
         }
     }
 
@@ -704,7 +692,7 @@ impl Page {
         });
     }
 
-    fn race_view(&self, ui: &mut Ui, ctx: &Ctx, r: &Race, out: &mut Vec<Msg>) {
+    fn race_view(&self, ui: &mut Ui, r: &Race, out: &mut Vec<Msg>) {
         let (me, round, over) = (r.seat, r.round(), r.over());
         let other = r.players.get(1 - me).cloned().unwrap_or_default();
         // A solve is won by the lower time; a DNF loses to any time.
@@ -755,7 +743,7 @@ impl Page {
                 let fixable = last.filter(|_| !self.timing() && self.sent.is_none());
                 let mut fixed = vec![];
                 let scramble = if round == 5 { tf("{0} is still solving…", &[&other]) } else { r.scrambles.get(round).cloned().unwrap_or_else(|| t("Waiting for the scrambles…")) };
-                let pressed = stage(ui, "race-pad", Stage { scramble, all: &r.scrambles, time: self.time_shown(shown), running: self.timing(), colour: time_colour(&self.focus, &self.hold, &self.ready), hint: if round == 5 { String::new() } else { self.pad_hint(ctx) } }, self.chrome(), |ui| {
+                let pressed = stage(ui, "race-pad", Stage { scramble, all: &r.scrambles, time: self.time_shown(shown), running: self.timing(), colour: time_colour(&self.focus, &self.hold, &self.ready), hint: if round == 5 { String::new() } else { kit::pad_hint(ui, self.timer.phase) } }, self.chrome(), |ui| {
                     for (label, p) in [("+2", Penalty::Plus2), ("DNF", Penalty::Dnf)] {
                         let on = fixable.is_some_and(|l| l.1 == p);
                         if press(if on { Look::Tonal } else { Look::Soft }, vec![Bit::Text(label.into(), 13.0, 600, if on { acc_ink() } else { ink() })]).height(fix_height()).padding(12.0, 0.0).enabled(fixable.is_some()).id(("race-fix", label)).show(ui).clicked() { fixed.push(Msg::DuelPenalty(p)) }
@@ -879,7 +867,7 @@ impl Page {
         if !running { kit::digits_ready(ui, [big, size]) }
         kit::digits(ui, pos2(room.left(), y), &digits, size, running, || mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value));
         let said = match (board, place) {
-            _ if running => self.pad_hint(ctx),
+            _ if running => kit::pad_hint(ui, self.timer.phase),
             _ if self.soon() || self.placing => String::new(),
             (None, _) => t("Loading the day's field…"),
             (Some(Err(e)), _) => e.clone(),
@@ -903,7 +891,7 @@ impl Page {
             block::over(foot.center().y, || kit::place(ui, foot, Align::Min, |ui| {
                 ui.multiply_opacity(a);
                 let past: Vec<(String, String)> = past.take(3).collect();
-                if past.is_empty() { tx(ui, self.pad_hint(ctx), 15.0, 500, ink3()); } else { kit::stats(ui, past) }
+                if past.is_empty() { tx(ui, kit::pad_hint(ui, self.timer.phase), 15.0, 500, ink3()); } else { kit::stats(ui, past) }
             }));
             return;
         }
@@ -913,7 +901,7 @@ impl Page {
             let p = ui.painter();
             let x = egui::Rangef::new(room.right() - beside, room.right());
             if past.is_empty() {
-                crate::press::label_at(p, pos2(x.max, edge + 34.0), egui::Align2::RIGHT_TOP, self.pad_hint(ctx), 16.0, 500, fade(ink3(), a));
+                crate::press::label_at(p, pos2(x.max, edge + 34.0), egui::Align2::RIGHT_TOP, kit::pad_hint(ui, self.timer.phase), 16.0, 500, fade(ink3(), a));
                 return;
             }
             crate::press::label_at(p, pos2(x.min, edge + 24.0), egui::Align2::LEFT_TOP, t("Previous days"), 15.0, 600, fade(ink3(), a));
@@ -958,8 +946,6 @@ pub struct Stage<'a> {
     pub hint: String,
 }
 
-/// Whether a solve is timed by a finger: a phone, or a tablet and a phone lying down, which have the wide pages.
-pub fn touched(ctx: &Ctx) -> bool { ctx.phone || crate::ctx::android() }
 
 /// How tall the small buttons of a stage are: a finger's where it is touched.
 pub fn fix_height() -> f32 { if kit::phone() || crate::ctx::android() { 40.0 } else { 32.0 } }

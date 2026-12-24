@@ -113,6 +113,13 @@ pub struct Set {
 
 impl Set {
     pub fn puzzle(&self) -> &str { self.puzzle_id.as_deref().unwrap_or_else(|| cube(self.cube_size)) }
+    /// What it holds, in the interface's language: a large cube's set is the 3×3's, once the cube is one.
+    pub fn about(&self) -> String {
+        match self.description.strip_prefix("After centers and edges are reduced: ") {
+            Some(of_the_3x3) => crate::tf("After centers and edges are reduced: {0}", &[&crate::t(of_the_3x3)]),
+            None => crate::t(&self.description),
+        }
+    }
 }
 
 #[derive(Deserialize)]

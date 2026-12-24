@@ -436,14 +436,16 @@ impl App {
         let events = ui.input(|i| i.events.clone());
         let came = Some(std::mem::take(&mut self.came)).filter(|c| c.len() == events.len());
         let when = |i: usize| came.as_ref().map_or(now, |c| c[i]);
-        // Keys typed in a field are the field's.
-        if !ui.ctx().egui_wants_keyboard_input() {
-            for (i, event) in events.iter().enumerate() {
-                if let egui::Event::Key { key, pressed, repeat, modifiers, .. } = *event {
-                    let key = keyboard::of(key);
-                    let key = Message::Key(if pressed { keyboard::Event::KeyPressed { key, modifiers: keyboard::Modifiers { command: modifiers.command, alt: modifiers.alt }, repeat } } else { keyboard::Event::KeyReleased { key } });
-                    self.queue.push_back(Message::At(when(i), Box::new(key)));
-                }
+        // Keys typed in a field are the field's, but for those that open the search and move in what it found.
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        let moves = |k: egui::Key| self.palette.is_some() && matches!(k, egui::Key::ArrowUp | egui::Key::ArrowDown | egui::Key::Enter | egui::Key::Escape);
+        if typing { ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key, .. } if moves(*key)))) }
+        for (i, event) in events.iter().enumerate() {
+            if let egui::Event::Key { key, pressed, repeat, modifiers, .. } = *event {
+                if typing && !moves(key) && !(key == egui::Key::K && modifiers.command) { continue }
+                let key = keyboard::of(key);
+                let key = Message::Key(if pressed { keyboard::Event::KeyPressed { key, modifiers: keyboard::Modifiers { command: modifiers.command, alt: modifiers.alt }, repeat } } else { keyboard::Event::KeyReleased { key } });
+                self.queue.push_back(Message::At(when(i), Box::new(key)));
             }
         }
         for file in ui.input(|i| i.raw.dropped_files.clone()) {
@@ -1081,6 +1083,8 @@ impl App {
             let found = self.found(&query);
             let at = self.palette_at;
             let top = ui.max_rect().top() + ui.max_rect().height() * 0.14;
+            // The field stays where it is: what is found scrolls under it.
+            let list = shell::dialog_room(ui.max_rect(), Some(top)) - 60.0;
             view.overlay = Some(page::piece(move |ui: &mut Ui, out: &mut Vec<Message>| {
                 if let Some(under) = under { under(ui, out) }
                 shell::dialog_at(
@@ -1107,17 +1111,18 @@ impl App {
                             kit::small(ui, qbix_core::t("Nothing found"));
                             return;
                         }
-                        // The dialog itself scrolls when they outgrow the window.
-                        ui.scope(|ui| {
+                        let tall = (found.len() as f32 * 44.0 - 2.0).min(list);
+                        ui.allocate_ui(egui::vec2(ui.available_width(), tall), |ui| kit::scroll(ui, "palette-found", |ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             for (i, (g, name, what, run)) in found.iter().cloned().enumerate() {
                                 let on = i == at;
                                 let bits = vec![press::Bit::Icon(g, 16.0, if on { theme::acc_ink() } else { theme::ink3() }), press::Bit::Text(name, 15.0, 600, theme::ink()), press::Bit::Fill, press::Bit::Text(what, 13.0, 400, theme::ink3())];
                                 let row = press::press(press::Look::Tab { on }, bits).width(press::W::Fill).height(42.0).radius(10.0).padding(12.0, 0.0).spacing(12.0).id(("palette", i)).show(ui);
-                                if on { row.scroll_to_me(None) }
+                                // Brought in sight as it is chosen: asked at every frame, it would keep the window drawing.
+                                if on && ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_insert_with(egui::Id::unique("palette-at"), || 0), at) != at) { row.scroll_to_me(None) }
                                 if row.clicked() { out.push(Message::Run(run)) }
                             }
-                        });
+                        }));
                     },
                     |ui, _| {
                         kit::small(ui, qbix_core::t("Arrows to move · Enter to open · Esc to close"));

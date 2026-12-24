@@ -15,7 +15,7 @@ use crate::task::Task;
 use crate::theme::*;
 use egui::{Align, Margin, Rect, Sense, Ui, pos2, vec2};
 use std::rc::Rc;
-use qbix_core::catalog::{Case, catalog};
+use qbix_core::catalog::{Case, Set, catalog};
 use qbix_core::methods::{self, Method, Step};
 use qbix_core::time::fmt_time;
 use qbix_core::i18n::said;
@@ -1020,11 +1020,11 @@ impl Page {
                 let whole = ui.available_width();
                 let mut field = (whole * 0.3).clamp(200.0, 280.0);
                 let room = whole - field - wide - 20.0;
-                let about = if searching { qbix_core::i18n::plural(found, "{0} case", "{0} cases") } else { catalog().set(&set).map_or_else(String::new, |s| t(&s.description)) };
+                let about = if searching { qbix_core::i18n::plural(found, "{0} case", "{0} cases") } else { catalog().set(&set).map_or_else(String::new, Set::about) };
                 let (about, a) = kit::changed(ui.ctx(), egui::Id::unique("cases-about"), (searching, set.clone()), about);
                 let words = |ui: &Ui, s: String, room: f32| crate::press::galley(ui, s, 13.0, 400, fade(ink3(), a), room);
                 // What a set is said to be has two lines beside the search; a step where one's is longer has them over it.
-                let about_of = |s: &String| catalog().set(s).map_or_else(String::new, |s| t(&s.description));
+                let about_of = |s: &String| catalog().set(s).map_or_else(String::new, Set::about);
                 let beside = room > 120.0 && step.sets.iter().all(|s| words(ui, about_of(s), room - 10.0).rows.len() <= 2);
                 if !beside {
                     let tall = step.sets.iter().map(|s| words(ui, about_of(s), whole).size().y).fold(0.0, f32::max);

@@ -6,6 +6,8 @@ use crate::press::{self, Bit, Look, W, press};
 use crate::surface::fill as fill_rect;
 use crate::theme::*;
 use crate::words::{self, Fit};
+use qbix_core::t;
+use qbix_core::timer::Phase;
 use egui::{Align, Frame, Layout, Margin, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, vec2};
 
 /// Text at `size` and `weight`, in `colour`.
@@ -616,6 +618,17 @@ pub fn set_phone(on: bool) { PHONE.store(on, std::sync::atomic::Ordering::Relaxe
 
 /// Whether a finger presses, however wide the window is: a tablet, a computer whose screen was touched.
 pub fn touched(ui: &Ui) -> bool { phone() || crate::ctx::android() || cfg!(target_os = "ios") || ui.input(|i| i.has_touch_screen()) }
+/// What says how to time a solve, by what presses: a finger, or a key.
+pub fn pad_hint(ui: &Ui, phase: Phase) -> String {
+    t(match (phase, touched(ui)) {
+        (Phase::Holding, _) => "Keep holding…",
+        (Phase::Ready, _) => "Release to start",
+        (Phase::Running, true) => "Tap to stop",
+        (Phase::Running, false) => "Any key to stop",
+        (_, true) => "Hold, then release to start",
+        (_, false) => "Hold Space, release to start",
+    })
+}
 /// A tool of the page's bar: a quiet icon on the desktop, a filled square under the thumb on a phone.
 pub fn tool_look() -> Look { if phone() { Look::Soft } else { Look::Ghost } }
 pub fn tool_size() -> f32 { if phone() { 44.0 } else if crate::ctx::android() { 40.0 } else { 36.0 } }
@@ -780,20 +793,26 @@ pub fn pills(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> {
         return pressed;
     }
     // On a phone the choices share full rows, as many rows as their names need: none is left alone on a line by a wrap.
-    let rows = items.iter().map(|i| i.0.chars().count() + 4).sum::<usize>().div_ceil(36).max(1);
-    let per = items.len().div_ceil(rows).max(1);
+    let needs: Vec<f32> = items.iter().map(|(name, _)| press::width(ui, name, 14.0, 500) + 22.0).collect();
+    let room = |n: usize| ui.available_width() - 6.0 * n.saturating_sub(1) as f32;
+    let least = items.iter().map(|i| i.0.chars().count() + 4).sum::<usize>().div_ceil(36).max(1);
+    let mut rows = items.len().div_ceil(items.len().div_ceil(least).max(1)).max(1);
+    // The first rows hold one more than the others where they do not share alike.
+    let row = |r: usize, rows: usize| r * (items.len() / rows) + r.min(items.len() % rows);
+    while rows < items.len() && (0..rows).any(|r| { let own = &needs[row(r, rows)..row(r + 1, rows)]; own.iter().sum::<f32>() > room(own.len()) }) { rows += 1 }
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        for (r, chunk) in items.chunks(per).enumerate() {
+        for r in 0..rows.min(items.len()) {
+            let own = row(r, rows)..row(r + 1, rows);
             ui.horizontal(|ui| {
-                let room = ui.available_width() - 6.0 * (chunk.len() - 1) as f32;
-                let each = room / chunk.len() as f32;
+                let room = ui.available_width() - 6.0 * (own.len() - 1) as f32;
+                let each = room / own.len() as f32;
                 // Where the longest name has no room in its share, each takes what its own needs and shares what is left.
-                let needs: Vec<f32> = chunk.iter().map(|(name, _)| press::galley(ui, name.clone(), 14.0, 500, ink(), f32::INFINITY).size().x + 22.0).collect();
-                let spare = (room - needs.iter().sum::<f32>()) / chunk.len() as f32;
-                let alike = spare < 0.0 || needs.iter().all(|w| *w <= each);
-                for (j, (name, on)) in chunk.iter().enumerate() {
-                    if pill(name, *on).width(W::Fixed(if alike { each } else { needs[j] + spare })).show(ui).clicked() { pressed = Some(r * per + j) }
+                let spare = (room - needs[own.clone()].iter().sum::<f32>()) / own.len() as f32;
+                let alike = spare < 0.0 || needs[own.clone()].iter().all(|w| *w <= each);
+                for i in own {
+                    let (name, on) = &items[i];
+                    if pill(name, *on).width(W::Fixed(if alike { each } else { needs[i] + spare })).show(ui).clicked() { pressed = Some(i) }
                 }
             });
         }

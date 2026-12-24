@@ -1276,14 +1276,8 @@ impl Page {
         match self.timer.phase {
             Phase::Inspecting if touched => t("Inspection · hold to start"),
             Phase::Inspecting => t("Inspection · hold Space to start"),
-            Phase::Holding => t("Keep holding…"),
-            Phase::Ready => t("Release to start"),
-            Phase::Running if touched => t("Tap to stop"),
-            Phase::Running => t("Any key to stop"),
-            _ if self.timer.inspection && touched => t("Tap to start the inspection"),
-            _ if self.timer.inspection => t("Space starts the inspection"),
-            _ if touched => t("Hold, then release to start"),
-            _ => t("Hold Space, release to start"),
+            Phase::Idle | Phase::Stopped if self.timer.inspection => t(if touched { "Tap to start the inspection" } else { "Space starts the inspection" }),
+            phase => kit::pad_hint(ui, phase),
         }
     }
 
