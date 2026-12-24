@@ -212,7 +212,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         if let Some(lead) = lead { area(ui, Rect::from_min_size(page.min, vec2(page.width(), 40.0)), window, |ui| ui.horizontal_centered(|ui| lead(ui, out))); }
         pen.end(Part::Title);
         // The row leaves with the navigation while a solve runs: nothing there takes a touch meant for the pad.
-        if let Some(row) = l.row.filter(|_| a > 0.5) { pages_list = on_controls(row.center().y, (changing && stays).then_some(tone), || phone_row(ui, row, tabs, tools, a, menu, on_menu, &mut pen, out)).map(|t| (t, 0.0, 0.0)) }
+        if let Some(row) = l.row.filter(|_| a > 0.5) { pages_list = on_controls(row.center().y, (changing && stays).then_some(tone), || phone_row(ui, row, tabs, tools, a, menu, on_menu, &mut pen, out)).map(|t| (t, Vec2::ZERO, 0.0)) }
         pen.end(Part::Tabs);
         // The navigation gives its place to what the app has to say, and has it back.
         let nav = if note.is_some() { a * (1.0 - telling * 2.0).max(0.0) } else { a };
@@ -239,7 +239,11 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         let said = words(ui, "", say.as_deref(), head.width(), 0.0, told);
         let under = said.first().map_or(0.0, |g| g.size().y + 4.0);
         let gap = if low(window) { 8.0 } else { 14.0 };
-        show(ui, Rect::from_min_max(pos2(window.left() + 40.0, head.bottom() + gap + under), pos2(window.right() - 40.0, l.floor)), out);
+        // A tablet standing up is too narrow for the title, the section's pages and the tools on one line: its pages have
+        // the next one.
+        let row = Rect::from_min_size(pos2(head.left(), head.bottom() + gap + under), vec2(head.width(), 40.0));
+        let row = (!tabs.is_empty() && window.width() < 900.0 && window.height() > window.width()).then_some(row);
+        show(ui, Rect::from_min_max(pos2(window.left() + 40.0, row.map_or(head.bottom() + under, |r| r.bottom()) + gap), pos2(window.right() - 40.0, l.floor)), out);
         pen.end(Part::Body);
         if changing { strip(ui, window, l.nav.top() - 14.0, tone) }
         pen.end(Part::Strip);
@@ -273,20 +277,21 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             if turn.fresh() && turn.reach() > Reach::Body { ui.data_mut(|d| { d.remove::<crate::spring::Spring>(key); }) }
             let from = kit::glide(ui.ctx(), key, named, Some(named), crate::spring::Spring::smooth);
             let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
-            let room = Rect::from_min_max(pos2(head.left() + from + 22.0, head.top()), pos2(head.right() - used - 16.0, head.bottom()));
+            let room = row.unwrap_or(Rect::from_min_max(pos2(head.left() + from + 22.0, head.top()), pos2(head.right() - used - 16.0, head.bottom())));
             // Where they would go past the tools, the one shown opens the list of them, as on a phone.
-            if kit::segments_fit(ui, &names, head.right() - used - 16.0 - head.left() - named - 22.0) {
-                if let Some(i) = area(ui, room, head, |ui| kit::segments(ui, &names)) { out.push(tabs[i].1.clone()) }
+            if kit::segments_fit(ui, &names, row.map_or(head.width() - used - 16.0 - named - 22.0, |r| r.width())) {
+                if let Some(i) = area(ui, room, row.unwrap_or(head), |ui| kit::segments(ui, &names)) { out.push(tabs[i].1.clone()) }
             } else {
                 let current = names.iter().find(|n| n.1).map(|n| n.0.clone()).unwrap_or_default();
                 let open = menu == Menu::Pages;
                 let bits = vec![Bit::Text(current, 14.0, 600, fade(ink(), a)), Bit::Icon(if open && motion.menu_open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 15.0, fade(ink3(), a))];
-                let r = area(ui, room, head, |ui| press(Look::Soft, bits).height(40.0).radius(12.0).padding(16.0, 0.0).spacing(8.0).id("pages").show(ui));
+                let r = area(ui, room, row.unwrap_or(head), |ui| press(Look::Soft, bits).height(40.0).radius(12.0).padding(16.0, 0.0).spacing(8.0).id("pages").show(ui));
                 if r.clicked() { out.push(on_menu(if open { Menu::Closed } else { Menu::Pages })) }
                 // Its list opens under it, from its left, as wide as its names.
                 if open {
-                    let wide = names.iter().map(|n| crate::press::galley(ui, n.0.clone(), 15.0, 600, ink(), f32::INFINITY).size().x).fold(0.0, f32::max) + 66.0;
-                    pages_list = Some((tabs, window.right() - r.rect.left() - wide - 12.0, wide));
+                    let wide = names.iter().map(|n| crate::press::width(ui, &n.0, 15.0, 600)).fold(0.0, f32::max) + 66.0;
+                    let top = r.rect.bottom() - window.top() + if low(window) { 30.0 } else { 10.0 };
+                    pages_list = Some((tabs, vec2(window.right() - r.rect.left() - wide - 12.0, top), wide));
                 }
             }
         }
@@ -346,8 +351,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             (section, about) = (s, a.map(|(n, v)| (n, v, on_menu(Menu::Closed))));
         }
         popover(ui, true, motion.menu, on_menu(Menu::Closed), 0.0, 0.0, out, |ui, out| sections(ui, section, user, signed_in, sync, about, |s| pick(go(s)), (mix, on_mix), out));
-    } else if let Some((tabs, right, wide)) = pages_list {
-        popover(ui, phone, motion.menu, on_menu(Menu::Closed), 76.0, right, out, |ui, out| {
+    } else if let Some((tabs, at, wide)) = pages_list {
+        popover(ui, phone, motion.menu, on_menu(Menu::Closed), at.y, at.x, out, |ui, out| {
             if !phone { ui.set_width(wide) }
             let (size, tall) = if phone { (16.0, 52.0) } else { (15.0, 44.0) };
             for (name, m, on) in tabs {

@@ -44,18 +44,19 @@ impl Page {
     /// the window has no room for both.
     pub(super) fn steps_room(ctx: &Ctx, room: Rect, share: f32, x: f32, edge: f32, bottom: f32) -> Option<Rect> {
         let w = (room.width() * share).clamp(340.0, 720.0);
-        (!ctx.phone && room.right() - w - 40.0 - x >= 280.0).then(|| Rect::from_min_max(pos2(room.right() - w, edge + 24.0), pos2(room.right(), bottom)))
+        (!ctx.phone && !Self::low(ctx) && room.right() - w - 40.0 - x >= 280.0).then(|| Rect::from_min_max(pos2(room.right() - w, edge + 24.0), pos2(room.right(), bottom)))
     }
 
     /// The last tries as steps in `r`, the newest at the right in full, each its time and how far it is from the one
     /// before; on the page's colour (`told`), what they come to is said over them.
     pub(super) fn evolution(&self, ui: &Ui, r: Rect, tries: &[Try], just: bool, told: bool, a: f32) {
         if a < 0.02 || tries.is_empty() { return }
-        let p = block::painter(ui);
+        let p = if told { ui.painter().clone() } else { block::painter(ui) };
         let mut r = r;
         if told {
             let values: Vec<Option<f64>> = tries.iter().map(|x| x.1).collect();
-            let said = format!("{} · {}", tf("mean {0}", &[&fmt_time(qbix_core::time::mean(&values))]), tf("{0} attempts · best {1}", &[&tries.len(), &fmt_time(qbix_core::time::best(&values))]));
+            // Of a single one, its step says it all.
+            let said = if tries.len() < 2 { qbix_core::i18n::plural(1, "{0} try", "{0} tries") } else { format!("{} · {}", tf("mean {0}", &[&fmt_time(qbix_core::time::mean(&values))]), tf("{0} attempts · best {1}", &[&tries.len(), &fmt_time(qbix_core::time::best(&values))])) };
             crate::press::label_at(&p, r.right_top(), egui::Align2::RIGHT_TOP, said, 14.0, 500, fade(ink3(), a));
             r.min.y += 28.0;
         }

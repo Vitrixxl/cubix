@@ -382,6 +382,8 @@ impl Page {
 
     pub fn busy(&self) -> bool { self.play.as_ref().is_some_and(Play::busy) }
 
+    pub fn running(&self) -> bool { self.play.as_ref().is_some_and(|p| p.timer.phase == Phase::Running) }
+
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         if let Some(p) = &self.play { return View::new(t("Tournaments"), move |ui: &mut Ui, out: &mut Vec<Msg>| p.view(ui, ctx, out, Msg::Press, Msg::Release, Msg::Penalty, Msg::Forfeit, Msg::CloseMatch)) }
         let mut view = View::new(t("Tournaments"), move |ui: &mut Ui, out: &mut Vec<Msg>| {

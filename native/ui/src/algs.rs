@@ -120,7 +120,7 @@ struct Ask {
 }
 
 /// What a case is called in the grid: its number or its name in its set, in full in a search.
-fn called(c: &Case, title: bool) -> String { said(&if title { c.title().to_string() } else { c.short() }) }
+fn called(c: &Case, title: bool) -> String { said(if title { c.title() } else { c.short() }) }
 
 /// A case's set and group, or what else it is called.
 fn told(c: &Case) -> String { c.detail().map_or_else(|| format!("{} · {}", t(&c.set_label), t(&c.group)), |d| format!("{} · {}", said(d), t(&c.set_label))) }
@@ -157,9 +157,9 @@ struct Group {
 
 impl Group {
     fn new(ui: &Ui, name: String, cases: Vec<&'static Case>, title: bool) -> Self {
-        let named = cases.iter().any(|c| c.detail().is_some_and(|d| d != format!("{} Perm", c.short())));
+        let named = cases.iter().any(|c| c.named());
         let count = tf("{0} of {1}", &[&cases.len(), &cases.len()]);
-        let wide = width_of(ui, name.clone(), 16.0) + 20.0 + width_of(ui, count, 15.0);
+        let wide = width_of(ui, &name, 16.0) + 20.0 + width_of(ui, count, 15.0);
         let long = cases.iter().map(|c| called(c, title)).filter(|s| s.chars().count() > 4).map(|s| words_of(ui, &s)).filter(|w| w.iter().sum::<f32>() > 36.0).collect();
         Self { name, cases, named, long, wide }
     }
@@ -710,7 +710,7 @@ impl Page {
         // On a phone, it is the puzzle alone where the names of the steps, beside it, would have no room.
         view.tools = vec![piece(move |ui, out| {
             let step = |ui: &Ui| method.map_or(0.0, |m| m.steps.iter().map(|s| width_of(ui, t(&s.title), 14.0)).fold(0.0, f32::max));
-            let label = if phone && width_of(ui, label.clone(), 14.0) + 53.0 + 8.0 + step(ui) + 61.0 > ui.available_width() { label.split(" · ").next().unwrap_or_default().to_string() } else { label };
+            let label = if phone && width_of(ui, &label, 14.0) + 53.0 + 8.0 + step(ui) + 61.0 > ui.available_width() { label.split(" · ").next().unwrap_or_default().to_string() } else { label };
             if crate::picker::button(ui, label, menu_open, 1.0) { out.push(Msg::Menu(!menu_open)) }
         })];
         // The menu of methods, and the case opened, each over the page as it comes and goes: in a dialog on the
@@ -1019,7 +1019,7 @@ impl Page {
             if !phone {
                 // As wide as the longest thing it says: the search does not move as the cases are chosen.
                 let names = [t("Send set to Training"), t("Train the learned cases"), qbix_core::i18n::plural(self.selected.len().max(88), "Train the {0} case chosen", "Train the {0} cases chosen")];
-                let wide = names.iter().map(|s| width_of(ui, s.clone(), 14.0)).fold(0.0, f32::max) + 32.0;
+                let wide = names.iter().map(|s| width_of(ui, s, 14.0)).fold(0.0, f32::max) + 32.0;
                 let whole = ui.available_width();
                 let mut field = (whole * 0.3).clamp(200.0, 280.0);
                 let room = whole - field - wide - 20.0;
@@ -1043,7 +1043,7 @@ impl Page {
                         ui.painter().galley(pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, egui::Color32::WHITE);
                     }
                     let mut query = self.query.clone();
-                    let hint = [t("Search by name or by moves"), t("Search")].into_iter().find(|s| crate::press::galley(ui, s.clone(), 15.0, 400, ink(), f32::INFINITY).size().x < field - 26.0).unwrap_or_default();
+                    let hint = [t("Search by name or by moves"), t("Search")].into_iter().find(|s| crate::press::width(ui, s, 15.0, 400) < field - 26.0).unwrap_or_default();
                     if ui.allocate_ui(vec2(field, 40.0), |ui| kit::field(ui, &hint, &mut query)).inner.changed() { out.push(Msg::Query(query)) }
                     let which = if !self.selected.is_empty() { 2 } else { learning as usize };
                     let label = if which == 2 { qbix_core::i18n::plural(self.selected.len(), "Train the {0} case chosen", "Train the {0} cases chosen") } else { names[which].clone() };
@@ -1147,7 +1147,7 @@ impl Page {
                 let tall = if ctx.phone { 44.0 } else { 40.0 };
                 let wide = (width_of(ui, t("Mastered"), 14.0) + 22.0).max(width_of(ui, t("Mark as mastered"), 14.0)) + 32.0;
                 let train = (step.train.as_deref() == Some("cross")).then(|| t("Practise in Training"));
-                let over = train.as_ref().is_some_and(|s| width_of(ui, s.clone(), 14.0) + 32.0 + 8.0 + wide > ui.available_width());
+                let over = train.as_ref().is_some_and(|s| width_of(ui, s, 14.0) + 32.0 + 8.0 + wide > ui.available_width());
                 let buttons = |ui: &mut Ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                     let fit = |w: W| if over { W::Fill } else { w };
@@ -1239,7 +1239,7 @@ impl Page {
             let wide = [t("Play"), t("Pause")].into_iter().map(|s| width_of(ui, s, 14.0)).fold(0.0, f32::max) + 22.0 + 28.0;
             if kit::button(Look::Primary, Some(if plays { icon::PAUSE } else { icon::PLAY }), if plays { t("Pause") } else { t("Play") }, false).padding(14.0, 0.0).width(W::Fixed(wide)).height(tall).show(ui).clicked() { out.push(Msg::Play) }
             b(ui, icon::NEXT, Msg::Forward, out);
-            let wide = width_of(ui, "0.5×".into(), 13.0) + 20.0;
+            let wide = width_of(ui, "0.5×", 13.0) + 20.0;
             if kit::button(Look::Soft, None, format!("{}×", self.speed), true).padding(10.0, 0.0).width(W::Fixed(wide)).height(if kit::phone() { 44.0 } else { 32.0 }).show(ui).clicked() { out.push(Msg::Speed) }
         });
     }
@@ -1358,7 +1358,7 @@ impl Page {
 }
 
 /// How wide a button's name is.
-fn width_of(ui: &Ui, s: String, size: f32) -> f32 { crate::press::galley(ui, s, size, 600, ink(), f32::INFINITY).size().x }
+fn width_of(ui: &Ui, s: impl AsRef<str>, size: f32) -> f32 { crate::press::width(ui, s.as_ref(), size, 600) }
 
 /// A written algorithm's words, each split into its moves (with their place among the written moves) and the marks
 /// around them: `(R` is `(` then the move `R`.

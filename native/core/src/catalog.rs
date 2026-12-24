@@ -76,18 +76,23 @@ impl Case {
         holds(&self.id, &q) || holds(&self.name, &q) || (moves.len() > 2 && self.algorithms.iter().any(|a| holds(&a.alg, &moves)))
     }
 
-    pub fn puzzle(&self) -> String { self.puzzle_id.clone().unwrap_or_else(|| self.cube_size.unwrap_or(3).to_string().repeat(3)) }
+    pub fn puzzle(&self) -> &str { self.puzzle_id.as_deref().unwrap_or_else(|| cube(self.cube_size)) }
     pub fn size(&self) -> Option<usize> { if self.puzzle_id.is_some() { None } else { Some(self.cube_size.unwrap_or(3)) } }
 
     /// Ids built from the set ("Square-1 SHAPE 3") say less than the name.
-    fn built(&self) -> bool { self.id != self.name && (self.id.ends_with(&format!(" {}", self.name)) || ["Square-1 ", "Pyraminx ", "Skewb ", "Megaminx "].iter().any(|p| self.id.starts_with(p))) }
+    fn built(&self) -> bool { self.id != self.name && (self.id.strip_suffix(&self.name).is_some_and(|set| set.ends_with(' ')) || ["Square-1 ", "Pyraminx ", "Skewb ", "Megaminx "].iter().any(|p| self.id.starts_with(p))) }
     /// "OLL 21", "PLL T", or the name where the id is built.
     pub fn title(&self) -> &str { if self.built() { &self.name } else { &self.id } }
     /// "21", "T".
-    pub fn short(&self) -> String { if self.built() { self.name.clone() } else { self.id.split_once(' ').map_or(self.id.clone(), |(_, r)| r.to_string()) } }
+    pub fn short(&self) -> &str { if self.built() { &self.name } else { self.id.split_once(' ').map_or(&self.id, |(_, r)| r) } }
     /// The name beside the id ("H Shape"), none when it is the id.
     pub fn detail(&self) -> Option<&str> { (self.name != self.id && !self.built()).then_some(self.name.as_str()) }
+    /// Whether that name says more than the short one ("T Perm" beside "T" does not).
+    pub fn named(&self) -> bool { self.detail().is_some_and(|d| d.strip_suffix(" Perm") != Some(self.short())) }
 }
+
+/// The puzzle a cube of that size is.
+fn cube(size: Option<usize>) -> &'static str { ["222", "333", "444", "555", "666", "777"].get(size.unwrap_or(3).saturating_sub(2)).copied().unwrap_or("333") }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Set {
@@ -103,7 +108,7 @@ pub struct Set {
 }
 
 impl Set {
-    pub fn puzzle(&self) -> String { self.puzzle_id.clone().unwrap_or_else(|| self.cube_size.unwrap_or(3).to_string().repeat(3)) }
+    pub fn puzzle(&self) -> &str { self.puzzle_id.as_deref().unwrap_or_else(|| cube(self.cube_size)) }
 }
 
 #[derive(Deserialize)]

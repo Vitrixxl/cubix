@@ -81,7 +81,9 @@ fn gather(shape: &Shape, clip: Rect, by: egui::emath::TSTransform, rank: usize, 
         Shape::Rect(r) if r.fill.a() == 255 => covers.push((rank, (by * r.rect).intersect(clip))),
         Shape::Text(t) if !t.galley.text().trim().is_empty() => {
             let rect = by * t.galley.rect.translate(t.pos.to_vec2());
-            let faint = t.opacity_factor < 0.15 || t.override_text_color.or_else(|| t.galley.job.sections.first().map(|s| s.format.color)).is_some_and(|c| c.a() < 24 && c != egui::Color32::PLACEHOLDER);
+            // A text kept without its colour says it apart.
+            let colour = t.override_text_color.or_else(|| t.galley.job.sections.first().map(|s| s.format.color)).filter(|c| *c != egui::Color32::PLACEHOLDER).unwrap_or(t.fallback_color);
+            let faint = t.opacity_factor < 0.15 || colour.a() < 24;
             // A word goes on at the line under: neither ends there, at a space or a hyphen.
             let broken = t.galley.rows.windows(2).any(|r| !r[0].ends_with_newline && [r[0].glyphs.last(), r[1].glyphs.first()].iter().all(|g| g.is_some_and(|g| g.chr.is_alphanumeric())));
             let text = Text { words: t.galley.text().to_string(), rect, seen: rect.intersect(clip), ink: (by * t.galley.mesh_bounds.translate(t.pos.to_vec2())).intersect(clip), size: t.galley.job.sections.first().map_or(0.0, |s| s.format.font_id.size) * by.scaling, elided: t.galley.elided, broken, faint, rank };

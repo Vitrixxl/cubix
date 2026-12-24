@@ -4,14 +4,14 @@
 use super::*;
 
 /// What stands on the page's colour: how much, large; what of; and what more there is to say of it.
-struct Sum {
-    figure: String,
-    of: String,
-    said: String,
+pub(super) struct Sum {
+    pub figure: String,
+    pub of: String,
+    pub said: String,
 }
 
 /// Where a module's cases can come from.
-const FROM: [(&str, &str); 4] = [("learned", "Learned"), ("slowest", "Slowest"), ("due", "Due for review"), ("picked", "My choice")];
+pub(super) const FROM: [(&str, &str); 4] = [("learned", "Learned"), ("slowest", "Slowest"), ("due", "Due for review"), ("picked", "My choice")];
 /// The room between two columns, and between two things of a grid.
 const GAP: f32 = 48.0;
 const CLOSE: f32 = 10.0;
@@ -19,7 +19,7 @@ const CLOSE: f32 = 10.0;
 const LABEL: f32 = 26.0;
 
 /// `n` said without its number, which is written apart: "cases", "tries".
-fn unit(n: usize, one: &str, many: &str) -> String { qbix_core::i18n::plural(n, one, many).replacen(&n.to_string(), "", 1).trim().to_string() }
+pub(super) fn unit(n: usize, one: &str, many: &str) -> String { qbix_core::i18n::plural(n, one, many).replacen(&n.to_string(), "", 1).trim().to_string() }
 
 /// `room` cut in columns, each as wide as its portion.
 fn cut<const N: usize>(room: Rect, portions: [f32; N]) -> [Rect; N] {
@@ -74,12 +74,13 @@ fn bars(ui: &mut Ui, by_set: &[(String, usize)]) {
     kit::column(ui, 6.0, |ui| shelf(ui, "bars", &keys, |ui, i| {
         let (set, n) = &by_set[i];
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
-        let bar = Rect::from_min_size(rect.min, vec2(follow(ui, ("bar-width", set), (rect.width() - 56.0) * (0.3 + 0.7 * *n as f32 / top)), h));
         let shade = SHADES[i.min(2)];
+        // As long as its share, and as its name at least.
+        let name = crate::press::galley1(ui, t(set), 17.0, 600, on_shade(shade), rect.width() - 88.0);
+        let bar = Rect::from_min_size(rect.min, vec2(follow(ui, ("bar-width", set), ((rect.width() - 56.0) * (0.3 + 0.7 * *n as f32 / top)).max(name.size().x + 32.0)), h));
         ui.painter().rect_filled(bar, 0.0, shade_of(follow(ui, ("bar-shade", set), shade)));
-        let name = crate::press::galley1(ui, t(set), 17.0, 600, on_shade(shade), bar.width() - 28.0);
         ui.painter().galley(pos2(bar.left() + 16.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
-        crate::press::label_at(ui.painter(), pos2(bar.right() + 12.0, bar.center().y), egui::Align2::LEFT_CENTER, n, 20.0, 600, ink2());
+        crate::press::label_at(ui.painter(), pos2(bar.right() + 12.0, bar.center().y), egui::Align2::LEFT_CENTER, n.to_string(), 20.0, 600, ink2());
     }));
 }
 
@@ -365,7 +366,7 @@ impl Page {
                     for (n, step) in steps(m).enumerate() {
                         let y = r.top() + said + 15.0 + 30.0 * n as f32;
                         if y + 15.0 > r.bottom() { break }
-                        crate::press::label_at(&p, pos2(x, y), egui::Align2::LEFT_CENTER, n + 1, 15.0, 600, if on { acc_mute() } else { ink3() });
+                        crate::press::label_at(&p, pos2(x, y), egui::Align2::LEFT_CENTER, (n + 1).to_string(), 15.0, 600, if on { acc_mute() } else { ink3() });
                         let name = crate::press::galley1(ui, t(&step.title), 15.0, 500, if on { ink() } else { ink2() }, w - 26.0);
                         p.galley(pos2(x + 26.0, y - name.size().y / 2.0), name, egui::Color32::WHITE);
                     }
@@ -399,8 +400,7 @@ impl Page {
 
     /// A module's settings: what it trains and on what, how it goes and what ends it, what that looks like.
     pub(super) fn editor_wide(&self, ui: &mut Ui, ctx: &Ctx, m: &Module, out: &mut Vec<Msg>) {
-        let pools = self.pools.get(ctx, m.clone(), || FROM.map(|(from, _)| Module { from: from.into(), ..m.clone() }.pool(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64)));
-        let from = FROM.iter().position(|f| f.0 == m.from).unwrap_or(0);
+        let (pools, from) = self.pools_of(ctx, m);
         let save = if m.has_cases() && m.from == "picked" && pools[3].is_empty() { (t("Choose cases first"), false, Msg::ModuleSave) } else { (t("Save"), true, Msg::ModuleSave) };
         let summary = Self::summary(m);
         let said = summary.rsplit_once(" · ").map_or(summary.as_str(), |x| x.0).to_string();
@@ -508,7 +508,7 @@ impl Page {
                                 let more = n + 1 == lines && parts[i].len() > lines;
                                 let said = if more { format!("+ {}", parts[i].len() - n) } else { m.title() };
                                 let y = r.top() + 66.0 + 24.0 * n as f32;
-                                if !more { crate::press::label_at(ui.painter(), pos2(r.left() + 20.0, y), egui::Align2::LEFT_CENTER, n + 1, 14.0, 600, ink3()); }
+                                if !more { crate::press::label_at(ui.painter(), pos2(r.left() + 20.0, y), egui::Align2::LEFT_CENTER, (n + 1).to_string(), 14.0, 600, ink3()); }
                                 let line = crate::press::galley1(ui, said, 14.0, 500, ink2(), r.width() - 64.0);
                                 ui.painter().galley(pos2(r.left() + 40.0, y - line.size().y / 2.0), line, egui::Color32::WHITE);
                             }
@@ -577,7 +577,7 @@ impl Page {
                 let tone = i.min(3);
                 ui.painter().rect_filled(r, 0.0, shade_of(follow(ui, ("training-part-tone", keys[i]), TONES[tone])));
                 on_tone(tone, || {
-                    crate::press::label_at(ui.painter(), pos2(r.left() + 20.0, r.center().y), egui::Align2::LEFT_CENTER, i + 1, 30.0, 600, ink());
+                    crate::press::label_at(ui.painter(), pos2(r.left() + 20.0, r.center().y), egui::Align2::LEFT_CENTER, (i + 1).to_string(), 30.0, 600, ink());
                     let w = r.width() - 64.0 - 112.0;
                     let (name, sub) = (crate::press::galley1(ui, m.title(), 18.0, 600, ink(), w), crate::press::galley1(ui, Self::summary(m), 13.0, 500, ink3(), w));
                     let y = r.center().y - (name.size().y + sub.size().y + 1.0) / 2.0;

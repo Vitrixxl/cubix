@@ -370,8 +370,10 @@ fn move_name(m: usize) -> String { format!("{}{}", NAMES[moves()[m].face], SUFFI
 pub fn after(scramble: &str) -> Option<State> {
     let mut st = State::solved();
     for token in scramble.split_whitespace() {
-        let token = token.replace("2'", "2");
-        let m = (0..18).find(|&m| move_name(m) == token)?;
+        // Its name read as it is: the timer asks at every frame whether its scramble is one of these.
+        let (face, turn) = token.split_at_checked(1)?;
+        let turn = if turn == "2'" { "2" } else { turn };
+        let m = (0..18).find(|&m| NAMES[moves()[m].face] == face && SUFFIX[m % 3] == turn)?;
         st = apply(&st, &moves()[m]);
     }
     Some(st)
