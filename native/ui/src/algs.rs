@@ -16,7 +16,6 @@ use egui::{Align, Margin, Rect, Sense, Ui, pos2, vec2};
 use qbix_core::catalog::{Case, catalog};
 use qbix_core::methods::{self, Method, Step};
 use qbix_core::time::fmt_time;
-use qbix_core::training::CaseStats;
 use qbix_core::{t, tf};
 
 #[derive(Debug, Clone)]
@@ -73,8 +72,6 @@ pub struct Page {
     context_open: bool,
     /// How many of each step's cases are learned, for the puzzle and its method shown.
     learned: Memo<(String, String), Vec<(usize, usize)>>,
-    /// Each case's tries, for its pace.
-    stats: Memo<(), std::collections::HashMap<String, CaseStats>>,
 }
 
 /// The room between two cases of a grid.
@@ -86,7 +83,7 @@ fn chosen<'a>(ctx: &'a Ctx, c: &'a Case) -> Option<String> {
 }
 
 impl Page {
-    pub fn new() -> Self { Self { case: None, shown: Spring::dialog(0.0), open: false, player: None, menu: Spring::dialog(0.0), menu_open: false, query: String::new(), selected: vec![], context: None, context_m: Spring::dialog(0.0), context_open: false, learned: Default::default(), stats: Default::default() } }
+    pub fn new() -> Self { Self { case: None, shown: Spring::dialog(0.0), open: false, player: None, menu: Spring::dialog(0.0), menu_open: false, query: String::new(), selected: vec![], context: None, context_m: Spring::dialog(0.0), context_open: false, learned: Default::default() } }
 
     fn puzzle(ctx: &Ctx) -> String { ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string() }
 
@@ -688,7 +685,7 @@ impl Page {
 
     /// How long the case takes, large, beside what the others of its set do; nothing until it was trained.
     fn pace_view(&self, ui: &mut Ui, ctx: &Ctx, c: &Case) {
-        let stats = self.stats.get(ctx, (), || qbix_core::training::stats(&ctx.store));
+        let stats = ctx.stats();
         let Some(mine) = stats.get(&c.id).and_then(|s| s.mean) else { return };
         let others: Vec<f64> = catalog().cases_of_set(&c.set).filter_map(|x| stats.get(&x.id)?.mean).collect();
         let size = 76.0;

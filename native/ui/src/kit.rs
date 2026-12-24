@@ -125,6 +125,19 @@ impl<'a> Line<'a> {
         let [lead_s, words_s, right_s] = keys.map(|k| remembered(ui, k, None));
         let has_right = self.on || self.right.is_some() || self.value.is_some();
         let row_h = lead_s.y.max(words_s.y).max(right_s.y);
+        // Out of sight, a line only keeps its place: as high as it was or, not seen yet, as the last of its kind.
+        let kind = egui::Id::unique("line-height").with((self.lead.is_some(), self.sub.is_some()));
+        let kept = if words_s.y > 0.0 { row_h } else { ui.data(|d| d.get_temp(kind)).unwrap_or(0.0) };
+        let whole = Rect::from_min_size(card.min, vec2(card.width(), kept + 2.0 * pad));
+        if kept > 0.0 && !ui.is_rect_visible(whole) {
+            ui.add_space(pad);
+            ui.allocate_exact_size(vec2(card.width(), kept), Sense::hover());
+            ui.add_space(pad);
+            // As many ids as its parts would take: those of what follows do not depend on what is seen.
+            ui.skip_ahead_auto_ids(2 + usize::from(self.lead.is_some()) + usize::from(has_right));
+            return false;
+        }
+        if words_s.y > 0.0 { ui.data_mut(|d| d.insert_temp(kind, row_h)); }
         ui.add_space(pad);
         let (rect, _) = ui.allocate_exact_size(vec2(card.width(), row_h), Sense::hover());
         let rect = rect.shrink2(vec2(14.0, 0.0));
@@ -1029,6 +1042,28 @@ pub fn card_button(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, on: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lines out of sight take the place and the ids of those that are seen.
+    #[test]
+    fn lines_out_of_sight_keep_their_place() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let mut told = vec![];
+        for (frame, clip) in [(0, 2000.0), (1, 2000.0), (2, 130.0), (3, 2000.0)] {
+            let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 2000.0))), ..Default::default() }, |ui| {
+                ui.set_clip_rect(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, clip)));
+                rows(ui, |ui| for i in 0..12 {
+                    line(format!("Line {i}")).sub("under it").value("12.34").show(ui);
+                    line("Pressed").on(true).show(ui);
+                    line("Its lead").lead(|ui| { icon_label(ui, icon::TIMER, 20.0, ink()); }).value("12.34").show(ui);
+                    if frame > 0 && ui.ctx().will_discard() { continue }
+                    if i == 11 { told.push((frame, ui.next_auto_id(), ui.min_rect().height())) }
+                });
+            });
+        }
+        let last: Vec<_> = told.iter().filter(|t| t.0 > 0).map(|t| (t.1, t.2)).collect();
+        assert!(last.len() >= 3 && last.iter().all(|t| *t == last[0]), "{told:?}");
+    }
 
     /// A time is as wide by the font's own figures as by the pictures of its digits.
     #[test]

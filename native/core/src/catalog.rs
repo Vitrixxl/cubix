@@ -63,7 +63,7 @@ impl Case {
         self.id.to_lowercase().contains(&q) || self.name.to_lowercase().contains(&q) || (moves.len() > 2 && self.algorithms.iter().any(|a| a.alg.to_lowercase().replace(['(', ')', '[', ']'], "").contains(&moves)))
     }
 
-    pub fn puzzle(&self) -> String { self.puzzle_id.clone().unwrap_or_else(|| self.cube_size.unwrap_or(3).to_string().repeat(3)) }
+    pub fn puzzle(&self) -> &str { self.puzzle_id.as_deref().unwrap_or_else(|| cube(self.cube_size)) }
     pub fn size(&self) -> Option<usize> { if self.puzzle_id.is_some() { None } else { Some(self.cube_size.unwrap_or(3)) } }
 
     /// Ids built from the set ("Square-1 SHAPE 3") say less than the name.
@@ -77,6 +77,9 @@ impl Case {
     /// Whether that name says more than the short one ("T Perm" beside "T" does not).
     pub fn named(&self) -> bool { self.detail().is_some_and(|d| d.strip_suffix(" Perm") != Some(self.short())) }
 }
+
+/// The puzzle a cube of that size is.
+fn cube(size: Option<usize>) -> &'static str { ["222", "333", "444", "555", "666", "777"].get(size.unwrap_or(3).saturating_sub(2)).copied().unwrap_or("333") }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Set {
@@ -92,7 +95,7 @@ pub struct Set {
 }
 
 impl Set {
-    pub fn puzzle(&self) -> String { self.puzzle_id.clone().unwrap_or_else(|| self.cube_size.unwrap_or(3).to_string().repeat(3)) }
+    pub fn puzzle(&self) -> &str { self.puzzle_id.as_deref().unwrap_or_else(|| cube(self.cube_size)) }
 }
 
 #[derive(Deserialize)]

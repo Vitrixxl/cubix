@@ -16,6 +16,11 @@ struct Picture {
     /// The shapes egui lays on the screen's own pixels, by their first point: worked out again wherever the picture goes.
     snapped: Vec<(usize, Shape)>,
     placed: Arc<Mesh>,
+    /// Those of the place before: what was last on the screen is kept until the next frame is drawn (`turn`), so that the
+    /// new ones are written over these.
+    spare: Arc<Mesh>,
+    /// How many of the two still are of another picture.
+    stale: u8,
     at: Vec2,
     opacity: f32,
 }
@@ -72,18 +77,18 @@ impl Picture {
             if snaps(&s) { self.snapped.push((self.plain.vertices.len(), s.clone())) }
             drawing.tessellator.tessellate_shape(s, &mut self.plain);
         }
-        self.at = Vec2::NAN;
+        (self.at, self.stale) = (Vec2::NAN, 2);
     }
 
     /// Its triangles at `at`: the last ones when nothing changed.
     fn place(&mut self, drawing: &mut Drawing, at: Vec2, opacity: f32) -> Arc<Mesh> {
         if self.at == at && self.opacity == opacity { return self.placed.clone() }
-        let fresh = self.at.any_nan();
         (self.at, self.opacity) = (at, opacity);
-        // The last ones are written over, unless egui still holds them.
+        std::mem::swap(&mut self.placed, &mut self.spare);
         if Arc::get_mut(&mut self.placed).is_none() { self.placed = Arc::default() }
         let Some(to) = Arc::get_mut(&mut self.placed) else { return self.placed.clone() };
-        if fresh || to.indices.len() != self.plain.indices.len() { to.indices.clone_from(&self.plain.indices) }
+        if self.stale > 0 || to.indices.len() != self.plain.indices.len() { to.indices.clone_from(&self.plain.indices) }
+        self.stale = self.stale.saturating_sub(1);
         to.vertices.clear();
         to.vertices.extend(self.plain.vertices.iter().map(|v| Vertex { pos: v.pos + at, uv: v.uv, color: coloured(v, opacity) }));
         let Drawing { tessellator, scratch, .. } = drawing;
@@ -114,7 +119,7 @@ pub fn paint(ui: &Ui, centre: Pos2, slot: impl Hash, state: impl Hash, make: imp
         let Kept { pictures, pass, drawing } = k;
         if drawing.as_ref().is_none_or(|d| d.to != to) { *drawing = None }
         let drawing = drawing.get_or_insert_with(|| Drawing { to, tessellator: Tessellator::new(to.0, to.1, [1, 1], vec![]), scratch: Mesh::default() });
-        let picture = pictures.entry(hash(slot)).or_insert_with(|| Picture { state: !state, seen: 0, plain: Mesh::default(), snapped: vec![], placed: Arc::default(), at: Vec2::NAN, opacity: 1.0 });
+        let picture = pictures.entry(hash(slot)).or_insert_with(|| Picture { state: !state, seen: 0, plain: Mesh::default(), snapped: vec![], placed: Arc::default(), spare: Arc::default(), stale: 2, at: Vec2::NAN, opacity: 1.0 });
         picture.seen = *pass;
         if picture.state != state {
             picture.state = state;

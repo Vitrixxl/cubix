@@ -22,7 +22,7 @@ use qbix_core::time::{Penalty, fmt_solve, fmt_time};
 use qbix_core::timer::{Phase, Stop, Timer};
 use qbix_core::training::{self, CaseStats};
 use qbix_core::{routine, steps, t, tf};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 mod evolution;
@@ -182,8 +182,7 @@ pub struct Page {
     ready: Spring,
     swap: Spring,
     now: Instant,
-    stats: HashMap<String, CaseStats>,
-    stats_revision: u64,
+    stats: std::sync::Arc<training::Stats>,
     /// The daily module running.
     module: Option<&'static str>,
     /// The training just ended: its figures show.
@@ -201,6 +200,10 @@ pub struct Page {
     draft: Option<Training>,
     /// The cases of the module being edited, from each of where they can come.
     pools: crate::ctx::Memo<Module, [Vec<String>; 4]>,
+    /// The learned cases of each set.
+    learned: crate::ctx::Memo<(), HashMap<&'static str, Vec<&'static Case>>>,
+    /// The puzzle's learned cases, and those recommended.
+    apart: crate::ctx::Memo<(String, *const training::Stats), [Vec<String>; 2]>,
     /// How many cases are due for a review, by the second.
     due: crate::ctx::Memo<i64, usize>,
     /// The tries of what is trained now (a case, a step).
@@ -283,8 +286,7 @@ impl Page {
             ready: Spring::quick(0.0),
             swap: Spring::smooth(1.0),
             now: qbix_core::clock::now(),
-            stats: HashMap::new(),
-            stats_revision: u64::MAX,
+            stats: Default::default(),
             module: None,
             recap: false,
             zen: false,
@@ -295,6 +297,8 @@ impl Page {
             course: None,
             draft: None,
             pools: Default::default(),
+            learned: Default::default(),
+            apart: Default::default(),
             due: Default::default(),
             tries_of: Default::default(),
             setup: None,
@@ -359,6 +363,19 @@ impl Page {
     /// The cases chosen, learned or not: while the learned ones only are trained, the others wait in it.
     fn picked(ctx: &Ctx) -> Vec<String> { ctx.store.settings.picked().to_vec() }
 
+    /// The learned cases of each set.
+    fn learned(&self, ctx: &Ctx) -> std::rc::Rc<HashMap<&'static str, Vec<&'static Case>>> {
+        self.learned.get(ctx, (), || catalog().sets.iter().map(|s| (s.id.as_str(), catalog().cases_of_set(&s.id).filter(|c| ctx.store.is_learned(&c.id)).collect())).collect())
+    }
+
+    /// The puzzle's learned cases, and those recommended.
+    fn apart(&self, ctx: &Ctx, puzzle: String) -> std::rc::Rc<[Vec<String>; 2]> {
+        self.apart.get(ctx, (puzzle.clone(), std::sync::Arc::as_ptr(&self.stats)), || {
+            let learned = catalog().cases.iter().filter(|c| c.puzzle() == puzzle && ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
+            [learned, training::recommend(&ctx.store, &self.stats, 8).into_iter().map(|r| r.0).collect()]
+        })
+    }
+
     /// The cases this round draws from: the pool, or the cases due for a review.
     fn round(&self, ctx: &Ctx) -> Vec<String> {
         if let Some(m) = &ctx.store.settings.module { return m.pool(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64) }
@@ -381,12 +398,7 @@ impl Page {
         Context::new("333", "standard", &if s.moves.is_empty() { s.id.to_string() } else { format!("{}-{n}", s.id) })
     }
 
-    pub fn refresh_stats(&mut self, ctx: &Ctx) {
-        if self.stats_revision != ctx.store.revision {
-            self.stats = training::stats(&ctx.store);
-            self.stats_revision = ctx.store.revision;
-        }
-    }
+    pub fn refresh_stats(&mut self, ctx: &Ctx) { self.stats = ctx.stats() }
 
     /// The page shown: its stats read again, a case or a step ready.
     pub fn enter(&mut self, ctx: &mut Ctx) -> Task<Msg> {
@@ -1401,6 +1413,7 @@ impl Page {
             kit::h2(ui, title);
             kit::small(ui, sub);
         };
+        let known = self.learned(ctx);
         let choices = |ui: &mut Ui, out: &mut Vec<Msg>| {
             ui.spacing_mut().item_spacing.y = 8.0;
             match s.step {
@@ -1414,7 +1427,7 @@ impl Page {
                         if i > 0 { ui.add_space(10.0) }
                         kit::label(ui, t(step));
                         for set in sets {
-                            let learned = catalog().cases_of_set(&set.id).filter(|c| ctx.store.is_learned(&c.id)).count();
+                            let learned = known[set.id.as_str()].len();
                             let sub = if learned == 0 { qbix_core::i18n::plural(set.count, "{0} case", "{0} cases") } else if learned >= set.count { t("Learned") } else { tf("{0} of {1} learned", &[&learned, &set.count]) };
                             if kit::option(ui, t(&set.label), sub, s.sets.contains(&set.id)) { out.push(Msg::SetupSet(set.id.clone())) }
                         }
@@ -1477,9 +1490,8 @@ impl Page {
         if Self::wide(ctx) { return self.cases_wide(ui, ctx, start, out) }
         Self::config(ui, "cases", out, start, |ui, out| {
             let puzzle = Self::puzzle(ctx);
-            let learned: Vec<String> = catalog().cases.iter().filter(|c| c.puzzle() == puzzle && ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
-            let recommended: Vec<String> = training::recommend(&ctx.store, &self.stats, 8).into_iter().map(|r| r.0).collect();
-            let (is_learned, is_recommended) = (!pool.is_empty() && pool == learned, !pool.is_empty() && pool == recommended);
+            let [learned, recommended] = &*self.apart(ctx, puzzle);
+            let (is_learned, is_recommended) = (!pool.is_empty() && pool == *learned, !pool.is_empty() && pool == *recommended);
             let what = if pool.is_empty() { t("None chosen") } else if is_learned { tf("{0} · learned", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]) } else if is_recommended { tf("{0} · recommended", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]) } else { qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases") };
             if kit::pick(ui, t("Cases"), what) { out.push(Msg::Drawer(Some(Pane::Choose))) }
             self.order_and_auf(ui, ctx, out);
@@ -1866,8 +1878,8 @@ impl Page {
         let puzzle = Self::puzzle(ctx);
         let pool = Self::pool(ctx);
         let only_learned = Self::only_learned(ctx);
-        let learned: Vec<String> = catalog().cases.iter().filter(|c| c.puzzle() == puzzle && ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
-        let recommended: Vec<String> = training::recommend(&ctx.store, &self.stats, 8).into_iter().map(|r| r.0).collect();
+        let [learned, recommended] = &*self.apart(ctx, puzzle);
+        let (known, taken) = (self.learned(ctx), pool.iter().map(String::as_str).collect::<HashSet<_>>());
         let same = |a: &[String], b: &[String]| !a.is_empty() && a.len() == b.len() && a.iter().all(|x| b.contains(x));
         kit::with_foot(
             ui,
@@ -1889,14 +1901,14 @@ impl Page {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for (heading, sets) in Self::groups(ctx) {
                             // A set counts its learned cases only, when those are chosen from; one without any is left out.
-                            let sets: Vec<(&qbix_core::catalog::Set, Vec<&Case>)> = sets.into_iter().map(|s| (s, catalog().cases_of_set(&s.id).filter(|c| !only_learned || ctx.store.is_learned(&c.id)).collect::<Vec<_>>())).filter(|(_, cases)| !cases.is_empty()).collect();
+                            let sets: Vec<(&qbix_core::catalog::Set, Vec<&Case>)> = sets.into_iter().map(|s| (s, if only_learned { known[s.id.as_str()].clone() } else { catalog().cases_of_set(&s.id).collect() })).filter(|(_, cases)| !cases.is_empty()).collect();
                             if sets.is_empty() { continue }
                             ui.add_space(18.0);
                             kit::label(ui, heading);
                             ui.add_space(8.0);
                             ui.spacing_mut().item_spacing.y = 8.0;
                             for (s, cases) in sets {
-                                let chosen = cases.iter().filter(|c| pool.contains(&c.id)).count();
+                                let chosen = cases.iter().filter(|c| taken.contains(c.id.as_str())).count();
                                 let (on, partial) = (chosen == cases.len(), chosen > 0 && chosen < cases.len());
                                 // One line: the set and how many of its cases are chosen, a press taking or leaving
                                 // them all; beside it, a button of its own opens them, to choose some.
@@ -2196,7 +2208,7 @@ impl Page {
     fn module_figures(&self, ui: &mut Ui, ctx: &Ctx, m: &Module, wide: bool) {
         let recognised = m.kind == "recognition";
         // The solves as they are now: one deleted is out, a penalty counts.
-        let solved: Vec<training::RecogTry> = self.solves.iter().filter_map(|id| ctx.store.get(*id)).filter_map(|s| Some((s.case_id.clone().unwrap_or_default(), s.value()? as u64, false))).collect();
+        let solved: Vec<training::RecogTry> = self.solves.iter().filter_map(|id| ctx.store.get(*id)).filter_map(|s| Some((s.case_id.map_or_else(String::new, |c| c.to_string()), s.value()? as u64, false))).collect();
         let tries = if recognised { &self.tries } else { &solved };
         if self.known + self.missed > 0 { kit::stats(ui, vec![(t("Tries"), (self.known + self.missed).to_string()), (t("Found"), self.known.to_string()), (t("Missed"), self.missed.to_string())]) }
         if tries.is_empty() && self.known + self.missed == 0 { kit::stats(ui, vec![(t("Tries"), if m.minutes { self.past.len() } else { self.done as usize }.to_string())]) }
@@ -2350,12 +2362,19 @@ impl Page {
         });
     }
 
+    /// The cases of the module being edited, from each of where they can come, and which of those it has.
+    fn pools_of(&self, ctx: &Ctx, m: &Module) -> (std::rc::Rc<[Vec<String>; 4]>, usize) {
+        let pools = self.pools.get(ctx, m.clone(), || wide::FROM.map(|(from, _)| Module { from: from.into(), ..m.clone() }.pool(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64)));
+        (pools, wide::FROM.iter().position(|f| f.0 == m.from).unwrap_or(0))
+    }
+
     /// A module's settings, all of them: its name, what it trains and on what, how it goes, what ends it, and whether
     /// it is part of the daily training.
     fn editor_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let Some(m) = &ctx.store.settings.module else { return };
         if Self::wide(ctx) { return self.editor_wide(ui, ctx, m, out) }
-        let empty = m.has_cases() && m.from == "picked" && self.round(ctx).is_empty();
+        let (pools, at) = self.pools_of(ctx, m);
+        let empty = m.has_cases() && m.from == "picked" && pools[at].is_empty();
         let save = if empty { (t("Choose cases first"), false, Msg::ModuleSave) } else { (t("Save"), true, Msg::ModuleSave) };
         Self::config(ui, "module-editor", out, save, |ui, out| {
             let change = |out: &mut Vec<Msg>, f: &dyn Fn(&mut Module)| {
@@ -2381,10 +2400,9 @@ impl Page {
             if m.has_cases() {
                 kit::sec(ui, t("Cases"), None, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    let from = [("learned", "Learned"), ("slowest", "Slowest"), ("due", "Due for review"), ("picked", "My choice")];
-                    let items: Vec<(String, bool)> = from.iter().map(|f| (t(f.1), f.0 == m.from)).collect();
-                    if let Some(i) = kit::pills(ui, &items) { change(out, &|m| m.from = from[i].0.into()) }
-                    let n = qbix_core::i18n::plural(self.round(ctx).len(), "{0} case", "{0} cases");
+                    let items: Vec<(String, bool)> = wide::FROM.iter().map(|f| (t(f.1), f.0 == m.from)).collect();
+                    if let Some(i) = kit::pills(ui, &items) { change(out, &|m| m.from = wide::FROM[i].0.into()) }
+                    let n = qbix_core::i18n::plural(pools[at].len(), "{0} case", "{0} cases");
                     if m.from != "picked" { kit::small(ui, tf("{0} now", &[&n])); } else if kit::pick(ui, t("Choose cases"), n) { out.push(Msg::Drawer(Some(Pane::Choose))) }
                 });
             }
@@ -2439,9 +2457,11 @@ impl Page {
         if !kept { return if !r.groups.is_empty() { Self::recog_lists(ui, &r, &[], wide) } }
         // This session is the last one kept.
         let all = &ctx.store.recognition;
-        let changes = training::recog_changes(all.split_last().map_or(&[], |x| x.1), tries);
+        let mut before = all.iter();
+        before.next_back();
+        let changes = training::recog_changes(before, tries);
         // The sessions beside this one, over the sets it was on.
-        Self::recog_curve(ui, &training::recog_curve(all, |c| r.groups.iter().any(|g| g.0 == c.set)), &changes);
+        Self::recog_curve(ui, &training::recog_curve(all.iter(), |c| r.groups.iter().any(|g| g.0 == c.set)), &changes);
         Self::recog_lists(ui, &r, &changes, wide);
     }
 
@@ -2449,13 +2469,13 @@ impl Page {
     /// to improve by their last tries.
     fn recog_progress(&self, ui: &mut Ui, ctx: &Ctx) {
         let puzzle = Self::puzzle(ctx);
-        let Some(r) = training::recognition(&training::recog_now(&ctx.store.recognition, &puzzle)) else {
+        let Some(r) = training::recognition(&training::recog_now(ctx.store.recognition.iter(), &puzzle)) else {
             return kit::middle(ui, "recog-progress", |ui| kit::empty(ui, t("No attempt yet"), t("Each case's figures show here once trained.")));
         };
         kit::scroll(ui, "recog-progress", |ui| {
             egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, |ui| {
                 kit::stats(ui, vec![(t("Mean"), fmt_time(Some(r.mean))), (t("Median"), fmt_time(Some(r.median))), (t("Best"), fmt_time(Some(r.best)))]);
-                Self::recog_curve(ui, &training::recog_curve(&ctx.store.recognition, |c| c.puzzle() == puzzle), &[]);
+                Self::recog_curve(ui, &training::recog_curve(ctx.store.recognition.iter(), |c| c.puzzle() == puzzle), &[]);
                 Self::recog_lists(ui, &r, &[], false);
             }));
         });
@@ -2472,7 +2492,7 @@ impl Page {
         let change = Self::change(changes.iter().map(|x| x.1));
         if means.len() < 2 && change.is_none() { return }
         let mut aside = |ui: &mut Ui| if let Some((text, better)) = &change { tx1(ui, text.clone(), 13.0, 600, if *better { ok() } else { bad() }); };
-        kit::sec(ui, t("Progress"), Some(&mut aside), |ui| if means.len() > 1 { crate::charts::trend(ui, means, means, true, 120.0) });
+        kit::sec(ui, t("Progress"), Some(&mut aside), |ui| if means.len() > 1 { crate::charts::trend(ui, &crate::charts::Trend::of(means, means), true, 120.0) });
     }
 
     /// Recognition's groups from the fastest to the slowest, and the cases slower than the mean, side by side when

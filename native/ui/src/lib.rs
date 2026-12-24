@@ -106,7 +106,12 @@ enum Message {
     Run(Vec<Message>),
     /// A case opened in the algorithms, wherever it was found.
     OpenCase(String),
+    /// A change could not be written on the device, and why.
+    Unsaved(String),
 }
+
+/// What the search finds: its icon, its name, what it is, and what opens it.
+type Found = (char, String, String, Vec<Message>);
 
 pub struct App {
     ctx: Ctx,
@@ -156,6 +161,8 @@ pub struct App {
     palette: Option<String>,
     palette_at: usize,
     palette_m: Spring,
+    /// What the search finds (`found`), for what is typed and the algorithms' puzzle.
+    searched: ctx::Memo<(String, String), Vec<Found>>,
     toast_until: Option<Instant>,
     /// When each of the next frame's events came, in their order, as the window saw them.
     came: Vec<Instant>,
@@ -188,12 +195,38 @@ impl Default for App {
     fn default() -> Self { Self::new() }
 }
 
+/// The store being read since the program began, and what else the first pages wait for.
+static BEGUN: std::sync::Mutex<Option<std::thread::JoinHandle<Store>>> = std::sync::Mutex::new(None);
+
+/// Begins reading what the app opens on, while the host gets its window ready. `App::new` does it if nothing did.
+pub fn begin() {
+    let mut begun = BEGUN.lock().unwrap_or_else(|e| e.into_inner());
+    if begun.is_some() { return }
+    *begun = Some(std::thread::spawn(|| {
+        let store = Store::open(&qbix_core::store::default_dir());
+        // A first scramble, for the tables the others are found with: they take a moment.
+        let context = store.settings.context.clone();
+        std::thread::spawn(move || qbix_core::scramble::practice(&context, 0));
+        store
+    }));
+    // The cases, the methods, the guides: read once, by the first page that asks for them otherwise.
+    std::thread::spawn(|| {
+        qbix_core::catalog::catalog();
+        qbix_core::methods::solving("333");
+        help::matching("");
+    });
+}
+
 impl App {
     pub fn new() -> Self {
-        let store = Store::open(&qbix_core::store::default_dir());
+        begin();
+        let begun = BEGUN.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let store = begun.and_then(|t| t.join().ok()).unwrap_or_else(|| Store::open(&qbix_core::store::default_dir()));
         theme::apply_settings(&store.settings);
         let language = if store.settings.language.is_empty() { qbix_core::i18n::system_language().to_string() } else { store.settings.language.clone() };
         qbix_core::i18n::set_language(&language);
+        // Its translations are read while the window opens, not by the first text drawn.
+        std::thread::spawn(|| qbix_core::t(""));
         let ctx = Ctx::new(store);
         let (timer, task) = timer::Page::new(&ctx);
         let training = training::Page::new(&ctx);
@@ -252,6 +285,7 @@ impl App {
             // QBIX_PALETTE opens Ctrl+K's search on its words, for the captures.
             palette: std::env::var("QBIX_PALETTE").ok(),
             palette_at: 0,
+            searched: Default::default(),
             palette_m: Spring::dialog(if std::env::var_os("QBIX_PALETTE").is_some() { 1.0 } else { 0.0 }),
             confirmed: false,
             toast_until: None,
@@ -279,6 +313,12 @@ impl App {
         if std::env::var_os("QBIX_SOLVE").is_some() { (app.profile.solve, app.profile.open) = (app.ctx.store.solves.last().map(|s| s.id), true) }
         let first = app.enter_section();
         app.run(first);
+        app.profile.prepare(&app.ctx);
+        let (tx, wake) = (app.tx.clone(), app.ctx.wake.clone());
+        app.ctx.store.on_trouble(move |e| {
+            let _ = tx.send(Message::Unsaved(e.to_string()));
+            if let Some(w) = wake.get() { w.request_repaint() }
+        });
         // A build made to be served asks the server whether it offers a newer one.
         let server = app.ctx.store.settings.server.clone();
         let latest = if ctx::build() > 0 { Task::perform(ctx::spawn(move || qbix_core::api::latest_build(&server)), Message::Latest) } else { Task::none() };
@@ -308,10 +348,17 @@ impl App {
         app
     }
 
+    /// The app leaves the screen: what it holds is written now, whole.
+    pub fn rest(&self) { self.ctx.store.rest() }
+
+    /// Waits until the device has everything (the bench, before it copies the file).
+    pub fn flush(&self) -> std::io::Result<()> { self.ctx.store.flush() }
+
     /// Sets egui up for the app, before the first frame: its faces and its look.
     pub fn setup(&mut self, ctx: &egui::Context) {
         ctx.set_fonts(theme::fonts());
         self.look(ctx);
+        let _ = self.ctx.wake.set(ctx.clone());
         self.egui = Some(ctx.clone());
     }
 
@@ -390,6 +437,7 @@ impl App {
         }
         if self.moving || self.beat().is_some() || self.toast_until.is_some_and(|u| now >= u) { self.queue.push_back(Message::Frame(now)) }
         self.drain();
+        if self.section == Section::Profile { self.profile.refresh(&self.ctx) }
 
         let mut out = Vec::new();
         self.draw(ui, &mut out);
@@ -488,17 +536,19 @@ impl App {
     fn springs(&mut self) -> [&mut Spring; 7] { [&mut self.drawer, &mut self.content, &mut self.enter, &mut self.toast, &mut self.menu, &mut self.asking, &mut self.palette_m] }
 
     /// What Ctrl+K finds for `q`: the sections, the cases (the algorithms' puzzle's first), the guides that hold it.
-    /// Each with its icon, its name, what it is, and what opens it.
-    fn found(&self, q: &str) -> Vec<(char, String, String, Vec<Message>)> {
-        let q = q.trim();
+    fn found(&self, q: &str) -> std::rc::Rc<Vec<Found>> {
+        let (q, puzzle) = (q.trim(), self.ctx.store.settings.pref("algs.puzzle").unwrap_or("333"));
+        self.searched.get(&self.ctx, (q.to_string(), puzzle.to_string()), || Self::search(q, puzzle))
+    }
+
+    fn search(q: &str, puzzle: &str) -> Vec<Found> {
         let low = q.to_lowercase();
-        let mut out: Vec<(char, String, String, Vec<Message>)> = vec![];
+        let mut out: Vec<Found> = vec![];
         let sections = shell::MAIN.iter().map(|&(s, g, n)| (s, g, n)).chain(shell::REST.iter().map(|&(s, g, n, _)| (s, g, n)));
         for (s, g, name) in sections {
             if low.is_empty() || qbix_core::t(name).to_lowercase().contains(&low) { out.push((g, qbix_core::t(name), qbix_core::t("Page"), vec![Message::Go(s)])) }
         }
         if low.is_empty() { return out }
-        let puzzle = self.ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string();
         let mut cases: Vec<&qbix_core::catalog::Case> = qbix_core::catalog::catalog().cases.iter().filter(|c| c.matches(q)).collect();
         cases.sort_by_key(|c| c.puzzle() != puzzle);
         for c in cases.into_iter().take(8) {
@@ -617,7 +667,7 @@ impl App {
                         self.palette_at = self.palette_at.saturating_sub(1);
                         Task::none()
                     }
-                    keyboard::Key::Named(N::Enter) => match self.found(self.palette.as_deref().unwrap_or("")).into_iter().nth(self.palette_at) {
+                    keyboard::Key::Named(N::Enter) => match self.found(self.palette.as_deref().unwrap_or("")).get(self.palette_at).cloned() {
                         Some((.., run)) => self.update(Message::Run(run)),
                         None => Task::none(),
                     },
@@ -679,10 +729,7 @@ impl App {
                     Task::none()
                 }
             },
-            Message::Dropped(path) => {
-                self.settings.import_file(&path.to_string_lossy(), &mut self.ctx);
-                Task::none()
-            }
+            Message::Dropped(path) => self.settings.import_file(path, &self.ctx).map(Message::Settings),
             Message::Resized(size) => {
                 self.ctx.width = size.x;
                 self.ctx.height = size.y;
@@ -704,6 +751,10 @@ impl App {
                     self.ctx.update = true;
                     self.ctx.toast_with(qbix_core::t("A new version is available"), ToastAction::Update);
                 }
+                Task::none()
+            }
+            Message::Unsaved(e) => {
+                self.ctx.toast(format!("{}: {e}", qbix_core::t("This change could not be saved")));
                 Task::none()
             }
             Message::Toast(ToastAction::Update) | Message::Settings(settings::Msg::Update) => {
@@ -896,11 +947,7 @@ impl App {
 
     /// After every message: the shell's springs follow the page, the toast shows what the page said.
     fn after(&mut self) {
-        match self.section {
-            Section::Profile => self.profile.refresh(&self.ctx),
-            Section::Training => self.training.refresh_stats(&self.ctx),
-            _ => {}
-        }
+        if self.section == Section::Training { self.training.refresh_stats(&self.ctx) }
         let (open, key, place) = self.page_state();
         let was = std::mem::replace(&mut self.place, place);
         // Another section comes in from its side, as another page of the same one does; a training that takes the whole
@@ -1001,7 +1048,7 @@ impl App {
                         // The dialog itself scrolls when they outgrow the window.
                         ui.scope(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            for (i, (g, name, what, run)) in found.into_iter().enumerate() {
+                            for (i, (g, name, what, run)) in found.iter().cloned().enumerate() {
                                 let on = i == at;
                                 let bits = vec![press::Bit::Icon(g, 16.0, if on { theme::acc_ink() } else { theme::ink3() }), press::Bit::Text(name, 15.0, 600, theme::ink()), press::Bit::Fill, press::Bit::Text(what, 13.0, 400, theme::ink3())];
                                 let row = press::press(press::Look::Tab { on }, bits).width(press::W::Fill).height(42.0).radius(10.0).padding(12.0, 0.0).spacing(12.0).id(("palette", i)).show(ui);

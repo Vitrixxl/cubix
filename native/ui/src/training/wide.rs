@@ -11,7 +11,7 @@ struct Sum {
 }
 
 /// Where a module's cases can come from.
-const FROM: [(&str, &str); 4] = [("learned", "Learned"), ("slowest", "Slowest"), ("due", "Due for review"), ("picked", "My choice")];
+pub(super) const FROM: [(&str, &str); 4] = [("learned", "Learned"), ("slowest", "Slowest"), ("due", "Due for review"), ("picked", "My choice")];
 /// The room between two columns, and between two things of a grid.
 const GAP: f32 = 48.0;
 const CLOSE: f32 = 10.0;
@@ -292,8 +292,7 @@ impl Page {
 
     /// A module's settings: what it trains and on what, how it goes and what ends it, what that looks like.
     pub(super) fn editor_wide(&self, ui: &mut Ui, ctx: &Ctx, m: &Module, out: &mut Vec<Msg>) {
-        let pools = self.pools.get(ctx, m.clone(), || FROM.map(|(from, _)| Module { from: from.into(), ..m.clone() }.pool(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64)));
-        let from = FROM.iter().position(|f| f.0 == m.from).unwrap_or(0);
+        let (pools, from) = self.pools_of(ctx, m);
         let save = if m.has_cases() && m.from == "picked" && pools[3].is_empty() { (t("Choose cases first"), false, Msg::ModuleSave) } else { (t("Save"), true, Msg::ModuleSave) };
         let summary = Self::summary(m);
         let said = summary.rsplit_once(" · ").map_or(summary.as_str(), |x| x.0).to_string();

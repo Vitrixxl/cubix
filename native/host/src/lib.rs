@@ -166,9 +166,10 @@ impl ApplicationHandler<Wake> for Host {
         window.request_redraw();
     }
 
-    /// Android takes the surface away while the app is in the background.
+    /// Android takes the surface away while the app is in the background, and may end it there.
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.shown = false;
+        self.app.rest();
         let _ = pollster::block_on(self.painter.set_window(ROOT, None));
     }
 
@@ -224,6 +225,8 @@ fn made() -> Instant {
 
 /// The app's life, `dark` telling it of the system's dark mode where winit does not.
 pub fn run(event_loop: EventLoop<Wake>, dark: impl Fn() + 'static) {
+    // What the app opens on is read while the GPU gets ready.
+    qbix_ui::begin();
     let egui = egui::Context::default();
     // The app's threads ask for frames through egui; the loop hears them as `Wake`. A frame's own are in what it gives.
     let proxy: EventLoopProxy<Wake> = event_loop.create_proxy();
