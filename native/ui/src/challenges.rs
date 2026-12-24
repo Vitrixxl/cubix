@@ -600,9 +600,9 @@ impl Page {
         match self.timer.phase {
             Phase::Holding => t("Keep holding…"),
             Phase::Ready => t("Release to start"),
-            Phase::Running if ctx.phone => t("Tap to stop"),
+            Phase::Running if touched(ctx) => t("Tap to stop"),
             Phase::Running => t("Any key to stop"),
-            _ if ctx.phone => t("Hold, then release to start"),
+            _ if touched(ctx) => t("Hold, then release to start"),
             _ => t("Hold Space, release to start"),
         }
     }
@@ -623,7 +623,7 @@ impl Page {
         // What a duel is, or how the search goes; on a phone its button lies on the page's colour.
         let find = |ui: &mut Ui, out: &mut Vec<Msg>| {
             let (look, name, m) = if search.is_some() { (Look::Soft, t("Cancel"), Msg::Leave) } else { (Look::Primary, t("Find an opponent"), Msg::FaceOff) };
-            let b = swap::button(ui, "find", look, name, &[], false).width(if phone { W::Fill } else { W::Fixed(340.0) }).height(54.0).radius(12.0);
+            let b = swap::button(ui, "find", look, name, &[], false).width(if phone { W::Fill } else { W::Fixed(340.0) }).height(ui.available_height().min(54.0)).radius(12.0);
             if b.show(ui).clicked() { out.push(m) }
         };
         let card = |ui: &mut Ui| swap::swap(ui, "lobby", search.is_some(), How::Fade, |ui| {
@@ -937,8 +937,11 @@ pub struct Stage<'a> {
     pub hint: String,
 }
 
-/// How tall the small buttons of a stage are: a finger's on a phone.
-pub fn fix_height() -> f32 { if kit::phone() { 40.0 } else { 32.0 } }
+/// Whether a solve is timed by a finger: a phone, or a tablet and a phone lying down, which have the wide pages.
+pub fn touched(ctx: &Ctx) -> bool { ctx.phone || crate::ctx::android() }
+
+/// How tall the small buttons of a stage are: a finger's where it is touched.
+pub fn fix_height() -> f32 { if kit::phone() || crate::ctx::android() { 40.0 } else { 32.0 } }
 
 pub fn time_colour(focus: &Spring, hold: &Spring, ready: &Spring) -> Color {
     let base = if is_dark() { mix(ink(), acc(), focus.value) } else { ink() };

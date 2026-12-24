@@ -286,9 +286,9 @@ impl Play {
                 let hint = match self.timer.phase {
                     Phase::Holding => t("Keep holding…"),
                     Phase::Ready => t("Release to start"),
-                    Phase::Running if ctx.phone => t("Tap to stop"),
+                    Phase::Running if crate::challenges::touched(ctx) => t("Tap to stop"),
                     Phase::Running => t("Any key to stop"),
-                    _ if current.is_some_and(|c| !c.1) && self.sent.is_none() => if ctx.phone { t("Hold, then release to start") } else { t("Hold Space, release to start") },
+                    _ if current.is_some_and(|c| !c.1) && self.sent.is_none() => if crate::challenges::touched(ctx) { t("Hold, then release to start") } else { t("Hold Space, release to start") },
                     _ => t("Waiting for the next scramble…"),
                 };
                 // One's last time stays until the next begins; it is corrected while its solve is not over.
