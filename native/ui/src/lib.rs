@@ -487,7 +487,7 @@ impl App {
     pub fn moving(&self) -> bool { self.moving }
 
     /// How soon a time shown changes by itself.
-    fn beat(&self) -> Option<Duration> { [self.timer.beat(&self.ctx), self.training.beat(), self.challenges.beat()].into_iter().flatten().min() }
+    fn beat(&self) -> Option<Duration> { [self.timer.beat(&self.ctx), (self.section == Section::Training).then(|| self.training.beat(&self.ctx)).flatten(), self.challenges.beat()].into_iter().flatten().min() }
 
     fn drain(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
@@ -664,7 +664,8 @@ impl App {
                 moving |= self.settings.step_motion(dt);
                 moving |= self.profile.step_motion(dt);
                 moving |= self.algs.step_motion(dt);
-                let (training_moving, training_task) = self.training.step(dt, at, &mut self.ctx);
+                // Out of its page nothing of a training goes on: its cases would come and be missed unseen.
+                let (training_moving, training_task) = if self.section == Section::Training { self.training.step(dt, at, &mut self.ctx) } else { (false, Task::none()) };
                 moving |= training_moving;
                 let (challenges_moving, challenges_task) = self.challenges.step(dt, at, &mut self.ctx);
                 let (match_moving, match_task) = self.challenges.tournaments.step(dt, at, &self.ctx);
@@ -812,6 +813,8 @@ impl App {
             Message::Algs(algs::Msg::Train(ids)) => {
                 self.training.leave(&mut self.ctx);
                 self.ctx.store.settings.set_pref("training.kind", "cases");
+                // A case found by the search may be of another puzzle than the one shown.
+                if let Some(c) = ids.first().and_then(|id| qbix_core::catalog::catalog().case(id)) { self.ctx.store.settings.set_pref("algs.puzzle", c.puzzle()) }
                 // A set sent before any of its cases is learned is trained whole.
                 if ids.iter().any(|id| !self.ctx.store.is_learned(id)) { self.ctx.store.settings.set_pref("training.pick", "all") }
                 let task = self.training.update(training::Msg::Pool(ids), &mut self.ctx).map(Message::Training);

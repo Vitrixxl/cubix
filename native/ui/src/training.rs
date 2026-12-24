@@ -24,7 +24,7 @@ use qbix_core::time::{Penalty, fmt_solve, fmt_time};
 use qbix_core::timer::{Phase, Stop, Timer};
 use qbix_core::training::{self, CaseStats};
 use qbix_core::{routine, steps, t, tf};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 mod ending;
@@ -138,6 +138,8 @@ struct Past {
     revealed: bool,
     solutions: Option<Vec<(String, String)>>,
     last: Option<i64>,
+    judged: Option<bool>,
+    took: Option<(u64, bool)>,
 }
 
 /// A training of several modules under way.
@@ -167,6 +169,10 @@ pub struct Page {
     auf: String,
     revealed: bool,
     last: Option<i64>,
+    /// A state planned: whether it was said found (a memo: gone on from). Gone back to, it is not counted twice.
+    judged: Option<bool>,
+    /// The time the recognition case shown took (ms), and whether its seconds ran out before.
+    took: Option<(u64, bool)>,
     session: Option<i64>,
     asked: u64,
     solutions: Option<Vec<(String, String)>>,
@@ -211,20 +217,33 @@ pub struct Page {
     done: u32,
     counted_at: Instant,
     solves: Vec<i64>,
+    /// How many tries this training has had.
+    made: usize,
     /// The training the module running is a part of, and the one being edited.
     course: Option<Course>,
     draft: Option<Training>,
-    /// How many cases are due for a review, by the second.
-    due: crate::ctx::Memo<i64, usize>,
+    /// The puzzle's cases due for a review, by the second.
+    due: crate::ctx::Memo<(i64, String), std::rc::Rc<Vec<String>>>,
     /// The cases of the module being edited, from each of where they can come: by its puzzle, whether only learned ones are
     /// chosen, and those chosen.
     pools: crate::ctx::Memo<(String, bool, u64), [Vec<String>; 4]>,
     /// The tries of what is trained now (a case, a step).
     tries_of: crate::ctx::Memo<(Kind, String, Option<Context>), Vec<(i64, Option<f64>)>>,
+    /// How recognition goes over all its sessions, by puzzle; and beside them, the one just made, by its number of tries.
+    progress: crate::ctx::Memo<String, Option<(training::Recognition, Compared)>>,
+    compared: crate::ctx::Memo<usize, Compared>,
     given: crate::ctx::Memo<(String, Option<&'static str>, bool), Given>,
     choice: crate::ctx::Memo<(String, Option<&'static str>, bool, u64), Choice>,
     /// The setup open again, or begun (a puzzle without a plan shows it from its defaults until then).
     setup: Option<Setup>,
+}
+
+/// A recognition session beside those before it: how far each of its cases is from how it usually goes (ms), and the mean
+/// of the last sessions over the sets it was on.
+#[derive(Default)]
+struct Compared {
+    changes: Vec<(&'static str, f64)>,
+    sessions: Vec<Option<f64>>,
 }
 
 /// The training's setup, a question a step: the method, the sets to learn in it, the time a day.
@@ -263,6 +282,11 @@ impl Setup {
             "learn" if self.sets.is_empty() => ("Nothing chosen to learn", false),
             _ => (Page::asks(module), true),
         }
+    }
+
+    /// Its questions, by their step. A method without sets of its own has nothing to learn: its question is passed.
+    fn questions(&self, puzzle: &str) -> Vec<u8> {
+        if qbix_core::methods::get(puzzle, &self.method).is_none_or(|m| qbix_core::methods::sets(m, puzzle).is_empty()) { vec![0, 2] } else { vec![0, 1, 2] }
     }
 
     /// The sets a method's steps name, but those beyond it, without those already learned.
@@ -331,6 +355,9 @@ impl Choice {
 /// A case drawn over the time, as large as the room it is given.
 type Picture<'a> = Box<dyn FnOnce(&mut Ui, egui::Vec2) + 'a>;
 
+/// The most time a module by the minute counts between two tries: one may have walked away.
+const WALKED_AWAY: Duration = Duration::from_secs(120);
+
 fn seed(n: u64) -> u64 { qbix_core::store::now_ms().rotate_left(13) ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15) }
 
 impl Page {
@@ -346,6 +373,8 @@ impl Page {
             past: Vec::new(),
             revealed: false,
             last: None,
+            judged: None,
+            took: None,
             session: None,
             asked: 0,
             solutions: None,
@@ -377,10 +406,13 @@ impl Page {
             done: 0,
             counted_at: qbix_core::clock::now(),
             solves: Vec::new(),
+            made: 0,
             course: None,
             draft: None,
             pools: Default::default(),
             due: Default::default(),
+            progress: Default::default(),
+            compared: Default::default(),
             given: Default::default(),
             choice: Default::default(),
             tries_of: Default::default(),
@@ -457,11 +489,11 @@ impl Page {
     }
 
     fn choice(&self, ctx: &Ctx) -> std::rc::Rc<Choice> {
-        let only_learned = Self::only_learned(ctx);
-        self.choice.get(ctx, (Self::puzzle(ctx), Self::method(ctx).map(|m| m.id.as_str()), only_learned, egui::util::hash(ctx.store.settings.picked())), || {
+        let (puzzle, only_learned) = (Self::puzzle(ctx), Self::only_learned(ctx));
+        self.choice.get(ctx, (puzzle.clone(), Self::method(ctx).map(|m| m.id.as_str()), only_learned, egui::util::hash(ctx.store.settings.picked())), || {
             let (cat, given) = (catalog(), self.given(ctx));
-            // A case the catalog no longer has (renamed, removed) is left out.
-            let picked: Vec<usize> = ctx.store.settings.picked().iter().filter_map(|id| cat.place(id)).filter(|&i| !only_learned || given.is_learned[i]).collect();
+            // A case the catalog no longer has (renamed, removed) is left out; so are those chosen for another puzzle.
+            let picked: Vec<usize> = ctx.store.settings.picked().iter().filter_map(|id| cat.place(id)).filter(|&i| cat.cases[i].puzzle() == puzzle && (!only_learned || given.is_learned[i])).collect();
             let mut chosen = vec![false; cat.cases.len()];
             for &i in &picked { chosen[i] = true }
             Choice {
@@ -511,9 +543,15 @@ impl Page {
         match (self.acts(ctx), self.module) {
             (_, Some("learn")) => routine::learn_pool(&ctx.store).into(),
             (_, Some("recog")) => routine::recog_pool(&ctx.store, &Self::puzzle(ctx)).into(),
-            (Kind::Review, _) => training::due_cases(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64).into_iter().filter(|id| catalog().case(id).is_some_and(|c| c.puzzle() == Self::puzzle(ctx))).collect::<Vec<_>>().into(),
+            (Kind::Review, _) => self.due(ctx),
             _ => self.choice(ctx).pool.clone(),
         }
+    }
+
+    /// The cases of the puzzle due for a review. Counted again each second at most: a frame of every motion asks for it.
+    fn due(&self, ctx: &Ctx) -> std::rc::Rc<Vec<String>> {
+        let (now, puzzle) = (qbix_core::store::now_ms() as i64, Self::puzzle(ctx));
+        self.due.get(ctx, (now / 1000, puzzle.clone()), || training::due_cases(&ctx.store, &self.stats, now).into_iter().filter(|id| catalog().case(id).is_some_and(|c| c.puzzle() == puzzle)).collect::<Vec<_>>().into()).as_ref().clone()
     }
 
     fn target(&self, ctx: &Ctx) -> (&'static steps::Spec, u32) {
@@ -532,6 +570,8 @@ impl Page {
     /// The page shown: its stats read again, a case or a step ready.
     pub fn enter(&mut self, ctx: &mut Ctx) -> Task<Msg> {
         self.refresh_stats(ctx);
+        // What ran waited while another page showed.
+        self.stand_still(qbix_core::clock::now().saturating_duration_since(self.now));
         // Sent to another tab from elsewhere, the module running is left.
         if Self::kind(ctx) != Kind::Daily { self.module = None }
         match self.acts(ctx) {
@@ -545,8 +585,9 @@ impl Page {
         if self.last_one(ctx) { return self.finish(ctx) }
         if !self.scramble.is_empty() || self.current.is_some() {
             if self.past.len() >= 50 { self.past.remove(0); }
-            self.past.push(Past { current: self.current.clone(), scramble: self.scramble.clone(), auf: self.auf.clone(), revealed: self.revealed, solutions: self.solutions.clone(), last: self.last });
+            self.past.push(Past { current: self.current.clone(), scramble: self.scramble.clone(), auf: self.auf.clone(), revealed: self.revealed, solutions: self.solutions.clone(), last: self.last, judged: self.judged, took: self.took });
         }
+        (self.judged, self.took) = (None, None);
         self.revealed = false;
         self.solutions = None;
         self.timer.reset();
@@ -577,6 +618,11 @@ impl Page {
             let (asked, seed) = (self.asked, seed(self.asked));
             return Task::perform(crate::ctx::spawn(move || steps::scramble(s, n, &mut qbix_core::Rng::new(seed))), move |s| Msg::Scrambled(asked, s));
         }
+        // Midnight past, the new day has none yet.
+        if self.module == Some("learn") {
+            let puzzle = Self::puzzle(ctx);
+            routine::learn_cases(&mut ctx.store, &puzzle);
+        }
         let round = self.round(ctx);
         if round.is_empty() {
             // A module whose cases are all done (those due) ends there.
@@ -598,23 +644,32 @@ impl Page {
     /// Which case of the round comes next, in the order chosen: at random, the least practised first, the slowest
     /// first, or the soonest due. Never the one just done, when there is another.
     fn draw(&self, round: &[String], ctx: &Ctx) -> usize {
-        let random = (seed(self.asked) % round.len() as u64) as usize;
-        let others = || (0..round.len()).filter(|&i| round.len() == 1 || self.current.as_ref() != Some(&round[i]));
-        let stat = |i: usize| self.stats.get(&round[i]);
-        let picked = match if self.module.is_some() { "random" } else { ctx.store.settings.order() } {
-            "least" => others().min_by_key(|&i| stat(i).map_or(0, |s| s.count)),
-            // A case never timed has no mean: it comes first.
-            "slowest" => others().max_by(|&a, &b| stat(a).and_then(|s| s.mean).unwrap_or(f64::MAX).total_cmp(&stat(b).and_then(|s| s.mean).unwrap_or(f64::MAX))),
-            "due" => others().min_by_key(|&i| stat(i).map_or(0, |s| s.due)),
-            _ => others().nth(random % others().count().max(1)),
+        let mut rng = qbix_core::Rng::new(seed(self.asked));
+        // Recognition has no order to choose: its times are not what a case's figures are made of.
+        let order = if self.module.is_some() || self.acts(ctx) == Kind::Recognition { "random" } else { ctx.store.settings.order() };
+        // Those that came already wait for the others: the two slowest would take turns for ever.
+        let mut came: HashMap<&str, usize> = HashMap::new();
+        for id in self.past.iter().filter_map(|p| p.current.as_deref()) { *came.entry(id).or_default() += 1 }
+        let now = qbix_core::store::now_ms() as i64;
+        let rank = |i: usize| {
+            let (stat, came) = (self.stats.get(&round[i]), came.get(round[i].as_str()).copied().unwrap_or(0));
+            match order {
+                "least" => (false, stat.map_or(0, |s| s.count), 0),
+                // A case never timed has no mean: it comes first.
+                "slowest" => (false, came, stat.and_then(|s| s.mean).map_or(i64::MIN, |m| -(m as i64))),
+                // One still due, done badly, comes back before those that are not.
+                "due" => { let due = stat.map_or(0, |s| s.due); (due > now, came, due) }
+                _ => (false, 0, 0),
+            }
         };
-        picked.unwrap_or(random)
+        (0..round.len()).filter(|&i| self.current.as_ref() != Some(&round[i])).min_by_key(|&i| (rank(i), rng.next())).unwrap_or(0)
     }
 
-    fn session(&mut self, ctx: &mut Ctx) -> i64 {
-        if let Some(s) = self.session.filter(|s| ctx.store.session_row(*s).is_some()) { return s }
-        let c = Context::new(&Self::puzzle(ctx), "standard", "case");
-        let id = ctx.store.new_session("training", &c, self.choice(ctx).pool.to_vec(), None);
+    /// The session a case's try goes to, on that case's own puzzle: today's cases to learn may be of another.
+    fn session(&mut self, c: &Context, ctx: &mut Ctx) -> i64 {
+        if let Some(s) = self.session.filter(|s| ctx.store.session_row(*s).is_some_and(|s| s.puzzle_id == c.puzzle)) { return s }
+        let cases = self.choice(ctx).pool.iter().filter(|id| catalog().case(id).is_some_and(|x| x.puzzle() == c.puzzle)).cloned().collect();
+        let id = ctx.store.new_session("training", c, cases, None);
         self.session = Some(id);
         id
     }
@@ -633,8 +688,9 @@ impl Page {
             let session = ctx.store.session(&c);
             ctx.store.add(Some(session), &c, new)
         } else {
-            let session = self.session(ctx);
-            let c = Context::new(&Self::puzzle(ctx), "standard", "case");
+            let puzzle = self.current.as_deref().and_then(|id| catalog().case(id)).map_or_else(|| Self::puzzle(ctx), |c| c.puzzle().to_string());
+            let c = Context::new(&puzzle, "standard", "case");
+            let session = self.session(&c, ctx);
             ctx.store.add(Some(session), &c, new)
         };
         self.last = Some(id);
@@ -669,8 +725,9 @@ impl Page {
         }
         self.module = Some(module);
         (self.open, self.recap, self.ended) = (false, false, false);
-        (self.known, self.missed) = (0, 0);
+        (self.known, self.missed, self.made) = (0, 0, 0);
         self.tries.clear();
+        self.solves.clear();
         self.current = None;
         self.scramble.clear();
         self.past.clear();
@@ -727,8 +784,7 @@ impl Page {
         let times: Vec<f64> = if m.kind == "recognition" { self.tries.iter().map(|x| x.1 as f64).collect() } else { self.solves.iter().filter_map(|id| ctx.store.get(*id)?.value()).collect() };
         let tries = self.known + self.missed;
         c.told.push(if tries > 0 { Some(tf("{0} found of {1}", &[&self.known, &tries])) } else if !times.is_empty() { Some(tf("mean {0}", &[&fmt_time(Some(times.iter().sum::<f64>() / times.len() as f64))])) } else {
-            let n = if m.minutes { self.past.len() } else { self.done as usize };
-            (n > 0).then(|| qbix_core::i18n::plural(n, "{0} try", "{0} tries"))
+            (self.made > 0).then(|| qbix_core::i18n::plural(self.made, "{0} try", "{0} tries"))
         });
         c.spent += c.since.elapsed();
     }
@@ -750,13 +806,26 @@ impl Page {
         }
     }
 
-    /// A try of the module running, or the time since the one before (two minutes at most: one may have walked away).
+    /// A try more, of the module running too, or the time since the one before.
     fn count(&mut self, ctx: &mut Ctx) {
+        self.made += 1;
         let Some((id, minutes)) = ctx.store.settings.module.as_ref().filter(|_| self.zen).map(|m| (m.id.clone(), m.minutes)) else { return };
-        let by = if minutes { self.counted_at.elapsed().as_secs().min(120) as u32 } else { 1 };
+        let by = if minutes { self.counted_at.elapsed().min(WALKED_AWAY).as_secs() as u32 } else { 1 };
         self.counted_at = qbix_core::clock::now();
         self.done += by;
-        routine::add(&mut ctx.store, &id, by);
+        routine::add(&mut ctx.store, &id, by as i32);
+    }
+
+    /// A try of the training running deleted: it counts for nothing any more, but the time it took.
+    fn discount(&mut self, id: i64, ctx: &mut Ctx) {
+        let Some(i) = self.solves.iter().position(|x| *x == id) else { return };
+        self.solves.remove(i);
+        self.made = self.made.saturating_sub(1);
+        if self.module == Some("learn") { routine::learn_untried(&mut ctx.store) }
+        if let Some(m) = ctx.store.settings.module.as_ref().filter(|m| self.zen && !m.minutes).map(|m| m.id.clone()) {
+            self.done = self.done.saturating_sub(1);
+            routine::add(&mut ctx.store, &m, -1);
+        }
     }
 
     /// Whether the module running has had what it asks for.
@@ -782,12 +851,8 @@ impl Page {
     pub fn step(&mut self, dt: f32, now: Instant, ctx: &mut Ctx) -> (bool, Task<Msg>) {
         self.now = now;
         let mut moving = false;
-        // Out of sight a while (the app left, its window hidden), the time stands still.
-        if dt > 1.0 {
-            let away = Duration::from_secs_f32(dt);
-            (self.shown_at, self.answered_at, self.counted_at) = (self.shown_at + away, self.answered_at + away, self.counted_at + away);
-            if let Some(c) = &mut self.course { c.since += away }
-        }
+        // Out of sight a while (the app left, its window hidden), the time stands still; at rest, a frame a second is one.
+        if dt > 1.5 { self.stand_still(Duration::from_secs_f32(dt)) }
         for s in [&mut self.menu, &mut self.focus, &mut self.hold, &mut self.ready, &mut self.high, &mut self.fill] {
             moving |= s.step(dt);
         }
@@ -816,6 +881,12 @@ impl Page {
         (moving || self.timer.needs_ticks(), task)
     }
 
+    /// Nothing of the training was seen for `away`: none of its times ran.
+    fn stand_still(&mut self, away: Duration) {
+        (self.shown_at, self.answered_at, self.counted_at) = (self.shown_at + away, self.answered_at + away, self.counted_at + away);
+        if let Some(c) = &mut self.course { c.since += away }
+    }
+
     /// The time a recognition case shows for; none (0): until it is stopped.
     fn seconds(ctx: &Ctx) -> u32 { ctx.store.settings.pref("training.seconds").and_then(|s| s.parse().ok()).unwrap_or(0) }
 
@@ -833,7 +904,7 @@ impl Page {
     fn recognised(&mut self, now: Instant, out: bool, ctx: &mut Ctx) -> Task<Msg> {
         let Some(case) = self.current.clone().filter(|_| !self.revealed) else { return Task::none() };
         let ms = if out { Self::seconds(ctx) as u64 * 1000 } else { (now - self.shown_at).as_millis() as u64 };
-        (self.revealed, self.answered_at) = (true, now);
+        (self.revealed, self.answered_at, self.took) = (true, now, Some((ms, out)));
         // Kept with those before from its first case on: a session cut short is not lost.
         if self.tries.is_empty() { ctx.store.recognition.push(training::RecogSession { at: qbix_core::store::now_ms() as i64, tries: vec![] }) }
         self.tries.push((case, ms, out));
@@ -901,8 +972,11 @@ impl Page {
     pub fn running(&self) -> bool { self.timer.phase == Phase::Running }
     pub fn busy(&self) -> bool { self.timer.needs_ticks() }
 
-    /// How soon a time that counts changes, when nothing moves.
-    pub fn beat(&self) -> Option<Duration> { self.running().then_some(qbix_core::timer::BEAT) }
+    /// How soon a time that counts changes, when nothing moves: the try's, or the module's when it goes by the minute.
+    pub fn beat(&self, ctx: &Ctx) -> Option<Duration> {
+        if self.running() { return Some(qbix_core::timer::BEAT) }
+        (self.zen && ctx.store.settings.module.as_ref().is_some_and(|m| m.minutes) && self.now - self.counted_at < WALKED_AWAY).then_some(Duration::from_secs(1))
+    }
 
     pub fn update(&mut self, msg: Msg, ctx: &mut Ctx) -> Task<Msg> {
         let now = qbix_core::clock::now();
@@ -919,6 +993,8 @@ impl Page {
             }
             Msg::Press if !self.zen && self.module.is_none() => {}
             Msg::Press if self.menu_open || matches!(self.acts(ctx), Kind::Recognition | Kind::Daily | Kind::Modules) || self.planned(ctx) => {}
+            // No case, or no state yet: no time to start.
+            Msg::Press if self.timer.phase == Phase::Idle && (self.waiting || self.scramble.is_empty()) => {}
             Msg::Press => {
                 // After a solve, a press only goes on to the next case: it is seen before a hold starts its time.
                 if self.goes_on() {
@@ -933,11 +1009,11 @@ impl Page {
             // The state asked for is on its way: asked again, or judged, it would be the one before.
             Msg::Next | Msg::Found(_) if self.waiting && !self.scramble.is_empty() => {}
             // A press meant for the case whose time just ran out does not skip its answer.
-            Msg::Next if self.acts(ctx) == Kind::Recognition && self.tries.last().is_some_and(|x| x.2) && now - self.answered_at < Duration::from_millis(400) => {}
+            Msg::Next if self.acts(ctx) == Kind::Recognition && self.took.is_some_and(|x| x.1) && now - self.answered_at < Duration::from_millis(400) => {}
             Msg::Next if self.acts(ctx) == Kind::Recognition => task = self.recog_next(ctx),
             Msg::Next => {
                 // A memo has no time to stop: the next one asked says it is done.
-                if self.acts(ctx) == Kind::Blind && !self.scramble.is_empty() {
+                if self.acts(ctx) == Kind::Blind && !self.scramble.is_empty() && self.judged.replace(true).is_none() {
                     self.count(ctx);
                     ctx.changed();
                 }
@@ -964,7 +1040,10 @@ impl Page {
                 self.menu.to(0.0);
                 ctx.changed();
             }
-            Msg::Pool(ids) => {
+            Msg::Pool(mut ids) => {
+                // Those chosen for the other puzzles stay.
+                let puzzle = Self::puzzle(ctx);
+                ids.extend(std::mem::take(ctx.store.settings.picked_mut()).into_iter().filter(|id| catalog().case(id).is_some_and(|c| c.puzzle() != puzzle)));
                 ctx.store.settings.set_picked(ids);
                 self.session = None;
                 ctx.changed();
@@ -1005,6 +1084,7 @@ impl Page {
             Msg::Delete => {
                 if let Some(id) = self.last.take() {
                     ctx.store.remove(id);
+                    self.discount(id, ctx);
                     ctx.changed();
                     self.refresh_stats(ctx);
                     ctx.toast(t("Solve deleted"));
@@ -1026,6 +1106,7 @@ impl Page {
             Msg::Back => {
                 if let Some(p) = self.past.pop() {
                     (self.current, self.scramble, self.auf, self.revealed, self.solutions, self.last) = (p.current, p.scramble, p.auf, p.revealed, p.solutions, p.last);
+                    (self.judged, self.took) = (p.judged, p.took);
                     self.timer.reset();
                     // What was still being worked out for the case left comes too late for this one.
                     self.asked += 1;
@@ -1132,7 +1213,7 @@ impl Page {
                 (self.known, self.missed) = (0, 0);
                 self.tries.clear();
                 self.solves.clear();
-                (self.done, self.counted_at) = (0, now);
+                (self.done, self.made, self.counted_at) = (0, 0, now);
                 task = self.next(ctx);
                 self.past.clear();
             }
@@ -1220,13 +1301,21 @@ impl Page {
             }
             Msg::Found(found) if ctx.store.settings.module.is_some() => {
                 if self.scramble.is_empty() { return Task::none() }
+                // Said again after going back to it, the last word is the one kept.
+                match self.judged.replace(found) {
+                    Some(true) => self.known -= 1,
+                    Some(false) => self.missed -= 1,
+                    None => self.count(ctx),
+                }
                 if found { self.known += 1 } else { self.missed += 1 }
-                self.count(ctx);
                 ctx.changed();
                 task = self.next(ctx);
             }
             Msg::Found(found) => {
-                if let Some(moves) = routine::cross_answered(&mut ctx.store, found) { ctx.toast(tf("Next step: cross + 1 in {0} moves", &[&moves])) }
+                if let Some(was) = self.judged.replace(found) {
+                    let d = routine::today_mut(&mut ctx.store);
+                    d.found = (d.found + found as u32).saturating_sub(was as u32);
+                } else if let Some(moves) = routine::cross_answered(&mut ctx.store, found) { ctx.toast(tf("Next step: cross + 1 in {0} moves", &[&moves])) }
                 ctx.changed();
                 task = if routine::done(&ctx.store, "cross") { self.finish(ctx) } else { self.next(ctx) };
             }
@@ -1262,6 +1351,15 @@ impl Page {
                 if self.menu_open { return self.update(Msg::Menu(false), ctx) }
                 if self.editing && !self.open { return self.update(Msg::ModuleCancel, ctx) }
                 if self.draft.is_some() && !self.editing { return self.update(Msg::TrainingCancel, ctx) }
+                if let Some(s) = self.setup.as_ref().filter(|_| !(self.zen || self.recap || self.module.is_some())) {
+                    // The question before, else out of the setup; there is nothing behind it the first time.
+                    let puzzle = Self::puzzle(ctx);
+                    return match s.questions(&puzzle).into_iter().rev().find(|x| *x < s.step) {
+                        Some(step) => self.update(Msg::SetupStep(step), ctx),
+                        None if routine::plan(&ctx.store, &puzzle).is_some() => self.update(Msg::SetupOpenClose, ctx),
+                        None => Task::none(),
+                    };
+                }
                 if self.timer.phase == Phase::Running { if let Some(stop) = self.timer.press(now) { task = self.stopped(stop, ctx) } } else if matches!(self.timer.phase, Phase::Holding | Phase::Ready) { self.timer.cancel() } else if self.open || !(self.zen || self.recap || self.module.is_some()) { self.open = false } else { return self.update(Msg::Stop, ctx) }
             }
             // Between two modules of a training, the next one.
@@ -1322,9 +1420,7 @@ impl Page {
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let (kind, acts) = (Self::kind(ctx), self.acts(ctx));
         let a = self.chrome();
-        // Counted again each second at most: a frame of every motion asks for it.
-        let now = qbix_core::store::now_ms() as i64;
-        let due = *self.due.get(ctx, now / 1000, || training::due_cases(&ctx.store, &self.stats, now).len());
+        let due = self.due(ctx).len();
         let setting_up = self.module.is_none() && !self.zen && !self.recap && self.setting_up(ctx);
         let editing = self.editing || self.draft.is_some();
         let body = move |ui: &mut Ui, out: &mut Vec<Msg>| match (acts, self.module) {
@@ -1365,7 +1461,7 @@ impl Page {
                     Some((t(name), Some(n as f32 / of.max(1) as f32), count))
                 }
                 None if let Some(m) = ctx.store.settings.module.as_ref().filter(|_| zen) => {
-                    let since = if m.minutes { (self.now - self.counted_at).as_secs().min(120) as u32 } else { 0 };
+                    let since = if m.minutes { (self.now - self.counted_at).min(WALKED_AWAY).as_secs() as u32 } else { 0 };
                     let (n, of) = (self.done + since, m.amount());
                     let count = match (m.goal, m.minutes) { (0, false) => n.to_string(), (_, true) => format!("{}:{:02} / {} min", n / 60, n % 60, m.goal), _ => format!("{n} / {of}") };
                     // In a training of several, which of them it is.
@@ -1378,7 +1474,7 @@ impl Page {
                         Kind::Recognition if ctx.phone => qbix_core::i18n::plural(self.tries.len(), "{0} case", "{0} cases"),
                         Kind::Recognition => Self::recog_count(&self.tries),
                         Kind::Review => qbix_core::i18n::plural(self.round(ctx).len(), "{0} case", "{0} cases"),
-                        _ => qbix_core::i18n::plural(self.session.map_or(0, |s| ctx.store.solves_of(s).count()), "{0} try", "{0} tries"),
+                        _ => qbix_core::i18n::plural(self.made, "{0} try", "{0} tries"),
                     };
                     Some((t(Self::name_of(acts)), None, count))
                 }
@@ -1586,8 +1682,7 @@ impl Page {
         let puzzle = Self::puzzle(ctx);
         let method = qbix_core::methods::get(&puzzle, &s.method);
         let groups = method.map(|m| qbix_core::methods::sets(m, &puzzle)).unwrap_or_default();
-        // A method without sets of its own has nothing to learn: its question is passed.
-        let steps: Vec<u8> = if groups.is_empty() { vec![0, 2] } else { vec![0, 1, 2] };
+        let steps = s.questions(&puzzle);
         let at = steps.iter().position(|x| *x == s.step).unwrap_or(0);
         let (next, last) = (steps.get(at + 1).copied(), at + 1 == steps.len());
         let start = if last { (t("Set up my training"), !s.kept().is_empty(), Msg::SetupDone) } else { (t("Continue"), !s.method.is_empty(), Msg::SetupStep(next.unwrap_or(2))) };
@@ -2252,7 +2347,7 @@ impl Page {
         let (minutes, goal) = routine::recog_goal(store);
         let detail = match m {
             "learn" => {
-                let set = routine::today(store).learn_cases.first().and_then(|c| catalog().case(c)).map(|c| c.set.clone()).or_else(|| routine::learn_set(store, &Self::puzzle(ctx)));
+                let set = routine::today(store).learn_cases.first().and_then(|c| catalog().case(c)).filter(|c| n > 0 || c.puzzle() == Self::puzzle(ctx)).map(|c| c.set.clone()).or_else(|| routine::learn_set(store, &Self::puzzle(ctx)));
                 format!("{}{}", t("Two new cases"), set.and_then(|s| catalog().set(&s)).map_or_else(String::new, |s| format!(" · {}", t(&s.label))))
             }
             "recog" => format!("{} · {}", if minutes { format!("{goal} min") } else { qbix_core::i18n::plural(goal as usize, "{0} case", "{0} cases") }, if routine::recog_sets(store).is_empty() { t("cases you learned") } else { routine::recog_sets(store).iter().filter_map(|s| catalog().set(s)).map(|s| t(&s.label)).collect::<Vec<_>>().join(", ") }),
@@ -2410,7 +2505,7 @@ impl Page {
         let solved = self.solved(ctx);
         let tries = if recognised { &self.tries } else { &solved };
         if self.known + self.missed > 0 { kit::stats(ui, vec![(t("Tries"), (self.known + self.missed).to_string()), (t("Found"), self.known.to_string()), (t("Missed"), self.missed.to_string())]) }
-        if tries.is_empty() && self.known + self.missed == 0 { kit::stats(ui, vec![(t("Tries"), if m.minutes { self.past.len() } else { self.done as usize }.to_string())]) }
+        if tries.is_empty() && self.known + self.missed == 0 { kit::stats(ui, vec![(t("Tries"), if m.minutes { self.made } else { self.done as usize }.to_string())]) }
         self.figures_of(ui, ctx, tries, recognised);
     }
 
@@ -2640,10 +2735,10 @@ impl Page {
     fn figures_of(&self, ui: &mut Ui, ctx: &Ctx, tries: &[training::RecogTry], kept: bool) {
         let Some(r) = training::recognition(tries) else { return };
         Self::times_of(ui, &r, kept);
-        let changes = if kept { Self::changes_of(ctx, tries) } else { vec![] };
-        if kept { Self::recog_curve(ui, &Self::sessions_of(ctx, &r), &changes) }
-        if !r.groups.is_empty() { Self::groups_list(ui, &r, &changes) }
-        if !r.slow.is_empty() { Self::slow_list(ui, &r, &changes) }
+        let by = self.compared(ctx, tries, &r, kept);
+        Self::recog_curve(ui, &by.sessions, &by.changes);
+        if !r.groups.is_empty() { Self::groups_list(ui, &r, &by.changes) }
+        if !r.slow.is_empty() { Self::slow_list(ui, &r, &by.changes) }
     }
 
     /// The times of some tries: how many, their mean, their ends.
@@ -2653,29 +2748,36 @@ impl Page {
         kit::stats(ui, vec![(t(if kept { "Cases" } else { "Tries" }), r.count.to_string()), (t("Mean"), time(r.mean)), (t("Median"), time(r.median)), (t("Best"), time(r.best)), (t("Worst"), time(r.worst)), last]);
     }
 
-    /// How far each case of the session just made, the last one kept, is from those before.
-    fn changes_of<'a>(ctx: &Ctx, tries: &'a [training::RecogTry]) -> Vec<(&'a str, f64)> {
-        let mut before = ctx.store.recognition.iter();
-        before.next_back();
-        training::recog_changes(before, tries)
+    /// The session just made, the last one kept, beside those before; nothing when it is no recognition (`kept`).
+    fn compared(&self, ctx: &Ctx, tries: &[training::RecogTry], r: &training::Recognition, kept: bool) -> std::rc::Rc<Compared> {
+        if !kept { return Default::default() }
+        self.compared.get(ctx, tries.len(), || {
+            let mut before = ctx.store.recognition.iter();
+            before.next_back();
+            Compared {
+                changes: training::recog_changes(before, tries).into_iter().filter_map(|(id, by)| Some((catalog().case(id)?.id.as_str(), by))).collect(),
+                sessions: training::recog_curve(ctx.store.recognition.iter(), |c| r.groups.iter().any(|g| g.0 == c.set)),
+            }
+        })
     }
-
-    /// The mean of each session beside this one, over the sets it was on.
-    fn sessions_of(ctx: &Ctx, r: &training::Recognition) -> Vec<Option<f64>> { training::recog_curve(ctx.store.recognition.iter(), |c| r.groups.iter().any(|g| g.0 == c.set)) }
 
     /// Recognition as it goes over the sessions, whenever it is asked: the mean of each, then the groups and the cases
     /// to improve by their last tries.
     fn recog_progress(&self, ui: &mut Ui, ctx: &Ctx) {
         let puzzle = Self::puzzle(ctx);
-        let Some(r) = training::recognition(&training::recog_now(ctx.store.recognition.iter(), &puzzle)) else {
+        let progress = self.progress.get(ctx, puzzle.clone(), || {
+            let r = training::recognition(&training::recog_now(ctx.store.recognition.iter(), &puzzle))?;
+            Some((r, Compared { changes: vec![], sessions: training::recog_curve(ctx.store.recognition.iter(), |c| c.puzzle() == puzzle) }))
+        });
+        let Some((r, by)) = &*progress else {
             return kit::middle(ui, "recog-progress", |ui| kit::empty(ui, t("No attempt yet"), t("Each case's figures show here once trained.")));
         };
         kit::scroll(ui, "recog-progress", |ui| {
             egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, |ui| {
                 kit::stats(ui, vec![(t("Mean"), fmt_time(Some(r.mean))), (t("Median"), fmt_time(Some(r.median))), (t("Best"), fmt_time(Some(r.best)))]);
-                Self::recog_curve(ui, &training::recog_curve(ctx.store.recognition.iter(), |c| c.puzzle() == puzzle), &[]);
-                Self::groups_list(ui, &r, &[]);
-                if !r.slow.is_empty() { Self::slow_list(ui, &r, &[]) }
+                Self::recog_curve(ui, &by.sessions, &by.changes);
+                Self::groups_list(ui, r, &by.changes);
+                if !r.slow.is_empty() { Self::slow_list(ui, r, &by.changes) }
             }));
         });
     }
@@ -2961,7 +3063,7 @@ impl Page {
         swap(ui, "picture", (self.asked, &c.id, shown.solid, shown.hints), over.center().y, false, |ui| kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "recog-case", |ui| { diagram::case_in(ui, c, over.size(), shown); })));
         // Its time on the page's colour: the one it took once answered, else the one that runs (or is left).
         let waits = smart && !self.armed && !self.revealed;
-        let digits = if self.revealed { self.tries.last().map_or("–".into(), |&(_, ms, missed)| if missed { "–".into() } else { fmt_solve(ms, Default::default()) }) } else if seconds > 0 { format!("{:.1}", (seconds as f32 - elapsed).max(0.0)) } else if waits { "0.0".into() } else { format!("{elapsed:.1}") };
+        let digits = if self.revealed { self.took.map_or("–".into(), |(ms, missed)| if missed { "–".into() } else { fmt_solve(ms, Default::default()) }) } else if seconds > 0 { format!("{:.1}", (seconds as f32 - elapsed).max(0.0)) } else if waits { "0.0".into() } else { format!("{elapsed:.1}") };
         // Answered: how this case has gone, and how far this time is from the one before.
         let (tries, just) = if self.revealed { self.tries_shown(ctx) } else { (vec![], false) };
         let change = Self::change_of(&tries, just);
@@ -3095,6 +3197,282 @@ mod tests {
         assert!(frame(&mut page, &mut ctx, 0.01) && page.revealed && page.current == first);
         page.answered_at = ago(60);
         assert!(frame(&mut page, &mut ctx, 59.0) && page.revealed && page.current == first);
+    }
+
+    /// A page over a store of its own, with these settings, these cases picked and these learned.
+    fn made(prefs: &[(&str, &str)], picked: &[&str], learned: &[&str]) -> (Ctx, Page) {
+        let mut store = qbix_core::store::Store::memory();
+        store.settings.set_picked(picked.iter().map(|x| x.to_string()).collect());
+        for id in learned { store.set_learned(id, true, vec![]) }
+        for (k, v) in prefs { store.settings.set_pref(k, *v) }
+        let ctx = Ctx::new(store);
+        let page = Page::new(&ctx);
+        (ctx, page)
+    }
+
+    fn solve(page: &mut Page, ctx: &mut Ctx, ms: u64) {
+        let _ = page.stopped(Stop { ms, penalty: Penalty::None }, ctx);
+        page.timer.phase = Phase::Stopped;
+    }
+
+    /// At random, a run is not the one before, and each case comes as often as the others.
+    #[test]
+    fn cases_come_at_random() {
+        for n in [2, 3, 4, 8] {
+            let ids: Vec<&str> = catalog().cases_of_set("oll").take(n).map(|c| c.id.as_str()).collect();
+            let (mut ctx, mut page) = made(&[("training.kind", "cases"), ("training.pick", "all")], &ids, &[]);
+            let _ = page.update(Msg::Begin, &mut ctx);
+            let mut seen = vec![0; n];
+            let mut order = vec![];
+            for _ in 0..1200 {
+                let i = ids.iter().position(|x| Some(*x) == page.current.as_deref()).unwrap();
+                assert!(order.last() != Some(&i));
+                order.push(i);
+                seen[i] += 1;
+                let _ = page.next(&mut ctx);
+            }
+            assert!(seen.iter().all(|&x| (x as f32 - 1200.0 / n as f32).abs() < 90.0), "{n} cases: {seen:?}");
+            // With more than two, the hundreds that follow one another are not the same.
+            assert!(n == 2 || order[..100] != order[n * 24..n * 24 + 100] && order[..100] != order[100..200], "{n} cases: {:?}", &order[..32]);
+        }
+    }
+
+    /// The slowest first, then the others: none waits for ever. Recognition, which has no order, does not take that one.
+    #[test]
+    fn every_case_comes_whatever_the_order() {
+        let ids: Vec<&str> = catalog().cases_of_set("pll").take(6).map(|c| c.id.as_str()).collect();
+        for (kind, order) in [("cases", "slowest"), ("cases", "due"), ("cases", "least"), ("recognition", "slowest")] {
+            let (mut ctx, mut page) = made(&[("training.kind", kind)], &ids, &ids);
+            let c = Context::new("333", "standard", "case");
+            for (i, id) in ids.iter().enumerate() { for _ in 0..3 { ctx.store.add(None, &c, NewSolve { time_ms: 1000 + 200 * i as u64, case_id: Some(id.to_string()), ..Default::default() }); } }
+            ctx.store.settings.set_order(order);
+            page.refresh_stats(&ctx);
+            let _ = page.update(Msg::Begin, &mut ctx);
+            let mut came = vec![];
+            for _ in 0..if kind == "cases" { 12 } else { 60 } {
+                let i = ids.iter().position(|x| Some(*x) == page.current.as_deref()).unwrap();
+                came.push(i);
+                if kind == "cases" { solve(&mut page, &mut ctx, 1000 + 200 * i as u64) } else { let _ = page.update(Msg::Recognised, &mut ctx); }
+                let _ = page.next(&mut ctx);
+            }
+            if order == "slowest" && kind == "cases" { assert_eq!(came, [5, 4, 3, 2, 1, 0, 5, 4, 3, 2, 1, 0]) }
+            for i in 0..6 { assert!(came.contains(&i), "{kind} {order}: {came:?}") }
+        }
+    }
+
+    /// A case still due, done badly, comes back before those that are not.
+    #[test]
+    fn a_case_due_comes_before_the_others() {
+        let ids = ["PLL T", "PLL H", "PLL Z", "PLL Y"];
+        let (mut ctx, mut page) = made(&[("training.kind", "cases")], &ids, &ids);
+        let c = Context::new("333", "standard", "case");
+        for id in &ids[2..] { ctx.store.add(None, &c, NewSolve { time_ms: 1000, case_id: Some(id.to_string()), ..Default::default() }); }
+        ctx.store.settings.set_order("due");
+        page.refresh_stats(&ctx);
+        let _ = page.update(Msg::Begin, &mut ctx);
+        for _ in 0..8 {
+            assert!(["PLL T", "PLL H"].contains(&page.current.as_deref().unwrap()));
+            let _ = page.stopped(Stop { ms: 1000, penalty: Penalty::Dnf }, &mut ctx);
+            let _ = page.next(&mut ctx);
+        }
+    }
+
+    /// Another puzzle: its own cases, its own session, the choice made for the first one kept.
+    #[test]
+    fn a_puzzle_trains_its_own_cases() {
+        let small: Vec<&str> = catalog().cases.iter().filter(|c| c.puzzle() == "222").take(2).map(|c| c.id.as_str()).collect();
+        let (mut ctx, mut page) = made(&[("training.kind", "cases"), ("training.pick", "all"), ("training.plan.222", "")], &["PLL T", "PLL Y"], &[]);
+        let _ = page.update(Msg::Begin, &mut ctx);
+        solve(&mut page, &mut ctx, 1000);
+        let _ = page.update(Msg::Stop, &mut ctx);
+        let _ = page.update(Msg::Puzzle("222".into()), &mut ctx);
+        assert!(page.choice(&ctx).pool.is_empty());
+        let _ = page.update(Msg::Pool(small.iter().map(|x| x.to_string()).collect()), &mut ctx);
+        let _ = page.update(Msg::Begin, &mut ctx);
+        solve(&mut page, &mut ctx, 1000);
+        let _ = page.update(Msg::Stop, &mut ctx);
+        let _ = page.update(Msg::Puzzle("333".into()), &mut ctx);
+        assert_eq!(*page.choice(&ctx).pool, ["PLL T", "PLL Y"]);
+        let _ = page.update(Msg::Begin, &mut ctx);
+        solve(&mut page, &mut ctx, 1000);
+        // The server refuses a session whose cases are not its puzzle's, and what is in it.
+        assert_eq!(ctx.store.solves.iter().count(), 3);
+        for s in ctx.store.solves.iter() {
+            let (puzzle, session) = (catalog().case(&s.case_id.unwrap()).unwrap().puzzle(), ctx.store.session_row(s.session_id.unwrap()).unwrap());
+            assert!(s.puzzle_id == puzzle && session.puzzle_id == puzzle && session.case_ids.iter().all(|c| catalog().case(c).unwrap().puzzle() == puzzle));
+        }
+        // The new cases of the day begun on a puzzle are solves of that one, whatever is chosen since.
+        let (mut ctx, mut page) = made(&[("training.kind", "daily"), ("daily.modules", "learn")], &[], &[]);
+        for puzzle in ["333", "222"] {
+            let _ = page.update(Msg::Puzzle(puzzle.into()), &mut ctx);
+            let _ = page.update(Msg::Start(Some("learn".into())), &mut ctx);
+            solve(&mut page, &mut ctx, 1000);
+            let _ = page.update(Msg::Stop, &mut ctx);
+        }
+        assert!(ctx.store.solves.iter().count() == 2 && ctx.store.solves.iter().all(|s| s.puzzle_id == "333"));
+    }
+
+    /// Learning goes on past midnight, on the new day's cases, and ends whatever was gone back to.
+    #[test]
+    fn learning_goes_on_to_its_end() {
+        let (mut ctx, mut page) = made(&[("training.kind", "daily"), ("daily.modules", "learn")], &[], &[]);
+        let _ = page.update(Msg::Start(Some("learn".into())), &mut ctx);
+        solve(&mut page, &mut ctx, 1000);
+        let _ = page.next(&mut ctx);
+        let today = qbix_core::date::today();
+        let day = ctx.store.routine.remove(&today).unwrap();
+        ctx.store.routine.insert(today - 1, day);
+        solve(&mut page, &mut ctx, 1000);
+        let _ = page.next(&mut ctx);
+        assert!(page.current.is_some() && routine::today(&ctx.store).learn == 1);
+        // A try deleted is given back.
+        solve(&mut page, &mut ctx, 1000);
+        let _ = page.update(Msg::Delete, &mut ctx);
+        assert_eq!(routine::today(&ctx.store).learn, 1);
+        for _ in 0..24 {
+            let _ = page.next(&mut ctx);
+            solve(&mut page, &mut ctx, 1000);
+        }
+        assert!(page.ended && routine::done(&ctx.store, "learn"));
+        let _ = page.update(Msg::Back, &mut ctx);
+        solve(&mut page, &mut ctx, 1000);
+        let _ = page.next(&mut ctx);
+        assert!(page.recap && page.module.is_none());
+    }
+
+    /// Gone back to, a state judged is not counted twice: what is said last is kept.
+    #[test]
+    fn what_is_judged_again_counts_once() {
+        let (mut ctx, mut page) = made(&[("training.kind", "modules")], &[], &[]);
+        let _ = page.update(Msg::Start(Some("ready:cross".into())), &mut ctx);
+        for found in [true, true, false] {
+            let _ = page.update(Msg::Scrambled(page.asked, "R U F".into()), &mut ctx);
+            let _ = page.update(Msg::Found(found), &mut ctx);
+            let _ = page.update(Msg::Back, &mut ctx);
+        }
+        assert_eq!((page.known, page.missed, page.done), (0, 1, 1));
+        let _ = page.update(Msg::Start(Some("ready:memo".into())), &mut ctx);
+        for _ in 0..3 {
+            let _ = page.update(Msg::Scrambled(page.asked, "R U F".into()), &mut ctx);
+            let _ = page.update(Msg::Next, &mut ctx);
+            let _ = page.update(Msg::Back, &mut ctx);
+        }
+        assert_eq!((page.made, page.done), (1, 1));
+        // The daily one too.
+        let (mut ctx, mut page) = made(&[("training.kind", "daily"), ("daily.modules", "cross")], &[], &[]);
+        let _ = page.update(Msg::Start(Some("cross".into())), &mut ctx);
+        for found in [false, true] {
+            let _ = page.update(Msg::Scrambled(page.asked, "R U F".into()), &mut ctx);
+            let _ = page.update(Msg::Found(found), &mut ctx);
+            let _ = page.update(Msg::Back, &mut ctx);
+        }
+        let day = routine::today(&ctx.store);
+        assert_eq!((day.found, day.tried), (1, 1));
+    }
+
+    /// Gone back to, a recognition case shows the time it took, not the last one's.
+    #[test]
+    fn a_case_gone_back_to_has_its_own_time() {
+        let (mut ctx, mut page) = made(&[("training.kind", "recognition")], &["PLL T", "PLL H"], &["PLL T", "PLL H"]);
+        let _ = page.update(Msg::Begin, &mut ctx);
+        for s in [5, 9] {
+            page.shown_at = qbix_core::clock::now() - Duration::from_secs(s);
+            let _ = page.update(Msg::Recognised, &mut ctx);
+            let _ = page.update(Msg::Next, &mut ctx);
+            assert!(page.took.is_none());
+        }
+        let _ = page.update(Msg::Back, &mut ctx);
+        let _ = page.update(Msg::Back, &mut ctx);
+        assert_eq!(page.took.map(|x| x.0 / 1000), Some(5));
+    }
+
+    /// A try deleted is no longer one of the module's.
+    #[test]
+    fn a_try_deleted_is_given_back() {
+        let (mut ctx, mut page) = made(&[("training.kind", "modules")], &[], &[]);
+        let _ = page.update(Msg::Start(Some("ready:pll-sprint".into())), &mut ctx);
+        for _ in 0..3 {
+            solve(&mut page, &mut ctx, 1000);
+            let _ = page.next(&mut ctx);
+        }
+        let _ = page.update(Msg::Back, &mut ctx);
+        let _ = page.update(Msg::Delete, &mut ctx);
+        assert_eq!((page.done, page.made, page.solves.len(), routine::progress(&ctx.store, "ready:pll-sprint").0), (2, 2, 2, 2));
+    }
+
+    /// With no case left, or its state not there yet, a press starts no time.
+    #[test]
+    fn no_time_without_a_case() {
+        let (mut ctx, mut page) = made(&[("training.kind", "review"), ("training.plan.333", "")], &[], &["PLL T"]);
+        let _ = page.update(Msg::Begin, &mut ctx);
+        solve(&mut page, &mut ctx, 1000);
+        let _ = page.update(Msg::Next, &mut ctx);
+        assert!(page.zen && page.current.is_none());
+        let _ = page.update(Msg::Press, &mut ctx);
+        assert_eq!(page.timer.phase, Phase::Idle);
+        let _ = page.update(Msg::Stop, &mut ctx);
+        let _ = page.update(Msg::Kind(Kind::Steps), &mut ctx);
+        let _ = page.update(Msg::Begin, &mut ctx);
+        let _ = page.update(Msg::Press, &mut ctx);
+        assert_eq!(page.timer.phase, Phase::Idle);
+        let _ = page.update(Msg::Scrambled(page.asked, "R U F".into()), &mut ctx);
+        let _ = page.update(Msg::Press, &mut ctx);
+        assert_eq!(page.timer.phase, Phase::Holding);
+    }
+
+    /// The Review tab tells the cases of the puzzle it shows, as the page does.
+    #[test]
+    fn the_review_tab_counts_the_puzzle_s_cases() {
+        let small: Vec<&str> = catalog().cases.iter().filter(|c| c.puzzle() == "222").take(3).map(|c| c.id.as_str()).collect();
+        let (mut ctx, mut page) = made(&[("training.kind", "review"), ("training.plan.333", ""), ("training.plan.222", "")], &[], &small);
+        let tab = |page: &Page, ctx: &Ctx| page.view(ctx).tabs[5].0.clone();
+        assert_eq!((tab(&page, &ctx), page.round(&ctx).len()), (t("Review"), 0));
+        let _ = page.update(Msg::Puzzle("222".into()), &mut ctx);
+        assert_eq!((tab(&page, &ctx), page.round(&ctx).len()), (format!("{} · 3", t("Review")), 3));
+    }
+
+    /// Memos by the minute are told by how many there were, the one its time ended on too, and its clock goes on at rest.
+    #[test]
+    fn memos_by_the_minute_are_all_told() {
+        let (mut ctx, mut page) = made(&[("training.kind", "modules")], &[], &[]);
+        ctx.store.settings.modules.push(Module { id: "own:9".into(), name: "Memo".into(), kind: "blind".into(), puzzle: "333".into(), goal: 1, minutes: true, ..Default::default() });
+        ctx.store.settings.trainings.push(Training { id: "training:9".into(), name: "T".into(), modules: vec!["own:9".into()] });
+        let _ = page.update(Msg::Run("training:9".into()), &mut ctx);
+        for i in 0..60 {
+            let _ = page.update(Msg::Scrambled(page.asked, "R U F".into()), &mut ctx);
+            assert!(page.beat(&ctx).is_some());
+            if i == 59 { page.counted_at = qbix_core::clock::now() - Duration::from_secs(90) }
+            let _ = page.update(Msg::Next, &mut ctx);
+        }
+        assert!(page.recap && page.course.as_ref().unwrap().told[0].as_deref().is_some_and(|x| x.contains("60")));
+    }
+
+    /// Another page shown a while: the case that runs is as it was.
+    #[test]
+    fn a_training_waits_while_another_page_shows() {
+        let (mut ctx, mut page) = made(&[("training.kind", "recognition"), ("training.seconds", "4")], &["PLL T", "PLL H"], &["PLL T", "PLL H"]);
+        let _ = page.update(Msg::Begin, &mut ctx);
+        let ago = qbix_core::clock::now() - Duration::from_secs(60);
+        (page.now, page.shown_at) = (ago, ago);
+        let case = page.current.clone();
+        let _ = page.enter(&mut ctx);
+        let _ = page.step(0.01, qbix_core::clock::now(), &mut ctx);
+        assert!(!page.revealed && page.current == case && page.tries.is_empty());
+    }
+
+    /// Escape, as a phone's back, goes back through the setup opened again, then out of it.
+    #[test]
+    fn escape_leaves_the_setup() {
+        let (mut ctx, mut page) = made(&[("training.plan.333", "pll")], &[], &[]);
+        let escape = keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), modifiers: Default::default(), repeat: false };
+        let _ = page.update(Msg::SetupOpen, &mut ctx);
+        let _ = page.update(Msg::SetupStep(2), &mut ctx);
+        for step in [1, 0] {
+            let _ = page.key(escape.clone(), &mut ctx);
+            assert_eq!(page.setup.as_ref().map(|s| s.step), Some(step));
+        }
+        let _ = page.key(escape.clone(), &mut ctx);
+        assert!(page.setup.is_none());
     }
 
     /// A module made, kept, run to its end from the daily training, its settings never the training's own.
