@@ -229,6 +229,11 @@ impl Press {
         self.opacity = o.clamp(0.0, 1.0);
         self
     }
+    /// How much of what is written on it is seen, while one name takes the place of another (`swap::button`).
+    pub fn written(mut self, k: f32) -> Self {
+        for b in &mut self.bits { if let Bit::Text(_, _, _, c) | Bit::Icon(_, _, c) = b { *c = fade(*c, k) } }
+        self
+    }
     /// Whether it can be pressed (one that cannot says so, washed out).
     pub fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;

@@ -122,6 +122,65 @@ fn run<R>(ui: &mut Ui, id: Id, key: Id, way: Option<Vec2>, fold: bool, add: impl
     r
 }
 
+/// Whether what is kept of something was not drawn the frame before (`at`, the last one it was): it is seen for the first
+/// time again.
+fn anew(ui: &Ui, at: &mut u64) -> bool {
+    let now = ui.ctx().cumulative_frame_nr();
+    std::mem::replace(at, now) + 1 < now || crate::turn::arrives()
+}
+
+/// Says that something is on its way once it has been awaited a while: what comes at once is not announced.
+pub fn waiting(ui: &mut Ui, text: String) {
+    let id = ui.next_auto_id().with("waiting");
+    let now = ui.input(|i| i.time);
+    let (mut at, mut since): (u64, f64) = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    if anew(ui, &mut at) { since = now }
+    ui.data_mut(|d| d.insert_temp(id, (at, since)));
+    let k = (((now - since) as f32 - 0.3) / 0.16).clamp(0.0, 1.0);
+    if k < 1.0 { ui.ctx().request_repaint_after_secs((0.3 - (now - since) as f32).max(0.0)) }
+    ui.scope(|ui| {
+        ui.multiply_opacity(k);
+        crate::kit::small(ui, text)
+    });
+}
+
+#[derive(Clone)]
+struct Said {
+    at: u64,
+    was: String,
+    now: String,
+    k: Spring,
+}
+
+/// What to write where `now` is said by hand, and how much of it is seen: the words before go, then the new ones come.
+pub fn said(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, now: String) -> (String, f32) {
+    let id = Id::unique(id).with("said");
+    let mut s = ui.data_mut(|d| d.remove_temp::<Option<Said>>(id)).flatten().unwrap_or_else(|| Said { at: 0, was: String::new(), now: now.clone(), k: Spring::smooth(1.0) });
+    let anew = anew(ui, &mut s.at);
+    if s.now != now {
+        // Said again before the first words are gone, they are the ones that go.
+        let v = if s.k.value < 0.5 { s.k.value } else { s.was = std::mem::take(&mut s.now); 1.0 - s.k.value.min(1.0) };
+        s.now = now;
+        s.k.set(v);
+        s.k.to(1.0);
+    }
+    if anew { s.k.set(1.0) }
+    if s.k.step(ui.input(|i| i.stable_dt).min(1.0 / 20.0)) { ui.ctx().request_repaint() }
+    let k = s.k.value.clamp(0.0, 1.0);
+    let shown = if k < 0.5 { (s.was.clone(), 1.0 - k * 2.0) } else { (s.now.clone(), k * 2.0 - 1.0) };
+    ui.data_mut(|d| d.insert_temp(id, Some(s)));
+    shown
+}
+
+/// A button whose name follows what it does, as wide as the widest of the `names` it may have.
+pub fn button(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, look: crate::press::Look, name: String, names: &[String], small: bool) -> crate::press::Press {
+    let id = Id::unique(id);
+    let (text, k) = said(ui, id, name);
+    let size = if small { 13.0 } else { 14.0 };
+    let wide = names.iter().map(|n| crate::press::galley(ui, n.clone(), size, 600, crate::theme::ink(), f32::INFINITY).size().x).fold(0.0, f32::max);
+    crate::kit::button(look, None, text, small).written(k).width(crate::press::W::Fixed(wide + if small { 24.0 } else { 32.0 })).id(id)
+}
+
 /// A list of lines all as tall, one of which goes (or comes back): those under it close over it as it is cut (or open
 /// for it), all in one piece.
 #[derive(Clone, Default)]

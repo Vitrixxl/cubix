@@ -119,6 +119,18 @@ pub fn shelf(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, keys: &[Id
     if moving { ctx.request_repaint() }
 }
 
+/// `shelf` for lines `gap` apart, each known by any key of its own, which leave no room under themselves.
+pub fn lines<K: std::hash::Hash + std::fmt::Debug>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, gap: f32, keys: &[K], mut line: impl FnMut(&mut Ui, usize)) {
+    let keys: Vec<Id> = keys.iter().map(Id::unique).collect();
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = gap;
+        shelf(ui, id, &keys, |ui, i| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            line(ui, i)
+        })
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

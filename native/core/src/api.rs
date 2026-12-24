@@ -15,7 +15,7 @@ pub enum ApiError {
 impl ApiError {
     pub fn message(&self) -> String {
         match self {
-            ApiError::Status(_, m) => m.clone(),
+            ApiError::Status(_, m) => crate::i18n::t(m),
             ApiError::Network(_) => crate::i18n::t("The server cannot be reached. Check your connection."),
         }
     }

@@ -135,6 +135,8 @@ pub struct Ctx {
     pub pull: bool,
     /// The app's socket, once connected (messages sent while it is down are dropped).
     pub live: Option<qbix_core::live::Sender>,
+    /// The socket is up, and says what changes: the beat has nothing to ask.
+    pub online: bool,
     pub ble: Option<crate::ble::Handle>,
     pub smart: Smart,
     /// Every trained case's figures (`stats`), and the first ones, worked out as the app starts.
@@ -155,7 +157,7 @@ impl Ctx {
             stats.refresh(&copy);
             let _ = ready.set(stats);
         });
-        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: false, pull: false, live: None, ble: None, smart: Smart::default(), stats: Default::default(), first, wake: Default::default() }
+        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: false, pull: false, live: None, online: false, ble: None, smart: Smart::default(), stats: Default::default(), first, wake: Default::default() }
     }
 
     /// The store changed: it is written now (on its own thread, which says what it cannot write), and goes up at the next

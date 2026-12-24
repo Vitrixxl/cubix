@@ -278,15 +278,20 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             let from = kit::glide(ui.ctx(), key, named, Some(named), crate::spring::Spring::smooth);
             let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
             let room = row.unwrap_or(Rect::from_min_max(pos2(head.left() + from + 22.0, head.top()), pos2(head.right() - used - 16.0, head.bottom())));
-            // Where they would go past the tools, the one shown opens the list of them, as on a phone.
+            // Where they would go past the tools, the one shown opens the list of them, as on a phone. They go while a
+            // solve runs, as the rest.
             if kit::segments_fit(ui, &names, row.map_or(head.width() - used - 16.0 - named - 22.0, |r| r.width())) {
-                if let Some(i) = area(ui, room, row.unwrap_or(head), |ui| kit::segments(ui, &names)) { out.push(tabs[i].1.clone()) }
+                let pressed = area(ui, room, row.unwrap_or(head), |ui| {
+                    ui.multiply_opacity(a);
+                    kit::segments(ui, &names)
+                });
+                if let Some(i) = pressed.filter(|_| a > 0.5) { out.push(tabs[i].1.clone()) }
             } else {
                 let current = names.iter().find(|n| n.1).map(|n| n.0.clone()).unwrap_or_default();
                 let open = menu == Menu::Pages;
                 let bits = vec![Bit::Text(current, 14.0, 600, fade(ink(), a)), Bit::Icon(if open && motion.menu_open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 15.0, fade(ink3(), a))];
-                let r = area(ui, room, row.unwrap_or(head), |ui| press(Look::Soft, bits).height(40.0).radius(12.0).padding(16.0, 0.0).spacing(8.0).id("pages").show(ui));
-                if r.clicked() { out.push(on_menu(if open { Menu::Closed } else { Menu::Pages })) }
+                let r = area(ui, room, row.unwrap_or(head), |ui| press(Look::Soft, bits).height(40.0).radius(12.0).padding(16.0, 0.0).spacing(8.0).opacity(a).id("pages").show(ui));
+                if r.clicked() && a > 0.5 { out.push(on_menu(if open { Menu::Closed } else { Menu::Pages })) }
                 // Its list opens under it, from its left, as wide as its names.
                 if open {
                     let wide = names.iter().map(|n| crate::press::width(ui, &n.0, 15.0, 600)).fold(0.0, f32::max) + 66.0;
