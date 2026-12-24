@@ -182,7 +182,7 @@ export interface UserDto {
   username: string;
   isGuest: boolean;
   createdAt: string;
-  /** The WCA ID the WCA's sign-in vouches for (go-api/wca_auth.go). */
+  /** The WCA ID the WCA's sign-in vouches for (api/src/wca_auth.rs). */
   wcaId?: string | null;
 }
 export interface AuthDto { user: UserDto; token: string }

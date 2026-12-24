@@ -12,7 +12,7 @@ export interface AddSolveBody { puzzle?: PuzzleId; solveMode?: SolveMode; scramb
 export interface SyncPage { changes: { kind: "sessions" | "solves" | "learned_cases" | "learning_group_orders" | "personal_entries"; id: number; value: SessionDto | SolveDto | LearnedCaseDto | LearningGroupOrderDto | JourneyEntryDto | null }[]; cursor: number; more: boolean }
 export interface SyncOperation { id: string; method: string; path: string; body: unknown; createdAt?: string }
 export interface SyncResult { results: { id: string; value: SessionDto | SolveDto | LearnedCaseDto | LearningGroupOrderDto | JourneyEntryDto | null }[] }
-/** What goes up the app's socket (go-api/live.go): `auth` first, then any channel's messages (src/client/live.ts). */
+/** What goes up the app's socket (api/src/live.rs): `auth` first, then any channel's messages (src/client/live.ts). */
 type LiveInput = { channel: "live"; type: "auth"; token?: string; after?: number } | { channel: string; type: string; [key: string]: unknown };
 /** What comes down: `ready` (with the account and its practice cursor, if it has one), the sync's own messages, and
  * the other channels' (`coaching`, `social`, `duel`, `match`). */
@@ -119,7 +119,7 @@ export function createApiClient(origin: string, options: { getToken: () => strin
     setComment: (id: number, comment: string | null) => request<SolveDto>(`/solves/${id}`, "PATCH", { comment }),
     /** The turns of a solve, as written by hand (see `lib/solution`); null clears them. */
     setSolution: (id: number, solution: string | null) => request<SolveDto>(`/solves/${id}`, "PATCH", { solution }),
-    /** The WCA's rankings, records, competitions and people through the API (go-api/wca.go; paths in lib/wca.ts). A first read of a region's records gathers many files: up to 30 seconds. */
+    /** The WCA's rankings, records, competitions and people through the API (api/src/wca.rs; paths in lib/wca.ts). A first read of a region's records gathers many files: up to 30 seconds. */
     wca: <T,>(path: string) => request<T>(`/wca/${path}`, "GET", undefined, AbortSignal.timeout(30000)).catch((error) => {
       // Out of time or unreachable: said as the API says it.
       throw error instanceof ApiError ? error : new Error("The WCA cannot be reached.");

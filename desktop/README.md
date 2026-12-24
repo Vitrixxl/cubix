@@ -1,6 +1,6 @@
 # Cubix web
 
-L'application est une application web (PWA) servie par l'API (Go). Sur ordinateur,
+L'application est une application web (PWA) servie par l'API (Rust). Sur ordinateur,
 elle s'installe depuis le navigateur (Chrome, Edge, Safari) et s'ouvre dans sa propre
 fenêtre, hors ligne comprise.
 

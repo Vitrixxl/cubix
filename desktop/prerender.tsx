@@ -87,7 +87,7 @@ async function renderShare(out: string, template: string, index: number, count: 
       const seo = seoOf(pathname, search)!;
       // Only compressed: thousands of pages would take a gigabyte as they are.
       const html = pageDocument(template, { language, seo, body, theme, localePath });
-      // Brotli for browsers; gzip for link previews and crawlers without it, which go-api/web.go also unpacks for a
+      // Brotli for browsers; gzip for link previews and crawlers without it, which api/src/web.rs also unpacks for a
       // client that takes neither.
       const br = brotliCompressSync(html, { params: { [constants.BROTLI_PARAM_QUALITY]: QUALITY, [constants.BROTLI_PARAM_SIZE_HINT]: html.length } });
       const gz = gzipSync(html, { level: 9 });

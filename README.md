@@ -3,7 +3,7 @@
 Application native de speedcubing : chronomètre, algorithmes, entraînement,
 statistiques et succès. Un compte sert uniquement à synchroniser ses temps entre
 appareils. Application web (PWA) servie par l'API, Android en **React Native**, API en
-**Go / SQLite**.
+**Rust / SQLite**.
 
 ## Web
 
@@ -19,7 +19,7 @@ une fois connecté. Chaque langue autre que l'anglais vit sous son préfixe (`/f
 Les pages publiques (chrono, algorithmes et chaque cas, cours et chaque étape,
 entraîneur, pour chaque puzzle et chaque langue) sont écrites en HTML au build
 (`desktop/prerender.tsx`, `desktop/renderer/seo.ts`) dans `dist/web/pages`, compressées
-seulement : l'API sert celle de l'adresse (`go-api/web.go`), sinon `index.html`.
+seulement : l'API sert celle de l'adresse (`api/src/web.rs`), sinon `index.html`.
 L'application démarre à côté, invisible, et prend sa place dès qu'elle dessine la page.
 `CUBIX_PRERENDER_JOBS` règle le nombre de processus (par défaut un par cœur, 3 dans
 l'image Docker).
@@ -66,7 +66,7 @@ bundles nommés par leur contenu et mis en cache définitivement, page toujours 
 Hors Docker, l'API sert `dist/web` quand il a été construit, sinon l'API seule.
 Les comptes, temps, sessions et marques d'apprentissage restent dans le volume `cubix-data`.
 `docker compose down` conserve ce volume. `CUBIX_PORT=8080` change le port publié.
-Le serveur Go est un binaire statique ; les caches de modules et de compilation survivent à l'image.
+Le serveur Rust est un seul binaire ; les caches des dépendances et de la compilation survivent à l'image.
 Rien ne se compile sur la Raspberry Pi de 4 Go : son image et le build Android se font en local.
 
 Les applications utilisent `https://cubix.vitrixxl.fr` par défaut. Pour travailler
@@ -86,7 +86,7 @@ bun run dev:docker --reset      # repart d'une base vide, seedée à nouveau
 bun run dev:docker --stop       # arrête le conteneur, la base est conservée
 ```
 
-`compose.dev.yaml` construit l'image avec le tag Go `seed` (absente des images de
+`compose.dev.yaml` construit l'image avec la fonction `seed` de la caisse (absente des images de
 production) et l'expose sur `http://127.0.0.1:47130`, qui sert aussi l'application web de
 l'image. Au démarrage, `cubix-api seed` remplit une base vide : 42 comptes avec un an de
 temps sur plusieurs épreuves (environ 60 000 solves, dont plus de 8 000 pour `dev`), cas
@@ -98,7 +98,7 @@ stockage navigateur, séparé du compte de production.
 
 En production, on se connecte avec Google (`CUBIX_GOOGLE_CLIENT_ID`, l'ID client
 OAuth web) ou la WCA (`CUBIX_WCA_CLIENT_ID` et `CUBIX_WCA_CLIENT_SECRET`, voir `.env.example`), qui
-lie aussi un WCA ID vérifié au profil. L'application native n'a pas de vue web : elle ouvre dans le navigateur la page `/connect` (`go-api/connect.go`, hors de l'application web), où l'on se connecte de la même façon, et reçoit la session par un code à usage unique. En dev (`CUBIX_DEV_LOGIN=1`), le dialogue de connexion ajoute une « Dev sign-in » :
+lie aussi un WCA ID vérifié au profil. L'application native n'a pas de vue web : elle ouvre dans le navigateur la page `/connect` (`api/src/connect.rs`, hors de l'application web), où l'on se connecte de la même façon, et reçoit la session par un code à usage unique. En dev (`CUBIX_DEV_LOGIN=1`), le dialogue de connexion ajoute une « Dev sign-in » :
 un simple nom d'utilisateur, créé s'il n'existe pas.
 
 | Accès | Identifiant | Jeton |
@@ -148,7 +148,7 @@ La commande affiche `cbx_admin_…` (256 bits aléatoires) une seule fois, puis 
 Relancer `admin-token` remplace le jeton : l'ancien ne marche plus et toutes les sessions admin
 ouvertes avec lui sont fermées, sockets live compris (en deux secondes au plus).
 `cubix-api admin-token --revoke` désactive entièrement l'administration. En local :
-`CUBIX_DB=… ./go-api/cubix-api admin-token` (ou `--admin-token`).
+`CUBIX_DB=… ./api/target/debug/cubix-api admin-token` (ou `--admin-token`).
 
 `CUBIX_ADMIN_PASSWORD` n'ouvre plus l'administration : il sert **uniquement** aux envois de
 l'APK et des mises à jour mobiles par `bun run deploy` (`Authorization: Bearer <mot de passe>`).
@@ -159,7 +159,7 @@ durée, IP, user agent tronqué, compte ; jamais de jeton, de paramètre ni de c
 IP sont gardés 90 jours, l'activité quotidienne des comptes 400 jours. Sont « importants » :
 les erreurs serveur, les erreurs client (sauf 404 hors API), l'authentification (échecs
 compris), les actions admin, les 429, les suppressions de compte, le matchmaking duel et les
-envois mobiles. Voir [la documentation du serveur](go-api/README.md#administration).
+envois mobiles. Voir [la documentation du serveur](api/README.md#administration).
 
 Les limites sont de 600 requêtes/minute/IP par défaut (`CUBIX_RATE_LIMIT`),
 20 tentatives/minute/IP pour l'authentification utilisateur et 5 tentatives/15 minutes/IP
@@ -179,12 +179,12 @@ faits sur les autres appareils du compte. Les guides et le catalogue sont embarq
 
 ## Développement et vérification
 
-Bun **1.4+**, Node.js **24+** pour les outils de catalogue/stress et Go **1.27+** (avec un compilateur C, pour SQLite).
+Bun **1.4+**, Node.js **24+** pour les outils de catalogue/stress et Rust **1.100+** (avec un compilateur C, pour SQLite).
 
 ```sh
 bun install --frozen-lockfile
 bun run typecheck
-bun run test            # clients partagés, API HTTP/WS, catalogue, site et tests Go
+bun run test            # clients partagés, API HTTP/WS, catalogue, site et tests Rust
 bun run test:ui         # parcours réels du site dans Chromium headless
 bun run build:api       # serveur seul
 bun run build:web       # application web
@@ -196,7 +196,7 @@ desktop/        application web (renderer/, engine/, guides/) et ses builds
 mobile/         application Android React Native
 src/client/     client HTTP/WS, stockage/sync, statistiques et schémas partagés
 src/shared/     contrats TypeScript et modèle du cube
-go-api/         API, authentification, WebSockets et migrations SQLite
+api/            API, authentification, WebSockets et migrations SQLite
 data/           catalogues embarqués (catalog.json généré par `bun run build:catalog`)
 assets/cases/   schémas sources des puzzles
 scripts/        catalogue, déploiement, tests de charge

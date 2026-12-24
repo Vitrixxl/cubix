@@ -1,4 +1,4 @@
-//! The Go API (go-api), over HTTPS: blocking calls, made away from the interface's thread.
+//! The API (api/), over HTTPS: blocking calls, made away from the interface's thread.
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::sync::OnceLock;

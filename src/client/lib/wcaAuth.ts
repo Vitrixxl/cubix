@@ -1,5 +1,5 @@
 /**
- * The WCA's sign-in, on the web and the phone's web app (go-api/wca_auth.go): the page leaves for the WCA's, which sends
+ * The WCA's sign-in, on the web and the phone's web app (api/src/wca_auth.rs): the page leaves for the WCA's, which sends
  * the browser back to the same page, a ticket in its address that `wcaFinish` redeems with the nonce this tab kept, so
  * that a ticket sent by someone else opens nothing.
  */

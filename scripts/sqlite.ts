@@ -1,7 +1,7 @@
-/** Local tooling only. The running application uses go-api (mattn/go-sqlite3). */
+/** Local tooling only. The API has its own SQLite (api/). */
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
+import { API_BIN } from "./api-bin";
 
 export class Database {
   private connection: DatabaseSync;
@@ -25,7 +25,7 @@ export class Database {
   }
 }
 export function openDb(path: string) {
-  const initialized = spawnSync(resolve(process.env.CUBIX_API_BIN ?? 'go-api/cubix-api'), ['--init-db'], {
+  const initialized = spawnSync(API_BIN, ['--init-db'], {
     env: { ...process.env, CUBIX_DB: path }, encoding: 'utf8',
   });
   if (initialized.status !== 0) throw new Error(initialized.stderr || 'Build the API first (bun run build:api).');

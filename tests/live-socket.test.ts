@@ -1,4 +1,4 @@
-/** The app's one socket, /api/live (go-api/live.go, src/client/live.ts): every live feature on it, and its keep-alive. */
+/** The app's one socket, /api/live (api/src/live.rs, src/client/live.ts): every live feature on it, and its keep-alive. */
 import { afterEach, expect, test } from "bun:test";
 import { createConnection } from "node:net";
 import { startApi, openDb } from "./backend";

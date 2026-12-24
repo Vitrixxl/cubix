@@ -51,7 +51,7 @@ test('the API serves the built web app next to /api, with immutable bundles', as
       expect(shell.status, path).toBe(200);
       expect(await shell.text(), path).toContain('id="root"');
     }
-    // An app address with a trailing slash moves for good to the one without (go-api/web.go).
+    // An app address with a trailing slash moves for good to the one without (api/src/web.rs).
     const slash = await api.handle(new Request('http://localhost/algorithms/', { redirect: 'manual' }));
     expect(slash.status).toBe(301);
     expect(slash.headers.get('location')).toBe('/algorithms');

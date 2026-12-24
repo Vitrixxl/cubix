@@ -545,7 +545,7 @@ export class Community {
     for (const id of this.summaries.keys()) if (!this.details.has(id)) void this.load(`tournament:${id}`);
   }
   /** An event of the socket about the community. It brings the account's community (`me`) or competition when it changed
-   * them (go-api/social.go, socialNotify); without them, they are read again. */
+   * them (api/src/social.rs, notify); without them, they are read again. */
   event(e: any) {
     const me = () => (e.me ? (this.me = e.me) : void this.load("me"));
     const competition = () => (e.competition ? (this.competition = e.competition) : void this.load("competition"));

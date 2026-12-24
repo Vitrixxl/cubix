@@ -1,9 +1,8 @@
 **
 !Dockerfile
 # The API, without its local build.
-!go-api/
-go-api/cubix-api
-go-api/embed/
+!api/
+api/target/
 !data/
 data/*
 !data/*.json

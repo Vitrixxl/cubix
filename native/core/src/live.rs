@@ -1,4 +1,4 @@
-//! The app's socket (go-api/live.go): one connection carrying the sync's news, the duel, the messages and the matches,
+//! The app's socket (api/src/live.rs): one connection carrying the sync's news, the duel, the messages and the matches,
 //! each message tagged with its channel, and the API's own requests (`Sender::call`), which spares a poor line a
 //! connection for each. A thread holds it, reconnecting after a pause when it drops; the app sends through `Sender` and
 //! reads `Event`s.

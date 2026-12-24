@@ -1,6 +1,6 @@
 /**
  * The World Cube Association: its rankings, records, competitions and people as the WCA pages show them (web and
- * phone), read through the API (go-api/wca.go), which asks the WCA and keeps its answers; the WCA ID a player gives on
+ * phone), read through the API (api/src/wca.rs), which asks the WCA and keeps its answers; the WCA ID a player gives on
  * their profile (their word for now; a link verified with the WCA's OAuth would come from the server).
  */
 import type { EventRecordDto } from "../../shared/types";

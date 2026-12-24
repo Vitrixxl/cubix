@@ -28,7 +28,7 @@ export function splitLanguage(pathname: string): { language?: "fr" | "es" | "it"
 export const localePath = (language: string, path: string) => (language === "en" ? path : "/" + language + path);
 /**
  * The algorithms' cases (thousands of nearly identical pages, searched by their names in every language) are written in
- * English only: in another language their address gets the app's page, which draws them itself (go-api/web.go).
+ * English only: in another language their address gets the app's page, which draws them itself (api/src/web.rs).
  */
 export const englishOnly = (path: string) => /^\/algorithms\/./.test(path);
 export function readRoute(pathname: string, search: string): AppRoute | null {

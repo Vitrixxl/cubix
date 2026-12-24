@@ -191,7 +191,7 @@ export async function buildWeb(out = WEB_DIR, { devTools = false } = {}) {
     .replace("<!-- styles -->", `<script src="${boot}"></script>`)
     .replace("<!-- scripts -->", "");
   await writeFile(join(out, "index.html"), html);
-  // The administration's page (go-api/web.go serves it at /admin): the same, which boot.ts gives the desktop app
+  // The administration's page (api/src/web.rs serves it at /admin): the same, which boot.ts gives the desktop app
   // without the app's chunks loaded ahead.
   await writeFile(join(out, "admin.html"), html);
   const pages = await buildPages(out);

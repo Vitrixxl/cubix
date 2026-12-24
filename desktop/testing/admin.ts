@@ -6,7 +6,8 @@ import { chromium, type Page } from "playwright";
 import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { API_BIN } from "../../scripts/api-bin";
 import { signIn, startServer, desktopContext } from "./app";
 import { createApiClient } from "../../src/client/api-client";
 
@@ -43,7 +44,7 @@ async function seed() {
 }
 
 function adminToken() {
-  const result = spawnSync(resolve(process.env.CUBIX_API_BIN ?? "go-api/cubix-api"), ["admin-token"], { env: { ...process.env, CUBIX_DB: db, CUBIX_ADMIN_PASSWORD: "" }, encoding: "utf8" });
+  const result = spawnSync(API_BIN, ["admin-token"], { env: { ...process.env, CUBIX_DB: db, CUBIX_ADMIN_PASSWORD: "" }, encoding: "utf8" });
   if (result.status !== 0) throw Error("admin-token failed: " + result.stderr);
   return result.stdout.split("\n")[0]!.trim();
 }
@@ -162,7 +163,7 @@ try {
 
     await nav(page, phone, "users");
     const listed = await page.locator(phone ? "[data-slot=users-list] li" : "[data-slot=users-table] tbody tr").count();
-    // Guest accounts were retired (go-api/admin_data.go): the five accounts, four once the desktop run deleted one.
+    // Guest accounts were retired (api/src/admin_data.rs): the five accounts, four once the desktop run deleted one.
     check(listed >= (phone ? 4 : 5), `${tag}: users lists every account (${listed})`);
     await shot(page, `admin-users-${tag}`);
     if (!phone) {

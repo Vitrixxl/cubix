@@ -1,4 +1,4 @@
-//! A page of the sync's changes as the server packs it (`sync?packed=1`, go-api/pack.go): an arithmetic coder's bits,
+//! A page of the sync's changes as the server packs it (`sync?packed=1`, api/src/pack.rs): an arithmetic coder's bits,
 //! each read at the odds learnt from those already met in the same place. Whatever changes here changes there, under
 //! another number than `packed=1`; tests/fixtures/sync-page.bin holds both to it.
 use serde_json::{Map, Value, json};

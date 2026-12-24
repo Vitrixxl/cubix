@@ -1,5 +1,5 @@
 /**
- * The app's one socket, /api/live (go-api/live.go): practice sync, coaching, the community's events, duels and matches
+ * The app's one socket, /api/live (api/src/live.rs): practice sync, coaching, the community's events, duels and matches
  * share it, each message naming its channel. It signs in once (with the account's token, or without one), reconnects
  * with backoff, and after a real reconnection says so once (`again`): the sync pulls from its cursor here, each feature
  * reloads what it shows. The server pings it, so it needs no timer of its own: a throttled background tab stays online.

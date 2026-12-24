@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { API_BIN } from "./api-bin";
 import { openDb } from "./sqlite";
 import { spawn, fork, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
@@ -297,7 +298,7 @@ async function main() {
     "MB",
   );
   const log = openSync(join(OUT, "server.log"), "w");
-  const server = spawn((process.env.CUBIX_API_BIN ?? join(ROOT,"api/target/release/cubix-api")), [], {
+  const server = spawn(API_BIN, [], {
     cwd: ROOT, env: { CUBIX_EXIT_WITH_PARENT: "1", CUBIX_RATE_LIMIT: "1000000000", CUBIX_TRUSTED_PROXIES: "127.0.0.1", ...process.env, PORT:port, CUBIX_HOST:"127.0.0.1", CUBIX_EXTRA_PORTS:ports.slice(1).join(","), CUBIX_DB:dbPath },
     stdio:["ignore",log,log],
   });
@@ -549,7 +550,7 @@ async function main() {
     finalDb.db.close();
     const report = {
       timestamp: new Date().toISOString(),
-      runtime: spawnSync((process.env.CUBIX_API_BIN ?? join(ROOT,"api/target/release/cubix-api")),["--version"],{encoding:"utf8"}).stdout.trim()+" (release)",
+      runtime: spawnSync(API_BIN,["--version"],{encoding:"utf8"}).stdout.trim()+" ("+API_BIN+")",
       generatorRuntime: process.version,
       host: {
         cpu: cpus()[0].model,

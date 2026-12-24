@@ -1,5 +1,5 @@
 /**
- * A match of a tournament or a battle, on the app's socket (channel "match", go-api/tournament.go): the server keeps
+ * A match of a tournament or a battle, on the app's socket (channel "match", api/src/tournament.rs): the server keeps
  * the solves and the score; this client mirrors them for the match page, sends the player's times and their timer's
  * phases, and draws the scramble of each solve when it is this app's turn (the first player's, or the second's while
  * the first is away). Whoever is not a player of the match watches it. The web app and the Android app each give it

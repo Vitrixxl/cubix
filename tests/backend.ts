@@ -1,9 +1,10 @@
-/** Real API processes (go-api/cubix-api) and disposable SQLite files for HTTP and WebSocket tests. */
+/** Real API processes (scripts/api-bin.ts) and disposable SQLite files for HTTP and WebSocket tests. */
 import { afterEach } from "bun:test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { API_BIN } from "../scripts/api-bin";
 import { openDb as database } from "../scripts/sqlite";
 import type { CaseDto } from "../src/shared/types";
 
@@ -35,7 +36,7 @@ export function createApi(db: {path:string}) { return startApi(db.path); }
 /** Runs `cubix-api admin-token [args]` against a database, as an operator would inside the
  * container; returns the first output line (the token, or the revocation message). */
 export function adminToken(path: string, ...args: string[]) {
-  const result = spawnSync(resolve(process.env.CUBIX_API_BIN ?? "go-api/cubix-api"), ["admin-token", ...args], {
+  const result = spawnSync(API_BIN, ["admin-token", ...args], {
     env: { ...process.env, CUBIX_DB:path, CUBIX_ADMIN_PASSWORD:"" }, encoding: "utf8" });
   if (result.status !== 0) throw Error("admin-token failed: " + result.stderr);
   return result.stdout.split("\n")[0]!.trim();
@@ -46,7 +47,7 @@ export function startApi(path: string, settings: Record<string,string> = {}) {
   `], { encoding: 'utf8' });
   if (reservation.status !== 0) throw Error(reservation.stderr);
   const port = Number(reservation.stdout.trim());
-  const child = spawn(resolve(process.env.CUBIX_API_BIN ?? "go-api/cubix-api"), [], {
+  const child = spawn(API_BIN, [], {
     env: { ...process.env, CUBIX_DB:path, CUBIX_HOST:"127.0.0.1", PORT:String(port), CUBIX_EXTRA_PORTS:"", CUBIX_ADMIN_PASSWORD:"synthetic-admin-test-password" /* mobile uploads only */, CUBIX_EXIT_WITH_PARENT:"1", CUBIX_DEV_LOGIN:"1", ...settings }, stdio:['ignore','ignore','inherit'],
   });
   children.push(child);

@@ -2,7 +2,7 @@
  * The daily scramble: one scramble a day per puzzle, the same for everyone, new at midnight UTC. It is drawn on the
  * device, offline too, by the app's scrambler seeded by the date and the puzzle (the 3×3: a random state seeded so,
  * solved), so every platform shows the same moves. The field and the ranking come from /api/daily/<puzzle>
- * (go-api/daily.go).
+ * (api/src/daily.rs).
  */
 import type { PatternData } from "../../shared/crossTraining";
 import type { ScrambleEngine } from "./practiceScrambleCore";

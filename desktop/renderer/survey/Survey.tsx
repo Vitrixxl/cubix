@@ -1,7 +1,7 @@
 /**
  * The research survey (/enquete): participants who learned three new cases in Qbix, by repeating them one at a time
  * or by mixing them, report their times during practice and a week later. Written to HTML at build time
- * (desktop/web.ts), then hydrated; the answers go to `POST /api/survey` (go-api/survey.go). In French only: the study is.
+ * (desktop/web.ts), then hydrated; the answers go to `POST /api/survey` (api/src/survey.rs). In French only: the study is.
  */
 import { useState } from "react";
 import { ArrowLeft, Check, Shuffle } from "lucide-react";
@@ -20,7 +20,7 @@ const METHODS: Choice[] = [{ value: "cfop", label: "CFOP" }, { value: "roux", la
 const PREFERENCES: Choice[] = [{ value: "repeat", label: "Répéter" }, { value: "mix", label: "Mélanger" }, { value: "none", label: "Sans préférence" }];
 const SCALE: Choice[] = ["1", "2", "3", "4", "5", "6", "7"].map((v) => ({ value: v, label: v }));
 
-/** The numbers asked, by key: what the form shows and the bounds go-api/survey.go checks. */
+/** The numbers asked, by key: what the form shows and the bounds api/src/survey.rs checks. */
 const NUMBERS = {
   level: { label: "Ta moyenne en 3×3", unit: "s", min: 5, max: 300 },
   months: { label: "Tu cubes depuis", unit: "mois", min: 0, max: 600, integer: true },

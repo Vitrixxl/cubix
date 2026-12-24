@@ -33,7 +33,7 @@ bun run dev:docker             # API seedée dans Docker + site local sur http:/
 ```
 
 Si la stack tourne déjà (conteneur `cubix-dev-api-1`, site sur le port 5181),
-la réutiliser au lieu d’en lancer une autre. Une modification de `go-api`
+la réutiliser au lieu d’en lancer une autre. Une modification de `api`
 demande de reconstruire le conteneur (relancer `bun run dev:docker`). Donner
 à l’utilisateur l’URL et les étapes pour voir le changement (comptes seedés :
 `dev`, `coach`, `lena_speed`, `alex_cubes`…, via la connexion dev par nom

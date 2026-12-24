@@ -1,6 +1,6 @@
 /**
  * One-on-one races against another player on the same five scrambles, an Ao5 each, on the app's socket (channel
- * "duel", go-api/duel.go): players race under their account's username, or as guests without one. The server pairs
+ * "duel", api/src/duel.rs): players race under their account's username, or as guests without one. The server pairs
  * players of similar levels and keeps the score; this client mirrors its state for a page. The web app and the Android
  * app each give it their own host: the socket, scrambles, level and storage.
  */
@@ -70,10 +70,10 @@ export function clock(ms: number) {
   const seconds = Math.floor(ms / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
-/** How long a search waits before anyone on the event will do, as the server has it (go-api/duel.go). */
+/** How long a search waits before anyone on the event will do, as the server has it (api/src/duel.rs). */
 export const ANYONE_AFTER = 30_000;
 /**
- * The levels a player may meet after `waited` ms: 15% either way at first, 3% more each second (go-api/duel.go); null
+ * The levels a player may meet after `waited` ms: 15% either way at first, 3% more each second (api/src/duel.rs); null
  * without a level, or once anyone will do.
  */
 export function matchRange(level: number | null | undefined, waited = 0): [number, number] | null {

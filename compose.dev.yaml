@@ -6,7 +6,7 @@ services:
     build:
       context: .
       args:
-        GO_TAGS: seed
+        FEATURES: seed
     ports:
       - "127.0.0.1:${CUBIX_DEV_API_PORT:-47130}:3000"
     environment:

@@ -1,12 +1,12 @@
 # Qbix native
 
 The app in Rust, one code for the desktop (Linux, Wayland or X11), Android and the iPhone: [egui](https://github.com/emilk/egui)
-on wgpu, drawn by the app itself, no web view. It talks to the same Go API as the web app (`go-api`).
+on wgpu, drawn by the app itself, no web view. It talks to the same API as the web app (`api/`).
 
 - `core/`: everything without an interface. Puzzles and events (`data/puzzles.json`), scrambles of every type
   (`scrambler/`), step training (cross, XCross, EOLine…), the algorithm catalogue (`data/catalog.json`) and the solving
   methods, the timer, times and averages, the store kept on the device and its synchronisation with the account
-  (`/api/sync`, its pages packed by `go-api/pack.go` and read by `pack.rs`), the app's socket (duel, matches, messages,
+  (`/api/sync`, its pages packed by `api/src/pack.rs` and read by `pack.rs`), the app's socket (duel, matches, messages,
   and the API's own requests while it is open), the daily scramble (the web's exactly), awards and levels,
   spaced repetition, blindfolded memo (Speffz), the analysis of smart cube solves (CFOP steps), other timers' exports,
   and the smart cubes' protocols (GAN, MoYu, QiYi, Giiker, GoCube), tested on captures of real cubes.
@@ -35,7 +35,7 @@ QBIX_DATA_DIR=/tmp/qbix cargo run …  # with data apart (the default: ~/.local/
 ```
 
 Signing in with Google or the WCA goes through the browser: the app asks the server for a code and opens its page
-`/connect?code=…` (`go-api/connect.go`, a page of its own, outside the web app), then receives the session once the
+`/connect?code=…` (`api/src/connect.rs`, a page of its own, outside the web app), then receives the session once the
 person has signed in there. The server is set in Settings › Account (the production one by default). For the dev API (`bun run dev:docker`), use
 `http://127.0.0.1:47130`: Profile signs in with any seeded username (dev, coach, lena_speed…).
 

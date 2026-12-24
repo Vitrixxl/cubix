@@ -3,6 +3,7 @@
 import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from "playwright";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { API_BIN } from "../../scripts/api-bin";
 import { PUZZLES } from "../../src/shared/puzzles";
 
 export const SHOTS = "artifacts/testing";
@@ -16,7 +17,7 @@ export async function startServer(dir: string, env: Record<string, string> = {})
   const port = reserve.port!;
   reserve.stop();
   const origin = `http://127.0.0.1:${port}`;
-  const server = Bun.spawn([resolve(process.env.CUBIX_API_BIN ?? "go-api/cubix-api")], {
+  const server = Bun.spawn([API_BIN], {
     env: { ...process.env, PORT: String(port), CUBIX_HOST: "127.0.0.1", CUBIX_DB: join(dir, "server.db"), CUBIX_WEB_DIR: resolve(process.env.CUBIX_TEST_WEB_DIR ?? "dist/web"), CUBIX_EXIT_WITH_PARENT: "1", CUBIX_DEV_LOGIN: "1", ...env },
     stdout: "ignore",
     stderr: "inherit",

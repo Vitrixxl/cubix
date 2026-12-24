@@ -57,10 +57,10 @@ const server = Bun.serve<Socket>({
       return fetch(upstream + url.pathname + url.search, { method: request.method, headers, body: request.body, redirect: "manual", decompress: false })
         .catch(() => new Response(JSON.stringify({ error: "API unavailable" }), { status: 502 }));
     }
-    // The administration is drawn by the same page (see go-api/web.go).
+    // The administration is drawn by the same page (see api/src/web.rs).
     const admin = url.pathname === "/admin" || url.pathname.startsWith("/admin/");
     // The app's addresses, under the prefix of their language but English's; a page written ahead of time first, as
-    // go-api/web.go serves it.
+    // api/src/web.rs serves it.
     const { language = "en", path: inner } = splitLanguage(url.pathname);
     const app = /^\/(login|onboarding|timer|algorithms|training|duel|learn|coaching|community|tournaments|match|daily|profile|solve)(\/|$)/.test(inner);
     if (app) {
