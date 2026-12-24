@@ -243,7 +243,10 @@ impl Page {
     /// Whether the field is awaited, but not for long enough to say so.
     fn soon(&self) -> bool { self.daily_board.is_none() && self.now.saturating_duration_since(self.asked).as_secs_f32() < 0.3 }
 
-    pub fn busy(&self) -> bool { self.timing() || !self.held.is_empty() || matches!(self.duel, Duel::Searching { .. }) || self.soon() }
+    pub fn busy(&self) -> bool { self.timer.needs_ticks() || !self.timing() && !self.held.is_empty() || matches!(self.duel, Duel::Searching { .. }) || self.soon() }
+
+    /// How soon a time that counts changes, when nothing moves.
+    pub fn beat(&self) -> Option<std::time::Duration> { (self.timer.phase == Phase::Running || self.tournaments.running()).then_some(qbix_core::timer::BEAT) }
 
     /// Whether the race waits for a solve of one's own: it has its scrambles, and the last one made has been counted.
     fn racing(&self) -> bool { matches!(&self.duel, Duel::Racing(r) if !r.scrambles.is_empty() && r.round() < 5 && self.sent.is_none_or(|s| s.0 != r.round())) }
@@ -873,6 +876,7 @@ impl Page {
         let wide = if phone || running { room.width() } else { room.width() - beside - 32.0 };
         let size = big.min(100.0 * wide / kit::digits_width(ui, &digits, 100.0, running).max(1.0));
         let y = edge + if low { 14.0 } else { 26.0 } + big * 0.37;
+        if !running { kit::digits_ready(ui, [big, size]) }
         kit::digits(ui, pos2(room.left(), y), &digits, size, running, || mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value));
         let said = match (board, place) {
             _ if running => self.pad_hint(ctx),
@@ -989,6 +993,7 @@ pub fn stage(ui: &mut Ui, id: &str, s: Stage, a: f32, fixes: impl FnOnce(&mut Ui
         ui.painter().galley(pos2(rect.center().x, y + (high - g.size().y) / 2.0), g, egui::Color32::WHITE);
         y += high + gap;
         let w = kit::digits_width(ui, &s.time, big, s.running);
+        if !s.running { kit::digits_ready(ui, [big; 2]) }
         kit::digits(ui, pos2(rect.center().x - w / 2.0, y + big * 0.43), &s.time, big, s.running, || s.colour);
         y += big * 0.86 + gap;
         crate::press::label_at(ui.painter(), pos2(rect.center().x, y + 9.0), egui::Align2::CENTER_CENTER, s.hint, 14.0, 500, ink3());

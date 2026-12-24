@@ -7,6 +7,9 @@ pub const HOLD: Duration = Duration::from_millis(300);
 /// WCA inspection: 15 seconds, then a +2 until 17, a DNF after (regulations A3a1, A3d1).
 pub const INSPECTION: Duration = Duration::from_secs(15);
 pub const INSPECTION_DNF: Duration = Duration::from_secs(17);
+/// How often the time of a solve is written again: some sixty times a second, on a screen that could show it twice as
+/// often too. A hair over a frame of the slowest ones, so that none waits for the screen as the press that stops it comes.
+pub const BEAT: Duration = Duration::from_millis(17);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -65,6 +68,8 @@ impl Timer {
 
     /// The key or the touch let go: a hold long enough starts the solve, a short one goes back to rest.
     pub fn release(&mut self, at: Instant) -> Option<Stop> {
+        // Long enough by its own time: a slow phone may not have drawn a frame since.
+        self.ready(at);
         match self.phase {
             Phase::Holding => {
                 self.phase = self.rest();
@@ -82,15 +87,20 @@ impl Timer {
 
     /// Moves time on: a hold becomes ready, an inspection past 17 seconds ends the attempt as a DNF.
     pub fn tick(&mut self, at: Instant) -> Option<Stop> {
-        if self.phase == Phase::Holding && self.held.is_some_and(|h| at - h >= self.hold) { self.phase = Phase::Ready }
+        self.ready(at);
         if self.inspected.is_some_and(|i| at - i > INSPECTION_DNF) && matches!(self.phase, Phase::Inspecting | Phase::Holding | Phase::Ready) {
             return Some(self.expire());
         }
         None
     }
 
-    /// Whether the timer changes on its own and wants `tick` every frame.
-    pub fn needs_ticks(&self) -> bool { matches!(self.phase, Phase::Inspecting | Phase::Holding | Phase::Ready | Phase::Running) }
+    fn ready(&mut self, at: Instant) {
+        if self.phase == Phase::Holding && self.held.is_some_and(|h| at - h >= self.hold) { self.phase = Phase::Ready }
+    }
+
+    /// Whether the timer moves on its own and wants `tick` every frame: a hold that fills, an inspection that runs out. A
+    /// solve only counts, which `BEAT` is enough for.
+    pub fn needs_ticks(&self) -> bool { matches!(self.phase, Phase::Inspecting | Phase::Holding | Phase::Ready) }
 
     /// The time shown: the running time, or the last one.
     pub fn elapsed(&self, at: Instant) -> u64 {
@@ -153,6 +163,15 @@ impl Timer {
 mod tests {
     use super::*;
     const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn a_hold_counts_without_a_frame_to_say_so() {
+        let t0 = Instant::now();
+        let mut t = Timer::new(false);
+        t.press(t0);
+        t.release(t0 + t.hold);
+        assert_eq!(t.phase, Phase::Running);
+    }
 
     #[test]
     fn hold_release_stop() {

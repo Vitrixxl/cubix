@@ -202,6 +202,8 @@ pub struct Page {
     draft: Option<Training>,
     /// The cases of the module being edited, from each of where they can come.
     pools: crate::ctx::Memo<Module, [Vec<String>; 4]>,
+    /// How many cases are due for a review, by the second.
+    due: crate::ctx::Memo<i64, usize>,
     /// The tries of what is trained now (a case, a step).
     tries_of: crate::ctx::Memo<(Kind, String, Option<Context>), Vec<(i64, Option<f64>)>>,
     choice: crate::ctx::Memo<(String, Option<&'static str>, bool, u64), Choice>,
@@ -322,6 +324,7 @@ impl Page {
             course: None,
             draft: None,
             pools: Default::default(),
+            due: Default::default(),
             choice: Default::default(),
             tries_of: Default::default(),
             setup: None,
@@ -784,7 +787,10 @@ impl Page {
 
     /// Whether a try is being timed: the whole window then stops it.
     pub fn running(&self) -> bool { self.timer.phase == Phase::Running }
-    pub fn busy(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready) }
+    pub fn busy(&self) -> bool { self.timer.needs_ticks() }
+
+    /// How soon a time that counts changes, when nothing moves.
+    pub fn beat(&self) -> Option<Duration> { self.running().then_some(qbix_core::timer::BEAT) }
 
     pub fn update(&mut self, msg: Msg, ctx: &mut Ctx) -> Task<Msg> {
         let now = qbix_core::clock::now();
@@ -1196,7 +1202,9 @@ impl Page {
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let (kind, acts) = (Self::kind(ctx), self.acts(ctx));
         let a = self.chrome();
-        let due = training::due_cases(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64).len();
+        // Counted again each second at most: a frame of every motion asks for it.
+        let now = qbix_core::store::now_ms() as i64;
+        let due = *self.due.get(ctx, now / 1000, || training::due_cases(&ctx.store, &self.stats, now).len());
         let setting_up = self.module.is_none() && !self.zen && !self.recap && self.setting_up(ctx);
         let editing = self.editing || self.draft.is_some();
         let body = move |ui: &mut Ui, out: &mut Vec<Msg>| match (acts, self.module) {
@@ -1618,7 +1626,7 @@ impl Page {
                 ui.painter().rect_filled(bar, 0.0, shade_of(SHADES[2]));
                 let name = crate::press::galley1(ui, t(&set), 16.0, 600, on_shade(SHADES[2]), bar.width() - 24.0);
                 ui.painter().galley(pos2(bar.left() + 14.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
-                crate::press::label_at(ui.painter(), pos2(bar.right() + 10.0, bar.center().y), egui::Align2::LEFT_CENTER, n, 16.0, 600, ink3());
+                crate::press::label_at(ui.painter(), pos2(bar.right() + 10.0, bar.center().y), egui::Align2::LEFT_CENTER, n.to_string(), 16.0, 600, ink3());
             });
         }));
     }
@@ -2450,12 +2458,19 @@ impl Page {
         });
     }
 
+    /// The cases of the module being edited, from each of where they can come, and which of those it has.
+    fn pools_of(&self, ctx: &Ctx, m: &Module) -> (std::rc::Rc<[Vec<String>; 4]>, usize) {
+        let pools = self.pools.get(ctx, m.clone(), || wide::FROM.map(|(from, _)| Module { from: from.into(), ..m.clone() }.pool(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64)));
+        (pools, wide::FROM.iter().position(|f| f.0 == m.from).unwrap_or(0))
+    }
+
     /// A module's settings, all of them: its name, what it trains and on what, how it goes, what ends it, and whether
     /// it is part of the daily training.
     fn editor_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let Some(m) = &ctx.store.settings.module else { return };
         if Self::wide(ctx) { return self.editor_wide(ui, ctx, m, out) }
-        let empty = m.has_cases() && m.from == "picked" && self.round(ctx).is_empty();
+        let (pools, at) = self.pools_of(ctx, m);
+        let empty = m.has_cases() && m.from == "picked" && pools[at].is_empty();
         let save = if empty { (t("Choose cases first"), false, Msg::ModuleSave) } else { (t("Save"), true, Msg::ModuleSave) };
         Self::config(ui, "module-editor", out, save, |ui, out| {
             let change = |out: &mut Vec<Msg>, f: &dyn Fn(&mut Module)| {
@@ -2477,10 +2492,9 @@ impl Page {
                 if !m.has_cases() { return }
                 kit::sec(ui, t("Cases"), None, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    let from = [("learned", "Learned"), ("slowest", "Slowest"), ("due", "Due for review"), ("picked", "My choice")];
-                    let items: Vec<(String, bool)> = from.iter().map(|f| (t(f.1), f.0 == m.from)).collect();
-                    if let Some(i) = kit::pills(ui, &items) { change(out, &|m| m.from = from[i].0.into()) }
-                    let n = qbix_core::i18n::plural(self.round(ctx).len(), "{0} case", "{0} cases");
+                    let items: Vec<(String, bool)> = wide::FROM.iter().map(|f| (t(f.1), f.0 == m.from)).collect();
+                    if let Some(i) = kit::pills(ui, &items) { change(out, &|m| m.from = wide::FROM[i].0.into()) }
+                    let n = qbix_core::i18n::plural(pools[at].len(), "{0} case", "{0} cases");
                     fold(ui, "module-from", m.from == "picked", |ui| if m.from != "picked" { kit::small(ui, tf("{0} now", &[&n])); } else if kit::pick(ui, t("Choose cases"), n) { out.push(Msg::Drawer(Some(Pane::Choose))) });
                 });
             });

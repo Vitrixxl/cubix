@@ -29,7 +29,7 @@ fn picture(ui: &Ui, c: &Case) -> Option<egui::TextureHandle> {
 
 /// How a case is drawn: in 3D even when its stage reads from above (`solid`), and with the stickers of the sides
 /// turned away that matter to it (`hints`).
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq, Hash)]
 pub struct Shown {
     pub solid: bool,
     pub hints: bool,
@@ -65,18 +65,9 @@ pub fn draw_case(ui: &Ui, rect: Rect, c: &Case) { draw_case_in(ui, rect, c, Show
 
 /// A case's picture drawn in `rect`: in 3D, or from above for the stages seen so (the last layer's) unless `solid`.
 pub fn draw_case_in(ui: &Ui, rect: Rect, c: &Case, shown: Shown) {
-    let top = cube3d::top_view(&c.stage) && !shown.solid;
     if !ui.is_rect_visible(rect) { return }
     let size = rect.width().min(rect.height());
     match c.size() {
-        // A catalogue's case in 3D: its picture made once, kept while it stays in sight.
-        Some(_) if !top && let Some(id) = catalog().case(&c.id).filter(|k| std::ptr::eq(*k, c)).map(|k| k.id.as_str()) => {
-            let mut shapes = ui.ctx().memory_mut(|m| m.caches.cache::<egui::cache::FrameCache<Vec<egui::Shape>, Pictures>>().get((id, size.to_bits(), shown.hints, shown.room, crate::theme::revision())).clone());
-            for s in &mut shapes {
-                s.translate(rect.center().to_vec2());
-            }
-            ui.painter().extend(shapes);
-        }
         Some(_) => scrambled_in(ui, rect, c, &c.setup, shown),
         None => match picture(ui, c) {
             Some(t) => {
@@ -105,31 +96,27 @@ fn case_cube(n: usize, moves: &str) -> Cube {
 }
 
 fn scrambled_in(ui: &Ui, rect: Rect, c: &Case, moves: &str, shown: Shown) {
-    let cube = case_cube(c.size().unwrap_or(3), moves);
     let mask = Mask::for_stage(&c.stage);
-    if cube3d::top_view(&c.stage) && !shown.solid { cube3d::draw_top(ui.painter(), rect, &cube, &cube3d::CASE, mask) } else { cube3d::draw(ui.painter(), rect, &cube, &cube3d::CASE, mask, &View3::hinted(shown.hints, shown.room)) }
+    let top = cube3d::top_view(&c.stage) && !shown.solid;
+    crate::drawn::paint(ui, rect.center(), ("case", &c.id, sides(rect), shown), moves, || {
+        let (cube, rect) = (case_cube(c.size().unwrap_or(3), moves), around(rect));
+        if top { cube3d::top_shapes(rect, &cube, &cube3d::CASE, mask) } else { cube3d::shapes(rect, &cube, &cube3d::CASE, mask, &View3::hinted(shown.hints, shown.room)) }
+    });
 }
 
-/// The 3D pictures of the cases in sight, by case, size and hints, drawn around the origin: a grid of F2L cases is
-/// dozens of them, each hundreds of faces worked out from its setup. egui forgets those a frame did not draw.
-#[derive(Default)]
-struct Pictures;
-
-impl egui::cache::ComputerMut<(&'static str, u32, bool, bool, u64), Vec<egui::Shape>> for Pictures {
-    fn compute(&mut self, (id, size, hints, room, _): (&'static str, u32, bool, bool, u64)) -> Vec<egui::Shape> {
-        let Some(c) = catalog().case(id) else { return vec![] };
-        let cube = case_cube(c.size().unwrap_or(3), &c.setup);
-        let side = f32::from_bits(size);
-        cube3d::shapes(Rect::from_center_size(egui::Pos2::ZERO, vec2(side, side)), &cube, &cube3d::CASE, Mask::for_stage(&c.stage), &View3::hinted(hints, room))
-    }
-}
+/// A picture's rectangle around the origin, where `drawn` has it made, and its size, which tells it from others: to a
+/// thirty-second of a point, as a place that slides gives a size a hair off.
+fn around(rect: Rect) -> Rect { Rect::from_center_size(egui::Pos2::ZERO, rect.size()) }
+fn sides(rect: Rect) -> [i32; 2] { [rect.width(), rect.height()].map(|v| (v * 32.0).round() as i32) }
 
 /// A picture of a cube after moves, with a mask (a method step's algorithms): from above when `top`.
 pub fn moves(ui: &mut Ui, setup: &str, n: usize, mask: Mask, top: bool, size: f32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     if ui.is_rect_visible(rect) {
-        let (cube, scheme) = (case_cube(n, setup), &cube3d::CASE);
-        if top { cube3d::draw_top(ui.painter(), rect, &cube, scheme, mask) } else { cube3d::draw(ui.painter(), rect, &cube, scheme, mask, &View3::default()) }
+        crate::drawn::paint(ui, rect.center(), ("moves", setup, n, mask, top, sides(rect)), (), || {
+            let (cube, scheme, rect) = (case_cube(n, setup), &cube3d::CASE, around(rect));
+            if top { cube3d::top_shapes(rect, &cube, scheme, mask) } else { cube3d::shapes(rect, &cube, scheme, mask, &View3::default()) }
+        });
     }
     response
 }
@@ -148,9 +135,11 @@ pub fn turnable(ui: &mut Ui, setup: &str, room: egui::Vec2) -> egui::Response {
     }
     ui.data_mut(|data| data.insert_temp(id, (yaw, pitch, setup.to_string())));
     if ui.is_rect_visible(rect) {
-        let mut cube = Cube::solved(3);
-        cube.apply(&alg::expand(setup));
-        cube3d::draw(ui.painter(), rect, &cube, &cube3d::WCA, Mask::Full, &View3 { yaw, pitch, ..View3::default() });
+        crate::drawn::paint(ui, rect.center(), id, (setup, sides(rect), yaw.to_bits(), pitch.to_bits()), || {
+            let mut cube = Cube::solved(3);
+            cube.apply(&alg::expand(setup));
+            cube3d::shapes(around(rect), &cube, &cube3d::WCA, Mask::Full, &View3 { yaw, pitch, ..View3::default() })
+        });
     }
     let grab = if response.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab };
     response.on_hover_cursor(grab)
@@ -173,7 +162,7 @@ pub struct Player {
     pub playing: bool,
     pub speed: f32,
     mask: Mask,
-    about: std::rc::Rc<Vec<Vec<u8>>>,
+    about: u64,
     scheme: [crate::theme::Color; 6],
     yaw: Spring,
     pitch: Spring,
@@ -185,7 +174,7 @@ impl Player {
         let start = case_cube(n, setup);
         let moves = alg::expand(algorithm).split_whitespace().map(String::from).filter(|m| alg::parse(m, n).is_some()).collect();
         let view = View3::default();
-        let about = std::rc::Rc::new(cube3d::subject(&start));
+        let about = cube3d::subject(&start);
         Self { start, moves, at: 0, progress: 0.0, playing: false, speed: 1.0, mask, about, scheme: cube3d::CASE, yaw: Spring::smooth(view.yaw), pitch: Spring::smooth(view.pitch) }
     }
 
@@ -243,7 +232,7 @@ impl Player {
         for m in &self.moves[..self.at.min(self.moves.len())] {
             cube.apply(m);
         }
-        let mut view = View3 { yaw: self.yaw.value, pitch: self.pitch.value, about: Some(self.about.clone()), ..View3::default() };
+        let mut view = View3 { yaw: self.yaw.value, pitch: self.pitch.value, about: Some(self.about), ..View3::default() };
         if self.at < self.moves.len() && self.progress > 0.0 && let Some(m) = alg::parse(&self.moves[self.at], cube.n) {
             let p = self.progress.min(1.0);
             // Eased in and out.
@@ -269,9 +258,11 @@ impl Player {
 
     /// The cube as it stands, `size` wide; turned by a drag.
     pub fn view(&self, ui: &mut Ui, size: f32) -> Option<Turned> {
-        let (cube, view) = self.state();
         let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::drag());
-        cube3d::draw(ui.painter(), rect, &cube, &self.scheme, self.mask, &view);
+        crate::drawn::paint(ui, rect.center(), ("player", size.to_bits()), (&self.start, &self.moves, self.at, [self.progress, self.yaw.value, self.pitch.value].map(f32::to_bits), self.mask), || {
+            let (cube, view) = self.state();
+            cube3d::shapes(around(rect), &cube, &self.scheme, self.mask, &view)
+        });
         let grab = if response.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab };
         let response = response.on_hover_cursor(grab);
         if response.drag_stopped() { return Some(Turned::Release) }

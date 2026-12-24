@@ -100,7 +100,7 @@ impl Play {
     /// a time runs: what comes meanwhile is told once it has stopped.
     pub fn live(&mut self, v: &Value, ctx: &Ctx) -> Option<(i64, i64, String)> {
         if v["match"].as_i64() != Some(self.id) && v["match"]["id"].as_i64() != Some(self.id) { return None }
-        if self.busy() {
+        if self.timing() {
             self.held.push(v.clone());
             return None;
         }
@@ -109,7 +109,7 @@ impl Play {
 
     /// What was held while a time ran, once none does.
     fn late(&mut self, ctx: &Ctx) -> Option<(i64, i64, String)> {
-        if self.busy() || self.held.is_empty() { return None }
+        if self.timing() || self.held.is_empty() { return None }
         std::mem::take(&mut self.held).iter().filter_map(|v| self.told(v, ctx)).last()
     }
 
@@ -221,7 +221,7 @@ impl Play {
         }
     }
 
-    pub fn busy(&self) -> bool { self.timer.needs_ticks() }
+    fn timing(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready) }
 
     /// How much of what is around the solve shows.
     fn chrome(&self) -> f32 { (1.0 - self.focus.value).clamp(0.0, 1.0) }
@@ -388,6 +388,7 @@ impl Page {
                 return self.reload_detail(ctx, id);
             }
             Msg::Detail(id, r) => if let Some((open, detail)) = &mut self.detail && *open == id { keep(detail, r) },
+            Msg::Register(id, _) if self.busy == Some(id) => {}
             Msg::Register(id, on) => {
                 self.busy = Some(id);
                 let api = ctx.api();
@@ -429,14 +430,16 @@ impl Page {
     pub fn key(&mut self, event: &keyboard::Event, ctx: &mut Ctx) -> Task<Msg> {
         let escape = matches!(event, keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. });
         match &mut self.play {
-            Some(p) if !escape || p.busy() => p.key(event, ctx),
+            Some(p) if !escape || p.timing() => p.key(event, ctx),
             Some(_) => return self.update(Msg::CloseMatch, ctx),
             None => {}
         }
         Task::none()
     }
 
-    pub fn busy(&self) -> bool { self.play.as_ref().is_some_and(|p| p.busy() || !p.held.is_empty()) }
+    pub fn busy(&self) -> bool { self.play.as_ref().is_some_and(|p| p.timer.needs_ticks() || !p.timing() && !p.held.is_empty()) }
+
+    pub fn running(&self) -> bool { self.play.as_ref().is_some_and(|p| p.timer.phase == Phase::Running) }
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         if let Some(p) = &self.play {
@@ -447,7 +450,7 @@ impl Page {
             view.lead = Some(piece(move |ui: &mut Ui, out: &mut Vec<Msg>| {
                 ui.multiply_opacity(p.chrome());
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if press(Look::Ghost, vec![Bit::Icon(icon::BACK, 18.0, ink3())]).width(W::Fixed(40.0)).padding(0.0, 0.0).show(ui).clicked() && !p.busy() { out.push(Msg::CloseMatch) }
+                if press(Look::Ghost, vec![Bit::Icon(icon::BACK, 18.0, ink3())]).width(W::Fixed(40.0)).padding(0.0, 0.0).show(ui).clicked() && !p.timing() { out.push(Msg::CloseMatch) }
                 let (title, k) = swap::said(ui, "match-title", p.title());
                 tx1(ui, title, if ctx.phone { 24.0 } else { 28.0 }, 600, fade(ink(), k));
             }));
@@ -512,7 +515,7 @@ impl Page {
                 if mine.is_some() {
                     line = line.right(|ui| pressed = kit::button(Look::Primary, None, t("Play your match"), true).show(ui).clicked());
                 } else if status == "open" {
-                    line = line.right(|ui| pressed = register(ui, ("register", id), registered, true).enabled(self.busy != Some(id)).show(ui).clicked());
+                    line = line.right(|ui| pressed = register(ui, ("register", id), registered, true, self.busy == Some(id)).show(ui).clicked());
                 } else if registered {
                     line = line.right(|ui| { tx1(ui, t("Registered"), 13.0, 500, ok()); });
                 }
@@ -540,7 +543,7 @@ impl Page {
             let about = s(v, "description");
             if !about.is_empty() { kit::body(ui, about); }
             if status == "open" {
-                if register(ui, ("register-here", id), registered, false).width(W::Fill).enabled(self.busy != Some(id)).show(ui).clicked() { out.push(Msg::Register(id, !registered)) }
+                if register(ui, ("register-here", id), registered, false, self.busy == Some(id)).width(W::Fill).show(ui).clicked() { out.push(Msg::Register(id, !registered)) }
             } else if status == "running" && registered && kit::button(Look::Danger, None, t("Withdraw"), true).enabled(self.busy != Some(id)).show(ui).clicked() {
                 out.push(Msg::Withdraw(id))
             }
@@ -581,8 +584,9 @@ fn tally(m: &Value) -> [i64; 2] {
 }
 
 /// What registers to a tournament, or leaves it. A phone's line only says that one is registered: its sheet is where one
-/// leaves.
-fn register(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, registered: bool, small: bool) -> crate::press::Press {
+/// leaves. Asked, it pales as long as the answer is awaited, slowly enough not to blink when it comes at once.
+fn register(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, registered: bool, small: bool, asked: bool) -> crate::press::Press {
+    let k = kit::glide(ui.ctx(), egui::Id::unique(("asked", &id)), 1.0, Some(if asked { 0.55 } else { 1.0 }), Spring::smooth);
     let names = [t("Register"), t(if small && kit::phone() { "Registered" } else { "Unregister" })];
-    swap::button(ui, id, if registered { Look::Soft } else { Look::Primary }, names[registered as usize].clone(), &names, small)
+    swap::button(ui, id, if registered { Look::Soft } else { Look::Primary }, names[registered as usize].clone(), &names, small).opacity(k)
 }

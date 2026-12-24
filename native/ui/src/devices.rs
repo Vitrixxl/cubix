@@ -11,7 +11,7 @@ use crate::press::{Bit, Look, W, press};
 use crate::spring::Spring;
 use crate::task::Task;
 use crate::theme::*;
-use egui::{Id, Rect, Sense, Ui, UiBuilder, vec2};
+use egui::{Id, Pos2, Rect, Sense, Ui, UiBuilder, vec2};
 use qbix_core::cube::Cube;
 use qbix_core::{t, tf};
 
@@ -71,7 +71,8 @@ impl Page {
     fn show(ui: &mut Ui, ctx: &Ctx, cube: &Cube, scheme: &[Color; 6], add: impl FnOnce(&mut Ui)) {
         let draw = |ui: &mut Ui, size: f32| {
             let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-            cube3d::draw(ui.painter(), rect, cube, scheme, Mask::Full, &View3::default());
+            let state = (cube, size.to_bits(), scheme.map(egui::Color32::from));
+            crate::drawn::paint(ui, rect.center(), "device", state, || cube3d::shapes(Rect::from_center_size(Pos2::ZERO, rect.size()), cube, scheme, Mask::Full, &View3::default()));
         };
         kit::card(ui, |ui| {
             // Beside the words in a phone lying down, which has no height for one over the other.

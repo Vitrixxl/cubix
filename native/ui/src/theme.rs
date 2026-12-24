@@ -147,31 +147,41 @@ fn block_palette(id: &str, dark: bool, tone: f32) -> Palette {
     Palette { raised: mix(fill, Color::WHITE, 0.4), ..p }
 }
 
-/// What is in use: the mix's id, whether it is by night, the page's palette and the one of what lies on its colour.
+/// What is in use: the mix's id, its two colours, the page's palette and the one of what lies on its colour.
 struct Theme {
     id: String,
+    deep: Color,
+    colour: Color,
     page: Palette,
     block: Palette,
     tone: f32,
     /// What lies on the colour itself, then on each of its shades (`TONES`).
     tones: [Palette; 4],
+    /// Those shades, and what is written on each: asked for by every row and every name, at every frame.
+    shades: [Color; 4],
+    on_shades: [Color; 4],
 }
 
 impl Theme {
-    fn new(id: &str, dark: bool, tone: f32) -> Self { Self { id: id.to_string(), page: palette(id, dark), block: block_palette(id, dark, tone), tone, tones: TONES.map(|k| block_palette(id, dark, k)) } }
+    fn new(id: &str, dark: bool, tone: f32) -> Self {
+        let ((deep, colour), page) = (pair(id), palette(id, dark));
+        let shades = TONES.map(|k| between(page.ground, colour, k));
+        Self { id: id.to_string(), deep, colour, page, block: block_palette(id, dark, tone), tone, tones: TONES.map(|k| block_palette(id, dark, k)), shades, on_shades: shades.map(|c| written_on(c, page.ink, deep)) }
+    }
 }
 
-static THEME: std::sync::LazyLock<std::sync::RwLock<Theme>> = std::sync::LazyLock::new(|| std::sync::RwLock::new(Theme::new("", true, 1.0)));
+/// What is read best on `on`: the page's ink or the deep colour.
+fn written_on(on: Color, ink: Color, deep: Color) -> Color { if contrast(ink, on) > contrast(deep, on) { ink } else { deep } }
+
 thread_local! {
+    /// The one thread that draws keeps it: a frame asks for hundreds of colours.
+    static THEME: std::cell::RefCell<Theme> = std::cell::RefCell::new(Theme::new("", true, 1.0));
     /// What is being drawn lies on: the ground (0), the page's colour (1), a band of one of `TONES` (2 and on).
     static ON: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The colours in use where the drawing is: the page's, or those of what lies on its colour.
-fn current() -> Palette {
-    let t = THEME.read().unwrap();
-    match ON.get() { 0 => t.page, 1 => t.block, i => t.tones[i - 2] }
-}
+fn current<R>(of: impl FnOnce(&Palette) -> R) -> R { THEME.with_borrow(|t| of(match ON.get() { 0 => &t.page, 1 => &t.block, i => &t.tones[i - 2] })) }
 
 /// Draws `f` as lying on the page's colour, or on its ground: every colour it asks for is the one that reads there.
 pub fn on_block_if<R>(colour: bool, f: impl FnOnce() -> R) -> R { on(colour as usize, f) }
@@ -191,18 +201,16 @@ pub fn lies_on_block() -> bool { ON.get() > 0 }
 
 /// How much of its colour the page's block has: 1 for the colour itself, less for a shade between it and the ground.
 pub fn set_tone(tone: f32) {
-    if (THEME.read().unwrap().tone - tone).abs() < 0.002 { return }
-    let mut t = THEME.write().unwrap();
-    t.tone = tone;
-    t.block = block_palette(&t.id, t.page.dark, tone);
+    THEME.with_borrow_mut(|t| {
+        if (t.tone - tone).abs() < 0.002 { return }
+        t.tone = tone;
+        t.block = block_palette(&t.id, t.page.dark, tone);
+    })
 }
 
 /// The page's colour mixed into its ground: 0 the ground, 1 the colour. The steps between the two are what tells apart
 /// what is yours from the rest (`SHADES`).
-pub fn shade_of(k: f32) -> Color {
-    let t = THEME.read().unwrap();
-    between(t.page.ground, pair(&t.id).1, k)
-}
+pub fn shade_of(k: f32) -> Color { THEME.with_borrow(|t| TONES.iter().position(|tone| *tone == k).map_or_else(|| between(t.page.ground, t.colour, k), |i| t.shades[i])) }
 
 /// A colour in OKLab: its lightness, then how far it is from grey along two axes.
 fn lab(c: Color) -> [f32; 3] {
@@ -246,10 +254,7 @@ fn contrast(a: Color, b: Color) -> f32 {
 
 /// What is written on a shade of the colour: the page's ink or the deep colour, whichever reads best.
 pub fn on_shade(k: f32) -> Color {
-    let t = THEME.read().unwrap();
-    let ((deep, colour), ink) = (pair(&t.id), t.page.ink);
-    let on = between(t.page.ground, colour, k);
-    if contrast(ink, on) > contrast(deep, on) { ink } else { deep }
+    THEME.with_borrow(|t| TONES.iter().position(|tone| *tone == k).map_or_else(|| written_on(between(t.page.ground, t.colour, k), t.page.ink, t.deep), |i| t.on_shades[i]))
 }
 
 /// Three steps from the ground to the colour, for what stands in a row after what is current.
@@ -258,10 +263,7 @@ pub const SHADES: [f32; 3] = [0.45, 0.32, 0.2];
 pub const TONES: [f32; 4] = [1.0, SHADES[0], SHADES[1], SHADES[2]];
 
 /// The deep colour, by day as by night, leaning to white by `k`; to black under 0: a cube's body and its hidden pieces.
-pub fn deep(k: f32) -> Color {
-    let deep = pair(&THEME.read().unwrap().id).0;
-    mix(deep, if k < 0.0 { Color::BLACK } else { Color::WHITE }, k.abs())
-}
+pub fn deep(k: f32) -> Color { mix(THEME.with_borrow(|t| t.deep), if k < 0.0 { Color::BLACK } else { Color::WHITE }, k.abs()) }
 
 /// Bumped at each change of palette, for what keeps drawings in its colours (the backdrop, the diagrams' caches).
 static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -276,11 +278,10 @@ pub fn apply(id: &str, mode: &str) {
         _ => SYSTEM_DARK.load(std::sync::atomic::Ordering::Relaxed),
     };
     let next = palette(id, dark);
-    let mut t = THEME.write().unwrap();
-    if t.page.ground != next.ground || t.page.acc != next.acc {
+    THEME.with_borrow_mut(|t| if t.page.ground != next.ground || t.page.acc != next.acc {
         *t = Theme::new(id, dark, t.tone);
         REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
+    })
 }
 
 /// What the system said of its mode; `apply` follows it when the settings leave the mode to it.
@@ -296,12 +297,12 @@ pub fn hue(i: usize) -> Color {
 }
 
 pub fn revision() -> u64 { REVISION.load(std::sync::atomic::Ordering::Relaxed) }
-pub fn is_dark() -> bool { current().dark }
+pub fn is_dark() -> bool { current(|p| p.dark) }
 /// The page's ground.
-pub fn ground() -> Color { THEME.read().unwrap().page.ground }
+pub fn ground() -> Color { THEME.with_borrow(|t| t.page.ground) }
 
 macro_rules! colours {
-    ($($name:ident),*) => { $(pub fn $name() -> Color { current().$name })* };
+    ($($name:ident),*) => { $(pub fn $name() -> Color { current(|p| p.$name) })* };
 }
 colours!(sheet, glass, on_acc, sunken, raised, track, ink, ink2, ink3, line, line2, acc, acc_hi, acc_lo, acc_tint, acc_tint2, acc_ink, ok, warn, bad, bad_soft, bad_soft2, shade);
 
@@ -315,33 +316,30 @@ pub fn acc_mute() -> Color { mix(acc_ink(), ink3(), 0.55) }
 
 pub fn fade(c: Color, a: f32) -> Color { Color { a: c.a * a.clamp(0.0, 1.0), ..c } }
 
-/// The face of a weight: Onest at 400, 500, 600 or 700.
-pub fn text(w: u16) -> egui::FontFamily {
-    egui::FontFamily::Name(match w {
-        0..=449 => "w400",
-        450..=549 => "w500",
-        550..=649 => "w600",
-        _ => "w700",
-    }.into())
+/// The faces: Onest at four weights, Lucide's icons. Made once: every text asks for one.
+const FACES: [&str; 5] = ["w400", "w500", "w600", "w700", "icons"];
+fn face(i: usize) -> egui::FontFamily {
+    static KEPT: std::sync::LazyLock<[egui::FontFamily; 5]> = std::sync::LazyLock::new(|| FACES.map(|name| egui::FontFamily::Name(name.into())));
+    KEPT[i].clone()
 }
 
-/// The times and the numbers that stand out: the same face, never bolder than semibold.
-pub fn display(w: u16) -> egui::FontFamily { text(w.clamp(500, 600)) }
+/// The face of a weight: Onest at 400, 500, 600 or 700.
+pub fn text(w: u16) -> egui::FontFamily { face(match w { 0..=449 => 0, 450..=549 => 1, 550..=649 => 2, _ => 3 }) }
 
-pub fn icons() -> egui::FontFamily { egui::FontFamily::Name("icons".into()) }
+pub fn icons() -> egui::FontFamily { face(4) }
 
 /// The app's faces: Onest at four weights, Lucide's icons (those of icon.rs alone).
 pub fn fonts() -> egui::FontDefinitions {
     use std::sync::Arc;
     let mut defs = egui::FontDefinitions::empty();
-    let faces: [(&str, &'static [u8]); 5] = [
-        ("w400", include_bytes!("../assets/fonts/Onest-400.ttf")),
-        ("w500", include_bytes!("../assets/fonts/Onest-500.ttf")),
-        ("w600", include_bytes!("../assets/fonts/Onest-600.ttf")),
-        ("w700", include_bytes!("../assets/fonts/Onest-700.ttf")),
-        ("icons", include_bytes!("../assets/fonts/lucide.ttf")),
+    let files: [&'static [u8]; 5] = [
+        include_bytes!("../assets/fonts/Onest-400.ttf"),
+        include_bytes!("../assets/fonts/Onest-500.ttf"),
+        include_bytes!("../assets/fonts/Onest-600.ttf"),
+        include_bytes!("../assets/fonts/Onest-700.ttf"),
+        include_bytes!("../assets/fonts/lucide.ttf"),
     ];
-    for (name, bytes) in faces {
+    for (name, bytes) in FACES.into_iter().zip(files) {
         defs.font_data.insert(name.into(), Arc::new(egui::FontData::from_static(bytes)));
         defs.families.insert(egui::FontFamily::Name(name.into()), vec![name.into(), "w400".into()]);
     }
