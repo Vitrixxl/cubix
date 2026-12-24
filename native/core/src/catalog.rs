@@ -1,5 +1,6 @@
 //! The algorithm catalogue (data/catalog.json): sets of cases for every puzzle, each case with the setup that shows
 //! it and its algorithms.
+use crate::i18n::said;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -69,11 +70,12 @@ fn holds(text: &str, q: &str) -> bool {
 }
 
 impl Case {
-    /// Whether its id, its name or one of its algorithms holds `query` (brackets aside), case aside.
+    /// Whether its id, its name (in the interface's language too) or one of its algorithms holds `query` (brackets
+    /// aside), case aside.
     pub fn matches(&self, query: &str) -> bool {
         let q = query.trim().to_lowercase();
         let moves = q.replace(BRACKETS, "");
-        holds(&self.id, &q) || holds(&self.name, &q) || (moves.len() > 2 && self.algorithms.iter().any(|a| holds(&a.alg, &moves)))
+        holds(&self.id, &q) || holds(&self.name, &q) || (moves.len() > 2 && self.algorithms.iter().any(|a| holds(&a.alg, &moves))) || (crate::i18n::language() != "en" && said(&self.name).to_lowercase().contains(&q))
     }
 
     pub fn puzzle(&self) -> &str { self.puzzle_id.as_deref().unwrap_or_else(|| cube(self.cube_size)) }
@@ -83,6 +85,8 @@ impl Case {
     fn built(&self) -> bool { self.id != self.name && (self.id.strip_suffix(&self.name).is_some_and(|set| set.ends_with(' ')) || ["Square-1 ", "Pyraminx ", "Skewb ", "Megaminx "].iter().any(|p| self.id.starts_with(p))) }
     /// "OLL 21", "PLL T", or the name where the id is built.
     pub fn title(&self) -> &str { if self.built() { &self.name } else { &self.id } }
+    /// The same in the interface's language.
+    pub fn said(&self) -> String { said(self.title()) }
     /// "21", "T".
     pub fn short(&self) -> &str { if self.built() { &self.name } else { self.id.split_once(' ').map_or(&self.id, |(_, r)| r) } }
     /// The name beside the id ("H Shape"), none when it is the id.

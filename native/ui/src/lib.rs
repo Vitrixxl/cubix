@@ -566,8 +566,8 @@ impl App {
         let mut cases: Vec<&qbix_core::catalog::Case> = qbix_core::catalog::catalog().cases.iter().filter(|c| c.matches(q)).collect();
         cases.sort_by_key(|c| c.puzzle() != puzzle);
         for c in cases.into_iter().take(8) {
-            let what = [qbix_core::t(&c.set_label), c.detail().unwrap_or_default().to_string()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-            out.push((icon::GRID, c.title().to_string(), what, vec![Message::OpenCase(c.id.clone())]));
+            let what = [qbix_core::t(&c.set_label), c.detail().map(qbix_core::i18n::said).unwrap_or_default()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+            out.push((icon::GRID, c.said(), what, vec![Message::OpenCase(c.id.clone())]));
         }
         for (id, name) in help::matching(q).into_iter().take(5) {
             out.push((icon::HELP, name, qbix_core::t("Guide"), vec![Message::Go(Section::Help), Message::Help(help::Msg::Query(q.to_string())), Message::Help(help::Msg::Open(id))]));

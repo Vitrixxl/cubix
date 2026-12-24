@@ -120,7 +120,7 @@ struct Ask {
 }
 
 /// What a case is called in the grid: its number or its name in its set, in full in a search.
-fn called(c: &Case, title: bool) -> String { said(if title { c.title() } else { c.short() }) }
+fn called(c: &Case, title: bool) -> String { if title { c.said() } else { said(c.short()) } }
 
 /// A case's set and group, or what else it is called.
 fn told(c: &Case) -> String { c.detail().map_or_else(|| format!("{} · {}", t(&c.set_label), t(&c.group)), |d| format!("{} · {}", said(d), t(&c.set_label))) }
@@ -218,13 +218,10 @@ impl Plan {
     fn groups(ui: &Ui, step: &Step, ask: &Ask) -> Vec<Group> {
         if ask.query.is_empty() { return catalog().groups(&ask.set).into_iter().map(|(g, cs)| Group::new(ui, t(&g), cs, false)).collect() }
         // A search looks among the step's cases (its sets' all), in their groups, named after their set when it has several.
-        // A name is found as it is shown too.
-        let query = ask.query.to_lowercase();
-        let translated = qbix_core::i18n::language() != "en";
         step.sets.iter().flat_map(|s| {
             let set = (step.sets.len() > 1).then(|| catalog().set(s).map_or_else(String::new, |x| format!("{} · ", t(&x.label)))).unwrap_or_default();
             catalog().groups(s).into_iter().filter_map(|(g, mut cs)| {
-                cs.retain(|c| c.matches(&query) || (translated && said(&c.name).to_lowercase().contains(&query)));
+                cs.retain(|c| c.matches(&ask.query));
                 (!cs.is_empty()).then(|| Group::new(ui, format!("{set}{}", t(&g)), cs, true))
             }).collect::<Vec<_>>()
         }).collect()
@@ -743,7 +740,7 @@ impl Page {
                     },
                 )
             });
-            view.drawer = Some(crate::page::Drawer { wide: false, open: self.open, key: c.id.clone(), title: said(c.title()), sub: Some(told(c)), back: None, close: Msg::Close, body });
+            view.drawer = Some(crate::page::Drawer { wide: false, open: self.open, key: c.id.clone(), title: c.said(), sub: Some(told(c)), back: None, close: Msg::Close, body });
         }
         let case = opened.filter(|_| !phone && shown > 0.002);
         let context_m = self.context_m.value;
@@ -1185,7 +1182,7 @@ impl Page {
             |ui, out| {
                 let (start, view) = (ui.cursor().top(), ui.clip_rect());
                 ui.spacing_mut().item_spacing.y = 4.0;
-                tx(ui, said(c.title()), 22.0, 700, ink());
+                tx(ui, c.said(), 22.0, 700, ink());
                 tx(ui, told(c), 14.0, 500, ink3());
                 ui.add_space(14.0);
                 const CUBE: f32 = 320.0;
