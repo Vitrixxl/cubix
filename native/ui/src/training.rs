@@ -9,7 +9,9 @@ use crate::kit::{self, tx, tx1};
 use crate::page::{Drawer, View, piece};
 use crate::press::{Bit, Look, W, press};
 use crate::shell;
+use crate::shelf::{follow, shelf};
 use crate::spring::Spring;
+use crate::swap::fold;
 use crate::task::Task;
 use crate::task::keyboard::{self, Key, key::Named};
 use crate::theme::*;
@@ -22,6 +24,7 @@ use qbix_core::time::{Penalty, fmt_solve, fmt_time};
 use qbix_core::timer::{Phase, Stop, Timer};
 use qbix_core::training::{self, CaseStats};
 use qbix_core::{routine, steps, t, tf};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 mod evolution;
@@ -199,8 +202,11 @@ pub struct Page {
     draft: Option<Training>,
     /// The cases of the module being edited, from each of where they can come.
     pools: crate::ctx::Memo<Module, [Vec<String>; 4]>,
+    /// How many cases are due for a review, by the second.
+    due: crate::ctx::Memo<i64, usize>,
     /// The tries of what is trained now (a case, a step).
     tries_of: crate::ctx::Memo<(Kind, String, Option<Context>), Vec<(i64, Option<f64>)>>,
+    choice: crate::ctx::Memo<(String, Option<&'static str>, bool, u64), Choice>,
     /// The setup open again, or begun (a puzzle without a plan shows it from its defaults until then).
     setup: Option<Setup>,
 }
@@ -235,12 +241,40 @@ impl Setup {
     /// The modules kept: those chosen that the method trains, and new cases only with sets to learn.
     fn kept(&self) -> Vec<&'static str> { self.offered().map(|m| m.0).filter(|m| self.modules.contains(m) && (*m != "learn" || !self.sets.is_empty())).collect() }
 
+    /// What a module of the day asks for, and whether it can be chosen: new cases, only with sets to learn.
+    fn about(&self, module: &str) -> (&'static str, bool) {
+        match module {
+            "learn" if self.sets.is_empty() => ("Nothing chosen to learn", false),
+            _ => (Page::asks(module), true),
+        }
+    }
+
     /// The sets a method's steps name, but those beyond it, without those already learned.
     fn main_sets(ctx: &Ctx, method: &str) -> Vec<String> {
         let puzzle = Page::puzzle(ctx);
         let Some(m) = qbix_core::methods::get(&puzzle, method) else { return vec![] };
         m.steps.iter().filter(|s| s.title != "Going further").flat_map(|s| s.sets.iter()).filter(|id| catalog().cases_of_set(id).any(|c| !ctx.store.is_learned(&c.id))).cloned().collect()
     }
+}
+
+/// A question of the setup: its place among them, what goes back to the one before, what leaves them.
+struct Ask {
+    title: String,
+    sub: String,
+    step: String,
+    back: Option<Msg>,
+    leave: (String, Msg),
+}
+
+/// What the choice of the cases comes to, worked out once for all that shows it: thousands can be chosen.
+struct Choice {
+    pool: Vec<String>,
+    chosen: HashSet<String>,
+    learned: Vec<String>,
+    recommended: Vec<String>,
+    /// The sets to choose from, under their headings: how many of each one's cases are chosen, out of how many it gives.
+    groups: Vec<(String, Vec<(&'static qbix_core::catalog::Set, usize, usize)>)>,
+    by_set: Vec<(String, usize)>,
 }
 
 /// A case drawn over the time, as large as the room it is given.
@@ -290,6 +324,8 @@ impl Page {
             course: None,
             draft: None,
             pools: Default::default(),
+            due: Default::default(),
+            choice: Default::default(),
             tries_of: Default::default(),
             setup: None,
         }
@@ -348,6 +384,51 @@ impl Page {
         let only_learned = Self::only_learned(ctx);
         // A case the catalog no longer has (renamed, removed) is left out.
         Self::picked(ctx).into_iter().filter(|id| catalog().case(id).is_some() && (!only_learned || ctx.store.is_learned(id))).collect()
+    }
+
+    fn choice(&self, ctx: &Ctx) -> std::rc::Rc<Choice> {
+        let (puzzle, only_learned) = (Self::puzzle(ctx), Self::only_learned(ctx));
+        self.choice.get(ctx, (puzzle.clone(), Self::method(ctx).map(|m| m.id.as_str()), only_learned, egui::util::hash(ctx.store.settings.picked())), || {
+            let pool = Self::pool(ctx);
+            let chosen: HashSet<String> = pool.iter().cloned().collect();
+            // A set counts its learned cases only, when those are chosen from; one without any is left out.
+            let count = |s: &'static qbix_core::catalog::Set| {
+                let cases = || catalog().cases_of_set(&s.id).filter(|c| !only_learned || ctx.store.is_learned(&c.id));
+                (s, cases().filter(|c| chosen.contains(&c.id)).count(), cases().count())
+            };
+            Choice {
+                learned: catalog().cases.iter().filter(|c| c.puzzle() == puzzle && ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect(),
+                recommended: training::recommend(&ctx.store, &ctx.stats(), 8).into_iter().map(|r| r.0).collect(),
+                groups: Self::groups(ctx).into_iter().map(|(name, sets)| (name, sets.into_iter().map(count).filter(|s| s.2 > 0).collect::<Vec<_>>())).filter(|g| !g.1.is_empty()).collect(),
+                by_set: Self::by_set(&pool),
+                pool,
+                chosen,
+            }
+        })
+    }
+
+    /// How many cases of each set there are among `ids`, the most first.
+    fn by_set(ids: &[String]) -> Vec<(String, usize)> {
+        let mut of: HashMap<&str, usize> = HashMap::new();
+        let mut order: Vec<&str> = vec![];
+        for c in ids.iter().filter_map(|id| catalog().case(id)) {
+            let n = of.entry(&c.set_label).or_default();
+            if *n == 0 { order.push(&c.set_label) }
+            *n += 1;
+        }
+        let mut list: Vec<(String, usize)> = order.into_iter().map(|s| (s.to_string(), of[s])).collect();
+        list.sort_by_key(|x| std::cmp::Reverse(x.1));
+        list
+    }
+
+    /// `list` in as many lines as there is room for, the last ones together.
+    fn upto(mut list: Vec<(String, usize)>, most: usize) -> Vec<(String, usize)> {
+        if list.len() > most {
+            let rest: usize = list[most - 1..].iter().map(|x| x.1).sum();
+            list.truncate(most - 1);
+            list.push(("Others".into(), rest));
+        }
+        list
     }
 
     /// The cases chosen, learned or not: while the learned ones only are trained, the others wait in it.
@@ -706,7 +787,10 @@ impl Page {
 
     /// Whether a try is being timed: the whole window then stops it.
     pub fn running(&self) -> bool { self.timer.phase == Phase::Running }
-    pub fn busy(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready) }
+    pub fn busy(&self) -> bool { self.timer.needs_ticks() }
+
+    /// How soon a time that counts changes, when nothing moves.
+    pub fn beat(&self) -> Option<Duration> { self.running().then_some(qbix_core::timer::BEAT) }
 
     pub fn update(&mut self, msg: Msg, ctx: &mut Ctx) -> Task<Msg> {
         let now = qbix_core::clock::now();
@@ -783,10 +867,11 @@ impl Page {
                 let mut pool = Self::picked(ctx);
                 let only_learned = Self::only_learned(ctx);
                 let ids: Vec<String> = catalog().cases_of_set(&set).filter(|c| !only_learned || ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
-                if ids.iter().all(|id| pool.contains(id)) { pool.retain(|id| !ids.contains(id)) } else {
-                    let new: Vec<String> = ids.into_iter().filter(|id| !pool.contains(id)).collect();
-                    pool.extend(new)
-                }
+                let has: HashSet<String> = pool.iter().cloned().collect();
+                if ids.iter().all(|id| has.contains(id)) {
+                    let gone: HashSet<String> = ids.into_iter().collect();
+                    pool.retain(|id| !gone.contains(id))
+                } else { pool.extend(ids.into_iter().filter(|id| !has.contains(id))) }
                 return self.update(Msg::Pool(pool), ctx);
             }
             Msg::ToggleCase(id) => {
@@ -1117,7 +1202,9 @@ impl Page {
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let (kind, acts) = (Self::kind(ctx), self.acts(ctx));
         let a = self.chrome();
-        let due = training::due_cases(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64).len();
+        // Counted again each second at most: a frame of every motion asks for it.
+        let now = qbix_core::store::now_ms() as i64;
+        let due = *self.due.get(ctx, now / 1000, || training::due_cases(&ctx.store, &self.stats, now).len());
         let setting_up = self.module.is_none() && !self.zen && !self.recap && self.setting_up(ctx);
         let editing = self.editing || self.draft.is_some();
         let body = move |ui: &mut Ui, out: &mut Vec<Msg>| match (acts, self.module) {
@@ -1207,14 +1294,22 @@ impl Page {
             view.block = self.running_block(ctx, module.map(|m| m.0));
             return view;
         }
-        let wide = !setting_up && Self::wide(ctx);
-        view.block = if wide && kind == Kind::Modules && !editing { Block::default() } else { Block { start: true, ..Block::tall(if wide && (editing || kind != Kind::Daily) { Self::sum_rest(ctx) } else if !setting_up && !editing && kind == Kind::Review { Self::review_rest(ctx) } else { 0.0 }) } };
-        // Its title on the page's own line.
-        if wide && editing {
-            view.title = t(match &self.draft {
-                Some(d) if !self.editing => if ctx.store.settings.trainings.iter().any(|x| x.id == d.id) { "Edit the training" } else { "New training" },
-                _ => if ctx.store.settings.module.as_ref().is_some_and(|m| modules::exists(&ctx.store, &m.id)) { "Edit the module" } else { "New module" },
-            });
+        let wide = Self::wide(ctx);
+        view.block = if wide && kind == Kind::Modules && !editing && !setting_up { Block::default() } else { Block { start: true, ..Block::tall(if wide && (setting_up || editing || kind != Kind::Daily || routine::chosen(&ctx.store).is_empty()) { Self::sum_rest(ctx) } else if !setting_up && !editing && kind == Kind::Review { Self::review_rest(ctx) } else { 0.0 }) } };
+        // The setup before the training there is not yet, a step after the other; opened again, it is a page of it. So are a
+        // training edited, then a module made for it.
+        view.depth = if setting_up {
+            let step = self.setup.as_ref().map_or(0, |s| s.step) as i32;
+            if routine::plan(&ctx.store, &Self::puzzle(ctx)).is_none() { step - 10 } else { step + 1 }
+        } else { self.draft.is_some() as i32 + self.editing as i32 };
+        // Its title on the page's own line; before it, unless the page has it large by the name, what leaves it.
+        if editing {
+            let (title, leave) = match &self.draft {
+                Some(d) if !self.editing => (if ctx.store.settings.trainings.iter().any(|x| x.id == d.id) { "Edit the training" } else { "New training" }, Msg::TrainingCancel),
+                _ => (if ctx.store.settings.module.as_ref().is_some_and(|m| modules::exists(&ctx.store, &m.id)) { "Edit the module" } else { "New module" }, Msg::ModuleCancel),
+            };
+            view.title = t(title);
+            if !wide { view.lead = Some(piece(move |ui, out| Self::lead(ui, t(title), Some(leave), out))) }
         }
         if !setting_up && !editing && kind == Kind::Daily {
             let store = &ctx.store;
@@ -1249,7 +1344,8 @@ impl Page {
                 if kit::hint(r, t(if acts == Kind::Recognition { "Progress" } else { "By case" })).clicked() { out.push(Msg::Drawer(Some(Pane::ByCase))) }
             }));
         }
-        if !setting_up && !matches!(acts, Kind::Steps | Kind::Blind | Kind::Average | Kind::Modules) { view.drawer = Some(self.drawer(ctx)) }
+        // Kept while the setup opens from it: it closes as it does.
+        if !matches!(acts, Kind::Steps | Kind::Blind | Kind::Average | Kind::Modules) { view.drawer = Some(self.drawer(ctx)) }
         if self.menu.value > 0.002 {
             let (m, phone) = (self.menu.value, ctx.phone);
             let right = if phone { 20.0 } else { 40.0 + 44.0 };
@@ -1269,6 +1365,13 @@ impl Page {
             }));
         }
         view
+    }
+
+    /// A deeper page's title, after what goes back from it.
+    fn lead(ui: &mut Ui, title: String, back: Option<Msg>, out: &mut Vec<Msg>) {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        if let Some(m) = back && press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 18.0, ink())]).width(W::Fixed(40.0)).height(40.0).radius(12.0).padding(0.0, 0.0).id("lead-back").show(ui).clicked() { out.push(m) }
+        tx1(ui, title, 24.0, 600, ink());
     }
 
     /// The colour of each part of the daily training: none once done, all of it for the next one (or for all, the day
@@ -1365,25 +1468,24 @@ impl Page {
         let (next, last) = (steps.get(at + 1).copied(), at + 1 == steps.len());
         let start = if last { (t("Set up my training"), !s.kept().is_empty(), Msg::SetupDone) } else { (t("Continue"), !s.method.is_empty(), Msg::SetupStep(next.unwrap_or(2))) };
         let first_time = routine::plan(&ctx.store, &puzzle).is_none();
+        let p = t(&qbix_core::puzzles::puzzle(&puzzle).label);
+        let (title, sub) = match s.step {
+            0 => (tf("How do you solve the {0}?", &[&p]), t("Your training follows its steps.")),
+            1 => (t("What do you want to learn?"), t("Two new cases a day, in this order.")),
+            _ => (t("How do you want to train?"), t("You can change each part afterwards.")),
+        };
+        let ask = Ask { title, sub, step: tf("Step {0} of {1}", &[&(at + 1), &steps.len()]), back: (at > 0).then(|| Msg::SetupStep(steps[at - 1])), leave: if first_time { (t("Skip"), Msg::SetupSkip) } else { (t("Cancel"), Msg::SetupOpenClose) } };
+        if Self::wide(ctx) { return self.setup_wide(ui, ctx, &s, &groups, ask, start, out) }
         let head = |ui: &mut Ui, out: &mut Vec<Msg>| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), egui::Layout::left_to_right(Align::Center), |ui| {
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), egui::Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                if at > 0 && press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 18.0, ink())]).width(W::Fixed(36.0)).height(36.0).radius(18.0).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::SetupStep(steps[at - 1])) }
-                kit::label(ui, tf("Step {0} of {1}", &[&(at + 1), &steps.len()]));
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    let leave = if first_time { t("Skip") } else { t("Cancel") };
-                    if kit::button(Look::Ghost, None, leave, true).show(ui).clicked() { out.push(if first_time { Msg::SetupSkip } else { Msg::SetupOpenClose }) }
-                });
+                if let Some(m) = ask.back && press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 18.0, ink())]).width(W::Fixed(40.0)).height(40.0).radius(12.0).padding(0.0, 0.0).id("setup-back").show(ui).clicked() { out.push(m) }
+                kit::label(ui, ask.step);
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| if kit::button(Look::Soft, None, ask.leave.0, true).height(40.0).show(ui).clicked() { out.push(ask.leave.1) });
             });
-            let p = t(&qbix_core::puzzles::puzzle(&puzzle).label);
-            let (title, sub) = match s.step {
-                0 => (tf("How do you solve the {0}?", &[&p]), t("Your training follows its steps.")),
-                1 => (t("What do you want to learn?"), t("Two new cases a day, in this order.")),
-                _ => (t("How do you want to train?"), t("You can change each part afterwards.")),
-            };
-            kit::h2(ui, title);
-            kit::small(ui, sub);
+            kit::h2(ui, ask.title);
+            kit::small(ui, ask.sub);
         };
         let choices = |ui: &mut Ui, out: &mut Vec<Msg>| {
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -1397,11 +1499,7 @@ impl Page {
                     for (i, (step, sets)) in groups.iter().enumerate() {
                         if i > 0 { ui.add_space(10.0) }
                         kit::label(ui, t(step));
-                        for set in sets {
-                            let learned = catalog().cases_of_set(&set.id).filter(|c| ctx.store.is_learned(&c.id)).count();
-                            let sub = if learned == 0 { qbix_core::i18n::plural(set.count, "{0} case", "{0} cases") } else if learned >= set.count { t("Learned") } else { tf("{0} of {1} learned", &[&learned, &set.count]) };
-                            if kit::option(ui, t(&set.label), sub, s.sets.contains(&set.id)) { out.push(Msg::SetupSet(set.id.clone())) }
-                        }
+                        for set in sets { if kit::option(ui, t(&set.label), Self::learned_of(ctx, set), s.sets.contains(&set.id)) { out.push(Msg::SetupSet(set.id.clone())) } }
                     }
                 }
                 _ => {
@@ -1411,9 +1509,8 @@ impl Page {
                     ui.add_space(12.0);
                     kit::label(ui, t("What to train"));
                     for (m, name) in s.offered() {
-                        let what = match *m { "learn" if s.sets.is_empty() => "Nothing chosen to learn", "learn" => "Two new cases a day", "recog" => "Name the case before the time runs out", "avg" => "Full solves, apart from the timer's", _ => "Plan the cross and a first pair" };
-                        let on = s.modules.contains(m) && (*m != "learn" || !s.sets.is_empty());
-                        if kit::option(ui, t(name), t(what), on) && (*m != "learn" || !s.sets.is_empty()) { out.push(Msg::SetupModule(m)) }
+                        let (what, can) = s.about(m);
+                        if kit::option(ui, t(name), t(what), can && s.modules.contains(m)) && can { out.push(Msg::SetupModule(m)) }
                     }
                 }
             }
@@ -1422,6 +1519,12 @@ impl Page {
             kit::column(ui, 0.0, |ui| head(ui, out));
             kit::column(ui, 0.0, |ui| choices(ui, out));
         });
+    }
+
+    /// How much of a set is learned already.
+    fn learned_of(ctx: &Ctx, set: &qbix_core::catalog::Set) -> String {
+        let learned = catalog().cases_of_set(&set.id).filter(|c| ctx.store.is_learned(&c.id)).count();
+        if learned == 0 { qbix_core::i18n::plural(set.count, "{0} case", "{0} cases") } else if learned >= set.count { t("Learned") } else { tf("{0} of {1} learned", &[&learned, &set.count]) }
     }
 
     /// A training's settings, one column read from the top, and what starts it at their foot, under the thumb.
@@ -1447,7 +1550,7 @@ impl Page {
         // The scroll's bar beside it.
         let mut beside = column(room);
         beside.max.x += kit::bar_room() as f32;
-        kit::place(ui, beside, Align::Min, |ui| kit::middle(ui, (id, "middle"), |ui| kit::scroll_upto(ui, id, (room.height() - 40.0).max(160.0), |ui| settings(ui, out))));
+        kit::place(ui, beside, Align::Min, |ui| kit::middle(ui, (id, "middle"), |ui| kit::scroll_upto(ui, id, (room.height() - 40.0).max(160.0).min(room.height().max(0.0)), |ui| settings(ui, out))));
         block::start(ui, |ui| {
             let r = column(ui.max_rect());
             kit::place(ui, r, Align::Min, |ui| button(ui, out));
@@ -1456,13 +1559,11 @@ impl Page {
 
     /// Cases: what the round draws from, its order, its options; started, a case at a time.
     fn cases_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let pool = Self::pool(ctx);
+        let choice = self.choice(ctx);
+        let (pool, learned, recommended) = (&choice.pool, &choice.learned, &choice.recommended);
         let start = if pool.is_empty() { (t("Choose cases first"), false, Msg::Begin) } else { (tf("Train {0}", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]), true, Msg::Begin) };
         if Self::wide(ctx) { return self.cases_wide(ui, ctx, start, out) }
         Self::config(ui, "cases", out, start, |ui, out| {
-            let puzzle = Self::puzzle(ctx);
-            let learned: Vec<String> = catalog().cases.iter().filter(|c| c.puzzle() == puzzle && ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
-            let recommended: Vec<String> = training::recommend(&ctx.store, &self.stats, 8).into_iter().map(|r| r.0).collect();
             let (is_learned, is_recommended) = (!pool.is_empty() && pool == learned, !pool.is_empty() && pool == recommended);
             let what = if pool.is_empty() { t("None chosen") } else if is_learned { tf("{0} · learned", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]) } else if is_recommended { tf("{0} · recommended", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]) } else { qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases") };
             if kit::pick(ui, t("Cases"), what) { out.push(Msg::Drawer(Some(Pane::Choose))) }
@@ -1489,7 +1590,7 @@ impl Page {
     }
 
     /// How high the number of cases due stands over the controls.
-    fn review_rest(ctx: &Ctx) -> f32 { (ctx.height * 0.17).clamp(90.0, 150.0) + 76.0 }
+    fn review_rest(ctx: &Ctx) -> f32 { (ctx.height * 0.17).clamp(if ctx.height < 480.0 { 50.0 } else { 90.0 }, 150.0) + 76.0 }
 
     /// Review: the cases due today; started, each one as in Cases.
     fn review_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
@@ -1515,21 +1616,9 @@ impl Page {
         let over = Rect::from_min_max(ui.max_rect().min, pos2(ui.max_rect().right(), ui.available_rect_before_wrap().bottom() - Self::review_rest(ctx) - 14.0));
         kit::place(ui, over, Align::Min, |ui| Self::config(ui, "review", out, start, |ui, _| {
             // Where they come from: their sets, the largest first.
-            let mut by_set: Vec<(String, usize)> = vec![];
-            for c in due.iter().filter_map(|id| catalog().case(id)) {
-                match by_set.iter_mut().find(|x| x.0 == c.set_label) {
-                    Some(x) => x.1 += 1,
-                    None => by_set.push((c.set_label.clone(), 1)),
-                }
-            }
-            by_set.sort_by(|a, b| b.1.cmp(&a.1));
-            // The most there is room for, the others together.
-            let most = ((room - Self::review_rest(ctx) - 10.0) / 52.0).clamp(2.0, 7.0) as usize;
-            if by_set.len() > most {
-                let rest: usize = by_set[most - 1..].iter().map(|x| x.1).sum();
-                by_set.truncate(most - 1);
-                by_set.push((t("Others"), rest));
-            }
+            // As many as there is room for; none in a low window, which the number fills.
+            let most = (room - Self::review_rest(ctx) - 10.0) / 52.0;
+            let by_set = if most < 1.0 { vec![] } else { Self::upto(Self::by_set(&due), most.clamp(2.0, 7.0) as usize) };
             let top = by_set.iter().map(|x| x.1).max().unwrap_or(1) as f32;
             kit::column(ui, 6.0, |ui| for (set, n) in by_set {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), egui::Sense::hover());
@@ -1537,7 +1626,7 @@ impl Page {
                 ui.painter().rect_filled(bar, 0.0, shade_of(SHADES[2]));
                 let name = crate::press::galley1(ui, t(&set), 16.0, 600, on_shade(SHADES[2]), bar.width() - 24.0);
                 ui.painter().galley(pos2(bar.left() + 14.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
-                crate::press::label_at(ui.painter(), pos2(bar.right() + 10.0, bar.center().y), egui::Align2::LEFT_CENTER, n, 16.0, 600, ink3());
+                crate::press::label_at(ui.painter(), pos2(bar.right() + 10.0, bar.center().y), egui::Align2::LEFT_CENTER, n.to_string(), 16.0, 600, ink3());
             });
         }));
     }
@@ -1549,21 +1638,23 @@ impl Page {
             let text = if seconds == 0 { t("No limit") } else { format!("{seconds} s") };
             if let Some(s) = kit::slider(ui, t("Time per case"), text, seconds as f32, 0.0..=20.0, 1.0) { out.push(Msg::Seconds(s as u32)) }
             // Without a limit, the next case waits to be asked for.
-            if seconds == 0 { return }
-            let pause = Self::pause(ctx).as_secs_f32();
-            if let Some(s) = kit::slider(ui, t("Time between cases"), format!("{pause:.1} s"), pause, 0.0..=10.0, 0.5) { out.push(Msg::Set("training.pause", s.to_string())) }
+            fold(ui, "pause", seconds > 0, |ui| {
+                if seconds == 0 { return }
+                let pause = Self::pause(ctx).as_secs_f32();
+                if let Some(s) = kit::slider(ui, t("Time between cases"), format!("{pause:.1} s"), pause, 0.0..=10.0, 0.5) { out.push(Msg::Set("training.pause", s.to_string())) }
+            });
         });
     }
 
     /// Recognition: the time each case is shown, the cases; started, flash cards.
     fn recognition_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let pool = Self::pool(ctx);
-        let start = if pool.is_empty() { (t("Choose cases first"), false, Msg::Begin) } else { (t("Start"), true, Msg::Begin) };
+        let pool = self.choice(ctx).pool.len();
+        let start = if pool == 0 { (t("Choose cases first"), false, Msg::Begin) } else { (t("Start"), true, Msg::Begin) };
         if Self::wide(ctx) { return self.recognition_wide(ui, ctx, start, out) }
         Self::config(ui, "recognition", out, start, |ui, out| {
             Self::pace(ui, ctx, out);
             Self::view_settings(ui, ctx, out);
-            if kit::pick(ui, t("Cases"), qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")) { out.push(Msg::Drawer(Some(Pane::Choose))) }
+            if kit::pick(ui, t("Cases"), qbix_core::i18n::plural(pool, "{0} case", "{0} cases")) { out.push(Msg::Drawer(Some(Pane::Choose))) }
         });
     }
 
@@ -1577,12 +1668,13 @@ impl Page {
     fn step_choice(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         self.step_list(ui, ctx, out);
         let (spec, n) = self.target(ctx);
-        if !spec.moves.is_empty() {
+        fold(ui, "moves", spec.moves, |ui| {
+            if spec.moves.is_empty() { return }
             kit::sec(ui, t("Exact number of moves"), None, |ui| {
                 let items: Vec<(String, bool)> = spec.moves.iter().map(|m| (m.to_string(), *m == n)).collect();
                 if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Moves(spec.moves[i])) }
             });
-        }
+        });
     }
 
     /// The steps, a line of them a method.
@@ -1594,7 +1686,7 @@ impl Page {
                 let specs: Vec<&steps::Spec> = steps::specs().iter().filter(|s| s.method == method).collect();
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.allocate_ui(vec2(52.0, 32.0), |ui| {
+                    ui.allocate_ui(vec2(52.0, if ctx.phone { 38.0 } else { 32.0 }), |ui| {
                         ui.set_min_width(52.0);
                         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| tx1(ui, method, 13.0, 500, ink3()))
                     });
@@ -1807,7 +1899,12 @@ impl Page {
             Pane::Sets(module) => t(if module == "learn" { "Set to learn" } else { "Sets to recognise" }),
             Pane::Daily => t("Daily training"),
         };
-        let sub = (!matches!(pane, Pane::Sets(_) | Pane::Daily)).then(|| qbix_core::i18n::plural(Self::pool(ctx).len(), "{0} case chosen", "{0} cases chosen"));
+        let sub = match pane {
+            Pane::Sets(_) | Pane::Daily => None,
+            // Those of a review are due, not chosen.
+            Pane::ByCase if self.acts(ctx) == Kind::Review => Some(qbix_core::i18n::plural(self.round(ctx).len(), "{0} case", "{0} cases")),
+            _ => Some(qbix_core::i18n::plural(self.choice(ctx).pool.len(), "{0} case chosen", "{0} cases chosen")),
+        };
         let body = piece(move |ui: &mut Ui, out: &mut Vec<Msg>| match pane {
             Pane::Choose => self.choose_view(ui, ctx, out),
             Pane::ByCase if self.acts(ctx) == Kind::Recognition => self.recog_progress(ui, ctx),
@@ -1818,19 +1915,17 @@ impl Page {
                 let learn = module == "learn";
                 let (one, many) = (ctx.store.settings.pref("daily.learn.set").unwrap_or(""), routine::recog_sets(&ctx.store));
                 let auto = if learn { one.is_empty() } else { many.is_empty() };
-                kit::scroll(ui, "sets", |ui| {
-                    egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
-                        if kit::option(ui, t("Let the app choose"), if learn { t("The next set of your plan") } else { t("The cases you learned") }, auto) { out.push(Msg::Set(if learn { "daily.learn.set" } else { "daily.recog.sets" }, String::new())) }
-                        for (heading, sets) in Self::groups(ctx) {
-                            ui.add_space(10.0);
-                            kit::label(ui, heading);
-                            for s in sets {
-                                let on = if learn { one == s.id } else { many.contains(&s.id) };
-                                if kit::option(ui, t(&s.label), qbix_core::i18n::plural(s.count, "{0} case", "{0} cases"), on) { out.push(if learn { Msg::Set("daily.learn.set", if on { String::new() } else { s.id.clone() }) } else { Msg::RecogSet(s.id.clone()) }) }
-                            }
+                Self::list(ui, "sets", |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    if kit::option(ui, t("Let the app choose"), if learn { t("The next set of your plan") } else { t("The cases you learned") }, auto) { out.push(Msg::Set(if learn { "daily.learn.set" } else { "daily.recog.sets" }, String::new())) }
+                    for (heading, sets) in Self::groups(ctx) {
+                        ui.add_space(10.0);
+                        kit::label(ui, heading);
+                        for s in sets {
+                            let on = if learn { one == s.id } else { many.contains(&s.id) };
+                            if kit::option(ui, t(&s.label), qbix_core::i18n::plural(s.count, "{0} case", "{0} cases"), on) { out.push(if learn { Msg::Set("daily.learn.set", if on { String::new() } else { s.id.clone() }) } else { Msg::RecogSet(s.id.clone()) }) }
                         }
-                    });
+                    }
                 });
             }
         });
@@ -1844,15 +1939,20 @@ impl Page {
         Drawer { wide: matches!(pane, Pane::Set(_)), open: self.open, key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
     }
 
+    /// What a pane lists, as wide as what stands over it: its bar shows in the pane's margin.
+    fn list<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+        let mut room = kit::rest(ui);
+        room.max.x += kit::bar_room() as f32;
+        kit::place(ui, room, Align::Min, |ui| kit::scroll(ui, id, |ui| egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, add).inner)).0
+    }
+
     /// The cases to train, chosen by set: of each set its learned cases only, or all of them; or at once every learned
     /// case, or the slowest.
     fn choose_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let puzzle = Self::puzzle(ctx);
-        let pool = Self::pool(ctx);
+        let choice = self.choice(ctx);
+        let (pool, learned, recommended) = (&choice.pool, &choice.learned, &choice.recommended);
         let only_learned = Self::only_learned(ctx);
-        let learned: Vec<String> = catalog().cases.iter().filter(|c| c.puzzle() == puzzle && ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
-        let recommended: Vec<String> = training::recommend(&ctx.store, &self.stats, 8).into_iter().map(|r| r.0).collect();
-        let same = |a: &[String], b: &[String]| !a.is_empty() && a.len() == b.len() && a.iter().all(|x| b.contains(x));
+        let same = |b: &[String]| !b.is_empty() && pool.len() == b.len() && b.iter().all(|x| choice.chosen.contains(x));
         kit::with_foot(
             ui,
             "choose-clear",
@@ -1860,91 +1960,95 @@ impl Page {
             out,
             |ui, out| if kit::button(Look::Soft, None, t("Clear the choice"), false).width(W::Fill).enabled(!pool.is_empty()).show(ui).clicked() { out.push(Msg::Pool(vec![])) },
             |ui, out| {
-                ui.spacing_mut().item_spacing.y = 16.0;
-                kit::column(ui, 8.0, |ui| {
+                let whole = |ui: &mut Ui, out: &mut Vec<Msg>| kit::column(ui, 8.0, |ui| {
                     let items = [(t("Learned"), only_learned), (t("All cases"), !only_learned)];
                     if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Set("training.pick", if i == 0 { "learned" } else { "all" }.into())) }
                     ui.add_space(4.0);
-                    if kit::option(ui, t("All learned cases"), qbix_core::i18n::plural(learned.len(), "{0} case", "{0} cases"), same(&pool, &learned)) && !learned.is_empty() { out.push(Msg::Pool(learned.clone())) }
-                    if kit::option(ui, t("Recommended"), if recommended.is_empty() { t("No recommendation yet") } else { t("Your slowest learned cases") }, same(&pool, &recommended)) && !recommended.is_empty() { out.push(Msg::Pool(recommended.clone())) }
+                    if kit::option(ui, t("All learned cases"), qbix_core::i18n::plural(learned.len(), "{0} case", "{0} cases"), same(learned)) && !learned.is_empty() { out.push(Msg::Pool(learned.clone())) }
+                    if kit::option(ui, t("Recommended"), if recommended.is_empty() { t("No recommendation yet") } else { t("Your slowest learned cases") }, same(recommended)) && !recommended.is_empty() { out.push(Msg::Pool(recommended.clone())) }
                 });
-                kit::scroll(ui, "choose", |ui| {
-                    egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for (heading, sets) in Self::groups(ctx) {
-                            // A set counts its learned cases only, when those are chosen from; one without any is left out.
-                            let sets: Vec<(&qbix_core::catalog::Set, Vec<&Case>)> = sets.into_iter().map(|s| (s, catalog().cases_of_set(&s.id).filter(|c| !only_learned || ctx.store.is_learned(&c.id)).collect::<Vec<_>>())).filter(|(_, cases)| !cases.is_empty()).collect();
-                            if sets.is_empty() { continue }
-                            ui.add_space(18.0);
-                            kit::label(ui, heading);
-                            ui.add_space(8.0);
-                            ui.spacing_mut().item_spacing.y = 8.0;
-                            for (s, cases) in sets {
-                                let chosen = cases.iter().filter(|c| pool.contains(&c.id)).count();
-                                let (on, partial) = (chosen == cases.len(), chosen > 0 && chosen < cases.len());
-                                // One line: the set and how many of its cases are chosen, a press taking or leaving
-                                // them all; beside it, a button of its own opens them, to choose some.
-                                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), egui::Sense::hover());
-                                let (card, open) = (Rect::from_min_max(row.min, pos2(row.right() - 48.0 - 8.0, row.bottom())), Rect::from_min_max(pos2(row.right() - 48.0, row.top()), row.max));
-                                let bits = vec![
-                                    Bit::Text(t(&s.label), 15.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }),
-                                    Bit::Fill,
-                                    Bit::Text(format!("{chosen}/{}", cases.len()), 13.0, 500, if on || partial { acc_mute() } else { ink3() }),
-                                ];
-                                if press(Look::Chip { on }, bits).radius(10.0).padding(14.0, 0.0).id(("set", s.id.as_str())).show_at(ui, card).clicked() { out.push(Msg::ToggleSet(s.id.clone())) }
-                                let r = press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_RIGHT, 18.0, ink())]).radius(10.0).padding(0.0, 0.0).id(("open-set", s.id.as_str())).show_at(ui, open);
-                                if kit::hint(r, t("Choose its cases")).clicked() { out.push(Msg::Drawer(Some(Pane::Set(s.id.as_str())))) }
-                            }
+                let rows = |ui: &mut Ui, out: &mut Vec<Msg>| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (heading, sets) in &choice.groups {
+                        ui.add_space(18.0);
+                        kit::label(ui, heading.as_str());
+                        ui.add_space(8.0);
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        for &(s, chosen, of) in sets {
+                            let (on, partial) = (chosen == of, chosen > 0 && chosen < of);
+                            // One line: the set and how many of its cases are chosen, a press taking or leaving
+                            // them all; beside it, a button of its own opens them, to choose some.
+                            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), egui::Sense::hover());
+                            if !ui.is_rect_visible(row) { continue }
+                            let (card, open) = (Rect::from_min_max(row.min, pos2(row.right() - 48.0 - 8.0, row.bottom())), Rect::from_min_max(pos2(row.right() - 48.0, row.top()), row.max));
+                            let bits = vec![
+                                Bit::Text(t(&s.label), 15.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }),
+                                Bit::Fill,
+                                Bit::Text(format!("{chosen}/{of}"), 13.0, 500, if on || partial { acc_mute() } else { ink3() }),
+                            ];
+                            if press(Look::Chip { on }, bits).radius(10.0).padding(14.0, 0.0).id(("set", s.id.as_str())).show_at(ui, card).clicked() { out.push(Msg::ToggleSet(s.id.clone())) }
+                            let r = press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_RIGHT, 18.0, ink())]).radius(10.0).padding(0.0, 0.0).id(("open-set", s.id.as_str())).show_at(ui, open);
+                            if kit::hint(r, t("Choose its cases")).clicked() { out.push(Msg::Drawer(Some(Pane::Set(s.id.as_str())))) }
                         }
+                    }
+                };
+                let way = Some(vec2(if only_learned { -1.0 } else { 1.0 }, 0.0));
+                ui.spacing_mut().item_spacing.y = 16.0;
+                // In a low window, what stands over the sets would leave them no room: it goes along with them.
+                if ui.available_height() < 380.0 {
+                    return Self::list(ui, "choose", |ui| {
+                        whole(ui, out);
+                        crate::swap::swap(ui, "choose", only_learned, way, |ui| rows(ui, out))
                     });
-                });
+                }
+                whole(ui, out);
+                crate::swap::swap(ui, "choose", only_learned, way, |ui| Self::list(ui, "choose", |ui| rows(ui, out)));
             },
         );
     }
 
     /// A set's cases, each chosen or not by a press on its tile; the whole set at once over them.
     fn set_view(&self, ui: &mut Ui, ctx: &Ctx, id: &'static str, out: &mut Vec<Msg>) {
-        let pool = Self::pool(ctx);
+        let choice = self.choice(ctx);
         let only_learned = Self::only_learned(ctx);
-        let cases: Vec<&Case> = catalog().cases_of_set(id).filter(|c| !only_learned || ctx.store.is_learned(&c.id)).collect();
-        let chosen = cases.iter().filter(|c| pool.contains(&c.id)).count();
+        let given = |c: &Case| !only_learned || ctx.store.is_learned(&c.id);
+        let (chosen, of) = (catalog().cases_of_set(id).filter(|c| given(c) && choice.chosen.contains(&c.id)).count(), catalog().cases_of_set(id).filter(|c| given(c)).count());
         // The learned cases alone, or all: as in the choice of the sets, what shows is what is trained.
         ui.spacing_mut().item_spacing.y = 14.0;
         let items = [(t("Learned"), only_learned), (t("All cases"), !only_learned)];
         if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Set("training.pick", if i == 0 { "learned" } else { "all" }.into())) }
-        if cases.is_empty() { return kit::middle(ui, "set-cases", |ui| kit::empty(ui, t("No learned case in this set"), t("Choose among all cases to pick from every one."))) }
-        kit::scroll(ui, "set-cases", |ui| {
-            egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 14.0;
-                if kit::option(ui, t("The whole set"), tf("{0} of {1} chosen", &[&chosen, &cases.len()]), chosen == cases.len()) { out.push(Msg::ToggleSet(id.to_string())) }
-                // By group, as the algorithms show them: a case is found by its shape. Every tile as wide as the
-                // others, a short group's too: as many a row as fit at 100.
-                let groups: Vec<(String, Vec<&Case>)> = catalog().groups(id).into_iter().map(|(g, cs)| (g, cs.into_iter().filter(|c| cases.iter().any(|k| k.id == c.id)).collect::<Vec<_>>())).filter(|(_, cs)| !cs.is_empty()).collect();
-                let many = groups.len() > 1;
-                let full = ui.available_width();
-                let per = ((full + 8.0) / (100.0 + 8.0)).floor().max(1.0);
-                let w = ((full - 8.0 * (per - 1.0)) / per).floor();
-                for (group, cs) in groups {
-                    ui.scope(|ui| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
-                        if many { kit::label(ui, t(&group)); }
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                            for &c in &cs {
-                                let on = pool.contains(&c.id);
-                                let size = (w - 24.0).min(120.0);
-                                let (rect, _) = ui.allocate_exact_size(vec2(w, 12.0 + size + 8.0 + 24.0 + 10.0), egui::Sense::hover());
-                                if press(Look::Chip { on }, vec![]).radius(12.0).padding(0.0, 0.0).id(("pick-case", c.id.as_str())).show_at(ui, rect).clicked() { out.push(Msg::ToggleCase(c.id.clone())) }
-                                let pic = egui::Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 12.0), vec2(size, size));
-                                diagram::draw_case(ui, pic, c);
-                                // A learned case is marked as the algorithms mark it.
-                                kit::case_name(ui, &c.id, pos2(rect.center().x, pic.bottom() + 20.0), c.title(), w, ctx.store.is_learned(&c.id));
-                            }
-                        });
+        crate::swap::swap(ui, "set-cases", only_learned, Some(vec2(if only_learned { -1.0 } else { 1.0 }, 0.0)), |ui| if of == 0 { kit::middle(ui, "set-cases", |ui| kit::empty(ui, t("No learned case in this set"), t("Choose among all cases to pick from every one."))) } else { Self::list(ui, "set-cases", |ui| {
+            ui.spacing_mut().item_spacing.y = 14.0;
+            if kit::option(ui, t("The whole set"), tf("{0} of {1} chosen", &[&chosen, &of]), chosen == of) { out.push(Msg::ToggleSet(id.to_string())) }
+            // By group, as the algorithms show them: a case is found by its shape. Every tile as wide as the
+            // others, a short group's too: as many a row as fit at 100.
+            let groups: Vec<(String, Vec<&Case>)> = catalog().groups(id).into_iter().map(|(g, cs)| (g, cs.into_iter().filter(|c| given(c)).collect::<Vec<_>>())).filter(|(_, cs)| !cs.is_empty()).collect();
+            let many = groups.len() > 1;
+            let full = ui.available_width();
+            let per = ((full + 8.0) / (100.0 + 8.0)).floor().max(1.0);
+            let w = ((full - 8.0 * (per - 1.0)) / per).floor();
+            for (group, cs) in groups {
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    if many { kit::label(ui, t(&group)); }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                        for &c in &cs {
+                            let on = choice.chosen.contains(&c.id);
+                            let size = (w - 24.0).min(120.0);
+                            let (rect, _) = ui.allocate_exact_size(vec2(w, 12.0 + size + 8.0 + 24.0 + 10.0), egui::Sense::hover());
+                            // Hundreds of them: only those in sight are drawn.
+                            if !ui.is_rect_visible(rect) { continue }
+                            if press(Look::Chip { on }, vec![]).radius(12.0).padding(0.0, 0.0).id(("pick-case", c.id.as_str())).show_at(ui, rect).clicked() { out.push(Msg::ToggleCase(c.id.clone())) }
+                            let pic = egui::Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 12.0), vec2(size, size));
+                            diagram::draw_case(ui, pic, c);
+                            // A learned case is marked as the algorithms mark it.
+                            kit::case_name(ui, &c.id, pos2(rect.center().x, pic.bottom() + 20.0), c.title(), w, ctx.store.is_learned(&c.id));
+                        }
                     });
-                }
-            });
-        });
+                });
+            }
+        }) });
     }
 
     /// Whether a set adds its learned cases only to those trained.
@@ -1954,33 +2058,38 @@ impl Page {
         let mut rows: Vec<(&Case, Option<&CaseStats>)> = self.round(ctx).iter().filter_map(|id| catalog().case(id)).map(|c| (c, self.stats.get(&c.id))).collect();
         if rows.is_empty() { return kit::middle(ui, "by-case", |ui| kit::empty(ui, t("No attempt yet"), t("Each case's figures show here once trained."))) }
         rows.sort_by(|a, b| b.1.and_then(|s| s.mean).unwrap_or(f64::MAX).total_cmp(&a.1.and_then(|s| s.mean).unwrap_or(f64::MAX)));
-        kit::scroll(ui, "by-case", |ui| {
-            egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (c, s) in rows {
-                    kit::line(c.title().to_string()).lead(move |ui| { diagram::case(ui, c, 40.0); }).sub(s.map_or_else(|| t("Not trained yet"), |s| tf("{0} attempts · best {1}", &[&s.count, &fmt_time(s.best)]))).value(fmt_time(s.and_then(|s| s.mean))).show(ui);
-                }
-            });
+        Self::list(ui, "by-case", |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for (c, s) in rows {
+                kit::line(c.title().to_string()).lead(move |ui| { diagram::case(ui, c, 40.0); }).sub(s.map_or_else(|| t("Not trained yet"), |s| tf("{0} attempts · best {1}", &[&s.count, &fmt_time(s.best)]))).value(fmt_time(s.and_then(|s| s.mean))).show(ui);
+            }
         });
     }
 
+    /// What a module of the day asks for.
+    fn asks(module: &str) -> &'static str { match module { "learn" => "Two new cases a day", "recog" => "Name the case before the time runs out", "avg" => "Full solves, apart from the timer's", _ => "Plan the cross and a first pair" } }
+
     /// The daily training: today's parts in their order, what each asks for and how far it is, the streak over them;
     /// the start at the foot. What they are is set up in the setup, changed in the settings' pane.
-    fn daily_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+    fn daily_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) { crate::swap::swap(ui, "daily", routine::chosen(&ctx.store).is_empty(), None, |ui| self.day(ui, ctx, out)) }
+
+    fn day(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let store = &ctx.store;
         let chosen = routine::chosen(store);
         if chosen.is_empty() {
-            return Self::config(ui, "daily", out, (t("Set up the training"), true, Msg::SetupOpen), |ui, _| {
+            let start = (t("Set up the training"), true, Msg::SetupOpen);
+            if Self::wide(ctx) { return Self::day_wide(ui, ctx, start, out) }
+            return Self::config(ui, "daily", out, start, |ui, _| kit::column(ui, 8.0, |ui| {
                 kit::h2(ui, t("Choose your modules"));
                 kit::small(ui, t("A few minutes a day, a step at a time."));
-            });
+            }));
         }
         // The page is the list: the parts done, folded; the next one, large; those that follow, each a shade less.
         let tones = self.tones(ctx, &chosen);
         let all = routine::next(store).is_none();
         let [yesterday, week, _] = routine::evolution(store);
-        let now = routine::today(store).average().filter(|_| routine::done(store, "avg"));
-        let average = chosen.iter().any(|m| m == "avg") && (now.is_some() || yesterday.is_some() || week.is_some());
+        let mean = routine::today(store).average().filter(|_| routine::done(store, "avg"));
+        let average = chosen.iter().any(|m| m == "avg") && (mean.is_some() || yesterday.is_some() || week.is_some());
         let least = |i: usize| match tones[i] { None => 54.0, Some(0) if !all => 176.0, _ => 74.0 };
         let figures = if average { 116.0 } else { 0.0 };
         let need: f32 = (0..chosen.len()).map(least).sum::<f32>() + figures;
@@ -1988,25 +2097,43 @@ impl Page {
         let share = |i: usize| match tones[i] { None => 0.0, Some(0) if !all => 1.8, _ => 1.0 };
         let spare = ((ui.available_height() - need) / (0..chosen.len()).map(share).sum::<f32>().max(1.0)).clamp(0.0, 70.0);
         let over = ui.available_height() - need - spare * (0..chosen.len()).map(share).sum::<f32>();
+        let mut parts: Vec<(String, Option<usize>, f32)> = chosen.iter().enumerate().map(|(i, m)| {
+            // The last one reaches the controls, which lie on its colour.
+            (m.clone(), tones[i], least(i) + spare * share(i) + if i + 1 == chosen.len() && !average { over.max(0.0) } else { 0.0 })
+        }).collect();
+        // One taken away, in the settings, folds where it was; one more unfolds in its place.
+        let (kept, now) = (egui::Id::unique("daily-parts"), ui.ctx().cumulative_frame_nr());
+        let before: Option<Vec<(String, Option<usize>)>> = ui.data(|d| d.get_temp::<(u64, Vec<(String, Option<usize>)>)>(kept)).filter(|b| b.0 + 1 >= now && !crate::turn::arrives()).map(|b| b.1);
+        for (i, (m, tone)) in before.iter().flatten().enumerate() { if !chosen.contains(m) { parts.insert(i.min(parts.len()), (m.clone(), *tone, 0.0)) } }
         kit::wide_scroll(ui, "daily", |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for (i, m) in chosen.iter().enumerate() {
-                // The last one reaches the controls, which lie on its colour.
-                let h = least(i) + spare * share(i) + if i + 1 == chosen.len() && !average { over.max(0.0) } else { 0.0 };
-                let h = kit::glide(ui.ctx(), egui::Id::unique(("part-h", m)), h, Some(h), Spring::smooth);
-                if self.part(ui, ctx, m, tones[i], all, h) { out.push(Msg::Start(Some(m.clone()))) }
-            }
-            if average {
+            parts.retain(|(m, tone, h)| {
+                let id = ("part-h", m);
+                if before.as_ref().is_some_and(|b| !b.iter().any(|x| x.0 == *m)) { follow(ui, id, 0.0); }
+                let now = follow(ui, id, *h).max(0.0);
+                if *h == 0.0 && now < 0.5 { return false }
+                ui.scope(|ui| {
+                    // Not whole yet, or not any more: it does not go over the next one.
+                    if now < h.max(54.0) - 0.5 { ui.set_clip_rect(ui.clip_rect().intersect(Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), now)))) }
+                    if self.part(ui, ctx, m, *tone, all, now) { out.push(Msg::Start(Some(m.clone()))) }
+                });
+                true
+            });
+            let h = follow(ui, "part-figures", if average { figures.max(figures + over) } else { 0.0 });
+            if h > 0.5 {
                 let tone = tones.last().copied().flatten().unwrap_or(3);
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), figures.max(figures + over)), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 0.0, shade_of(TONES[tone]));
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
+                let shade = follow(ui, "figures-tone", TONES[tone]);
+                ui.painter().rect_filled(rect, 0.0, shade_of(shade));
                 on_tone(tone, || kit::place(ui, Rect::from_min_max(rect.min + vec2(kit::margin(), 14.0), rect.max - vec2(kit::margin(), 0.0)), Align::Min, |ui| {
+                    ui.set_clip_rect(ui.clip_rect().intersect(rect));
                     ui.spacing_mut().item_spacing.y = 8.0;
                     tx(ui, tf("Ao{0} of the day", &[&routine::avg_n(store)]), 15.0, 600, ink());
-                    kit::stats(ui, vec![(t("Today"), fmt_time(now)), (t("Yesterday"), fmt_time(yesterday)), (t("Last 7 days"), fmt_time(week))]);
+                    kit::stats(ui, vec![(t("Today"), fmt_time(mean)), (t("Yesterday"), fmt_time(yesterday)), (t("Last 7 days"), fmt_time(week))]);
                 }));
             }
         });
+        ui.data_mut(|d| d.insert_temp(kept, (now, parts.into_iter().map(|p| (p.0, p.1)).collect::<Vec<_>>())));
     }
 
     /// A part of today's training, a band across the page: what it is and asks for today, how far it is. The next to do
@@ -2033,43 +2160,46 @@ impl Page {
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, routine::name(store, m)));
         let (over, down) = crate::press::springs(ui, r.id, r.hovered() && !crate::ctx::android(), r.is_pointer_button_down_on());
         let mut pressed = r.clicked();
+        let shade = follow(ui, ("part-tone", m), tone.map_or(0.0, |i| TONES[i]));
+        let next = tone == Some(0) && !all;
         let draw = |ui: &mut Ui| {
-            let fill = tone.map_or(ground(), |i| shade_of(TONES[i]));
-            ui.painter().rect_filled(rect.expand2(vec2(0.0, 0.5)), 0.0, mix(fill, ink(), 0.04 * over + 0.08 * down));
-            let (left, right) = (rect.left() + kit::margin(), rect.right() - kit::margin());
-            let next = tone == Some(0) && !all;
-            let p = ui.painter().clone();
-            let counted = |y: f32, colour: Color| if finished {
-                kit::icon_at(&p, pos2(right - 9.0, y), icon::CHECK, 20.0, colour);
-                26.0
-            } else { crate::press::label_at(&p, pos2(right, y), egui::Align2::RIGHT_CENTER, &count, 15.0, 600, colour).width() };
-            if next {
-                // Large, its button under it, as far from the top as from the bottom of its band.
-                let name = crate::press::galley(ui, routine::name(store, m), if ctx.phone { 28.0 } else { 34.0 }, 600, ink(), right - left);
-                let what = crate::press::galley(ui, detail, 16.0, 500, ink3(), right - left - 70.0);
-                let all = name.size().y + 4.0 + what.size().y + 16.0 + 48.0;
-                let y = rect.top() + ((rect.height() - all) / 2.0).max(8.0);
-                let (a, b) = (y + name.size().y + 4.0, y + name.size().y + 4.0 + what.size().y + 16.0);
-                ui.painter().galley(pos2(left, y), name, egui::Color32::WHITE);
-                counted(a + what.size().y / 2.0, ink3());
-                ui.painter().galley(pos2(left, a), what, egui::Color32::WHITE);
-                let begun = routine::chosen(store).iter().any(|m| routine::progress(store, m).0 > 0);
-                let label = t(if n > 0 { "Continue" } else if begun { "Next" } else { "Start" });
-                let w = if ctx.phone { right - left } else { 240.0 };
-                pressed |= press(Look::Primary, vec![Bit::Text(label, 16.0, 600, on_acc())]).radius(12.0).id(("part-go", m)).show_at(ui, Rect::from_min_size(pos2(left, b), vec2(w, 48.0))).clicked();
-            } else if tone.is_none() {
-                // Done: folded to its name.
-                crate::press::label_at(&p, pos2(left, rect.center().y), egui::Align2::LEFT_CENTER, routine::name(store, m), 17.0, 500, ink3());
-                counted(rect.center().y, ok());
-            } else {
-                let w = counted(rect.center().y, if finished { ink() } else { ink2() });
-                let name = crate::press::galley1(ui, routine::name(store, m), 18.0, 600, ink(), right - left - w - 14.0);
-                let what = crate::press::galley1(ui, detail, 14.0, 500, ink3(), right - left - w - 14.0);
-                let y = rect.center().y - (name.size().y + 1.0 + what.size().y) / 2.0;
-                let under = y + name.size().y + 1.0;
-                ui.painter().galley(pos2(left, y), name, egui::Color32::WHITE);
-                ui.painter().galley(pos2(left, under), what, egui::Color32::WHITE);
-            }
+            ui.painter().rect_filled(rect.expand2(vec2(0.0, 0.5)), 0.0, mix(shade_of(shade), ink(), 0.04 * over + 0.08 * down));
+            // The next one says more, one done less: its words change as it does.
+            kit::place(ui, rect, Align::Min, |ui| crate::swap::swap(ui, ("part-words", m), (next, tone.is_none()), None, |ui| {
+                let (left, right) = (rect.left() + kit::margin(), rect.right() - kit::margin());
+                let p = ui.painter().clone();
+                let counted = |y: f32, colour: Color| if finished {
+                    kit::icon_at(&p, pos2(right - 9.0, y), icon::CHECK, 20.0, colour);
+                    26.0
+                } else { crate::press::label_at(&p, pos2(right, y), egui::Align2::RIGHT_CENTER, &count, 15.0, 600, colour).width() };
+                if next {
+                    // Large, its button under it, as far from the top as from the bottom of its band.
+                    let name = crate::press::galley(ui, routine::name(store, m), if ctx.phone { 28.0 } else { 34.0 }, 600, ink(), right - left);
+                    let what = crate::press::galley(ui, detail, 16.0, 500, ink3(), right - left - 70.0);
+                    let all = name.size().y + 4.0 + what.size().y + 16.0 + 48.0;
+                    let y = rect.top() + ((rect.height() - all) / 2.0).max(8.0);
+                    let (a, b) = (y + name.size().y + 4.0, y + name.size().y + 4.0 + what.size().y + 16.0);
+                    ui.painter().galley(pos2(left, y), name, egui::Color32::WHITE);
+                    counted(a + what.size().y / 2.0, ink3());
+                    ui.painter().galley(pos2(left, a), what, egui::Color32::WHITE);
+                    let begun = routine::chosen(store).iter().any(|m| routine::progress(store, m).0 > 0);
+                    let label = t(if n > 0 { "Continue" } else if begun { "Next" } else { "Start" });
+                    let w = if ctx.phone { right - left } else { 240.0 };
+                    pressed |= press(Look::Primary, vec![Bit::Text(label, 16.0, 600, on_acc())]).radius(12.0).id(("part-go", m)).show_at(ui, Rect::from_min_size(pos2(left, b), vec2(w, 48.0))).clicked();
+                } else if tone.is_none() {
+                    // Done: folded to its name.
+                    crate::press::label_at(&p, pos2(left, rect.center().y), egui::Align2::LEFT_CENTER, routine::name(store, m), 17.0, 500, ink3());
+                    counted(rect.center().y, ok());
+                } else {
+                    let w = counted(rect.center().y, if finished { ink() } else { ink2() });
+                    let name = crate::press::galley1(ui, routine::name(store, m), 18.0, 600, ink(), right - left - w - 14.0);
+                    let what = crate::press::galley1(ui, detail, 14.0, 500, ink3(), right - left - w - 14.0);
+                    let y = rect.center().y - (name.size().y + 1.0 + what.size().y) / 2.0;
+                    let under = y + name.size().y + 1.0;
+                    ui.painter().galley(pos2(left, y), name, egui::Color32::WHITE);
+                    ui.painter().galley(pos2(left, under), what, egui::Color32::WHITE);
+                }
+            }));
         };
         match tone { Some(i) => on_tone(i, || draw(ui)), None => draw(ui) }
         pressed
@@ -2087,17 +2217,16 @@ impl Page {
         };
         let plan = routine::plan(store, &Self::puzzle(ctx)).unwrap_or_default();
         let plan_label = format!("{}{}", Self::method(ctx).map_or_else(String::new, |m| t(&m.name)), if plan.is_empty() { String::new() } else { format!(" · {}", plan.iter().map(|s| set_name(s)).collect::<Vec<_>>().join(", ")) });
-        kit::scroll(ui, "daily-settings", |ui| {
-            egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                if kit::pick(ui, t("Plan"), plan_label) { out.push(Msg::SetupOpen) }
-                ui.add_space(16.0);
-                for (m, name) in routine::MODULES {
-                    let on = chosen.iter().any(|x| x == m);
-                    let sub = t(match m { "learn" => "Two new cases a day", "recog" => "Name the case before the time runs out", "avg" => "Full solves, apart from the timer's", _ => "Plan the cross and a first pair" });
-                    if kit::option(ui, t(name), sub, on) { out.push(Msg::Module(m.into())) }
-                    if !on { continue }
+        Self::list(ui, "daily-settings", |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            if kit::pick(ui, t("Plan"), plan_label) { out.push(Msg::SetupOpen) }
+            ui.add_space(16.0);
+            for (m, name) in routine::MODULES {
+                let on = chosen.iter().any(|x| x == m);
+                if kit::option(ui, t(name), t(Self::asks(m)), on) { out.push(Msg::Module(m.into())) }
+                fold(ui, ("daily-options", m), on, |ui| {
                     match m {
+                        _ if !on => {}
                         "learn" => {
                             if kit::pick(ui, t("Set"), set_name(store.settings.pref("daily.learn.set").unwrap_or(""))) { out.push(Msg::Drawer(Some(Pane::Sets("learn")))) }
                         }
@@ -2116,15 +2245,15 @@ impl Page {
                             pills(ui, "daily.cross.moves", routine::cross_moves(store).to_string(), routine::CROSS_MOVES.iter().map(|n| (tf("{0} moves", &[n]), n.to_string())).collect(), out);
                         }
                     }
-                    ui.add_space(12.0);
-                }
-                // The modules made here, then those that come with the app.
-                ui.add_space(8.0);
-                kit::label(ui, t("Modules"));
-                for m in store.settings.modules.iter().cloned().chain(modules::ready(&Self::puzzle(ctx)).into_iter().map(|r| r.0)) {
-                    if kit::option(ui, m.title(), Self::summary(&m), chosen.contains(&m.id)) { out.push(Msg::Module(m.id)) }
-                }
-            });
+                    if on { ui.add_space(4.0) }
+                });
+            }
+            // The modules made here, then those that come with the app.
+            ui.add_space(8.0);
+            kit::label(ui, t("Modules"));
+            for m in store.settings.modules.iter().cloned().chain(modules::ready(&Self::puzzle(ctx)).into_iter().map(|r| r.0)) {
+                if kit::option(ui, m.title(), Self::summary(&m), chosen.contains(&m.id)) { out.push(Msg::Module(m.id)) }
+            }
         });
     }
 
@@ -2294,19 +2423,14 @@ impl Page {
                 f(&mut new);
                 out.push(Msg::TrainingDraft(Box::new(new)));
             };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                if press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 18.0, ink())]).width(W::Fixed(36.0)).height(36.0).radius(18.0).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::TrainingCancel) }
-                kit::h2(ui, t(if kept { "Edit the training" } else { "New training" }));
-            });
             kit::sec(ui, t("Name"), None, |ui| {
                 let mut name = d.name.clone();
                 if kit::field(ui, &t("Training"), &mut name).changed() { change(out, &|d| d.name = name.chars().take(40).collect()) }
             });
-            if !d.modules.is_empty() {
+            fold(ui, "training-parts", d.modules.is_empty(), |ui| if !d.modules.is_empty() {
                 kit::sec(ui, t("Its modules, in this order"), None, |ui| {
-                    kit::rows(ui, |ui| for (i, id) in d.modules.iter().enumerate() {
-                        let Some(m) = modules::find(&ctx.store, id) else { continue };
+                    kit::rows(ui, |ui| shelf(ui, "training-parts", &Self::part_keys(d), |ui, i| {
+                        let Some(m) = modules::find(&ctx.store, &d.modules[i]) else { return };
                         let tool = |ui: &mut Ui, glyph: char, tip: &str, on: bool| {
                             let r = press(Look::Soft, vec![Bit::Icon(glyph, 16.0, if on { ink2() } else { fade(ink3(), 0.4) })]).width(W::Fixed(40.0)).height(40.0).padding(0.0, 0.0).radius(12.0).enabled(on).id(("training-part", tip, i)).show(ui);
                             kit::hint(r, t(tip)).clicked()
@@ -2318,9 +2442,9 @@ impl Page {
                         }).show(ui);
                         if up { change(out, &|d| d.modules.swap(i - 1, i)) }
                         if gone { change(out, &|d| { d.modules.remove(i); }) }
-                    });
+                    }));
                 });
-            }
+            });
             kit::sec(ui, t("Add a module"), None, |ui| {
                 kit::column(ui, 8.0, |ui| {
                     if kit::button(Look::Soft, Some(icon::PLUS), t("Create a module"), false).width(W::Fill).height(48.0).show(ui).clicked() { out.push(Msg::ModuleEdit(None)) }
@@ -2334,12 +2458,19 @@ impl Page {
         });
     }
 
+    /// The cases of the module being edited, from each of where they can come, and which of those it has.
+    fn pools_of(&self, ctx: &Ctx, m: &Module) -> (std::rc::Rc<[Vec<String>; 4]>, usize) {
+        let pools = self.pools.get(ctx, m.clone(), || wide::FROM.map(|(from, _)| Module { from: from.into(), ..m.clone() }.pool(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64)));
+        (pools, wide::FROM.iter().position(|f| f.0 == m.from).unwrap_or(0))
+    }
+
     /// A module's settings, all of them: its name, what it trains and on what, how it goes, what ends it, and whether
     /// it is part of the daily training.
     fn editor_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let Some(m) = &ctx.store.settings.module else { return };
         if Self::wide(ctx) { return self.editor_wide(ui, ctx, m, out) }
-        let empty = m.has_cases() && m.from == "picked" && self.round(ctx).is_empty();
+        let (pools, at) = self.pools_of(ctx, m);
+        let empty = m.has_cases() && m.from == "picked" && pools[at].is_empty();
         let save = if empty { (t("Choose cases first"), false, Msg::ModuleSave) } else { (t("Save"), true, Msg::ModuleSave) };
         Self::config(ui, "module-editor", out, save, |ui, out| {
             let change = |out: &mut Vec<Msg>, f: &dyn Fn(&mut Module)| {
@@ -2347,11 +2478,6 @@ impl Page {
                 f(&mut new);
                 out.push(Msg::ModuleDraft(Box::new(new)));
             };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                if press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 18.0, ink())]).width(W::Fixed(36.0)).height(36.0).radius(18.0).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::ModuleCancel) }
-                kit::h2(ui, t(if modules::exists(&ctx.store, &m.id) { "Edit the module" } else { "New module" }));
-            });
             kit::sec(ui, t("Name"), None, |ui| {
                 let mut name = m.name.clone();
                 if kit::field(ui, &t(Self::name_of(Self::kind(ctx))), &mut name).changed() { change(out, &|m| m.name = name.chars().take(40).collect()) }
@@ -2362,17 +2488,17 @@ impl Page {
                 let items: Vec<(String, bool)> = kinds.iter().map(|k| (t(k.1), k.0 == m.kind)).collect();
                 if let Some(i) = kit::pills(ui, &items) { change(out, &|m| m.kind = kinds[i].0.into()) }
             });
-            if m.has_cases() {
+            fold(ui, "module-cases", m.has_cases(), |ui| {
+                if !m.has_cases() { return }
                 kit::sec(ui, t("Cases"), None, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    let from = [("learned", "Learned"), ("slowest", "Slowest"), ("due", "Due for review"), ("picked", "My choice")];
-                    let items: Vec<(String, bool)> = from.iter().map(|f| (t(f.1), f.0 == m.from)).collect();
-                    if let Some(i) = kit::pills(ui, &items) { change(out, &|m| m.from = from[i].0.into()) }
-                    let n = qbix_core::i18n::plural(self.round(ctx).len(), "{0} case", "{0} cases");
-                    if m.from != "picked" { kit::small(ui, tf("{0} now", &[&n])); } else if kit::pick(ui, t("Choose cases"), n) { out.push(Msg::Drawer(Some(Pane::Choose))) }
+                    let items: Vec<(String, bool)> = wide::FROM.iter().map(|f| (t(f.1), f.0 == m.from)).collect();
+                    if let Some(i) = kit::pills(ui, &items) { change(out, &|m| m.from = wide::FROM[i].0.into()) }
+                    let n = qbix_core::i18n::plural(pools[at].len(), "{0} case", "{0} cases");
+                    fold(ui, "module-from", m.from == "picked", |ui| if m.from != "picked" { kit::small(ui, tf("{0} now", &[&n])); } else if kit::pick(ui, t("Choose cases"), n) { out.push(Msg::Drawer(Some(Pane::Choose))) });
                 });
-            }
-            match m.kind.as_str() {
+            });
+            fold(ui, "module-kind", m.kind.as_str(), |ui| match m.kind.as_str() {
                 "recognition" => {
                     Self::pace(ui, ctx, out);
                     Self::view_settings(ui, ctx, out);
@@ -2387,16 +2513,16 @@ impl Page {
                     });
                 }
                 _ => {}
-            }
+            });
             kit::sec(ui, t("What ends it"), None, |ui| {
                 ui.spacing_mut().item_spacing.y = 12.0;
                 let items = [(t("Tries"), m.goal > 0 && !m.minutes), (t("Minutes"), m.goal > 0 && m.minutes), (t("No end"), m.goal == 0)];
                 if let Some(i) = kit::segments_of(ui, &items, true) { change(out, &|m| (m.goal, m.minutes) = [(20, false), (5, true), (0, false)][i]) }
-                if m.goal > 0 {
-                    let (most, step) = if m.minutes { (60.0, 1.0) } else { (100.0, 1.0) };
+                fold(ui, "module-goal", m.goal > 0, |ui| {
+                    if m.goal == 0 { return }
                     let text = if m.minutes { format!("{} min", m.goal) } else { qbix_core::i18n::plural(m.goal as usize, "{0} try", "{0} tries") };
-                    if let Some(v) = kit::slider(ui, t("How much"), text, m.goal as f32, 1.0..=most, step) { change(out, &|m| m.goal = v as u32) }
-                }
+                    if let Some(v) = kit::slider(ui, t("How much"), text, m.goal as f32, 1.0..=if m.minutes { 60.0 } else { 100.0 }, 1.0) { change(out, &|m| m.goal = v as u32) }
+                });
             });
             let daily = routine::in_daily(&ctx.store, &m.id);
             if kit::option(ui, t("In the daily training"), t("One of the parts of each day"), daily) { out.push(Msg::Module(m.id.clone())) }
@@ -2777,7 +2903,7 @@ impl Page {
         kit::sec(ui, t("Case view"), None, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             if let Some(m) = Self::view_choice(ui, shown.solid, true) { out.push(m) }
-            if shown.solid && kit::option(ui, t("Hidden stickers"), t("The stickers of the far sides that matter, beside the cube"), shown.hints) { out.push(Self::hints_toggle(shown.hints)) }
+            fold(ui, "hidden", shown.solid, |ui| if shown.solid && kit::option(ui, t("Hidden stickers"), t("The stickers of the far sides that matter, beside the cube"), shown.hints) { out.push(Self::hints_toggle(shown.hints)) });
         });
     }
 

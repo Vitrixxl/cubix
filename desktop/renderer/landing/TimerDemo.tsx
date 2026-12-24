@@ -5,7 +5,7 @@
  * The part comes in full of colour, which goes down to where it rests, the solves riding on it, as the page scrolls.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { cn } from "@/lib/utils";
+import { clsx as cn } from "cn/lite";
 import { tr } from "../../../src/client/i18n";
 import { Spot, burst, clamp, put, useScrub } from "./moves";
 
@@ -41,7 +41,8 @@ export function TimerDemo({ title, children }: { title: ReactNode; children: Rea
 
   // The colour's edge and the digits, written as they change rather than drawn again by React sixty times a second.
   const edge = (share: number) => pad.current?.style.setProperty("--edge", String(share));
-  const digits = (text: string) => pad.current?.querySelectorAll("[data-digits]").forEach((node) => (node.textContent = text));
+  // In the text they already are: a new one would be lost to what draws the page.
+  const digits = (text: string) => pad.current?.querySelectorAll("[data-digits]").forEach((node) => (node.firstChild!.nodeValue = text));
   // How much of the part above it the colour still fills.
   useScrub(pad, ({ top }) => {
     const full = 1 - clamp((innerHeight - top) / (innerHeight * 0.85));
@@ -74,6 +75,8 @@ export function TimerDemo({ title, children }: { title: ReactNode; children: Rea
   }, [phase]);
 
   const go = (next: Phase) => {
+    // No frame of the phase before writes over what this one shows.
+    cancelAnimationFrame(frame.current);
     from.current = performance.now();
     if (next === "rest") edge(1);
     setPhase(next);

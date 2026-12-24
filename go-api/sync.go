@@ -96,8 +96,16 @@ func parseJSONText(v any, fallback string) (any, error) {
 	return value, nil
 }
 
+// syncRows: the most changes of a page, and of a packed one (pack.go): at a sixth of the weight, a year of solves
+// comes in two round trips rather than twenty.
+const syncRows, syncPackedRows = 500, 5000
+
 func syncPull(db *Conn, uid string, after int64, learningGroups bool, journey bool) (M, error) {
-	rows, err := dbAll(db, "SELECT * FROM sync_changes WHERE user_id=? AND seq>? ORDER BY seq LIMIT 500", uid, after)
+	return syncPage(db, uid, after, syncRows, learningGroups, journey)
+}
+
+func syncPage(db *Conn, uid string, after int64, limit int, learningGroups bool, journey bool) (M, error) {
+	rows, err := dbAll(db, "SELECT * FROM sync_changes WHERE user_id=? AND seq>? ORDER BY seq LIMIT ?", uid, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +115,7 @@ func syncPull(db *Conn, uid string, after int64, learningGroups bool, journey bo
 			cursor = seq
 		}
 	}
-	more := len(rows) == 500
+	more := len(rows) == limit
 	// At most one indexed lookup per entity kind, rather than a query per change.
 	// JSON binds the bounded page's IDs without generating hundreds of SQL variants.
 	type key struct {
@@ -178,6 +186,21 @@ func syncPull(db *Conn, uid string, after int64, learningGroups bool, journey bo
 		changes = append(changes, M{"kind": table, "id": row["entity_id"], "value": v})
 	}
 	return M{"changes": changes, "cursor": cursor, "more": more}, nil
+}
+
+// syncPacked: the native app's sync, one answer for both ways: the ids of what it just uploaded (`result`, syncPush's; nil
+// when it only pulls), then every change since its cursor, its own included.
+func syncPacked(db *Conn, uid string, after int64, result any) (any, error) {
+	page, err := syncPage(db, uid, after, syncPackedRows, true, true)
+	if err != nil {
+		return nil, err
+	}
+	results, _ := asArray(idx(result, "results"))
+	ids := make([]int64, len(results))
+	for i, r := range results {
+		ids[i], _ = asInt(idx(idx(r, "value"), "id"))
+	}
+	return packPage(ids, page), nil
 }
 
 // copyJSON is Value::clone.

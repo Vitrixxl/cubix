@@ -6,7 +6,8 @@ on wgpu, drawn by the app itself, no web view. It talks to the same Go API as th
 - `core/`: everything without an interface. Puzzles and events (`data/puzzles.json`), scrambles of every type
   (`scrambler/`), step training (cross, XCross, EOLine…), the algorithm catalogue (`data/catalog.json`) and the solving
   methods, the timer, times and averages, the store kept on the device and its synchronisation with the account
-  (`/api/sync`), the app's socket (duel, matches, messages), the daily scramble (the web's exactly), awards and levels,
+  (`/api/sync`, its pages packed by `go-api/pack.go` and read by `pack.rs`), the app's socket (duel, matches, messages,
+  and the API's own requests while it is open), the daily scramble (the web's exactly), awards and levels,
   spaced repetition, blindfolded memo (Speffz), the analysis of smart cube solves (CFOP steps), other timers' exports,
   and the smart cubes' protocols (GAN, MoYu, QiYi, Giiker, GoCube), tested on captures of real cubes.
 - `ui/`: the interface, in egui. Each page keeps its state and answers messages (`update`); a frame draws the pages
@@ -16,7 +17,8 @@ on wgpu, drawn by the app itself, no web view. It talks to the same Go API as th
   as a menu at its right on a phone), the pages (Timer, Training, Algs, Challenges, Social, Profile, Settings, Guides,
   Smart cubes), their shared pieces (`kit.rs`: sections, lines under hairlines, stats, cards, two columns), the look
   (`theme.rs`: a flat neutral ground by night or by day, one accent out of seven, Hanken Grotesk; no gradient, no
-  glow), the 3D cube and the case diagrams, the Bluetooth radio (btleplug, desktop only).
+  glow), the 3D cube and the case diagrams (the other puzzles', `assets/cases`, embedded by `build.rs` as shapes, a hundredth of
+  their pixels' weight), the icons (Lucide's font cut to those of `icon.rs`, `bun desktop/scripts/cut-icons.ts`), the Bluetooth radio (btleplug, desktop only).
 - `bench/`: the workshop's tool, in nothing that ships (below).
 - `host/`: the app in a window of its own (winit, egui-winit, egui-wgpu), on the desktop and as Android's
   NativeActivity; the desktop binary is `qbix`.
@@ -38,7 +40,7 @@ person has signed in there. The server is set in Settings › Account (the produ
 `http://127.0.0.1:47130`: Profile signs in with any seeded username (dev, coach, lena_speed…).
 
 Development helpers: `QBIX_SECTION=algs|training|challenges|social|profile|settings|help|devices` opens on a page,
-`QBIX_STATE=session|solves|sessions|cross|menu` on the timer's drawer or menu, `QBIX_CASE="OLL 27"` on a case, `QBIX_SETUP=0|1|2` on a step of the training's setup, `QBIX_PANE=daily|choose` on its daily settings or the choice of cases, `QBIX_MODULE=ready:pll` runs a training module, `QBIX_EDIT=ready:pll` opens its settings;
+`QBIX_STATE=session|solves|sessions|cross|menu` on the timer's drawer or menu, `QBIX_CASE="OLL 27"` on a case, `QBIX_SETUP=0|1|2` on a step of the training's setup, `QBIX_PANE=daily|choose` on its daily settings or the choice of cases, `QBIX_MODULE=ready:pll` runs a training module, `QBIX_EDIT=ready:pll` opens its settings; `QBIX_RADIO=demo|lost|off` plays a Bluetooth radio (three cubes to connect to, one that goes out of reach, none);
 `./desk.sh out.png` runs it full screen on Hyprland and captures it.
 
 `bench/` is the app without a window, on a clock moved by hand: a script presses, waits and looks. It films a motion
@@ -49,12 +51,20 @@ with them (cut, out of the window, one over another), and times the frames. Run 
 cargo build --profile quick -p qbix-bench
 target/quick/qbix-bench --size 392x844 "tap @TARGET; settle; texts; film menu 0.05; tap @ELLIPSIS; settle; cut"
 target/quick/qbix-bench --data ~/some/folder "settle; time algs; tap Algs; wait 1; end"   # a copy of its qbix.json
+bench/audit.sh ~/some/folder /tmp/audit "settings|help" "360x640 844x390" "de"            # nothing after the folders: everything
 ```
+
+`bench/audit.sh` opens every screen, tab, panel and dialog at eight sizes in English, French and German, and lists what is
+cut, one over another or out of the window, with a picture of each such window: run it after a change of layout, and add
+a line to its `screens` with a new screen.
+
+`bun scripts/weigh.ts` weighs what the app, or the site, puts on the network: a proxy that counts each request's bytes, and
+can play a slow line. Point a copy of a `qbix.json` at its port.
 
 ## Android
 
 ```sh
-./android/build.sh            # x86_64 and arm64 → target/qbix.apk
+./android/build.sh            # x86_64 and arm64 → target/qbix.apk, and target/qbix-arm64.apk for the phones
 ./android/build.sh arm64      # a phone only
 adb install -r target/qbix.apk
 ./android/build.sh play       # → target/qbix.aab, for the Play Store
@@ -62,6 +72,7 @@ adb install -r target/qbix.apk
 
 A NativeActivity, no Java. The script uses a Rust toolchain with the Android targets and a JDK kept in
 `~/.local/share/qbix-toolchain` (apart from the system's), the SDK and NDK of `~/Android/Sdk`, and signs with a debug key.
-The site's APK installs its own updates; the Play build has neither the build number nor the permission to install, so
+The site offers a phone the arm64 APK, half the weight; `qbix.apk` runs on any processor, and the apps installed before the
+other existed update to it. The site's APK installs its own updates; the Play build has neither the build number nor the permission to install, so
 Play brings them. It is signed with the upload key `upload.keystore` of that folder (its password in `upload.pass`),
 made on the first run: keep a copy of both, Play knows the app's uploads by it.

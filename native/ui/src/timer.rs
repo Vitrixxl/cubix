@@ -134,7 +134,7 @@ pub struct Page {
     numbers: Memo<(Context, Option<i64>), Vec<(String, Option<f64>)>>,
     /// The session open in the drawer, and the sessions listed there: each its name, its solves, their best and mean.
     told: Memo<Option<i64>, Told>,
-    listed: Memo<Context, Vec<(i64, String, usize, Option<f64>, Option<f64>)>>,
+    listed: Memo<Context, Vec<(i64, String, String)>>,
     /// The record a competition's round is held against, but for the round itself.
     record_of: Memo<(Context, Option<i64>), Option<f64>>,
     /// The last solve taking its place among the steps.
@@ -271,7 +271,7 @@ impl Page {
         if due > self.beeped { crate::ctx::beep() }
         self.beeped = due;
         self.follow();
-        (moving || self.timer.needs_ticks() || self.fmc.is_some(), task)
+        (moving || self.timer.needs_ticks(), task)
     }
 
     /// ponytail: the thousand newest of a session are listed; a list drawing only what shows if more are wanted.
@@ -634,7 +634,13 @@ impl Page {
 
     /// Whether the timer is in the middle of something a page change would lose.
     pub fn running(&self) -> bool { self.timer.phase == Phase::Running }
-    pub fn busy(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Inspecting | Phase::Holding | Phase::Ready) || self.fmc.is_some() }
+    pub fn busy(&self) -> bool { self.timer.needs_ticks() }
+
+    /// How soon what the page shows changes by itself, when nothing of it moves: a time that counts, an attempt's clock.
+    pub fn beat(&self, ctx: &Ctx) -> Option<Duration> {
+        if self.running() { return Some(if ctx.store.settings.hide_running { Duration::from_millis(250) } else { qbix_core::timer::BEAT }) }
+        self.fmc.map(|_| Duration::from_millis(250))
+    }
 
     fn is_open(&self) -> bool { self.open.unwrap_or(false) }
 
@@ -1427,7 +1433,7 @@ impl Page {
             let by = ctx.store.by_session();
             ctx.store.sessions_of("playground", c).rev().map(|s| {
                 let (all, first) = by.get(&s.id).copied().unwrap_or((Default::default(), s.created_at.0));
-                (s.id, title_of(s, first), all.count, all.best(), all.mean())
+                (s.id, title_of(s, first), format!("{} · {} {} · {} {}", qbix_core::i18n::plural(all.count, "{0} solve", "{0} solves"), t("best"), fmt_time(all.best()), t("mean"), fmt_time(all.mean())))
             }).collect()
         });
         let name = self.name.clone().unwrap_or_else(|| current.and_then(|id| ctx.store.session_row(id)).and_then(|s| s.name.clone()).unwrap_or_default());
@@ -1459,10 +1465,9 @@ impl Page {
                 kit::scroll(ui, "sessions", |ui| {
                     egui::Frame::new().inner_margin(egui::Margin { right: kit::bar_room(), ..Default::default() }).show(ui, |ui| {
                         kit::rows(ui, |ui| {
-                            for (id, title, count, b, m) in sessions.iter() {
+                            for (id, title, sub) in sessions.iter() {
                                 let on = Some(*id) == current;
-                                let sub = format!("{} · {} {} · {} {}", qbix_core::i18n::plural(*count, "{0} solve", "{0} solves"), t("best"), fmt_time(*b), t("mean"), fmt_time(*m));
-                                let mut line = kit::line(title.clone()).sub(sub);
+                                let mut line = kit::line(title.clone()).sub(sub.clone());
                                 if on { line = line.right(|ui| { kit::icon_label(ui, icon::CHECK, 15.0, ink()); }) } else { line = line.on(true) }
                                 if line.show(ui) { out.push(Msg::Switch(*id)) }
                             }

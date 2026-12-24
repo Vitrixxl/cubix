@@ -12,11 +12,13 @@ struct Kept {
     key: Id,
     /// The frame it was last drawn in: not the one before, and it is seen for the first time again.
     at: u64,
-    width: f32,
+    /// The room it had, and the room what left had: one may be wider than the other.
+    room: Rect,
+    before: Rect,
+    /// Where the room began as the change was made: what leaves follows the page if that scrolls meanwhile.
+    since: Pos2,
     last: Vec<ClippedShape>,
     left: Vec<ClippedShape>,
-    /// Where each was drawn: what leaves follows the page if that scrolls meanwhile.
-    corners: [Pos2; 2],
     way: Option<Vec2>,
     /// How far what comes has come.
     k: Spring,
@@ -32,35 +34,42 @@ pub fn swap<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, key: imp
 /// second's, taking what is under them along. What draws nothing takes no room.
 pub fn fold<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, key: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui) -> R) -> R { run(ui, Id::unique(id), Id::unique(key), None, true, add) }
 
+/// Goes on `takes` further down, the gap that follows with it: from nothing at all to what a thing as tall would take,
+/// nothing jumps under it. What is drawn after keeps its ids either way.
+pub(crate) fn takes_up(ui: &mut Ui, room: Rect, takes: f32, gap: f32) {
+    if takes <= 0.5 { return ui.skip_ahead_auto_ids(1) }
+    let bottom = room.top() - gap + takes;
+    ui.advance_cursor_after_rect(Rect::from_min_max(pos2(room.left(), room.top().min(bottom)), pos2(room.right(), bottom)));
+}
+
 fn run<R>(ui: &mut Ui, id: Id, key: Id, way: Option<Vec2>, fold: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
-    let kept = ui.data_mut(|d| d.get_temp_mut_or_insert_with(id.with("swap"), || Arc::new(Mutex::new(Kept { key, at: 0, width: 0.0, last: vec![], left: vec![], corners: [Pos2::ZERO; 2], way: None, k: Spring::smooth(1.0), tall: [0.0; 3] }))).clone());
+    let kept = ui.data_mut(|d| d.get_temp_mut_or_insert_with(id.with("swap"), || Arc::new(Mutex::new(Kept { key, at: 0, room: Rect::NOTHING, before: Rect::NOTHING, since: Pos2::ZERO, last: vec![], left: vec![], way: None, k: Spring::smooth(1.0), tall: [0.0; 3] }))).clone());
     let room = ui.available_rect_before_wrap();
     let (now, dt, px) = (ctx.cumulative_frame_nr(), ui.input(|i| i.stable_dt).min(1.0 / 20.0), ctx.pixels_per_point());
-    // Across, it goes past the page's margins, to the window's sides.
-    let clip = ui.clip_rect().intersect(if fold { Rect::EVERYTHING } else { room.expand2(vec2(crate::kit::margin(), 0.0)) });
-    // Among a page's lines, no more is seen than the room they take.
-    let folded = |tall: f32| clip.intersect(Rect::from_min_max(pos2(clip.left(), room.top() - 4.0), pos2(clip.right(), room.top() + tall.max(0.0) + 4.0)));
-    let (k, come, from) = {
+    let (k, come, from, clip) = {
         let mut s = kept.lock().unwrap();
         let s = &mut *s;
-        if crate::turn::arrives() || s.at + 1 < now || (s.width - room.width()).abs() > 0.5 {
+        if crate::turn::arrives() || s.at + 1 < now || (s.key == key && (s.room.width() - room.width()).abs() > 0.5) {
             s.k.set(1.0);
         } else if s.key != key {
             std::mem::swap(&mut s.left, &mut s.last);
-            (s.way, s.tall[0], s.corners[1]) = (way, s.tall[2], s.corners[0]);
+            (s.way, s.tall[0], s.before, s.since) = (way, s.tall[2], s.room, room.min);
             s.k.set(0.0);
             s.k.to(1.0);
         }
-        (s.key, s.at, s.width, s.corners[0]) = (key, now, room.width(), room.min);
+        (s.key, s.at, s.room) = (key, now, room);
         if s.k.step(dt) { ctx.request_repaint() } else { s.left.clear() }
-        let k = if s.left.is_empty() && !fold { 1.0 } else { s.k.value.clamp(0.0, 1.0) };
+        let k = if s.left.is_empty() && s.way.is_some() { 1.0 } else { s.k.value.clamp(0.0, 1.0) };
+        // Across, it goes past the page's margins, to the window's sides.
+        let clip = ui.clip_rect().intersect(if fold { Rect::EVERYTHING } else if k < 1.0 { room.union(s.before).expand2(vec2(crate::kit::margin(), 0.0)) } else { room.expand2(vec2(crate::kit::margin(), 0.0)) });
         let whole = |v: Vec2| ((v * clip.size()) * px).round() / px;
+        // Among a page's lines, no more is seen than the room they take.
+        let clip = if fold && k < 1.0 { clip.intersect(Rect::from_min_max(pos2(clip.left(), room.top() - 4.0), pos2(clip.right(), room.top() + s.tall[2].max(0.0) + 4.0))) } else { clip };
+        let along = ((room.min - s.since) * px).round() / px;
         let gone = s.way.map(|w| whole(w * -k));
         // The two touch: what one leaves the other takes.
         let come = s.way.filter(|_| k < 1.0).zip(gone).map(|(w, g)| g + whole(w));
-        let along = ((room.min - s.corners[1]) * px).round() / px;
-        let clip = if fold { folded(s.tall[2]) } else { clip };
         let from = ctx.graphics_mut(|g| {
             let list = g.entry(layer);
             let from = list.next_idx().0;
@@ -77,7 +86,7 @@ fn run<R>(ui: &mut Ui, id: Id, key: Id, way: Option<Vec2>, fold: bool, add: impl
             }
             from
         });
-        (k, come, from)
+        (k, come, from, clip)
     };
     let start = ctx.graphics_mut(|g| g.entry(layer).next_idx().0);
     let draw = |ui: &mut Ui| {
@@ -87,16 +96,13 @@ fn run<R>(ui: &mut Ui, id: Id, key: Id, way: Option<Vec2>, fold: bool, add: impl
     let r = if fold {
         let mut inner = ui.new_child(UiBuilder::new().max_rect(room));
         let tall = kept.lock().unwrap().tall;
-        if k < 1.0 { inner.set_clip_rect(folded(tall[2])) }
+        if k < 1.0 { inner.set_clip_rect(clip) }
         let r = draw(&mut inner);
         let (gap, used) = (ui.spacing().item_spacing.y, inner.min_rect().height());
         // The gap under it comes and goes with it.
         let whole = |h: f32| if h > 0.5 { h + gap } else { 0.0 };
         let takes = whole(tall[0]) + (whole(used) - whole(tall[0])) * k;
-        if takes > 0.5 {
-            ui.expand_to_include_rect(Rect::from_min_size(room.min, vec2(room.width(), (takes - gap).max(0.0))));
-            ui.add_space(takes);
-        }
+        takes_up(ui, room, takes, gap);
         kept.lock().unwrap().tall = [tall[0], used, (takes - gap).max(0.0)];
         r
     } else {

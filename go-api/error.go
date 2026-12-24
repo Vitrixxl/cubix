@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -52,10 +53,18 @@ func writeJSONBytes(w http.ResponseWriter, status int, body []byte) {
 }
 
 // gzipWriters: a gzip writer holds a few hundred kilobytes of state; the answers share them.
-var gzipWriters = sync.Pool{New: func() any {
-	w, _ := gzip.NewWriterLevel(nil, gzip.BestSpeed)
-	return w
-}}
+var gzipWriters = sync.Pool{New: func() any { return gzip.NewWriter(nil) }}
+
+// gzipMin: an answer under it goes as it is, gzip's own bytes outweighing what they save.
+const gzipMin = 256
+
+func writeGzip(w io.Writer, body []byte) {
+	zw := gzipWriters.Get().(*gzip.Writer)
+	zw.Reset(w)
+	_, _ = zw.Write(body)
+	_ = zw.Close()
+	gzipWriters.Put(zw)
+}
 
 // writeError is ApiError::into_response.
 func writeError(w http.ResponseWriter, err error) {
@@ -67,25 +76,26 @@ func writeError(w http.ResponseWriter, err error) {
 	writeJSON(w, status, M{"error": e.Message})
 }
 
-// writeResult writes a handler's `Result<Value>`: gzipped, past a kilobyte, for a client that takes gzip.
+// writeResult writes a handler's `Result<Value>`: gzipped, past `gzipMin`, for a client that takes gzip.
 func writeResult(w http.ResponseWriter, r *http.Request, v any, err error) {
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	body := jsonBytes(v)
 	h := w.Header()
+	if body, ok := v.(packed); ok {
+		h.Set("Content-Type", packedType)
+		_, _ = w.Write(body)
+		return
+	}
+	body := jsonBytes(v)
 	h.Add("Vary", "accept-encoding")
-	if len(body) <= 1024 || !webAccepts(r, "gzip") {
+	if len(body) <= gzipMin || !webAccepts(r, "gzip") {
 		writeJSONBytes(w, 200, body)
 		return
 	}
 	h.Set("Content-Type", "application/json")
 	h.Set("Content-Encoding", "gzip")
 	w.WriteHeader(200)
-	zw := gzipWriters.Get().(*gzip.Writer)
-	zw.Reset(w)
-	_, _ = zw.Write(body)
-	_ = zw.Close()
-	gzipWriters.Put(zw)
+	writeGzip(w, body)
 }

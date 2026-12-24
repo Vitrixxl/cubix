@@ -771,22 +771,27 @@ func apiRoute(db *Conn, state *AppState, method, path string, query map[string]s
 		user["username"] = name
 		return M{"user": accountsPublic(user)}, nil
 	}
-	if path == "sync" {
-		if method == "GET" {
-			after := int64(0)
-			if s, ok := query["after"]; ok {
-				if after, err = strconv.ParseInt(s, 10, 64); err != nil {
-					return nil, validation()
-				}
-			}
-			if after < 0 {
+	if path == "sync" && (method == "GET" || method == "POST") {
+		after := int64(0)
+		if s, ok := query["after"]; ok {
+			if after, err = strconv.ParseInt(s, 10, 64); err != nil {
 				return nil, validation()
 			}
+		}
+		if after < 0 {
+			return nil, validation()
+		}
+		packed := query["packed"] == "1"
+		if method == "GET" && !packed {
 			return syncPull(db, uid, after, query["learningGroups"] == "1", query["journey"] == "1")
 		}
+		var result any
 		if method == "POST" {
-			return syncPush(db, state, uid, caller, body)
+			if result, err = syncPush(db, state, uid, caller, body); err != nil || !packed {
+				return result, err
+			}
 		}
+		return syncPacked(db, uid, after, result)
 	}
 	parts := strings.Split(path, "/")
 	switch parts[0] {

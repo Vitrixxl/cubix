@@ -16,14 +16,17 @@ pub use ctx::as_android;
 mod cube3d;
 mod devices;
 mod diagram;
+mod drawn;
 mod help;
 mod intro;
 mod icon;
 mod kit;
 mod page;
 mod picker;
+mod pictures;
 mod profile;
 mod press;
+mod shelf;
 mod shell;
 mod social;
 mod spring;
@@ -37,6 +40,7 @@ mod tournaments;
 mod training;
 mod turn;
 mod wca;
+mod words;
 
 use ctx::{Ctx, SyncState, ToastAction};
 use egui::{Ui, Vec2};
@@ -78,14 +82,16 @@ enum Message {
     Key(keyboard::Event),
     Resized(Vec2),
     Dropped(std::path::PathBuf),
+    /// What was pressed or let go of, with when it was.
+    At(Instant, Box<Message>),
     Toast(ToastAction),
     ToastClose,
     /// The build the server offers.
     Latest(Option<u64>),
     Installed(bool),
     SyncTick,
-    Pushed(Vec<String>, Result<sync::PushResult, ApiError>),
-    Pulled(Result<sync::Page, ApiError>),
+    /// An exchange with the server is over: the operations it sent up, if any, and what came of it.
+    Synced(Vec<String>, Result<sync::Answer, ApiError>),
     Timer(timer::Msg),
     Settings(settings::Msg),
     Help(help::Msg),
@@ -107,6 +113,9 @@ enum Message {
     Unsaved(String),
 }
 
+/// What the search finds: its icon, its name, what it is, and what opens it.
+type Found = (char, String, String, Vec<Message>);
+
 pub struct App {
     ctx: Ctx,
     section: Section,
@@ -127,8 +136,6 @@ pub struct App {
     stand: block::Standing,
     drawer: Spring,
     menu: Spring,
-    content: Spring,
-    drawer_key: String,
     /// A section was just entered: its page is not a change of page.
     entered: bool,
     /// The page shown: whether it has the window for itself, how deep it is in its section, its place among the pages
@@ -155,13 +162,23 @@ pub struct App {
     palette: Option<String>,
     palette_at: usize,
     palette_m: Spring,
+    /// What the search finds (`found`), for what is typed and the algorithms' puzzle.
+    searched: ctx::Memo<(String, String), Vec<Found>>,
     toast_until: Option<Instant>,
+    /// When each of the next frame's events came, in their order, as the window saw them.
+    came: Vec<Instant>,
     last_frame: Option<Instant>,
     moving: bool,
     // The synchronisation.
     syncing: bool,
     single: bool,
     pull_due: bool,
+    /// The account's cursor as the socket last said it: past this device's, there is something to read.
+    news: i64,
+    /// The socket is up, and says what changes: the beat has nothing to ask.
+    linked: bool,
+    /// The site has not been asked yet whether it offers a newer build.
+    build_due: bool,
     // The runtime: messages coming back from threads, and what wakes the window for them.
     tx: Sender<Message>,
     rx: Receiver<Message>,
@@ -256,8 +273,6 @@ impl App {
             stand: block::Standing::new(),
             drawer: Spring::dialog(0.0),
             menu: Spring::dialog(if std::env::var_os("QBIX_MENU").is_some() { 1.0 } else { 0.0 }),
-            content: Spring::smooth(1.0),
-            drawer_key: String::new(),
             place: (false, 0, 0),
             entered: true,
             // Under the intro the page waits a little low, and rises into place as it opens.
@@ -275,14 +290,20 @@ impl App {
             // QBIX_PALETTE opens Ctrl+K's search on its words, for the captures.
             palette: std::env::var("QBIX_PALETTE").ok(),
             palette_at: 0,
+            searched: Default::default(),
             palette_m: Spring::dialog(if std::env::var_os("QBIX_PALETTE").is_some() { 1.0 } else { 0.0 }),
             confirmed: false,
             toast_until: None,
+            came: vec![],
             last_frame: None,
             moving: true,
             syncing: false,
             single: false,
-            pull_due: true,
+            pull_due: false,
+            news: 0,
+            linked: false,
+            // A build made to be served asks the server whether it offers a newer one.
+            build_due: ctx::build() > 0,
             tx,
             rx,
             queue: Default::default(),
@@ -301,16 +322,15 @@ impl App {
         if std::env::var_os("QBIX_SOLVE").is_some() { (app.profile.solve, app.profile.open) = (app.ctx.store.solves.last().map(|s| s.id), true) }
         let first = app.enter_section();
         app.run(first);
+        app.run(task.map(Message::Timer));
         app.profile.prepare(&app.ctx);
         let (tx, wake) = (app.tx.clone(), app.ctx.wake.clone());
         app.ctx.store.on_trouble(move |e| {
             let _ = tx.send(Message::Unsaved(e.to_string()));
             if let Some(w) = wake.get() { w.request_repaint() }
         });
-        // A build made to be served asks the server whether it offers a newer one.
-        let server = app.ctx.store.settings.server.clone();
-        let latest = if ctx::build() > 0 { Task::perform(ctx::spawn(move || qbix_core::api::latest_build(&server)), Message::Latest) } else { Task::none() };
-        app.run(Task::batch([task.map(Message::Timer), latest, Task::done(Message::SyncTick)]));
+        // The socket says whether anything changed since this device was last here; one that holds nothing yet reads at once.
+        if app.ctx.store.cursor == 0 { app.run(Task::done(Message::SyncTick)) } else if app.ctx.store.signed_in() { app.ctx.sync = SyncState::Syncing }
         // Linux says its dark mode through the desktop portal: once now, then at each change.
         #[cfg(target_os = "linux")]
         {
@@ -326,9 +346,10 @@ impl App {
                 }
             });
         }
-        // A beat every 45 seconds: the account's changes are pulled then.
+        // A beat every 45 seconds, the first sooner: the account's changes are pulled then, if no socket tells of them.
         let beat = app.tx.clone();
         std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
             while beat.send(Message::SyncTick).is_ok() {
                 std::thread::sleep(Duration::from_secs(45));
             }
@@ -381,9 +402,14 @@ impl App {
         }
     }
 
+    /// When the events the next frame is given came: a solve is timed on its presses, not on the frames that answer them.
+    pub fn came(&mut self, at: Vec<Instant>) { self.came = at }
+
     /// One frame: what came back from threads, the window's input, the page drawn, what was pressed.
     pub fn ui(&mut self, ui: &mut Ui) {
         if self.egui.is_none() { self.setup(ui.ctx()) }
+        words::begin(ui.ctx());
+        drawn::begin();
         self.subscriptions();
         let now = qbix_core::clock::now();
         let size = ui.max_rect().size();
@@ -402,19 +428,23 @@ impl App {
             self.dark = Some(dark);
             self.queue.push_back(Message::SystemTheme(dark));
         }
+        let events = ui.input(|i| i.events.clone());
+        let came = Some(std::mem::take(&mut self.came)).filter(|c| c.len() == events.len());
+        let when = |i: usize| came.as_ref().map_or(now, |c| c[i]);
         // Keys typed in a field are the field's.
         if !ui.ctx().egui_wants_keyboard_input() {
-            for event in ui.input(|i| i.events.clone()) {
-                if let egui::Event::Key { key, pressed, repeat, modifiers, .. } = event {
+            for (i, event) in events.iter().enumerate() {
+                if let egui::Event::Key { key, pressed, repeat, modifiers, .. } = *event {
                     let key = keyboard::of(key);
-                    self.queue.push_back(Message::Key(if pressed { keyboard::Event::KeyPressed { key, modifiers: keyboard::Modifiers { command: modifiers.command, alt: modifiers.alt }, repeat } } else { keyboard::Event::KeyReleased { key } }));
+                    let key = Message::Key(if pressed { keyboard::Event::KeyPressed { key, modifiers: keyboard::Modifiers { command: modifiers.command, alt: modifiers.alt }, repeat } } else { keyboard::Event::KeyReleased { key } });
+                    self.queue.push_back(Message::At(when(i), Box::new(key)));
                 }
             }
         }
         for file in ui.input(|i| i.raw.dropped_files.clone()) {
             self.queue.push_back(Message::Dropped(file.path().to_path_buf()))
         }
-        if self.moving { self.queue.push_back(Message::Frame(now)) }
+        if self.moving || self.beat().is_some() || self.toast_until.is_some_and(|u| now >= u) { self.queue.push_back(Message::Frame(now)) }
         self.drain();
         if self.section == Section::Profile { self.profile.refresh(&self.ctx) }
 
@@ -423,20 +453,32 @@ impl App {
         self.before.draw(ui.ctx());
         // The page may have asked its colour elsewhere: it goes there.
         self.moving |= self.stand.restless();
-        self.queue.extend(out);
+        // What a press did counts from the press, the rest from when it was let go.
+        let button = |down: bool| events.iter().rposition(|e| matches!(e, egui::Event::PointerButton { pressed, .. } if *pressed == down)).map(when);
+        let (pressed, released) = (button(true), button(false));
+        self.queue.extend(out.into_iter().map(|m| match if m.presses() { pressed } else { released.or(pressed) } {
+            Some(at) => Message::At(at, Box::new(m)),
+            None => m,
+        }));
         self.drain();
-        if self.moving {
-            ui.ctx().request_repaint()
-        } else if let Some(u) = self.toast_until {
-            ui.ctx().request_repaint_after(u.saturating_duration_since(qbix_core::clock::now()))
-        }
+        if self.moving { return ui.ctx().request_repaint() }
+        // At rest, a frame only when something is due: the time that counts, the end of what the app had to say.
+        let gone = qbix_core::clock::now() - now;
+        for due in [self.beat(), self.toast_until.map(|u| u - now)].into_iter().flatten() { ui.ctx().request_repaint_after(due.saturating_sub(gone)) }
     }
+
+    /// Whether the next frame is due now, for something on the page moves.
+    pub fn moving(&self) -> bool { self.moving }
+
+    /// How soon a time shown changes by itself.
+    fn beat(&self) -> Option<Duration> { [self.timer.beat(&self.ctx), self.training.beat(), self.challenges.beat()].into_iter().flatten().min() }
 
     fn drain(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             self.queue.push_back(m)
         }
         let before = (theme::revision(), qbix_core::i18n::language());
+        let signed_in = self.ctx.store.signed_in();
         while let Some(m) = self.queue.pop_front() {
             let task = self.update(m);
             self.run(task);
@@ -446,6 +488,8 @@ impl App {
             self.before.keep(&e, qbix_core::i18n::language() != before.1);
             self.look(&e);
         }
+        // The settings of an account signed out of are others: they take their place at once.
+        if signed_in != self.ctx.store.signed_in() && self.section == Section::Settings && let Some(e) = &self.egui { self.before.keep(e, true) }
     }
 
     /// The app's socket, open again when the server or the account changes; the radio, once asked for.
@@ -454,13 +498,13 @@ impl App {
         if self.live.as_ref() != Some(&key) {
             let generation = self.live_generation.fetch_add(1, Ordering::Relaxed) + 1;
             let (current, tx, wake) = (self.live_generation.clone(), self.tx.clone(), self.egui.clone());
-            let sender = qbix_core::live::connect(&key.0, key.1.clone(), 0, move |e| {
+            let sender = qbix_core::live::connect(&key.0, key.1.clone(), self.ctx.store.cursor, move |e| {
                 let live = current.load(Ordering::Relaxed) == generation && tx.send(Message::Live(LiveIn::Event(e))).is_ok();
                 if let Some(w) = &wake { w.request_repaint() }
                 live
             });
             self.queue.push_back(Message::Live(LiveIn::Connected(sender)));
-            self.live = Some(key);
+            (self.live, self.linked, self.news) = (Some(key), false, 0);
         }
         if !self.radio_started && (self.radio || self.ctx.store.settings.smart_cube.is_some()) {
             self.radio_started = true;
@@ -501,20 +545,22 @@ impl App {
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 7] { [&mut self.drawer, &mut self.content, &mut self.enter, &mut self.toast, &mut self.menu, &mut self.asking, &mut self.palette_m] }
+    fn springs(&mut self) -> [&mut Spring; 6] { [&mut self.drawer, &mut self.enter, &mut self.toast, &mut self.menu, &mut self.asking, &mut self.palette_m] }
 
     /// What Ctrl+K finds for `q`: the sections, the cases (the algorithms' puzzle's first), the guides that hold it.
-    /// Each with its icon, its name, what it is, and what opens it.
-    fn found(&self, q: &str) -> Vec<(char, String, String, Vec<Message>)> {
-        let q = q.trim();
+    fn found(&self, q: &str) -> std::rc::Rc<Vec<Found>> {
+        let (q, puzzle) = (q.trim(), self.ctx.store.settings.pref("algs.puzzle").unwrap_or("333"));
+        self.searched.get(&self.ctx, (q.to_string(), puzzle.to_string()), || Self::search(q, puzzle))
+    }
+
+    fn search(q: &str, puzzle: &str) -> Vec<Found> {
         let low = q.to_lowercase();
-        let mut out: Vec<(char, String, String, Vec<Message>)> = vec![];
+        let mut out: Vec<Found> = vec![];
         let sections = shell::MAIN.iter().map(|&(s, g, n)| (s, g, n)).chain(shell::REST.iter().map(|&(s, g, n, _)| (s, g, n)));
         for (s, g, name) in sections {
             if low.is_empty() || qbix_core::t(name).to_lowercase().contains(&low) { out.push((g, qbix_core::t(name), qbix_core::t("Page"), vec![Message::Go(s)])) }
         }
         if low.is_empty() { return out }
-        let puzzle = self.ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string();
         let mut cases: Vec<&qbix_core::catalog::Case> = qbix_core::catalog::catalog().cases.iter().filter(|c| c.matches(q)).collect();
         cases.sort_by_key(|c| c.puzzle() != puzzle);
         for c in cases.into_iter().take(8) {
@@ -528,6 +574,7 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        if let Message::At(at, m) = message { return qbix_core::clock::at(at, || self.update(*m)) }
         if let Message::Pick(m) = message {
             self.menu.to(0.0);
             self.moving = true;
@@ -553,7 +600,7 @@ impl App {
         // Any message may start a motion of a page's own: one frame finds out.
         if !matches!(message, Message::Frame(_)) { self.moving = true }
         let task = match message {
-            Message::Pick(_) | Message::Confirm(_) => Task::none(),
+            Message::Pick(_) | Message::Confirm(_) | Message::At(..) => Task::none(),
             Message::SubMenu(open) => {
                 // A menu closing keeps what it shows until it is gone.
                 if open != shell::Menu::Closed { self.sub_menu = open }
@@ -607,7 +654,6 @@ impl App {
                     self.toast_until = None;
                     self.toast.to(0.0);
                 }
-                moving |= self.toast_until.is_some();
                 self.moving = moving;
                 Task::batch([task.map(Message::Timer), training_task.map(Message::Training), challenges_task.map(Message::Challenges)])
             }
@@ -633,7 +679,7 @@ impl App {
                         self.palette_at = self.palette_at.saturating_sub(1);
                         Task::none()
                     }
-                    keyboard::Key::Named(N::Enter) => match self.found(self.palette.as_deref().unwrap_or("")).into_iter().nth(self.palette_at) {
+                    keyboard::Key::Named(N::Enter) => match self.found(self.palette.as_deref().unwrap_or("")).get(self.palette_at).cloned() {
                         Some((.., run)) => self.update(Message::Run(run)),
                         None => Task::none(),
                     },
@@ -689,6 +735,8 @@ impl App {
                             Section::Profile => self.profile.escape(),
                             Section::Algs => self.algs.escape(),
                             Section::Social => self.social.escape(),
+                            Section::Settings => self.settings.escape(),
+                            Section::Help => self.help.escape(),
                             _ => {}
                         }
                     }
@@ -725,8 +773,8 @@ impl App {
             }
             Message::Toast(ToastAction::Update) | Message::Settings(settings::Msg::Update) => {
                 self.ctx.toast(qbix_core::t("Downloading the update…"));
-                let url = format!("{}/download/qbix.apk", self.ctx.store.settings.server.trim_end_matches('/'));
-                Task::perform(ctx::spawn(move || ctx::install(&url)), Message::Installed)
+                let server = self.ctx.store.settings.server.clone();
+                Task::perform(ctx::spawn(move || ctx::install(&qbix_core::api::apk(&server))), Message::Installed)
             }
             Message::Installed(ok) => {
                 if !ok { self.ctx.toast(qbix_core::t("The update could not be installed")) }
@@ -761,9 +809,14 @@ impl App {
             Message::Social(m) => self.social.update(m, &mut self.ctx).map(Message::Social),
             Message::Training(m) => self.training.update(m, &mut self.ctx).map(Message::Training),
             Message::Help(m) => self.help.update(m, &mut self.ctx).map(Message::Help),
-            Message::Devices(m) => self.devices.update(m, &mut self.ctx).map(Message::Devices),
+            Message::Devices(m) => {
+                // A radio that was off, or not there, is looked for again.
+                if matches!(m, devices::Msg::Scan) && self.ctx.ble.is_none() { (self.radio, self.radio_started) = (true, false) }
+                self.devices.update(m, &mut self.ctx).map(Message::Devices)
+            }
             Message::Settings(m) => self.settings.update(m, &mut self.ctx).map(Message::Settings),
             Message::Ble(BleIn::Started(h)) => {
+                if self.ctx.smart.scanning { h.send(ble::Command::Scan) }
                 self.ctx.ble = Some(h);
                 Task::none()
             }
@@ -773,46 +826,61 @@ impl App {
             }
             Message::Live(LiveIn::Connected(sender)) => {
                 self.ctx.live = Some(sender);
-                if self.section == Section::Challenges { self.challenges.enter(&self.ctx).map(Message::Challenges) } else { Task::none() }
+                Task::none()
+            }
+            Message::Live(LiveIn::Event(qbix_core::live::Event::Ready(v))) => {
+                self.linked = true;
+                self.news = v["cursor"].as_i64().unwrap_or(0);
+                // Nothing came since: it is up to date.
+                if self.ctx.store.signed_in() && self.news <= self.ctx.store.cursor && !self.syncing && !self.pull_due && matches!(self.ctx.sync, SyncState::Syncing | SyncState::Offline) { self.ctx.sync = SyncState::Synced }
+                if self.section == Section::Challenges { self.challenges.watch(&self.ctx) }
+                match v["build"].as_u64() {
+                    Some(b) if std::mem::take(&mut self.build_due) => Task::done(Message::Latest(Some(b))),
+                    _ => self.ask_build(),
+                }
+            }
+            Message::Live(LiveIn::Event(qbix_core::live::Event::Closed)) => {
+                self.linked = false;
+                // The first beat will not wait for a socket that does not open.
+                self.pull_due |= self.ctx.sync == SyncState::Syncing && !self.syncing;
+                self.ask_build()
             }
             Message::Live(LiveIn::Event(qbix_core::live::Event::Message(v))) => match v["channel"].as_str().unwrap_or("") {
                 "duel" => self.challenges.live(&v, &mut self.ctx).map(Message::Challenges),
                 "match" => self.challenges.tournaments.live(&v, &self.ctx).map(|m| Message::Challenges(challenges::Msg::Tournaments(m))),
                 "social" => self.social.live(&v, &self.ctx).map(Message::Social),
                 "sync" => {
-                    self.pull_due = true;
+                    self.news = v["cursor"].as_i64().unwrap_or(i64::MAX);
                     Task::none()
                 }
                 _ => Task::none(),
             },
-            Message::Live(LiveIn::Event(_)) => Task::none(),
             Message::SyncTick => {
-                self.pull_due = true;
+                self.pull_due |= !self.linked || self.ctx.sync != SyncState::Synced;
                 Task::none()
             }
-            Message::Pushed(ids, result) => {
+            Message::Synced(ids, result) => {
                 self.syncing = false;
                 match result {
-                    Ok(r) => {
-                        sync::pushed(&mut self.ctx.store, r);
-                        self.single = false;
+                    // Signed out meanwhile: the account's rows are no longer this device's.
+                    _ if !self.ctx.store.signed_in() => {}
+                    Ok(answer) => {
+                        if let Some(r) = answer.pushed {
+                            sync::pushed(&mut self.ctx.store, r);
+                            self.single = false;
+                        }
+                        if let Some(page) = answer.page {
+                            self.pull_due = page.more;
+                            sync::merge(&mut self.ctx.store, page);
+                            self.ctx.sync = SyncState::Synced;
+                            if let Some(live) = &self.ctx.live { live.holds(self.ctx.store.cursor) }
+                        } else {
+                            // An older server says what changed only when asked.
+                            self.pull_due = true;
+                        }
                         self.ctx.changed();
                     }
                     Err(e) => self.sync_failed(&ids, e),
-                }
-                Task::none()
-            }
-            Message::Pulled(result) => {
-                self.syncing = false;
-                match result {
-                    Ok(page) => {
-                        let more = page.more;
-                        sync::merge(&mut self.ctx.store, page);
-                        self.pull_due = more;
-                        self.ctx.sync = SyncState::Synced;
-                        self.ctx.changed();
-                    }
-                    Err(e) => self.sync_failed(&[], e),
                 }
                 Task::none()
             }
@@ -827,17 +895,24 @@ impl App {
         let sm = &mut self.ctx.smart;
         sm.revision += 1;
         match r {
-            ble::Report::Unavailable(e) => sm.error = Some(e),
+            ble::Report::Unavailable(e) => {
+                (sm.error, sm.scanning) = (Some(e), false);
+                self.ctx.ble = None;
+            }
             ble::Report::Found { id, name } => {
                 if !sm.found.iter().any(|f| f.0 == id) { sm.found.push((id, name)) }
             }
             ble::Report::Connecting(name) => {
+                // The identifier asked for stays while it is tried.
+                if sm.need_mac.as_ref().is_some_and(|n| n.0 != name) { sm.need_mac = None }
                 sm.connecting = Some(name);
                 sm.error = None;
             }
             ble::Report::NeedMac { name, guess } => {
+                if sm.need_mac.is_some() { sm.error = Some(qbix_core::t("The cube did not answer")) }
                 sm.connecting = None;
-                sm.need_mac = Some((name, guess));
+                // The identifier offered stays offered after a try that failed.
+                sm.need_mac = Some((name, guess.or(sm.need_mac.take().and_then(|n| n.1))));
             }
             ble::Report::Connected { name, .. } => {
                 sm.connecting = None;
@@ -885,30 +960,32 @@ impl App {
             self.ctx.sync = SyncState::Synced;
         }
         if self.syncing || !self.ctx.store.signed_in() || self.ctx.sync == SyncState::SignIn { return Task::none() }
-        if matches!(self.ctx.sync, SyncState::Offline | SyncState::Error(_)) && !self.pull_due { return Task::none() }
-        let api = self.ctx.api();
-        if let Some(push) = sync::next_push(&mut self.ctx.store, self.single) {
-            self.syncing = true;
-            self.ctx.sync = SyncState::Syncing;
-            let ids = push.ids.clone();
-            return Task::perform(ctx::spawn(move || api.post::<sync::PushResult>("sync", &push.body)), move |r| Message::Pushed(ids, r));
-        }
-        if self.pull_due {
-            self.pull_due = false;
-            self.syncing = true;
-            self.ctx.sync = SyncState::Syncing;
-            let path = sync::pull_path(&self.ctx.store);
-            return Task::perform(ctx::spawn(move || api.get::<sync::Page>(&path)), Message::Pulled);
-        }
-        Task::none()
+        let due = self.pull_due || self.news > self.ctx.store.cursor;
+        if matches!(self.ctx.sync, SyncState::Offline | SyncState::Error(_)) && !due { return Task::none() }
+        let push = sync::next_push(&mut self.ctx.store, self.single);
+        if push.is_none() && !due { return Task::none() }
+        // Whatever goes up, the changes come down with its answer; what is refused leaves them due. News from now on ask
+        // for them again.
+        (self.pull_due, self.news) = (due && push.is_some(), 0);
+        self.syncing = true;
+        self.ctx.sync = SyncState::Syncing;
+        let (api, cursor) = (self.ctx.api(), self.ctx.store.cursor);
+        let ids = push.as_ref().map(|p| p.ids.clone()).unwrap_or_default();
+        Task::perform(ctx::spawn(move || sync::exchange(&api, cursor, push.as_ref())), move |r| Message::Synced(ids, r))
     }
 
-    /// The page's drawer (whether it is open, and what it shows), which of the section's pages is shown (`place`).
-    fn page_state(&self) -> (bool, String, (bool, i32, usize)) {
+    /// Asks the site whether it offers a newer build, once, when the socket did not say.
+    fn ask_build(&mut self) -> Task<Message> {
+        if !std::mem::take(&mut self.build_due) { return Task::none() }
+        let server = self.ctx.store.settings.server.clone();
+        Task::perform(ctx::spawn(move || qbix_core::api::latest_build(&server)), Message::Latest)
+    }
+
+    /// Whether the page's drawer is open, which of the section's pages is shown (`place`).
+    fn page_state(&self) -> (bool, (bool, i32, usize)) {
         let v = self.page(self.section);
         let tab = v.tabs.iter().position(|t| t.2).unwrap_or(0);
-        let (open, key) = v.drawer.map_or((false, String::new()), |d| (d.open, d.key));
-        (open, key, (v.solo, v.depth, tab))
+        (v.drawer.is_some_and(|d| d.open), (v.solo, v.depth, tab))
     }
 
     /// After every message: the shell's springs follow the page, the toast shows what the page said.
@@ -918,7 +995,7 @@ impl App {
             Section::Training => self.training.refresh_stats(&self.ctx),
             _ => {}
         }
-        let (open, key, place) = self.page_state();
+        let (open, place) = self.page_state();
         let was = std::mem::replace(&mut self.place, place);
         // Another section comes in from its side, as another page of the same one does; a training that takes the whole
         // window rises over it, and goes back down.
@@ -940,21 +1017,14 @@ impl App {
         }
         self.entered = false;
         self.drawer.to(if open { 1.0 } else { 0.0 });
-        if key != self.drawer_key {
-            if self.drawer.value > 0.05 && !self.drawer_key.is_empty() {
-                self.content.set(0.0);
-                self.content.to(1.0);
-            }
-            self.drawer_key = key;
-        }
         if let Some(t) = self.ctx.toast.take() {
             self.toast_text = Some(t);
             self.toast.to(1.0);
             self.toast_until = Some(qbix_core::clock::now() + Duration::from_secs(5));
         }
-        let shell_moving = [&self.drawer, &self.content, &self.enter, &self.toast, &self.menu].iter().any(|s| !s.settled());
-        self.moving |= shell_moving || self.stand.restless() || self.toast_until.is_some() || self.timer.busy() || self.training.busy() || self.challenges.busy() || self.challenges.tournaments.busy();
-        if !self.moving { self.last_frame = None }
+        let shell_moving = [&self.drawer, &self.enter, &self.toast, &self.menu].iter().any(|s| !s.settled());
+        self.moving |= shell_moving || self.stand.restless() || self.timer.busy() || self.training.busy() || self.challenges.busy() || self.challenges.tournaments.busy();
+        if !self.moving && self.beat().is_none() { self.last_frame = None }
     }
 
     fn page(&self, section: Section) -> page::View<'_, Message> {
@@ -1018,7 +1088,7 @@ impl App {
                         // The dialog itself scrolls when they outgrow the window.
                         ui.scope(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            for (i, (g, name, what, run)) in found.into_iter().enumerate() {
+                            for (i, (g, name, what, run)) in found.iter().cloned().enumerate() {
                                 let on = i == at;
                                 let bits = vec![press::Bit::Icon(g, 16.0, if on { theme::acc_ink() } else { theme::ink3() }), press::Bit::Text(name, 15.0, 600, theme::ink()), press::Bit::Fill, press::Bit::Text(what, 13.0, 400, theme::ink3())];
                                 let row = press::press(press::Look::Tab { on }, bits).width(press::W::Fill).height(42.0).radius(10.0).padding(12.0, 0.0).spacing(12.0).id(("palette", i)).show(ui);
@@ -1047,7 +1117,7 @@ impl App {
             section: self.section,
             view,
             turn: &self.turn,
-            motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, menu_open: self.menu.target > 0.5 },
+            motion: shell::Motion { drawer: self.drawer.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, menu_open: self.menu.target > 0.5 },
             phone: self.ctx.phone,
             stand: &self.stand,
             toast: self.toast_text.clone().map(|(text, action)| (text, action.map(|a| (qbix_core::t(if a == ToastAction::Update { "Update" } else { "Undo" }), Message::Toast(a))))),
@@ -1080,6 +1150,14 @@ impl App {
             if self.intro < intro::REVEAL { out.clear() }
             intro::paint(ui.ctx(), self.intro, self.ctx.phone);
         }
+    }
+}
+
+impl Message {
+    /// Whether it is a timer's pad pressed: what else a pointer does is done as it is let go.
+    fn presses(&self) -> bool {
+        use challenges::Msg::Tournaments;
+        matches!(self, Message::Timer(timer::Msg::Press) | Message::Training(training::Msg::Press) | Message::Challenges(challenges::Msg::Press | Tournaments(tournaments::Msg::Press)))
     }
 }
 

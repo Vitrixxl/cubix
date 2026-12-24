@@ -24,20 +24,22 @@ export const WEB_DIR = resolve(root, "dist/web");
 const CURSORS = "/assets/cursors/cursors.css";
 
 /** Tailwind for Bun.build: each imported stylesheet that uses Tailwind is compiled with the classes found in its
- * `@source` paths (or the whole project without `source(…)`); other stylesheets go to Bun's own CSS loader. */
-export const tailwind: BunPlugin = {
+ * `@source` paths (or the whole project without `source(…)`), or in `files` alone when given; other stylesheets go to
+ * Bun's own CSS loader. */
+const tailwindOf = (files?: string[]): BunPlugin => ({
   name: "tailwind",
   setup(build) {
     build.onLoad({ filter: /\.css$/ }, async ({ path }) => {
       const compiler = await compile(await Bun.file(path).text(), { base: dirname(path), shouldRewriteUrls: true, onDependency() {} });
       if (!(compiler.features & (Features.AtApply | Features.JsPluginCompat | Features.ThemeFunction | Features.Utilities))) return undefined;
       const scope = compiler.root === "none" ? [] : [compiler.root === null ? { base: root, pattern: "**/*" } : compiler.root];
-      const scanner = new Scanner({ sources: [...scope.map((source) => ({ ...source, negated: false })), ...compiler.sources] });
+      const scanner = new Scanner({ sources: files ? files.map((pattern) => ({ base: root, pattern, negated: false })) : [...scope.map((source) => ({ ...source, negated: false })), ...compiler.sources] });
       const candidates = compiler.features & Features.Utilities ? scanner.scan() : [];
       return { contents: compiler.build(candidates), loader: "css" };
     });
   },
-};
+});
+export const tailwind = tailwindOf();
 
 /** What a case holds that nothing reads at start-up: a megabyte and a half of the catalogue. */
 const DETAILS = ["algorithms", "setups_alt", "notes"];
@@ -62,6 +64,18 @@ const catalogSplit: BunPlugin = {
     split("catalog-details", (catalog) => ({ cases: catalog.cases.map((c) => keep(c, true)) }));
   },
 };
+
+/** React's place taken by Preact, a tenth of its size, on a page that does little with it: the landing page. */
+const preact: BunPlugin = {
+  name: "preact",
+  setup(build) {
+    const compat = import.meta.resolve("preact/compat");
+    const instead: Record<string, string> = { react: compat, "react-dom": compat, "react-dom/client": import.meta.resolve("preact/compat/client"), "react/jsx-runtime": import.meta.resolve("preact/jsx-runtime") };
+    build.onResolve({ filter: /^react(-dom)?(\/|$)/ }, ({ path }) => (instead[path] ? { path: Bun.fileURLToPath(instead[path]) } : undefined));
+  },
+};
+/** The files whose classes the landing page's stylesheet keeps: its own, and what it takes from the app. */
+const LANDING_CLASSES = ["desktop/renderer/landing/*", "desktop/renderer/logo.tsx", "desktop/renderer/components/ui/{button,select}.tsx"];
 
 /** An entry's build: `files`, every output; `entry`, its script; `meta`, what each output imports. */
 type Bundle = { files: string[]; entry: string; meta: NonNullable<BuildOutput["metafile"]> };
@@ -107,8 +121,8 @@ async function bundler(out: string, devTools = false) {
       build.onLoad({ filter: /.*/, namespace: "font-url" }, ({ path }) => ({ contents: `export default ${JSON.stringify(path)}`, loader: "js" }));
     },
   };
-  const bundle = async (entrypoint: string, define: Record<string, string> = {}, splitting = false): Promise<Bundle> => {
-    const result = await Bun.build({ entrypoints: [entrypoint], outdir: join(out, "build"), target: "browser", minify: true, splitting, naming, plugins: [tailwind, linked, catalogSplit], metafile: true, define: { ...production, ...define } });
+  const bundle = async (entrypoint: string, define: Record<string, string> = {}, splitting = false, plugins: BunPlugin[] = [tailwind]): Promise<Bundle> => {
+    const result = await Bun.build({ entrypoints: [entrypoint], outdir: join(out, "build"), target: "browser", minify: true, splitting, naming, plugins: [...plugins, linked, catalogSplit], metafile: true, define: { ...production, ...define } });
     if (!result.success) throw new AggregateError(result.logs, `Build failed: ${entrypoint}`);
     const url = (output: { path: string }) => "/" + relative(out, output.path).replaceAll("\\", "/");
     const entry = result.outputs.find((output) => output.kind === "entry-point" && output.path.endsWith(".js"))!;
@@ -227,43 +241,60 @@ export async function buildWeb(out = WEB_DIR, { devTools = false } = {}) {
  * The landing page at the root, rendered to HTML here so it reads whole without JavaScript, then hydrated; the files
  * search engines and language models look for beside it; its screenshots and its social image.
  */
-async function landing(out: string, bundle: (entry: string, define?: Record<string, string>, splitting?: boolean) => Promise<Bundle>, preloads: string[], pages?: string[], app: string[] = []) {
+async function landing(out: string, bundle: Awaited<ReturnType<typeof bundler>>["bundle"], preloads: string[], pages?: string[], app: string[] = []) {
   const { createElement } = await import("react");
   const { renderToString } = await import("react-dom/server");
   const { Landing } = await import("./renderer/landing/Landing");
   const { THEME, landingDocument, llms, llmsFull, robots, sitemap } = await import("./renderer/landing/document");
   const { LANGUAGES, setLanguage } = await import("../src/client/i18n");
-  // Split: the dictionaries load only in their language.
-  const { files: outputs, entry, meta } = await bundle("desktop/renderer/landing/main.tsx", {}, true);
-  // The texts its code can show: the strings written in it, the dictionaries aside.
+  // Split: the dictionaries load only in their language, and hold the page's own texts alone (`words`, empty the first
+  // time: the code they are read from has to be built once).
+  const words: Record<string, Record<string, string>> = {};
+  const dictionaries: BunPlugin = {
+    name: "dictionaries",
+    setup: (build) => void build.onLoad({ filter: /[\\/]i18n[\\/]\w+\.json$/ }, ({ path }) => ({ contents: JSON.stringify(words[basename(path, ".json")] ?? {}), loader: "json" })),
+  };
+  const build = () => bundle("desktop/renderer/landing/main.tsx", { CUBIX_CURSORS: JSON.stringify(CURSORS) }, true, [preact, tailwindOf(LANDING_CLASSES), dictionaries]);
+  const first = await build();
+  // The texts its code can show: the strings written in it.
   const ts = await import("typescript");
   const written = new Set<string>();
   const visit = (node: import("typescript").Node): void => {
     if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) written.add(node.text);
     ts.forEachChild(node, visit);
   };
-  for (const [file, { entryPoint }] of Object.entries(meta.outputs))
-    if (file.endsWith(".js") && !/i18n\/\w+\.json$/.test(entryPoint ?? "")) visit(ts.createSourceFile(file, await readFile(join(out, "build", file), "utf8"), ts.ScriptTarget.Latest));
+  const scripts = Object.keys(first.meta.outputs).filter((file) => file.endsWith(".js"));
+  for (const file of scripts) visit(ts.createSourceFile(file, await readFile(join(out, "build", file), "utf8"), ts.ScriptTarget.Latest));
+  await Promise.all(first.files.map((file) => rm(join(out, file))));
   const html = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#x27;");
+  const bodies: Record<string, string> = {};
+  for (const { id } of LANGUAGES) {
+    await setLanguage(id, false);
+    const body = (bodies[id] = renderToString(createElement(Landing)));
+    // The texts its code writes, and any shown in the page.
+    if (id !== "en") words[id] = Object.fromEntries(Object.entries<string>(JSON.parse(await readFile(`src/client/i18n/${id}.json`, "utf8"))).filter(([key, value]) => written.has(key) || body.includes(html(value))));
+  }
+  const { files: outputs, entry } = await build();
+  // Its stylesheet in the page: drawn without a second trip to the server. The mouse pointers' is fetched by its script, for
+  // whoever has a mouse.
+  const sheets = await Promise.all(outputs.filter((path) => path.endsWith(".css")).map((path) => readFile(join(out, path), "utf8")));
+  await Promise.all(outputs.filter((path) => path.endsWith(".css")).map((path) => rm(join(out, path))));
+  const styles = `<style>${sheets.join("")}</style><noscript><link rel="stylesheet" href="${CURSORS}" /></noscript>`;
   // One page per language, English at the root (landing.html), the others at /fr/, /es/…, served as directories.
   for (const { id } of LANGUAGES) {
     await setLanguage(id, false);
     const file = join(out, id === "en" ? "landing.html" : `${id}/index.html`);
-    const body = renderToString(createElement(Landing));
-    // Its texts in its language, in the page (landing/main.tsx): it is drawn by React at once, not once the whole
-    // dictionary, the app's, is fetched. Those its code writes, and any shown in the page.
-    const words = id === "en" ? [] : Object.entries<string>(JSON.parse(await readFile(`src/client/i18n/${id}.json`, "utf8")))
-      .filter(([key, value]) => written.has(key) || body.includes(html(value)));
-    const dictionary = words.length ? `<script type="application/json" id="dictionary">${JSON.stringify(Object.fromEntries(words)).replace(/</g, "\\u003c")}</script>` : "";
+    // Its texts in its language, in the page (landing/main.tsx): it is drawn by React at once.
+    const dictionary = words[id] ? `<script type="application/json" id="dictionary">${JSON.stringify(words[id]).replace(/</g, "\\u003c")}</script>` : "";
     await mkdir(dirname(file), { recursive: true });
     await writeFile(file, landingDocument({
       language: id,
-      body,
+      body: bodies[id]!,
       theme: THEME,
-      styles: [...outputs.filter((path) => path.endsWith(".css")), CURSORS],
+      styles: [],
       scripts: [entry],
       app,
-    }).replace("</head>", `  ${[...preloads, dictionary].join("\n    ")}\n  </head>`));
+    }).replace("</head>", () => `  ${[...preloads, styles, dictionary].join("\n    ")}\n  </head>`));
   }
   await setLanguage("en", false);
   await writeFile(join(out, "robots.txt"), robots());
@@ -273,6 +304,8 @@ async function landing(out: string, bundle: (entry: string, define?: Record<stri
   // Its icon, the screenshots and the social image, taken by desktop/scripts/landing-shots.ts (the image build has no sharp); the
   // social image at the root only, where the pages name it.
   await cp("desktop/assets/landing", join(out, "assets/landing"), { recursive: true });
+  const { CubeStill } = await import("./renderer/landing/CubeStill");
+  await writeFile(join(out, "assets/landing/cube.svg"), renderToString(createElement(CubeStill)));
   await rename(join(out, "assets/landing/og.png"), join(out, "og.png"));
 }
 
@@ -367,7 +400,7 @@ async function compress(directory: string): Promise<void> {
     const path = join(entry.parentPath, entry.name);
     const bytes = await readFile(path);
     if (bytes.length < 1024) return;
-    const [br, gz] = await Promise.all([brotli(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 9 } }), gzip(bytes, { level: 9 })]);
+    const [br, gz] = await Promise.all([brotli(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length } }), gzip(bytes, { level: 9 })]);
     await Promise.all([writeFile(path + ".br", br), writeFile(path + ".gz", gz)]);
   }));
 }

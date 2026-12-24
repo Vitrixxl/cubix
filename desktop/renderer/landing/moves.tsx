@@ -6,7 +6,7 @@
  * waiting is html.moves', set here (globals.css).
  */
 import { Fragment, useEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { cn } from "@/lib/utils";
+import { clsx as cn } from "cn/lite";
 import { STICKER } from "./CaseCube";
 
 export const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -97,14 +97,14 @@ export const call = (id: string | null) => {
 
 /** A place the ball lands on, which its nearest `[data-give]` gives under. The scroll leads there once it
  * is `from` that share of the window up, or never at 0. */
-export function Spot({ id, from = 0.8, className, onLand }: { id: string; from?: number; className?: string; onLand?: (spot: HTMLElement) => void }) {
+export function Spot({ id, from = 0.8, size = "absolute size-7 md:size-10", ink = "text-foreground", className, onLand }: { id: string; from?: number; size?: string; ink?: string; className?: string; onLand?: (spot: HTMLElement) => void }) {
   const on = useSyncExternalStore(watch, () => at === id, () => id === HOME), spot = useRef<HTMLSpanElement>(null);
   useEffect(() => look(), [id]);
   useEffect(() => {
     if (on && "ball" in document.documentElement.dataset) onLand?.(spot.current!);
   }, [on]);
   return (
-    <span ref={spot} aria-hidden="true" data-spot={id} data-from={from || undefined} className={cn("pointer-events-none absolute size-7 text-foreground md:size-10", className)}>
+    <span ref={spot} aria-hidden="true" data-spot={id} data-from={from || undefined} className={cn("pointer-events-none", size, ink, className)}>
       {on && <span className="ball" />}
     </span>
   );

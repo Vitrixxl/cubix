@@ -379,6 +379,8 @@ android-activity is used across all of your application's crates."#
     path = "native_activity/mod.rs"
 )]
 pub(crate) mod activity_impl;
+#[cfg(feature = "native-activity")]
+pub use activity_impl::event_age;
 
 pub mod error;
 use error::Result;

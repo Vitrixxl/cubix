@@ -36,6 +36,8 @@ type AppState struct {
 	attempts   map[string]*attempt
 	admin      *Admin
 	traffic    *Traffic
+	// The API's generic routes, for the requests made on a socket (live.go onCall).
+	calls http.Handler
 
 	// adminTotals: the administration overview's counts, kept a few seconds (admin_data.go).
 	adminTotals adminDataTotalsCache
@@ -361,6 +363,7 @@ func (s *AppState) routes() http.Handler {
 	route(false, "/connect", json, get(connectPage))
 	// Generic API bodies are small; apiDispatch raises the limit for a signed-in sync push.
 	api := s.endpoint(true, apiBodyMax, every(apiDispatch))
+	s.calls = trafficMonitor(s.traffic, api)
 	// An empty catch-all matches no route in axum: `/api/` is the fallback's. The exact
 	// patterns keep ServeMux from redirecting `/api` and `/api/admin` to them.
 	mux.Handle("/api", fallback)
