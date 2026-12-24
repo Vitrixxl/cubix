@@ -4,10 +4,10 @@
 use super::*;
 
 /// What stands on the page's colour: how much, large; what of; and what more there is to say of it.
-struct Sum {
-    figure: String,
-    of: String,
-    said: String,
+pub(super) struct Sum {
+    pub figure: String,
+    pub of: String,
+    pub said: String,
 }
 
 /// Where a module's cases can come from.
@@ -19,7 +19,7 @@ const CLOSE: f32 = 10.0;
 const LABEL: f32 = 26.0;
 
 /// `n` said without its number, which is written apart: "cases", "tries".
-fn unit(n: usize, one: &str, many: &str) -> String { qbix_core::i18n::plural(n, one, many).replacen(&n.to_string(), "", 1).trim().to_string() }
+pub(super) fn unit(n: usize, one: &str, many: &str) -> String { qbix_core::i18n::plural(n, one, many).replacen(&n.to_string(), "", 1).trim().to_string() }
 
 /// `room` cut in columns, each as wide as its portion.
 fn cut<const N: usize>(room: Rect, portions: [f32; N]) -> [Rect; N] {
