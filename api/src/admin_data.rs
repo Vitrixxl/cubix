@@ -101,6 +101,12 @@ fn purge(db: &Connection, user: &str) -> Result<(usize, usize)> {
         "UPDATE duel_games SET player1_id=NULL,player1_name='deleted' WHERE player1_id=?",
         "UPDATE duel_games SET player2_id=NULL,player2_name='deleted' WHERE player2_id=?",
         "UPDATE request_log SET user_id=NULL WHERE user_id=? AND kind NOT IN ('admin','account')",
+        // Its groups go to who has been there the longest, an admin first: they are the others' too, with all that was
+        // written there. One without anybody else goes with it.
+        "UPDATE social_groups SET owner_id=coalesce((SELECT m.user_id FROM group_members m WHERE m.group_id=social_groups.id AND m.role IN ('admin','member')
+            ORDER BY m.role='member',m.joined_at,m.user_id LIMIT 1),owner_id) WHERE owner_id=?",
+        "UPDATE group_members SET role='owner' WHERE role IN ('admin','member') AND user_id=(SELECT g.owner_id FROM social_groups g WHERE g.id=group_id)
+            AND group_id IN (SELECT group_id FROM group_members WHERE user_id=? AND role='owner')",
         "DELETE FROM users WHERE id=?",
     ] {
         exec(db, sql, [user])?;
@@ -604,5 +610,25 @@ mod tests {
             "1 done a, 2 done b, 3 ready -, 4 done b, 5 cancelled -, 6 cancelled -, 7 cancelled -, 8 live -, 9 done -"
         );
         assert_eq!(delete(state, "gone".into()).await.unwrap_err().status, 404);
+    }
+
+    /// A group is its members' too: it goes on without the account that made it.
+    #[tokio::test]
+    async fn a_deleted_account_leaves_its_groups_to_the_others() {
+        let dir = TempDir::new();
+        let state = AppState::test_with(&dir, |_| {});
+        let begin = |db: &Connection| {
+            db.execute_batch(
+                "INSERT INTO users(id,username) VALUES('gone','gone'),('a','ana'),('b','bob'),('c','cleo');
+                INSERT INTO social_groups(id,name,owner_id,created_at) VALUES(1,'Admin','gone',0),(2,'Eldest','gone',0),(3,'Alone','gone',0),(4,'Other','a',0);
+                INSERT INTO group_members(group_id,user_id,role,joined_at) VALUES(1,'gone','owner',0),(1,'a','member',1),(1,'b','admin',2),
+                    (2,'gone','owner',0),(2,'a','member',2),(2,'b','member',1),(3,'gone','owner',0),(3,'c','invited',1),(4,'a','owner',0),(4,'gone','member',1),(4,'b','admin',1);",
+            )?;
+            Ok(())
+        };
+        state.db.call(begin).await.unwrap();
+        delete(state, "gone".into()).await.unwrap();
+        let read = |db: &Connection| cell(db, "SELECT group_concat(group_id||' '||g.owner_id||' '||user_id||' '||role,', ') FROM (SELECT * FROM group_members ORDER BY group_id,user_id) m JOIN social_groups g ON g.id=m.group_id", []);
+        assert_eq!(state.db.read(read).await.unwrap(), "1 b a member, 1 b b owner, 2 b a member, 2 b b owner, 4 a a owner, 4 a b admin");
     }
 }

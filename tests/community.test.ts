@@ -298,8 +298,8 @@ test("an account deleted by its owner takes its practice and its community with 
   await alice.call("POST", `social/groups/${group.id}/invite`, { username: "bob_cubes" });
   await bob.call("POST", `social/groups/${group.id}/join`);
   expect((await alice.call("POST", "account/delete", {})).value).toEqual({ ok: true });
-  // Signed out everywhere, and gone for the others: no friend, and the group it owned with it.
+  // Signed out everywhere, and gone for the others: no friend, and the group it owned goes on with another member.
   expect((await alice.call("GET", "social/me")).status).toBe(401);
   expect((await bob.get("social/me")).friends).toEqual([]);
-  expect((await bob.call("GET", `social/groups/${group.id}`)).status).toBe(404);
+  expect(await bob.get(`social/groups/${group.id}`)).toMatchObject({ role: "owner", members: [{ id: bob.id, role: "owner" }] });
 });
