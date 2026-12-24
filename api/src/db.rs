@@ -11,7 +11,7 @@ use std::{
     collections::HashSet,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
-    sync::{Arc, Mutex, PoisonError, mpsc},
+    sync::{Arc, Mutex, Once, PoisonError, mpsc},
 };
 use tokio::sync::oneshot;
 
@@ -33,7 +33,19 @@ const TUNING: &str = "PRAGMA cache_size=-8000; PRAGMA temp_store=MEMORY; PRAGMA 
 /// Every statement of the program stays prepared: their texts are constants, values go as parameters.
 const STATEMENTS: usize = 1024;
 
+/// SQLite counts its memory under one lock for the whole process, which the readers spent their time waiting for. Nothing
+/// reads the count.
+fn stop_counting() {
+    static ONCE: Once = Once::new();
+    // Refused, and no worse than before, if SQLite was already in use.
+    ONCE.call_once(|| {
+        // SAFETY: this option takes one int, and SQLite itself refuses it once started.
+        unsafe { rusqlite::ffi::sqlite3_config(rusqlite::ffi::SQLITE_CONFIG_MEMSTATUS, 0) };
+    });
+}
+
 fn connect(path: &Path, pragmas: &str) -> Result<Connection> {
+    stop_counting();
     let db = Connection::open(path)?;
     db.set_prepared_statement_cache_capacity(STATEMENTS);
     db.execute_batch(TUNING)?;
