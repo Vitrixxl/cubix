@@ -18,6 +18,7 @@ use std::rc::Rc;
 use qbix_core::catalog::{Case, catalog};
 use qbix_core::methods::{self, Method, Step};
 use qbix_core::time::fmt_time;
+use qbix_core::i18n::said;
 use qbix_core::{t, tf};
 
 #[derive(Debug, Clone)]
@@ -94,6 +95,9 @@ const LOW: f32 = 500.0;
 /// How wide the words of a step that explains itself are at most.
 const WORDS: f32 = 620.0;
 
+/// How large the time a case takes is written.
+const PACE: f32 = 76.0;
+
 /// The room between two cases of a grid, between two of its lines, under a group's name and before the next one.
 const GAP: f32 = 4.0;
 const LINE: f32 = 6.0;
@@ -115,30 +119,73 @@ struct Ask {
     query: String,
 }
 
-/// A group of cases to lay out: whether a line is kept under their names for what else one is called, and the room the
-/// group's own name takes.
+/// What a case is called in the grid: its number or its name in its set, in full in a search.
+fn called(c: &Case, title: bool) -> String { said(&if title { c.title().to_string() } else { c.short() }) }
+
+/// A case's set and group, or what else it is called.
+fn told(c: &Case) -> String { c.detail().map_or_else(|| format!("{} · {}", t(&c.set_label), t(&c.group)), |d| format!("{} · {}", said(d), t(&c.set_label))) }
+
+/// The most lines a case's name takes: over that, it is cut.
+const NAME: usize = 3;
+
+/// How many lines words of these widths take in `room`, spaces in them; too many where one of them would be cut in two.
+fn rows_of(words: &[f32], room: f32) -> usize {
+    if words.iter().any(|w| *w > room) { return NAME + 1 }
+    let (mut rows, mut x) = (1, 0.0);
+    for w in words {
+        if x > 0.0 && x + w > room { (rows, x) = (rows + 1, 0.0) }
+        x += w;
+    }
+    rows
+}
+
+/// The words of a name in a grid, by how wide each is with its space, from the font alone: a set has hundreds of them.
+fn words_of(ui: &Ui, s: &str) -> Vec<f32> {
+    let font = egui::FontId::new(14.0, text(600));
+    s.split_inclusive(' ').map(|w| ui.fonts_mut(|f| w.chars().map(|c| f.glyph_width(&font, c)).sum())).collect()
+}
+
+/// A group of cases to lay out: whether a line is kept under their names for what else one is called, the words of the
+/// names too long for the narrowest tile (how wide each is), and the room the group's own name takes.
 struct Group {
     name: String,
     cases: Vec<&'static Case>,
     named: bool,
+    long: Vec<Vec<f32>>,
     wide: f32,
 }
 
 impl Group {
-    fn new(ui: &Ui, name: String, cases: Vec<&'static Case>) -> Self {
+    fn new(ui: &Ui, name: String, cases: Vec<&'static Case>, title: bool) -> Self {
         let named = cases.iter().any(|c| c.detail().is_some_and(|d| d != format!("{} Perm", c.short())));
         let count = tf("{0} of {1}", &[&cases.len(), &cases.len()]);
         let wide = width_of(ui, name.clone(), 16.0) + 20.0 + width_of(ui, count, 15.0);
-        Self { name, cases, named, wide }
+        let long = cases.iter().map(|c| called(c, title)).filter(|s| s.chars().count() > 4).map(|s| words_of(ui, &s)).filter(|w| w.iter().sum::<f32>() > 36.0).collect();
+        Self { name, cases, named, long, wide }
     }
+
+    /// How many lines its cases' names take under tiles this wide.
+    fn rows(&self, w: f32) -> usize { self.long.iter().map(|words| rows_of(words, w - 16.0)).max().unwrap_or(1).min(NAME + 1) }
 }
 
 struct Tile {
     case: &'static Case,
     rect: Rect,
-    named: bool,
-    /// How wide what is written under it can be.
+    said: Said,
+    /// How wide its name can be, its lines as even as they can, and what else it is called.
+    name: f32,
     room: f32,
+}
+
+/// What a line of a grid keeps under its pictures: the lines its cases' names take, and one for what else they are called.
+#[derive(Clone, Copy)]
+struct Said {
+    rows: usize,
+    named: bool,
+}
+
+impl Said {
+    fn tall(self) -> f32 { 24.0 + 18.0 * (self.rows - 1) as f32 + if self.named { 18.0 } else { 0.0 } }
 }
 
 /// A group's name over its cases, `pads` from the two ends of its band.
@@ -149,11 +196,11 @@ struct Band {
     pads: [f32; 2],
 }
 
-/// A line of a grid: the columns of each of its groups, how many rows they take, and whether their cases are named twice.
+/// A line of a grid: the columns of each of its groups, how many rows they take, and what is said under their cases.
 struct Line {
     cols: Vec<usize>,
     rows: usize,
-    named: bool,
+    said: Said,
 }
 
 /// A grid laid out from its top left, once for what it is asked for and the room it has: a frame only draws what is seen
@@ -169,13 +216,16 @@ struct Plan {
 
 impl Plan {
     fn groups(ui: &Ui, step: &Step, ask: &Ask) -> Vec<Group> {
-        if ask.query.is_empty() { return catalog().groups(&ask.set).into_iter().map(|(g, cs)| Group::new(ui, t(&g), cs)).collect() }
+        if ask.query.is_empty() { return catalog().groups(&ask.set).into_iter().map(|(g, cs)| Group::new(ui, t(&g), cs, false)).collect() }
         // A search looks among the step's cases (its sets' all), in their groups, named after their set when it has several.
+        // A name is found as it is shown too.
+        let query = ask.query.to_lowercase();
+        let translated = qbix_core::i18n::language() != "en";
         step.sets.iter().flat_map(|s| {
             let set = (step.sets.len() > 1).then(|| catalog().set(s).map_or_else(String::new, |x| format!("{} · ", t(&x.label)))).unwrap_or_default();
             catalog().groups(s).into_iter().filter_map(|(g, mut cs)| {
-                cs.retain(|c| c.matches(&ask.query));
-                (!cs.is_empty()).then(|| Group::new(ui, format!("{set}{}", t(&g)), cs))
+                cs.retain(|c| c.matches(&query) || (translated && said(&c.name).to_lowercase().contains(&query)));
+                (!cs.is_empty()).then(|| Group::new(ui, format!("{set}{}", t(&g)), cs, true))
             }).collect::<Vec<_>>()
         }).collect()
     }
@@ -192,13 +242,24 @@ impl Plan {
         for line in lines {
             if y > 0.0 { y += NEXT }
             let step = Self::step(line.cols.iter().sum(), per, room.x);
+            let tall = Self::tall(w, line.said);
             let column = |i: usize| side + (step * i as f32).round();
             let mut from = 0;
             for (i, &cols) in line.cols.iter().enumerate() {
                 let Some(g) = groups.next() else { break };
+                // What else a case is called may go over the ends of its tile, as far as what is at its sides leaves it.
+                let wide: Vec<f32> = if line.said.named { g.cases.iter().map(|c| c.detail().map_or(0.0, |d| width_of(ui, said(d), 12.0))).collect() } else { vec![] };
                 for (k, &case) in g.cases.iter().enumerate() {
-                    let at = pos2(column(from + k % cols), y + bands_h + (k / cols) as f32 * (Self::tall(w, line.named) + LINE));
-                    tiles.push(Tile { case, rect: Rect::from_min_size(at, vec2(w, Self::tall(w, line.named))), named: line.named, room: (step - 8.0).clamp(w - 4.0, w + 40.0) });
+                    let at = pos2(column(from + k % cols), y + bands_h + (k / cols) as f32 * (tall + LINE));
+                    let beside = |k: Option<usize>| k.and_then(|k| wide.get(k)).copied().unwrap_or(w);
+                    let next = beside(k.checked_sub(1)).max(beside(Some(k + 1)));
+                    let mut name = w;
+                    if line.said.rows > 1 {
+                        let words = words_of(ui, &called(case, !ask.query.is_empty()));
+                        let rows = rows_of(&words, w - 16.0);
+                        while rows > 1 && rows <= NAME && rows_of(&words, name - 20.0) == rows { name -= 4.0 }
+                    }
+                    tiles.push(Tile { case, name, rect: Rect::from_min_size(at, vec2(w, tall)), said: line.said, room: (2.0 * step - next - 12.0).clamp(w - 4.0, w + 40.0) });
                 }
                 // Its band as wide as its cases, to the window's sides at the two ends of the line.
                 let (first, last) = (i == 0, i + 1 == line.cols.len());
@@ -206,7 +267,7 @@ impl Plan {
                 if bands_h > 0.0 { bands.push(Band { name: g.name, cases: g.cases, rect: Rect::from_x_y_ranges(ends, y..=y + bands_h - UNDER), pads: [if first { side } else { 14.0 }, if last { side } else { 14.0 }] }) }
                 from += cols;
             }
-            y += bands_h + Self::rows_h(line.rows, w, line.named);
+            y += bands_h + Self::rows_h(line.rows, w, line.said);
         }
         Self { ask, room, tongue: qbix_core::i18n::language(), tiles, bands, height: y }
     }
@@ -218,8 +279,8 @@ impl Plan {
     /// A case's tile: how wide when a line holds `per` of them, and how tall.
     fn wide(per: usize, room: f32) -> f32 { ((room - 2.0 * kit::margin() + GAP) / per as f32 - GAP).floor() }
     fn picture(w: f32) -> f32 { w - if kit::phone() { 10.0 } else { 20.0 } }
-    fn tall(w: f32, named: bool) -> f32 { 6.0 + Self::picture(w) + 4.0 + 24.0 + if named { 18.0 } else { 0.0 } + 8.0 }
-    fn rows_h(rows: usize, w: f32, named: bool) -> f32 { rows as f32 * (Self::tall(w, named) + LINE) - LINE }
+    fn tall(w: f32, said: Said) -> f32 { 6.0 + Self::picture(w) + 4.0 + said.tall() + 8.0 }
+    fn rows_h(rows: usize, w: f32, said: Said) -> f32 { rows as f32 * (Self::tall(w, said) + LINE) - LINE }
 
     /// From one case of a line to the next, `taken` of its `per` places being taken: a line is spread from
     /// margin to margin, but where a few cases would stand far apart: they stay side by side. A phone's columns are those
@@ -244,16 +305,16 @@ impl Plan {
     /// The groups line by line, side by side while they fit; one that takes more than a line has its own, as even as they
     /// can be. On a phone, each has its own.
     fn lines(groups: &[Group], per: usize, room: f32) -> Vec<Line> {
-        let (mut lines, mut from) = (vec![], 0);
+        let (mut lines, mut from, w) = (vec![], 0, Self::wide(per, room));
         while from < groups.len() {
-            let mut line = Line { cols: vec![per], rows: groups[from].cases.len().div_ceil(per), named: groups[from].named };
+            let mut line = Line { cols: vec![per], rows: groups[from].cases.len().div_ceil(per), said: Said { rows: groups[from].rows(w).min(NAME), named: groups[from].named } };
             if !kit::phone() && line.rows > 1 { line.cols = vec![groups[from].cases.len().div_ceil(line.rows)] }
             let mut to = from + 1;
             if !kit::phone() && line.rows == 1 {
                 if let Some(cols) = Self::fit(&groups[from..to], per, room) { line.cols = cols }
                 while to < groups.len() && let Some(cols) = Self::fit(&groups[from..=to], per, room) {
                     line.cols = cols;
-                    line.named |= groups[to].named;
+                    line.said = Said { rows: line.said.rows.max(groups[to].rows(w).min(NAME)), named: line.said.named || groups[to].named };
                     to += 1;
                 }
             }
@@ -263,18 +324,23 @@ impl Plan {
         lines
     }
 
-    /// How many cases a line holds. On a phone four, five where a drawing from above and a short name are all they say.
+    /// How many cases a line holds. On a phone four, five where a drawing from above and a short name are all they say,
+    /// fewer where their names would take more than two lines.
     /// Elsewhere what leaves the fewest places empty: all of them in sight if they can be, larger when it changes nothing.
     fn per(groups: &[Group], set: &str, room: egui::Vec2) -> usize {
-        if kit::phone() { return if groups.iter().any(|g| g.named) || catalog().cases_of_set(set).any(|c| !crate::cube3d::top_view(&c.stage)) { 4 } else { 5 } }
+        let names = |per: usize| groups.iter().map(|g| g.rows(Self::wide(per, room.x))).max().unwrap_or(1);
+        if kit::phone() {
+            let most = if groups.iter().any(|g| g.named) || catalog().cases_of_set(set).any(|c| !crate::cube3d::top_view(&c.stage)) { 4 } else { 5 };
+            return (2..=most).rev().find(|&per| names(per) <= 2).unwrap_or(2);
+        }
         let score = |per: usize| {
             let (w, lines) = (Self::wide(per, room.x), Self::lines(groups, per, room.x));
-            let tall = lines.iter().map(|l| Self::bands_h(groups, false) + Self::rows_h(l.rows, w, l.named) + NEXT).sum::<f32>() - NEXT;
+            let tall = lines.iter().map(|l| Self::bands_h(groups, false) + Self::rows_h(l.rows, w, l.said) + NEXT).sum::<f32>() - NEXT;
             // Spread over a line, its empty places are less of a hole than at its end.
             let places = |l: &Line| per as f32 * l.rows as f32;
             let empty = |l: &Line| (per - l.cols.iter().sum::<usize>()) as f32 * l.rows as f32 * if Self::step(l.cols.iter().sum(), per, room.x) > w + 2.0 * GAP { 0.75 } else { 1.0 };
             let full = 1.0 - lines.iter().map(empty).sum::<f32>() / lines.iter().map(places).sum::<f32>().max(1.0);
-            full + w / 800.0 + if tall <= room.y { 2.0 } else if w > 136.0 { -2.0 } else { 0.0 }
+            full + w / 800.0 + if tall <= room.y { 2.0 } else if w > 136.0 { -2.0 } else { 0.0 } - [0.0, 1.5, 6.0][names(per).clamp(2, 4) - 2]
         };
         (1..80).filter(|&per| (104.0..=240.0).contains(&Self::wide(per, room.x))).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(1)
     }
@@ -641,13 +707,17 @@ impl Page {
             view.say = Some(if searching && ctx.phone { qbix_core::i18n::plural(self.found(), "{0} case", "{0} cases") } else { tf("{0} of {1} learned", &[&learned.0, &learned.1]) });
         }
         let (menu_open, phone) = (self.menu_open, ctx.phone);
-        view.tools = vec![piece(move |ui, out| if crate::picker::button(ui, label, menu_open, 1.0) { out.push(Msg::Menu(!menu_open)) })];
+        // On a phone, it is the puzzle alone where the names of the steps, beside it, would have no room.
+        view.tools = vec![piece(move |ui, out| {
+            let step = |ui: &Ui| method.map_or(0.0, |m| m.steps.iter().map(|s| width_of(ui, t(&s.title), 14.0)).fold(0.0, f32::max));
+            let label = if phone && width_of(ui, label.clone(), 14.0) + 53.0 + 8.0 + step(ui) + 61.0 > ui.available_width() { label.split(" · ").next().unwrap_or_default().to_string() } else { label };
+            if crate::picker::button(ui, label, menu_open, 1.0) { out.push(Msg::Menu(!menu_open)) }
+        })];
         // The menu of methods, and the case opened, each over the page as it comes and goes: in a dialog on the
         // desktop, in the sheet that rises from the bottom on a phone.
         let (m, shown) = (self.menu.value, self.shown.value);
         let opened = self.case.as_deref().and_then(|id| catalog().case(id));
         if phone && let Some(c) = opened {
-            let detail = c.detail().map_or_else(|| format!("{} · {}", t(&c.set_label), t(&c.group)), |d| format!("{d} · {}", t(&c.set_label)));
             let body = piece(move |ui: &mut Ui, out: &mut Vec<Msg>| {
                 kit::with_foot(
                     ui,
@@ -673,7 +743,7 @@ impl Page {
                     },
                 )
             });
-            view.drawer = Some(crate::page::Drawer { wide: false, open: self.open, key: c.id.clone(), title: c.title().to_string(), sub: Some(detail), back: None, close: Msg::Close, body });
+            view.drawer = Some(crate::page::Drawer { wide: false, open: self.open, key: c.id.clone(), title: said(c.title()), sub: Some(told(c)), back: None, close: Msg::Close, body });
         }
         let case = opened.filter(|_| !phone && shown > 0.002);
         let context_m = self.context_m.value;
@@ -763,12 +833,12 @@ impl Page {
         }
         let size = Plan::picture(rect.width());
         let pic = Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 6.0), vec2(size, size));
-        // A cube in 3D keeps a fifth of its square around it, a drawing from above none.
-        diagram::draw_case(ui, if crate::cube3d::top_view(&c.stage) { pic.shrink(size * 0.06) } else { pic.expand(size * 0.05) }, c);
-        kit::case_name(ui, &c.id, pos2(rect.center().x, pic.bottom() + 16.0), &if title { c.title().to_string() } else { c.short() }, rect.width(), ctx.store.is_learned(&c.id));
-        if tile.named && let Some(d) = c.detail() {
-            let d = crate::press::galley1(ui, d.to_string(), 12.0, 500, ink3(), tile.room);
-            ui.painter().galley(pos2(rect.center().x - d.size().x / 2.0, pic.bottom() + 31.0), d, egui::Color32::WHITE)
+        // A cube in 3D keeps a fifth of its square around it, a drawing from above none, another puzzle's a little.
+        diagram::draw_case(ui, if crate::cube3d::top_view(&c.stage) { pic.shrink(size * 0.06) } else if c.size().is_some() { pic.expand(size * 0.05) } else { pic }, c);
+        kit::case_lines(ui, &c.id, pos2(rect.center().x, pic.bottom() + 16.0), &called(c, title), tile.name, tile.said.rows, ctx.store.is_learned(&c.id));
+        if tile.said.named && let Some(d) = c.detail() {
+            let d = crate::press::galley1(ui, said(d), 12.0, 500, ink3(), tile.room);
+            ui.painter().galley(pos2(rect.center().x - d.size().x / 2.0, pic.bottom() + 13.0 + 18.0 * tile.said.rows as f32), d, egui::Color32::WHITE)
         }
     }
 
@@ -947,24 +1017,34 @@ impl Page {
         let head = |ui: &mut Ui, out: &mut Vec<Msg>| {
             // On a phone what is pressed (the search, the training) goes to the foot.
             if !phone {
+                // As wide as the longest thing it says: the search does not move as the cases are chosen.
+                let names = [t("Send set to Training"), t("Train the learned cases"), qbix_core::i18n::plural(self.selected.len().max(88), "Train the {0} case chosen", "Train the {0} cases chosen")];
+                let wide = names.iter().map(|s| width_of(ui, s.clone(), 14.0)).fold(0.0, f32::max) + 32.0;
+                let whole = ui.available_width();
+                let mut field = (whole * 0.3).clamp(200.0, 280.0);
+                let room = whole - field - wide - 20.0;
+                let about = if searching { qbix_core::i18n::plural(found, "{0} case", "{0} cases") } else { catalog().set(&set).map_or_else(String::new, |s| t(&s.description)) };
+                let (about, a) = kit::changed(ui.ctx(), egui::Id::unique("cases-about"), (searching, set.clone()), about);
+                let words = |ui: &Ui, s: String, room: f32| crate::press::galley(ui, s, 13.0, 400, fade(ink3(), a), room);
+                // What a set is said to be has two lines beside the search; a step where one's is longer has them over it.
+                let about_of = |s: &String| catalog().set(s).map_or_else(String::new, |s| t(&s.description));
+                let beside = room > 120.0 && step.sets.iter().all(|s| words(ui, about_of(s), room - 10.0).rows.len() <= 2);
+                if !beside {
+                    let tall = step.sets.iter().map(|s| words(ui, about_of(s), whole).size().y).fold(0.0, f32::max);
+                    let (rect, _) = ui.allocate_exact_size(vec2(whole, tall), Sense::hover());
+                    ui.painter().galley(rect.min, words(ui, about.clone(), whole), egui::Color32::WHITE);
+                    field = whole - wide - 10.0;
+                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    // As wide as the longest thing it says: the search does not move as the cases are chosen.
-                    let names = [t("Send set to Training"), t("Train the learned cases"), qbix_core::i18n::plural(self.selected.len().max(88), "Train the {0} case chosen", "Train the {0} cases chosen")];
-                    let wide = names.iter().map(|s| width_of(ui, s.clone(), 14.0)).fold(0.0, f32::max) + 32.0;
-                    let field = (ui.available_width() * 0.3).clamp(200.0, 280.0);
-                    let room = ui.available_width() - field - wide - 20.0;
-                    let about = if searching { qbix_core::i18n::plural(found, "{0} case", "{0} cases") } else { catalog().set(&set).map_or_else(String::new, |s| t(&s.description)) };
-                    let (about, a) = kit::changed(ui.ctx(), egui::Id::unique("cases-about"), (searching, set.clone()), about);
-                    let (rect, _) = ui.allocate_exact_size(vec2(room.max(0.0), 40.0), Sense::hover());
-                    if room > 120.0 {
-                        let mut job = egui::text::LayoutJob::simple(about, egui::FontId::new(13.0, text(400)), fade(ink3(), a).into(), room - 10.0);
-                        job.wrap.max_rows = 2;
-                        let g = ui.fonts_mut(|f| f.layout_job(job));
+                    if beside {
+                        let (rect, _) = ui.allocate_exact_size(vec2(room, 40.0), Sense::hover());
+                        let g = words(ui, about, room - 10.0);
                         ui.painter().galley(pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, egui::Color32::WHITE);
                     }
                     let mut query = self.query.clone();
-                    if ui.allocate_ui(vec2(field, 40.0), |ui| kit::field(ui, &t("Search by name or by moves"), &mut query)).inner.changed() { out.push(Msg::Query(query)) }
+                    let hint = [t("Search by name or by moves"), t("Search")].into_iter().find(|s| crate::press::galley(ui, s.clone(), 15.0, 400, ink(), f32::INFINITY).size().x < field - 26.0).unwrap_or_default();
+                    if ui.allocate_ui(vec2(field, 40.0), |ui| kit::field(ui, &hint, &mut query)).inner.changed() { out.push(Msg::Query(query)) }
                     let which = if !self.selected.is_empty() { 2 } else { learning as usize };
                     let label = if which == 2 { qbix_core::i18n::plural(self.selected.len(), "Train the {0} case chosen", "Train the {0} cases chosen") } else { names[which].clone() };
                     let (label, a) = kit::changed(ui.ctx(), egui::Id::unique("cases-train"), which, label);
@@ -979,6 +1059,8 @@ impl Page {
             }
         };
         ui.spacing_mut().item_spacing.y = 14.0;
+        // The large digits of a case's time are made while the grid stands: a first one opens without them to make.
+        if self.case.is_none() && !crate::turn::arrives() && crate::turn::away() == egui::Vec2::ZERO { kit::digits_ready(ui, [PACE, PACE]) }
         // Where the window is low, on a phone or on its side, what is over the cases scrolls with them and leaves them
         // its room.
         if phone && !several {
@@ -1061,16 +1143,22 @@ impl Page {
                 }
                 if let Some(m) = &step.missing { kit::small(ui, t(m)); }
                 ui.add_space(10.0);
-                kit::row(ui, 8.0, |ui| {
-                    let tall = if ctx.phone { 44.0 } else { 40.0 };
-                    if step.train.as_deref() == Some("cross") && kit::button(Look::Primary, None, t("Practise in Training"), false).height(tall).show(ui).clicked() { out.push(Msg::TrainSteps("cross-5".into())) }
+                // One over the other where they have no room side by side.
+                let tall = if ctx.phone { 44.0 } else { 40.0 };
+                let wide = (width_of(ui, t("Mastered"), 14.0) + 22.0).max(width_of(ui, t("Mark as mastered"), 14.0)) + 32.0;
+                let train = (step.train.as_deref() == Some("cross")).then(|| t("Practise in Training"));
+                let over = train.as_ref().is_some_and(|s| width_of(ui, s.clone(), 14.0) + 32.0 + 8.0 + wide > ui.available_width());
+                let buttons = |ui: &mut Ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    let fit = |w: W| if over { W::Fill } else { w };
+                    if let Some(s) = train && kit::button(Look::Primary, None, s, false).width(fit(W::Shrink)).height(tall).show(ui).clicked() { out.push(Msg::TrainSteps("cross-5".into())) }
                     let (done, a) = kit::changed(ui.ctx(), egui::Id::unique("mastered"), mastered, mastered);
                     let (look, colour) = if mastered { (Look::Tonal, acc_ink()) } else { (Look::Soft, ink()) };
                     let mut bits = vec![Bit::Text(if done { t("Mastered") } else { t("Mark as mastered") }, 14.0, 600, fade(colour, a))];
                     if done { bits.insert(0, Bit::Icon(icon::CHECK, 15.0, fade(colour, a))) }
-                    let wide = (width_of(ui, t("Mastered"), 14.0) + 22.0).max(width_of(ui, t("Mark as mastered"), 14.0)) + 32.0;
-                    if press(look, bits).width(W::Fixed(wide)).height(tall).id("mastered").show(ui).clicked() { out.push(Msg::Mastered(key.clone(), !mastered)) }
-                });
+                    if press(look, bits).width(fit(W::Fixed(wide))).height(tall).id("mastered").show(ui).clicked() { out.push(Msg::Mastered(key.clone(), !mastered)) }
+                };
+                if over { ui.vertical(buttons) } else { ui.horizontal(buttons) };
             },
             |ui, _| {
                 ui.spacing_mut().item_spacing.y = 32.0;
@@ -1087,7 +1175,6 @@ impl Page {
     /// A case: its cube, played; its algorithm in full, large; whether it is learned; its other algorithms, to make
     /// one the main one.
     fn case_dialog(&self, ui: &mut Ui, ctx: &Ctx, c: &'static Case, m: f32, out: &mut Vec<Msg>) {
-        let detail = c.detail().map_or_else(|| format!("{} · {}", t(&c.set_label), t(&c.group)), |d| format!("{d} · {}", t(&c.set_label)));
         if self.opened.take() { kit::scroll_to(ui.ctx(), "dialog-content", 0.0) }
         shell::dialog(
             ui,
@@ -1098,8 +1185,8 @@ impl Page {
             |ui, out| {
                 let (start, view) = (ui.cursor().top(), ui.clip_rect());
                 ui.spacing_mut().item_spacing.y = 4.0;
-                tx(ui, c.title().to_string(), 22.0, 700, ink());
-                tx(ui, detail, 14.0, 500, ink3());
+                tx(ui, said(c.title()), 22.0, 700, ink());
+                tx(ui, told(c), 14.0, 500, ink3());
                 ui.add_space(14.0);
                 const CUBE: f32 = 320.0;
                 let top = ui.cursor().min;
@@ -1175,9 +1262,8 @@ impl Page {
         let stats = ctx.stats();
         let Some(mine) = stats.get(&c.id).and_then(|s| s.mean) else { return };
         let others: Vec<f64> = catalog().cases_of_set(&c.set).filter_map(|x| stats.get(&x.id)?.mean).collect();
-        let size = 76.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), size * 0.74 + 4.0), Sense::hover());
-        kit::digits_on(ui, pos2(rect.left(), rect.center().y), &fmt_time(Some(mine)), size, ink());
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PACE * 0.74 + 4.0), Sense::hover());
+        kit::digits_on(ui, pos2(rect.left(), rect.center().y), &fmt_time(Some(mine)), PACE, ink());
         let all = fmt_time(Some(others.iter().sum::<f64>() / others.len() as f64));
         crate::press::label_at(ui.painter(), pos2(rect.right(), rect.bottom()), egui::Align2::RIGHT_BOTTOM, tf("mean {0}", &[&all]), 16.0, 500, ink3());
     }

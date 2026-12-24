@@ -373,13 +373,25 @@ pub fn confetti(ctx: &egui::Context, from: Rect, t: f32, scale: f32) {
 
 /// A case's name, its line's middle at `at`: on a pill of the page's colour once the case is learned, which comes and
 /// goes as it is.
-pub fn case_name(ui: &Ui, case: &str, at: egui::Pos2, name: &str, width: f32, learned: bool) {
+pub fn case_name(ui: &Ui, case: &str, at: egui::Pos2, name: &str, width: f32, learned: bool) { case_lines(ui, case, at, name, width, 1, learned) }
+
+/// The same, a long name going on under its first line, whose middle is at `at`: `rows` lines at most.
+pub fn case_lines(ui: &Ui, case: &str, at: egui::Pos2, name: &str, width: f32, rows: usize, learned: bool) {
     let on = if learned { 1.0 } else { 0.0 };
     let k = glide(ui.ctx(), egui::Id::unique(("learned", case)), on, Some(on), |v| crate::spring::Spring::with(v, 420.0, 0.62)).clamp(0.0, 1.15);
-    let g = press::galley1(ui, name.into(), 14.0, 600, mix(ink3(), on_shade(1.0), k), width - 14.0);
-    let pill = Rect::from_center_size(at, vec2((g.size().x + 18.0).max(32.0) * (0.7 + 0.3 * k), 24.0 * (0.7 + 0.3 * k)));
+    let colour = mix(ink3(), on_shade(1.0), k);
+    let g = if rows > 1 {
+        let mut job = egui::text::LayoutJob::simple(name.into(), egui::FontId::new(14.0, text(600)), colour.into(), width - 14.0);
+        (job.wrap.max_rows, job.halign) = (rows, egui::Align::Center);
+        ui.fonts_mut(|f| f.layout_job(job))
+    } else {
+        press::galley1(ui, name.into(), 14.0, 600, colour, width - 14.0)
+    };
+    let line = g.rows.first().map_or(0.0, |r| r.height());
+    let whole = Rect::from_min_size(egui::pos2(at.x - g.size().x / 2.0, at.y - line / 2.0), g.size());
+    let pill = Rect::from_center_size(whole.center(), vec2((whole.width() + 18.0).max(32.0), whole.height() - line + 24.0) * (0.7 + 0.3 * k));
     fill_rect(ui.painter(), pill, 12.0, fade(shade_of(1.0), k));
-    ui.painter().galley(at - g.size() / 2.0, g, egui::Color32::WHITE);
+    ui.painter().galley(egui::pos2(whole.left() - g.rect.left(), whole.top()), g, egui::Color32::WHITE);
 }
 
 pub fn icon_at(painter: &egui::Painter, at: egui::Pos2, g: char, size: f32, colour: Color) {
@@ -501,6 +513,9 @@ pub fn avatar(ui: &mut Ui, name: &str, size: f32) -> Response {
 
 /// The page's pages, as a segmented control: the chosen one raised on its thumb. The index pressed, if one was.
 pub fn segments(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> { segments_of(ui, items, false) }
+
+/// Whether segments have room for their names, at the smallest they are written.
+pub fn segments_fit(ui: &Ui, items: &[(String, bool)], room: f32) -> bool { items.iter().map(|(name, _)| crate::press::galley(ui, name.clone(), 11.0, 600, ink(), f32::INFINITY).size().x + 14.0 + 2.0).sum::<f32>() + 6.0 <= room }
 
 /// Segments sharing the width they are given (`fill`), or as wide as their names, closer and smaller where there is no
 /// room for that. The chosen one stands on a thumb

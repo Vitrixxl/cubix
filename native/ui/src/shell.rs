@@ -212,7 +212,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         if let Some(lead) = lead { area(ui, Rect::from_min_size(page.min, vec2(page.width(), 40.0)), window, |ui| ui.horizontal_centered(|ui| lead(ui, out))); }
         pen.end(Part::Title);
         // The row leaves with the navigation while a solve runs: nothing there takes a touch meant for the pad.
-        if let Some(row) = l.row.filter(|_| a > 0.5) { pages_list = on_controls(row.center().y, (changing && stays).then_some(tone), || phone_row(ui, row, tabs, tools, a, menu, on_menu, &mut pen, out)) }
+        if let Some(row) = l.row.filter(|_| a > 0.5) { pages_list = on_controls(row.center().y, (changing && stays).then_some(tone), || phone_row(ui, row, tabs, tools, a, menu, on_menu, &mut pen, out)).map(|t| (t, 0.0, 0.0)) }
         pen.end(Part::Tabs);
         // The navigation gives its place to what the app has to say, and has it back.
         let nav = if note.is_some() { a * (1.0 - telling * 2.0).max(0.0) } else { a };
@@ -274,7 +274,21 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             let from = kit::glide(ui.ctx(), key, named, Some(named), crate::spring::Spring::smooth);
             let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
             let room = Rect::from_min_max(pos2(head.left() + from + 22.0, head.top()), pos2(head.right() - used - 16.0, head.bottom()));
-            if let Some(i) = area(ui, room, head, |ui| kit::segments(ui, &names)) { out.push(tabs[i].1.clone()) }
+            // Where they would go past the tools, the one shown opens the list of them, as on a phone.
+            if kit::segments_fit(ui, &names, head.right() - used - 16.0 - head.left() - named - 22.0) {
+                if let Some(i) = area(ui, room, head, |ui| kit::segments(ui, &names)) { out.push(tabs[i].1.clone()) }
+            } else {
+                let current = names.iter().find(|n| n.1).map(|n| n.0.clone()).unwrap_or_default();
+                let open = menu == Menu::Pages;
+                let bits = vec![Bit::Text(current, 14.0, 600, fade(ink(), a)), Bit::Icon(if open && motion.menu_open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 15.0, fade(ink3(), a))];
+                let r = area(ui, room, head, |ui| press(Look::Soft, bits).height(40.0).radius(12.0).padding(16.0, 0.0).spacing(8.0).id("pages").show(ui));
+                if r.clicked() { out.push(on_menu(if open { Menu::Closed } else { Menu::Pages })) }
+                // Its list opens under it, from its left, as wide as its names.
+                if open {
+                    let wide = names.iter().map(|n| crate::press::galley(ui, n.0.clone(), 15.0, 600, ink(), f32::INFINITY).size().x).fold(0.0, f32::max) + 66.0;
+                    pages_list = Some((tabs, window.right() - r.rect.left() - wide - 12.0, wide));
+                }
+            }
         }
         pen.end(Part::Tabs);
         // Drawn once the navigation is: the dialog stands over everything of the page.
@@ -332,11 +346,13 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             (section, about) = (s, a.map(|(n, v)| (n, v, on_menu(Menu::Closed))));
         }
         popover(ui, true, motion.menu, on_menu(Menu::Closed), 0.0, 0.0, out, |ui, out| sections(ui, section, user, signed_in, sync, about, |s| pick(go(s)), (mix, on_mix), out));
-    } else if let Some(tabs) = pages_list {
-        popover(ui, true, motion.menu, on_menu(Menu::Closed), 0.0, 0.0, out, |ui, out| {
+    } else if let Some((tabs, right, wide)) = pages_list {
+        popover(ui, phone, motion.menu, on_menu(Menu::Closed), 76.0, right, out, |ui, out| {
+            if !phone { ui.set_width(wide) }
+            let (size, tall) = if phone { (16.0, 52.0) } else { (15.0, 44.0) };
             for (name, m, on) in tabs {
-                let bits = vec![Bit::Text(name, 16.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill, Bit::Icon(icon::CHECK, 16.0, if on { ink() } else { Color::TRANSPARENT })];
-                if press(Look::Tab { on }, bits).width(W::Fill).height(52.0).radius(10.0).padding(16.0, 0.0).show(ui).clicked() { out.push(pick(m)) }
+                let bits = vec![Bit::Text(name, size, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill, Bit::Icon(icon::CHECK, 16.0, if on { ink() } else { Color::TRANSPARENT })];
+                if press(Look::Tab { on }, bits).width(W::Fill).height(tall).radius(10.0).padding(16.0, 0.0).show(ui).clicked() { out.push(pick(m)) }
             }
         });
     }
