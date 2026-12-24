@@ -322,6 +322,26 @@ pub fn glide(ctx: &egui::Context, id: egui::Id, from: f32, target: Option<f32>, 
     v
 }
 
+/// What a place says as it changes: what it was goes, then what it is comes. What to write there now, and how much of it
+/// shows. It changes when `key` does; `now` alone (a count) is written at once, as is what was not there the frame before,
+/// or another language.
+pub fn changed<K: PartialEq + Clone + Send + Sync + 'static, T: Clone + Send + Sync + 'static>(ctx: &egui::Context, id: egui::Id, key: K, now: T) -> (T, f32) {
+    let (dt, frame, fresh, tongue) = (ctx.input(|i| i.stable_dt), ctx.cumulative_frame_nr(), crate::turn::arrives(), qbix_core::i18n::language());
+    let (said, k, moving) = ctx.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(id, || (key.clone(), now.clone(), crate::spring::Spring::quick(1.0), frame, tongue));
+        if fresh || frame > s.3 + 1 || s.4 != tongue { *s = (key.clone(), now.clone(), crate::spring::Spring::quick(1.0), frame, tongue) }
+        if s.0 == key { s.1 = now.clone() }
+        s.2.to(if s.0 == key { 1.0 } else { 0.0 });
+        // A frame laid out twice is one moment.
+        if frame > s.3 { s.2.step(dt); }
+        s.3 = frame;
+        if s.0 != key && s.2.value < 0.03 { (s.0, s.1) = (key, now) }
+        (s.1.clone(), s.2.value.clamp(0.0, 1.0), !s.2.settled() || s.2.target == 0.0)
+    });
+    if moving { ctx.request_repaint() }
+    (said, k)
+}
+
 /// Confetti thrown up from `from`, `t` seconds after, in the accent and the app's hues: they fly, slow, fall
 /// fluttering and fade. `scale` shrinks the throw on a small screen.
 pub fn confetti(ctx: &egui::Context, from: Rect, t: f32, scale: f32) {
@@ -354,13 +374,25 @@ pub fn confetti(ctx: &egui::Context, from: Rect, t: f32, scale: f32) {
 
 /// A case's name, its line's middle at `at`: on a pill of the page's colour once the case is learned, which comes and
 /// goes as it is.
-pub fn case_name(ui: &Ui, case: &str, at: egui::Pos2, name: &str, width: f32, learned: bool) {
+pub fn case_name(ui: &Ui, case: &str, at: egui::Pos2, name: &str, width: f32, learned: bool) { case_lines(ui, case, at, name, width, 1, learned) }
+
+/// The same, a long name going on under its first line, whose middle is at `at`: `rows` lines at most.
+pub fn case_lines(ui: &Ui, case: &str, at: egui::Pos2, name: &str, width: f32, rows: usize, learned: bool) {
     let on = if learned { 1.0 } else { 0.0 };
     let k = glide(ui.ctx(), egui::Id::unique(("learned", case)), on, Some(on), |v| crate::spring::Spring::with(v, 420.0, 0.62)).clamp(0.0, 1.15);
-    let g = words::laid(ui.ctx(), name, 14.0, 600, Fit::Single(width - 14.0));
-    let pill = Rect::from_center_size(at, vec2((g.size().x + 18.0).max(32.0) * (0.7 + 0.3 * k), 24.0 * (0.7 + 0.3 * k)));
+    // Over one line, its lines are centred: what `words` keeps begins at the left.
+    let g = if rows > 1 {
+        let mut job = egui::text::LayoutJob::simple(name.into(), egui::FontId::new(14.0, text(600)), egui::Color32::PLACEHOLDER, width - 14.0);
+        (job.wrap.max_rows, job.halign) = (rows, egui::Align::Center);
+        ui.fonts_mut(|f| f.layout_job(job))
+    } else {
+        words::laid(ui.ctx(), name, 14.0, 600, Fit::Single(width - 14.0))
+    };
+    let line = g.rows.first().map_or(0.0, |r| r.height());
+    let whole = Rect::from_min_size(egui::pos2(at.x - g.size().x / 2.0, at.y - line / 2.0), g.size());
+    let pill = Rect::from_center_size(whole.center(), vec2((whole.width() + 18.0).max(32.0), whole.height() - line + 24.0) * (0.7 + 0.3 * k));
     fill_rect(ui.painter(), pill, 12.0, fade(shade_of(1.0), k));
-    words::paint(ui.painter(), at - g.size() / 2.0, g, mix(ink3(), on_shade(1.0), k));
+    words::paint(ui.painter(), egui::pos2(whole.left() - g.rect.left(), whole.top()), g, mix(ink3(), on_shade(1.0), k));
 }
 
 pub fn icon_at(painter: &egui::Painter, at: egui::Pos2, g: char, size: f32, colour: Color) {
@@ -482,6 +514,9 @@ pub fn avatar(ui: &mut Ui, name: &str, size: f32) -> Response {
 /// The page's pages, as a segmented control: the chosen one raised on its thumb. The index pressed, if one was.
 pub fn segments(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> { segments_of(ui, items, false) }
 
+/// Whether segments have room for their names, at the smallest they are written.
+pub fn segments_fit(ui: &Ui, items: &[(String, bool)], room: f32) -> bool { items.iter().map(|(name, _)| press::width(ui, name, 11.0, 600) + 14.0 + 2.0).sum::<f32>() + 6.0 <= room }
+
 /// Segments sharing the width they are given (`fill`), or as wide as their names, closer and smaller where there is no
 /// room for that. The chosen one stands on a thumb
 /// that slides to the next one chosen; the pointer over another only lightens its name.
@@ -563,6 +598,9 @@ static PHONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 /// Whether the window is a phone's: the pieces that differ there read it rather than take it from every caller.
 pub fn phone() -> bool { PHONE.load(std::sync::atomic::Ordering::Relaxed) }
 pub fn set_phone(on: bool) { PHONE.store(on, std::sync::atomic::Ordering::Relaxed) }
+
+/// Whether a finger presses, however wide the window is: a tablet, a computer whose screen was touched.
+pub fn touched(ui: &Ui) -> bool { phone() || crate::ctx::android() || cfg!(target_os = "ios") || ui.input(|i| i.has_touch_screen()) }
 /// A tool of the page's bar: a quiet icon on the desktop, a filled square under the thumb on a phone.
 pub fn tool_look() -> Look { if phone() { Look::Soft } else { Look::Ghost } }
 pub fn tool_size() -> f32 { if phone() { 44.0 } else { 36.0 } }
@@ -638,6 +676,7 @@ fn area<R>(ui: &mut Ui, id: &str, past: f32, scroll: egui::ScrollArea, add: impl
         let glide = if cfg!(target_os = "macos") || still { 0.0 } else { coast(ui, id) };
         let mut scroll = scroll.id_salt(id);
         if still { scroll = scroll.scroll_source(egui::scroll_area::ScrollSource::NONE) }
+        if let Some(y) = ui.data_mut(|d| d.remove_temp::<f32>(key)) { scroll = scroll.vertical_scroll_offset(y) }
         // It stops at the end of what it holds, as at its top: pushed further, the scroll would come back to it on
         // the next frame, a jolt at every glide that reaches the bottom.
         if glide != 0.0
@@ -654,6 +693,15 @@ fn area<R>(ui: &mut Ui, id: &str, past: f32, scroll: egui::ScrollArea, add: impl
         ui.data_mut(|d| d.insert_temp(key, (o.id, o.content_size.y - o.inner_rect.height())));
         o.inner
     }).inner
+}
+
+/// The scroll `id` is `y` down what it holds the next time it is drawn, whatever it was gliding to.
+pub fn scroll_to(ctx: &egui::Context, id: &str, y: f32) {
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(id).with("scroll-id"), y);
+        d.remove::<(f32, f64, bool, bool)>(egui::Id::unique(id).with("coast"));
+    });
+    ctx.request_repaint();
 }
 
 /// A touchpad's momentum: the speed of its last strokes, kept once the fingers leave, fading by friction. The fingers
@@ -705,7 +753,8 @@ fn coast(ui: &mut Ui, id: &str) -> f32 {
 /// Filters that wrap onto the next line: outlined, the chosen one tinted with the accent. The index pressed.
 pub fn pills(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> {
     let mut pressed = None;
-    let pill = |name: &str, on: bool| press(Look::Chip { on }, vec![Bit::Text(name.into(), 14.0, 500, if on { ink() } else { ink3() })]).height(if phone() { 38.0 } else { 32.0 }).radius(8.0).padding(11.0, 0.0);
+    let h = if touched(ui) { 38.0 } else { 32.0 };
+    let pill = |name: &str, on: bool| press(Look::Chip { on }, vec![Bit::Text(name.into(), 14.0, 500, if on { ink() } else { ink3() })]).height(h).radius(8.0).padding(11.0, 0.0);
     if !phone() {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -853,6 +902,11 @@ pub fn on_colour<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// what is under it.
 pub fn share(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, name: impl Into<String>, count: String, ratio: f32, pad: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if phone() { 44.0 } else { 40.0 }), Sense::hover());
+    share_at(ui, rect, id, name, count, ratio, [pad, pad])
+}
+
+/// The band `share` draws, in `rect`: what it says is `pads` from its two ends.
+pub fn share_at(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug, name: impl Into<String>, count: String, ratio: f32, pads: [f32; 2]) {
     let k = glide(ui.ctx(), egui::Id::unique(("share", id)), ratio, Some(ratio), crate::spring::Spring::smooth).clamp(0.0, 1.0);
     if !ui.is_rect_visible(rect) { return }
     let at = rect.left() + rect.width() * k;
@@ -861,8 +915,8 @@ pub fn share(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, name: impl
         let p = ui.painter().with_clip_rect(part.intersect(ui.clip_rect()));
         p.rect_filled(part, 0.0, shade_of(TONES[tone]));
         on_tone(tone, || {
-            press::label_at(&p, egui::pos2(rect.left() + pad, rect.center().y), egui::Align2::LEFT_CENTER, &name, 16.0, 600, ink());
-            press::label_at(&p, egui::pos2(rect.right() - pad, rect.center().y), egui::Align2::RIGHT_CENTER, &count, 15.0, 600, ink());
+            press::label_at(&p, egui::pos2(rect.left() + pads[0], rect.center().y), egui::Align2::LEFT_CENTER, &name, 16.0, 600, ink());
+            press::label_at(&p, egui::pos2(rect.right() - pads[1], rect.center().y), egui::Align2::RIGHT_CENTER, &count, 15.0, 600, ink());
         });
     }
 }

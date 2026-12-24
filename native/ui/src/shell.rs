@@ -163,6 +163,10 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     let (own, tone) = (block::under(&block), turn.tone(block::under(&block), e));
     let changing = (tone - own).abs() > 0.002 && turn.reach() < Reach::Window && !solo;
     pen.tone(if changing { tone } else { own });
+    // A title that changes with what its page shows goes, then the new one comes.
+    let next = title.clone();
+    let ((title, say), told) = kit::changed(ui.ctx(), egui::Id::unique("title"), title.clone(), (title, say));
+    let told = a * told;
     let show = |ui: &mut Ui, rect: Rect, out: &mut Vec<M>| area(ui, rect, rect.expand2(vec2(40.0, 0.0)).intersect(ui.max_rect()), |ui| body(ui, out));
 
     // A desktop's drawer, as a dialog over the page; a phone's, and its menus, rise over it.
@@ -190,7 +194,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh());
         block::set_start_room(ui, l.start);
         let page = Rect::from_min_max(window.min + vec2(20.0, top), pos2(window.right() - 20.0, l.floor));
-        let said = words(ui, if lead.is_some() { "" } else { &title }, say.as_deref(), page.width(), TITLE, a);
+        let said = words(ui, if lead.is_some() { "" } else { &title }, say.as_deref(), page.width(), TITLE, told);
         let head = if lead.is_some() { 54.0 } else if said.is_empty() { 0.0 } else { said.iter().map(|g| g.size().y + 4.0).sum::<f32>() + 16.0 };
         show(ui, Rect::from_min_max(page.min + vec2(0.0, head), page.max), out);
         pen.end(Part::Body);
@@ -208,7 +212,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         if let Some(lead) = lead { area(ui, Rect::from_min_size(page.min, vec2(page.width(), 40.0)), window, |ui| ui.horizontal_centered(|ui| lead(ui, out))); }
         pen.end(Part::Title);
         // The row leaves with the navigation while a solve runs: nothing there takes a touch meant for the pad.
-        if let Some(row) = l.row.filter(|_| a > 0.5) { pages_list = on_controls(row.center().y, (changing && stays).then_some(tone), || phone_row(ui, row, tabs, tools, a, menu, on_menu, &mut pen, out)) }
+        if let Some(row) = l.row.filter(|_| a > 0.5) { pages_list = on_controls(row.center().y, (changing && stays).then_some(tone), || phone_row(ui, row, tabs, tools, a, menu, on_menu, &mut pen, out)).map(|t| (t, Vec2::ZERO, 0.0)) }
         pen.end(Part::Tabs);
         // The navigation gives its place to what the app has to say, and has it back.
         let nav = if note.is_some() { a * (1.0 - telling * 2.0).max(0.0) } else { a };
@@ -232,10 +236,14 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         block::set_start_room(ui, l.start);
         let top = window.top() + if low(window) { 8.0 } else { 26.0 };
         let head = Rect::from_min_max(pos2(window.left() + 40.0, top), pos2(window.right() - 40.0, top + 40.0));
-        let said = words(ui, "", say.as_deref(), head.width(), 0.0, a);
+        let said = words(ui, "", say.as_deref(), head.width(), 0.0, told);
         let under = said.first().map_or(0.0, |g| g.size().y + 4.0);
         let gap = if low(window) { 8.0 } else { 14.0 };
-        show(ui, Rect::from_min_max(pos2(window.left() + 40.0, head.bottom() + gap + under), pos2(window.right() - 40.0, l.floor)), out);
+        // A tablet standing up is too narrow for the title, the section's pages and the tools on one line: its pages have
+        // the next one.
+        let row = Rect::from_min_size(pos2(head.left(), head.bottom() + gap + under), vec2(head.width(), 40.0));
+        let row = (!tabs.is_empty() && window.width() < 900.0 && window.height() > window.width()).then_some(row);
+        show(ui, Rect::from_min_max(pos2(window.left() + 40.0, row.map_or(head.bottom() + under, |r| r.bottom()) + gap), pos2(window.right() - 40.0, l.floor)), out);
         pen.end(Part::Body);
         if changing { strip(ui, window, l.nav.top() - 14.0, tone) }
         pen.end(Part::Strip);
@@ -246,8 +254,9 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
                 ui.min_rect().width()
             }).inner),
             None => {
-                let g = crate::press::galley1(ui, title, 28.0, 600, fade(ink(), a), head.width());
-                let w = g.size().x;
+                let g = crate::press::galley1(ui, title, 28.0, 600, fade(ink(), told), head.width());
+                // The pages at its side make room for the title that comes before it is there.
+                let w = g.size().x.max(crate::press::galley1(ui, next, 28.0, 600, ink(), head.width()).size().x);
                 ui.painter().galley(pos2(head.left(), head.center().y - g.size().y / 2.0), g, egui::Color32::WHITE);
                 w
             }
@@ -268,8 +277,23 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             if turn.fresh() && turn.reach() > Reach::Body { ui.data_mut(|d| { d.remove::<crate::spring::Spring>(key); }) }
             let from = kit::glide(ui.ctx(), key, named, Some(named), crate::spring::Spring::smooth);
             let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
-            let room = Rect::from_min_max(pos2(head.left() + from + 22.0, head.top()), pos2(head.right() - used - 16.0, head.bottom()));
-            if let Some(i) = area(ui, room, head, |ui| kit::segments(ui, &names)) { out.push(tabs[i].1.clone()) }
+            let room = row.unwrap_or(Rect::from_min_max(pos2(head.left() + from + 22.0, head.top()), pos2(head.right() - used - 16.0, head.bottom())));
+            // Where they would go past the tools, the one shown opens the list of them, as on a phone.
+            if kit::segments_fit(ui, &names, row.map_or(head.width() - used - 16.0 - named - 22.0, |r| r.width())) {
+                if let Some(i) = area(ui, room, row.unwrap_or(head), |ui| kit::segments(ui, &names)) { out.push(tabs[i].1.clone()) }
+            } else {
+                let current = names.iter().find(|n| n.1).map(|n| n.0.clone()).unwrap_or_default();
+                let open = menu == Menu::Pages;
+                let bits = vec![Bit::Text(current, 14.0, 600, fade(ink(), a)), Bit::Icon(if open && motion.menu_open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 15.0, fade(ink3(), a))];
+                let r = area(ui, room, row.unwrap_or(head), |ui| press(Look::Soft, bits).height(40.0).radius(12.0).padding(16.0, 0.0).spacing(8.0).id("pages").show(ui));
+                if r.clicked() { out.push(on_menu(if open { Menu::Closed } else { Menu::Pages })) }
+                // Its list opens under it, from its left, as wide as its names.
+                if open {
+                    let wide = names.iter().map(|n| crate::press::width(ui, &n.0, 15.0, 600)).fold(0.0, f32::max) + 66.0;
+                    let top = r.rect.bottom() - window.top() + if low(window) { 30.0 } else { 10.0 };
+                    pages_list = Some((tabs, vec2(window.right() - r.rect.left() - wide - 12.0, top), wide));
+                }
+            }
         }
         pen.end(Part::Tabs);
         // Drawn once the navigation is: the dialog stands over everything of the page.
@@ -327,11 +351,13 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             (section, about) = (s, a.map(|(n, v)| (n, v, on_menu(Menu::Closed))));
         }
         popover(ui, true, motion.menu, on_menu(Menu::Closed), 0.0, 0.0, out, |ui, out| sections(ui, section, user, signed_in, sync, about, |s| pick(go(s)), (mix, on_mix), out));
-    } else if let Some(tabs) = pages_list {
-        popover(ui, true, motion.menu, on_menu(Menu::Closed), 0.0, 0.0, out, |ui, out| {
+    } else if let Some((tabs, at, wide)) = pages_list {
+        popover(ui, phone, motion.menu, on_menu(Menu::Closed), at.y, at.x, out, |ui, out| {
+            if !phone { ui.set_width(wide) }
+            let (size, tall) = if phone { (16.0, 52.0) } else { (15.0, 44.0) };
             for (name, m, on) in tabs {
-                let bits = vec![Bit::Text(name, 16.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill, Bit::Icon(icon::CHECK, 16.0, if on { ink() } else { Color::TRANSPARENT })];
-                if press(Look::Tab { on }, bits).width(W::Fill).height(52.0).radius(10.0).padding(16.0, 0.0).show(ui).clicked() { out.push(pick(m)) }
+                let bits = vec![Bit::Text(name, size, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill, Bit::Icon(icon::CHECK, 16.0, if on { ink() } else { Color::TRANSPARENT })];
+                if press(Look::Tab { on }, bits).width(W::Fill).height(tall).radius(10.0).padding(16.0, 0.0).show(ui).clicked() { out.push(pick(m)) }
             }
         });
     }
@@ -644,6 +670,8 @@ struct Grown {
     size: [crate::spring::Spring; 2],
     /// The frame it was last drawn in: not the one before, and it opens again.
     at: u64,
+    /// The frame it opened in, laid out twice: what the second time finds is its size too.
+    opened: u64,
 }
 
 fn grown(ui: &Ui, id: egui::Id, guess: Vec2) -> Vec2 { ui.data(|d| d.get_temp::<Grown>(id)).map_or(guess, |g| vec2(g.size[0].value, g.size[1].value)) }
@@ -651,8 +679,9 @@ fn grown(ui: &Ui, id: egui::Id, guess: Vec2) -> Vec2 { ui.data(|d| d.get_temp::<
 fn grow(ui: &Ui, id: egui::Id, asked: Vec2) {
     let (now, dt) = (ui.ctx().cumulative_frame_nr(), ui.input(|i| i.stable_dt).min(1.0 / 20.0));
     let known = ui.data(|d| d.get_temp::<Grown>(id));
-    let opens = known.is_none_or(|g| g.at + 1 < now);
-    let mut g = known.unwrap_or(Grown { size: [crate::spring::Spring::dialog(asked.x), crate::spring::Spring::dialog(asked.y)], at: now });
+    let opens = known.is_none_or(|g| g.at + 1 < now || g.opened == now);
+    let mut g = known.unwrap_or(Grown { size: [crate::spring::Spring::dialog(asked.x), crate::spring::Spring::dialog(asked.y)], at: now, opened: now });
+    if opens { g.opened = now }
     let mut moving = false;
     for (s, to) in g.size.iter_mut().zip([asked.x, asked.y]) {
         if opens || (s.target - to).abs() > 0.5 { if opens { s.set(to) } else { s.to(to) } }

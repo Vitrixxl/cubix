@@ -186,17 +186,6 @@ impl Player {
         self.playing = !self.playing;
     }
 
-    pub fn forward(&mut self) {
-        self.playing = false;
-        if self.progress > 0.0 { self.progress = 0.0; self.at = (self.at + 1).min(self.moves.len()) } else if self.at < self.moves.len() { self.at += 1 }
-    }
-
-    pub fn back(&mut self) {
-        self.playing = false;
-        self.progress = 0.0;
-        self.at = self.at.saturating_sub(1);
-    }
-
     /// Stops after the `n` first moves.
     pub fn seek(&mut self, n: usize) {
         self.playing = false;

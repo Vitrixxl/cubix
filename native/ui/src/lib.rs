@@ -229,6 +229,8 @@ impl App {
         begin();
         let begun = BEGUN.lock().unwrap_or_else(|e| e.into_inner()).take();
         let store = begun.and_then(|t| t.join().ok()).unwrap_or_else(|| Store::open(&qbix_core::store::default_dir()));
+        // As the system was when the app last ran, until it says how it is: the first pictures are not of the other mode.
+        theme::set_system_dark(store.settings.pref("theme.system") == Some("dark"));
         theme::apply_settings(&store.settings);
         let language = if store.settings.language.is_empty() { qbix_core::i18n::system_language().to_string() } else { store.settings.language.clone() };
         qbix_core::i18n::set_language(&language);
@@ -608,6 +610,11 @@ impl App {
                 Task::none()
             }
             Message::SystemTheme(dark) => {
+                let mode = if dark { "dark" } else { "light" };
+                if self.ctx.store.settings.pref("theme.system") != Some(mode) {
+                    self.ctx.store.settings.set_pref("theme.system", mode);
+                    self.ctx.changed();
+                }
                 theme::set_system_dark(dark);
                 theme::apply_settings(&self.ctx.store.settings);
                 Task::none()
