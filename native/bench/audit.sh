@@ -104,4 +104,4 @@ one() {
   timeout 60 "$B" --data "$D" --size "$size" --scale 1 "${o[@]}" --lang "$lang" --out "$O" "$s; check $n" </dev/null 2>&1 | grep -v "^app opened\|^shot \| 10\.0  .*⚠ very small$" | sed "/$n: /!s/^/$n: ⚠ /" | cut -c1-260
 }
 export -f one
-for size in $SIZES; do for lang in $LANGS; do screens | grep -E "^($F)[^|]*\|" | sed "s/^/$size|$lang|/"; done; done | tr '\n' '\0' | xargs -0 -P "$(nproc)" -I{} bash -c 'one "$1"' _ {} | sort -t- -k3 | tee "$O/audit.txt"
+for size in $SIZES; do for lang in $LANGS; do screens | grep -E "^($F)[^|]*\|" | sed "s/^/$size|$lang|/"; done; done | tr '\n' '\0' | xargs -0 -P $(($(nproc) * 2)) -I{} bash -c 'one "$1"' _ {} | sort -t- -k3 | tee "$O/audit.txt"

@@ -1,9 +1,8 @@
 //! The app on its clock, and what a script does to it.
 use crate::film::Film;
 use crate::gpu::Gpu;
-use crate::{ALLOCATED, ALLOCATIONS, Options, fail};
+use crate::{Options, allocated, fail};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, TouchPhase, Vec2, ViewportId, pos2, vec2};
-use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 /// A text shown: its words, where they are, what of them is seen.
@@ -125,7 +124,7 @@ impl Stage {
         self.now += dt as f64;
         let mut raw = egui::RawInput { time: Some(self.now), predicted_dt: dt, focused: true, max_texture_side: Some(8192), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.o.size)), events: std::mem::take(&mut self.events), ..Default::default() };
         raw.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.o.scale);
-        let before = (ALLOCATIONS.load(Relaxed), ALLOCATED.load(Relaxed));
+        let before = allocated();
         let begun = Instant::now();
         let app = &mut self.app;
         let mut full = self.egui.run_ui(raw, |ui| app.ui(ui));
@@ -138,7 +137,7 @@ impl Stage {
         let begun = Instant::now();
         self.primitives = self.egui.tessellate(full.shapes, full.pixels_per_point);
         let triangles = begun.elapsed().as_secs_f64() * 1000.0;
-        let after = (ALLOCATIONS.load(Relaxed), ALLOCATED.load(Relaxed));
+        let after = allocated();
         let sent = self.gpu.textures(&mut full.textures_delta);
         if self.timed.is_some() || self.film.is_some() {
             let [hand, card] = self.gpu.draw(&self.primitives, self.pixels(), self.o.scale);
@@ -333,6 +332,7 @@ impl Stage {
             }
             "keep" => {
                 std::fs::create_dir_all(rest).map_err(|e| e.to_string())?;
+                self.app.flush().map_err(|e| e.to_string())?;
                 std::fs::copy(qbix_core::store::default_dir().join("qbix.json"), std::path::Path::new(rest).join("qbix.json")).map_err(|e| e.to_string())?;
                 println!("kept {rest}");
             }

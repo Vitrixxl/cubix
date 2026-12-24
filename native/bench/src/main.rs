@@ -6,7 +6,7 @@ mod gpu;
 mod stage;
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::cell::Cell;
 
 const HELP: &str = r#"qbix-bench [options] "step; step; …"     (or the steps on standard input, one a line)
 
@@ -52,14 +52,15 @@ Steps
   idle 3              seconds with nothing done: how many frames the app asks for (none, if it is at rest)
 "#;
 
-/// Counts what is allocated, for the frames timed.
+/// Counts what is allocated, for the frames timed: how many times and how many bytes, each thread its own. One count for
+/// all of them would have those that read the store wait for each other, four times as long as in the app.
 struct Counting;
-pub static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
-pub static ALLOCATED: AtomicU64 = AtomicU64::new(0);
+thread_local! { static COUNTED: Cell<(u64, u64)> = const { Cell::new((0, 0)) }; }
+pub fn allocated() -> (u64, u64) { COUNTED.get() }
+fn count(bytes: usize) { let _ = COUNTED.try_with(|c| c.set((c.get().0 + 1, c.get().1 + bytes as u64))); }
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Relaxed);
-        ALLOCATED.fetch_add(l.size() as u64, Relaxed);
+        count(l.size());
         // SAFETY: the system's allocator, with what it was asked.
         unsafe { System.alloc(l) }
     }
@@ -68,8 +69,7 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Relaxed);
-        ALLOCATED.fetch_add(n as u64, Relaxed);
+        count(n);
         // SAFETY: as above.
         unsafe { System.realloc(p, l, n) }
     }
@@ -143,7 +143,9 @@ fn main() {
         let (k, v) = p.split_once('=').unwrap_or((&p, ""));
         store["settings"]["prefs"][k] = v.into();
     }
-    std::fs::write(folder.join("qbix.json"), store.to_string()).expect("the app's file");
+    // As the app writes it, its fields in their order: that is how it is read fast.
+    let store: qbix_core::store::Store = serde_json::from_value(store).expect("a store");
+    std::fs::write(folder.join("qbix.json"), serde_json::to_vec(&store).expect("a store")).expect("the app's file");
     // SAFETY: before any other thread starts.
     unsafe {
         std::env::set_var("QBIX_DATA_DIR", &folder);
