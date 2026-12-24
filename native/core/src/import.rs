@@ -1,7 +1,7 @@
 //! Solves from other timers' exports (src/client/lib/timerImport.ts): csTimer (backup JSON, session CSV), Twisty Timer
 //! and Cubic Timer (backup), CubeTime (csTimer JSON, CSV), CubeDesk and ZKT Timer (JSON), Cubeast and acubemy (CSV),
 //! Speedcuber Timer (backup) and Qbix's own export. Times are kept raw, the penalty apart; dates in ms.
-use crate::time::Penalty;
+use crate::time::{Penalty, to_hundredths};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -366,6 +366,15 @@ pub const APPS: [&str; 9] = ["csTimer", "Twisty Timer", "Cubic Timer", "CubeTime
 
 /// Reads another timer's export; `fallback` is the event of files that do not tell it.
 pub fn read(source: &str, fallback: &str) -> Result<Import, String> {
+    let mut import = recognised(source, fallback)?;
+    // A time of days, a date before 1970 or past 2100: a file gone wrong, that no figure would recover from.
+    let all = import.solves.len();
+    import.solves.retain(|s| s.time_ms < 360_000_000 && (0..4_102_444_800_000).contains(&s.at));
+    for _ in import.solves.len()..all { skip(&mut import.skipped, "unreadable solves") }
+    Ok(import)
+}
+
+fn recognised(source: &str, fallback: &str) -> Result<Import, String> {
     let body = source.trim_start_matches('\u{feff}').trim_start();
     let first = body.lines().next().unwrap_or("");
     if body.starts_with('{') {
@@ -393,19 +402,24 @@ pub fn read(source: &str, fallback: &str) -> Result<Import, String> {
 /// moment and time) are left out. Returns how many were added.
 pub fn apply(store: &mut crate::store::Store, import: &Import) -> usize {
     let mut sessions: BTreeMap<(String, Option<String>), i64> = BTreeMap::new();
+    // The next solve timed goes where it would have, not in one of the file's sessions.
+    let current = store.current.clone();
     let mut added = 0;
     let mut solves = import.solves.clone();
     solves.sort_by_key(|s| s.at);
-    let mut there: std::collections::HashSet<_> = store.solves.iter().map(|x| (x.at(), x.time_ms, x.puzzle_id, x.solve_mode)).collect();
+    // Compared as they are kept: the server drops what is past the hundredth of the times it is sent.
+    let mut there: std::collections::HashSet<_> = store.solves.iter().map(|x| (x.at(), to_hundredths(x.time_ms), x.puzzle_id, x.solve_mode)).collect();
     for s in solves {
         let Some(e) = crate::puzzles::event(&s.event) else { continue };
         let c = crate::puzzles::Context::new(&e.puzzle, &e.solve_mode, "normal");
-        if !there.insert((s.at, s.time_ms, c.puzzle.as_str().into(), c.solve_mode.as_str().into())) { continue }
+        let time_ms = to_hundredths(s.time_ms);
+        if !there.insert((s.at, time_ms, c.puzzle.as_str().into(), c.solve_mode.as_str().into())) { continue }
         let key = (s.event.clone(), s.session.clone());
         let session = *sessions.entry(key).or_insert_with(|| store.new_session("playground", &c, vec![], Some(s.session.clone().unwrap_or_else(|| format!("{} {}", import.app, crate::i18n::t("import"))))));
-        store.add(Some(session), &c, crate::store::NewSolve { time_ms: s.time_ms, penalty: s.penalty, scramble: s.scramble, comment: s.comment, splits: s.splits, solution: s.solution, moves: s.moves, cubes: s.cubes, at: Some(s.at), ..Default::default() });
+        store.add(Some(session), &c, crate::store::NewSolve { time_ms, penalty: s.penalty, scramble: s.scramble, comment: s.comment, splits: s.splits, solution: s.solution, moves: s.moves, cubes: s.cubes, at: Some(s.at), ..Default::default() });
         added += 1;
     }
+    store.current = current;
     added
 }
 
@@ -434,5 +448,23 @@ mod tests {
         assert_eq!(apply(&mut store, &r), 0, "importing twice adds nothing twice");
         assert_eq!(parse_clock("1:02.345"), Some(62_345));
         assert!(read("hello", "333").is_err());
+    }
+
+    #[test]
+    fn a_file_imported_again_adds_nothing_once_the_server_kept_it() {
+        let (mut store, c) = (crate::store::Store::memory(), crate::puzzles::Context::default());
+        let mine = store.session(&c);
+        let cs = r#"{"session1":[[[0,12345],"R U","",1700000000],[[0,9001,9001,4000],"F","",1700000100]],"properties":{"sessionData":"{\"1\":{\"name\":\"NAME\"}}"}}"#.replace("NAME", &"\u{e9}t\u{e9} ".repeat(40));
+        let r = read(&cs, "333").unwrap();
+        assert_eq!(apply(&mut store, &r), 2);
+        // As the server keeps them: to the hundredth. Nothing it would refuse went with them.
+        assert_eq!(store.solves.iter().map(|s| (s.time_ms, s.splits.is_some())).collect::<Vec<_>>(), [(12_340, false), (9_000, false)]);
+        assert!(store.sessions.iter().all(|s| s.name.as_ref().is_none_or(|n| n.chars().count() <= 60)));
+        assert_eq!(apply(&mut store, &r), 0);
+        assert_eq!(store.session(&c), mine, "the next solve does not go in the file's session");
+        // Times and dates that are none.
+        let csv = "No.;Time;Comment;Scramble;Date\n1;inf;;R;2023-10-05 12:00:00\n2;12.34;;R;2023-10-05 12:00:01\n3;99999999999999999999;;R;2023-10-05 12:00:02\n";
+        let r = read(csv, "333").unwrap();
+        assert_eq!((r.solves.len(), r.skipped["unreadable solves"]), (1, 2));
     }
 }

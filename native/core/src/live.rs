@@ -174,9 +174,11 @@ pub fn connect(server: &str, token: Option<String>, cursor: i64, events: impl Fn
         loop {
             match tungstenite::connect(&url) {
                 Ok((mut ws, _)) => {
-                    pause = Duration::from_secs(1);
                     let auth = json!({ "channel": "live", "type": "auth", "token": link.token, "after": link.cursor.load(Ordering::Relaxed), "calls": 1 });
-                    if ws.send(Message::text(auth.to_string())).is_err() { continue }
+                    if ws.send(Message::text(auth.to_string())).is_err() {
+                        std::thread::sleep(pause);
+                        continue;
+                    }
                     timeout(&mut ws, Some(Duration::from_millis(40)));
                     // Messages sent while it was down are stale.
                     while rx.try_recv().is_ok() {}
@@ -197,6 +199,8 @@ pub fn connect(server: &str, token: Option<String>, cursor: i64, events: impl Fn
                             Ok(Message::Text(t)) => {
                                 let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
                                 let ready = v["channel"] == "live" && v["type"] == "ready";
+                                // Not as soon as it opens: a session that ended is closed at once, each time.
+                                if ready { pause = Duration::from_secs(1) }
                                 if ready && v["calls"] == 1 {
                                     takes_calls = true;
                                     if let Ok(mut c) = link.calls.lock() { (c.open, c.lost) = (true, false) }
@@ -299,5 +303,21 @@ mod tests {
         // It opens again by itself.
         ready();
         assert!(call("same", &Value::Null).is_some());
+    }
+
+    /// A session that ended is closed as it opens, every time: it is tried again less and less often.
+    #[test]
+    fn a_socket_closed_at_once_is_not_opened_every_second() {
+        let (tx, rx) = mpsc::channel();
+        let server = serve(move |ws, _| {
+            let _ = tx.send(());
+            let _ = ws.close(None);
+            false
+        });
+        let _sender = connect(&server, Some("old".into()), 0, |_| true);
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut times = 0;
+        while rx.recv_timeout(until.saturating_duration_since(Instant::now())).is_ok() { times += 1 }
+        assert!((1..=3).contains(&times), "{times} times");
     }
 }

@@ -1,16 +1,16 @@
 //! How the store is kept on the device, away from the interface.
 //!
 //! `qbix.json` holds everything, as every version of the app reads it. Writing it whole takes longer than a frame once
-//! there are thousands of solves, and a solve must not wait for it: each change goes first, alone, to a journal beside it
-//! (`qbix-3.journal`, a line a change, on the disk within a millisecond), then the file is written again soon after and
-//! the journal thrown away. Opened again, the app reads the file, then the journals it does not hold yet: the one its
-//! `journal` names, and those after.
+//! there are thousands of solves, and a solve must not wait for it: each change goes, alone, to a journal beside it
+//! (`qbix-3.journal`, a line a change, on the disk within a millisecond). The file is written again, and the journal
+//! thrown away, once that one is long, as the app leaves the screen and as it closes. Opened again, the app reads the
+//! file, then the journals it does not hold yet: the one its `journal` names, and those after.
 //!
-//! A version of the app without journals reads the file alone, which is at most seconds old, and writes it back without
-//! that name: the solves of a journal left there are then added to it, if they are not there.
+//! A version of the app without journals reads the file alone, and writes it back without that name: the solves of a
+//! journal left there are then added to it, if they are not there.
 use crate::routine::Day;
 use crate::rows::{Row, Rows, Shared};
-use crate::store::{Op, Session, Settings, Solve, Store, User, now_ms};
+use crate::store::{Left, Op, Session, Settings, Solve, Store, User, now_ms};
 use crate::training::RecogSession;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -47,6 +47,8 @@ struct Change {
     group_order: Option<Shared<BTreeMap<String, Vec<String>>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     journey: Option<Shared<BTreeMap<String, Value>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left: Option<Shared<BTreeMap<String, Left>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -110,6 +112,7 @@ impl Change {
             routine: part(&was.routine, &now.routine),
             group_order: part(&was.group_order, &now.group_order),
             journey: part(&was.journey, &now.journey),
+            left: part(&was.left, &now.left),
             cursor: (was.cursor != now.cursor).then_some(now.cursor),
             next: (was.next != now.next).then_some(now.next),
         }
@@ -128,6 +131,7 @@ impl Change {
         if let Some(v) = self.routine { s.routine = v }
         if let Some(v) = self.group_order { s.group_order = v }
         if let Some(v) = self.journey { s.journey = v }
+        if let Some(v) = self.left { s.left = v }
         if let Some(v) = self.cursor { s.cursor = v }
         if let Some(v) = self.next { s.next = v }
     }
@@ -163,7 +167,7 @@ fn rescue(store: &mut Store, changes: Vec<Change>) {
             store.next += 1;
             s.id = -store.next;
         }
-        if s.server_id.is_none() { store.queue("solve", s.id, Store::solve_body(&s)) }
+        if s.server_id.is_none() { store.queue_solve(&s) }
         store.insert(s);
     }
 }
@@ -179,9 +183,16 @@ pub(crate) fn open(dir: &Path) -> Store {
 /// The store as the folder has it, and what will write it there.
 fn load(dir: &Path, tx: Sender<Say>) -> (Store, Desk) {
     let path = dir.join("qbix.json");
-    let aside = || { let _ = fs::rename(&path, dir.join(format!("qbix.unreadable-{}.json", now_ms()))); };
+    let spare = || dir.join(format!("qbix.unreadable-{}.json", now_ms()));
+    let aside = || { let _ = fs::rename(&path, spare()); };
+    let mut partial = false;
     let read_file = match fs::read(&path) {
-        Ok(bytes) => Store::read(&bytes).or_else(|| { aside(); None }),
+        Ok(bytes) => Store::read(&bytes).or_else(|| {
+            // Kept whole beside what can be read of it, which takes its place at once.
+            let some = Store::read_some(&bytes);
+            match some { Some(_) => { partial = fs::copy(&path, spare()).is_ok(); } None => aside() }
+            some
+        }),
         Err(e) => {
             // There, but not to be read: kept aside too, for nothing is written over it.
             if e.kind() != ErrorKind::NotFound { aside() }
@@ -198,9 +209,32 @@ fn load(dir: &Path, tx: Sender<Say>) -> (Store, Desk) {
     let mut desk = Desk { dir: dir.into(), kept: store.clone(), store: store.clone(), number: last + 1, open: None, unkept: false, behind, due: None, whole: None, pace: PAUSE, tell: None, untold: None, said: 0, tx };
     // The file soon holds what the journals did, and its journal's name.
     if behind || known && store.journal == 0 { desk.due = Some(Instant::now() + PAUSE) }
+    if partial { desk.due = Some(Instant::now()) }
     (store, desk)
 }
 
+/// The folder kept for one app while it runs (`alone`).
+pub struct Alone { _file: Option<File> }
+
+/// Keeps the folder for this app, as long as what is returned is: two of them would each write the file as it has it,
+/// without what the other did. None when another one has it, after `wait`: one being closed writes its file first. A
+/// folder that cannot be locked is opened all the same.
+pub fn alone(dir: &Path, wait: Duration) -> Option<Alone> {
+    let until = Instant::now() + wait;
+    let _ = fs::create_dir_all(dir);
+    let Ok(file) = File::options().create(true).append(true).open(dir.join("qbix.lock")) else { return Some(Alone { _file: None }) };
+    loop {
+        match file.try_lock() {
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            Err(fs::TryLockError::WouldBlock) => return None,
+            done => return Some(Alone { _file: done.is_ok().then_some(file) }),
+        }
+    }
+}
+
+/// A journal past this length has the file written whole, soon after: hundreds of solves, still read in a moment as the
+/// app opens. At each solve instead, years of them would be megabytes written again and again.
+const LONG: u64 = 512 << 10;
 /// How long after a change the file is written whole.
 const PAUSE: Duration = Duration::from_secs(2);
 /// More rows than this changed at once (an import, an account signed out of) go straight to the file.
@@ -345,7 +379,7 @@ impl Desk {
                 self.trouble(e);
             }
         }
-        self.due.get_or_insert(Instant::now() + self.pace);
+        if self.unkept || self.open.as_ref().is_some_and(|o| o.1 > LONG) { self.due.get_or_insert(Instant::now() + self.pace); }
     }
 
     /// A line in the journal, on the disk when it returns.
@@ -575,7 +609,8 @@ mod tests {
         s.remove(gone);
         save(&mut s, &mut d);
         assert_eq!(dir.names(), ["qbix-2.journal", "qbix-3.journal", "qbix.json"]);
-        let (left, mut desk) = plain(&dir.stopped().0);
+        let there = dir.stopped();
+        let (left, mut desk) = plain(&there.0);
         assert_eq!(said(&left), said(&s));
         assert!(left.get(gone).is_none());
         // A file never arrived: the one before, and both journals.
@@ -743,5 +778,45 @@ mod tests {
         assert!(Store::read(&text[..text.len() - 40]).is_none());
         // Laid out by hand, it is read all the same.
         assert_eq!(said(&Store::read(&serde_json::to_vec_pretty(&s).unwrap()).unwrap()), said(&one));
+    }
+
+    /// One row, one setting this version cannot read: the rest is there, the file as it was beside it.
+    #[test]
+    fn a_file_with_something_newer_in_it() {
+        let dir = Dir::new("newer");
+        let newer = OLD.replace("\"penalty\":\"+2\"", "\"penalty\":\"+4\"").replace("\"language\":\"fr\"", "\"language\":{\"id\":\"fr\"}");
+        fs::write(dir.file(), &newer).unwrap();
+        let (s, mut d) = plain(&dir.0);
+        assert_eq!((s.solves.len(), s.sessions.len(), s.learned.len(), s.settings.pref("timer.graph"), s.cursor), (1, 1, 1, Some("on"), 0));
+        assert!(d.due.is_some_and(|at| at <= Instant::now()));
+        d.settle().unwrap();
+        assert_eq!(said(&plain(&dir.0).0), said(&s));
+        let beside = dir.names().into_iter().find(|n| n.starts_with("qbix.unreadable-")).unwrap();
+        assert_eq!(fs::read_to_string(dir.0.join(beside)).unwrap(), newer);
+    }
+
+    #[test]
+    fn a_folder_is_one_apps_at_a_time() {
+        let dir = Dir::new("alone");
+        let first = alone(&dir.0, Duration::ZERO);
+        assert!(first.is_some() && alone(&dir.0, Duration::from_millis(60)).is_none());
+        // Closed while another one waits for it.
+        let at = dir.0.clone();
+        let second = std::thread::spawn(move || alone(&at, Duration::from_secs(20)).is_some());
+        drop(first);
+        assert!(second.join().unwrap());
+    }
+
+    /// A solve writes a line, not the file: that one waits for the journal to be long.
+    #[test]
+    fn the_file_is_not_written_at_each_solve() {
+        let dir = Dir::new("long");
+        let (mut s, mut d) = plain(&dir.0);
+        for i in 0..5 { solve(&mut s, i); save(&mut s, &mut d); }
+        assert!(d.due.is_none() && d.behind);
+        d.open.as_mut().unwrap().1 = LONG;
+        solve(&mut s, 5);
+        save(&mut s, &mut d);
+        assert!(d.due.is_some());
     }
 }

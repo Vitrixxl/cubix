@@ -124,7 +124,7 @@ impl Page {
             }
             Msg::Deleted(r) => match r {
                 Ok(_) => {
-                    ctx.store.sign_out();
+                    ctx.store.forget();
                     ctx.sync = crate::ctx::SyncState::Local;
                     ctx.changed();
                     ctx.toast(t("Your account was deleted"));

@@ -91,8 +91,9 @@ enum Message {
     Latest(Option<u64>),
     Installed(bool),
     SyncTick,
-    /// An exchange with the server is over: the operations it sent up, if any, and what came of it.
-    Synced(Vec<String>, Result<sync::Answer, ApiError>),
+    /// An exchange with the server is over: the session it was made in, the operations it sent up, if any, and what came
+    /// of it.
+    Synced(Option<String>, Vec<String>, Result<sync::Answer, ApiError>),
     Timer(timer::Msg),
     Settings(settings::Msg),
     Help(help::Msg),
@@ -174,7 +175,10 @@ pub struct App {
     moving: bool,
     // The synchronisation.
     syncing: bool,
-    single: bool,
+    /// How many operations go up one by one: a batch of them was refused, for one or more of them.
+    single: usize,
+    /// An account just signed in: all it has comes down before anything goes up, which may be there already.
+    behind: bool,
     pull_due: bool,
     /// The account's cursor as the socket last said it: past this device's, there is something to read.
     news: i64,
@@ -207,6 +211,9 @@ impl Default for App {
 
 /// The store being read since the program began, and what else the first pages wait for.
 static BEGUN: std::sync::Mutex<Option<std::thread::JoinHandle<Store>>> = std::sync::Mutex::new(None);
+
+/// Keeps the person's data for this app while what is returned is kept; None when another one is open on them.
+pub fn alone() -> Option<qbix_core::keep::Alone> { qbix_core::keep::alone(&qbix_core::store::default_dir(), Duration::from_secs(5)) }
 
 /// Begins reading what the app opens on, while the host gets its window ready. `App::new` does it if nothing did.
 pub fn begin() {
@@ -304,7 +311,8 @@ impl App {
             last_frame: None,
             moving: true,
             syncing: false,
-            single: false,
+            single: 0,
+            behind: false,
             pull_due: false,
             news: 0,
             fell: false,
@@ -891,18 +899,18 @@ impl App {
                 self.pull_due |= !self.ctx.online || self.ctx.sync != SyncState::Synced;
                 Task::none()
             }
-            Message::Synced(ids, result) => {
+            Message::Synced(session, ids, result) => {
                 self.syncing = false;
                 match result {
-                    // Signed out meanwhile: the account's rows are no longer this device's.
-                    _ if !self.ctx.store.signed_in() => {}
+                    // Signed out meanwhile, or another account signed in: nothing of it is about the rows here.
+                    _ if session.is_none() || session != self.ctx.store.token => {}
                     Ok(answer) => {
                         if let Some(r) = answer.pushed {
                             sync::pushed(&mut self.ctx.store, r);
-                            self.single = false;
+                            self.single = self.single.saturating_sub(1);
                         }
                         if let Some(page) = answer.page {
-                            self.pull_due = page.more;
+                            (self.pull_due, self.behind) = (page.more, page.more);
                             sync::merge(&mut self.ctx.store, page);
                             self.ctx.sync = SyncState::Synced;
                             if let Some(live) = &self.ctx.live { live.holds(self.ctx.store.cursor) }
@@ -977,7 +985,14 @@ impl App {
         if e.expired() {
             self.ctx.sync = SyncState::SignIn;
         } else if e.refused() {
-            if ids.len() > 1 { self.single = true } else { sync::refused(&mut self.ctx.store, ids, e.message()) }
+            if ids.len() > 1 {
+                self.single = ids.len();
+            } else {
+                sync::refused(&mut self.ctx.store, ids, e.message());
+                self.single = self.single.saturating_sub(1);
+            }
+            // The rest of the batch does not wait for the next beat.
+            self.pull_due |= self.single > 0;
             self.ctx.sync = SyncState::Error(e.message());
             self.ctx.changed();
         } else {
@@ -988,22 +1003,24 @@ impl App {
     /// Starts the next synchronisation step, if one is due and none runs.
     fn sync(&mut self) -> Task<Message> {
         if std::mem::take(&mut self.ctx.pull) {
-            self.pull_due = true;
+            (self.pull_due, self.behind, self.single) = (true, true, 0);
             self.ctx.sync = SyncState::Synced;
         }
         if self.syncing || !self.ctx.store.signed_in() || self.ctx.sync == SyncState::SignIn { return Task::none() }
         let due = self.pull_due || self.news > self.ctx.store.cursor;
         if matches!(self.ctx.sync, SyncState::Offline | SyncState::Error(_)) && !due { return Task::none() }
-        let push = sync::next_push(&mut self.ctx.store, self.single);
+        let push = if self.behind { None } else { sync::next_push(&mut self.ctx.store, self.single > 0) };
         if push.is_none() && !due { return Task::none() }
         // Whatever goes up, the changes come down with its answer; what is refused leaves them due. News from now on ask
         // for them again.
         (self.pull_due, self.news) = (due && push.is_some(), 0);
         self.syncing = true;
         self.ctx.sync = SyncState::Syncing;
+        // That they may be on the server from now on is kept too.
+        if push.is_some() { self.ctx.changed() }
         let (api, cursor) = (self.ctx.api(), self.ctx.store.cursor);
-        let ids = push.as_ref().map(|p| p.ids.clone()).unwrap_or_default();
-        Task::perform(ctx::spawn(move || sync::exchange(&api, cursor, push.as_ref())), move |r| Message::Synced(ids, r))
+        let (session, ids) = (api.token.clone(), push.as_ref().map(|p| p.ids.clone()).unwrap_or_default());
+        Task::perform(ctx::spawn(move || sync::exchange(&api, cursor, push.as_ref())), move |r| Message::Synced(session, ids, r))
     }
 
     /// Asks the site whether it offers a newer build, once, when the socket did not say.
