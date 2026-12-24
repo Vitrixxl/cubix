@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
+import { CubeStill } from "../renderer/landing/CubeStill";
 import { Landing } from "../renderer/landing/Landing";
-import { FAQ, FEATURES, SITE } from "../renderer/landing/content";
+import { FAQ, FEATURES, LANDING_CHARACTERS, SITE } from "../renderer/landing/content";
 import { MIXES, contrast, theme } from "../renderer/landing/mixes";
 import { landingDocument, llms, llmsFull, robots, sitemap, structuredData } from "../renderer/landing/document";
 import { applyAlg, colorOf, solved, type CubeState } from "../../src/shared/cube";
@@ -11,6 +15,7 @@ import { INSPECTION, SCRAMBLE, SOLUTION, TURN_BACK, TURNS, loopScene, solveScene
 import { cubeOrientation, cubeShapes } from "../../src/shared/cubeScene";
 import { apartShapes } from "../renderer/landing/pieces";
 import { setLanguage } from "../../src/client/i18n";
+import { buildLanding } from "../web";
 
 describe("the landing page", () => {
   test("renders whole without JavaScript: every feature, the questions", () => {
@@ -92,14 +97,33 @@ describe("the landing page", () => {
     expect(stickers(apartShapes(scene, 0, cubeOrientation(), 2)).length).toBeGreaterThan(20);
   });
 
-  test("the scrambled cube is drawn in the page before any script runs", () => {
+  test("the scrambled cube is shown before any script runs", () => {
     const html = renderToString(createElement(Landing));
-    expect(html).toContain("data-still");
-    expect(html.match(/<polygon/g)!.length).toBeGreaterThan(27);
+    expect(html).toContain('src="/assets/landing/cube.svg"');
+    expect(renderToString(createElement(CubeStill)).match(/<polygon/g)!.length).toBeGreaterThan(27);
     // The app is shown by its own screenshots, taken in each of the mixes the page can wear.
     for (const shot of ["desk", "phone"]) {
-      expect(html).toContain(`/assets/landing/${shot}-${MIXES[0]!.id}.webp`);
-      for (const mix of MIXES) expect(existsSync(`${import.meta.dir}/../assets/landing/${shot}-${mix.id}.webp`)).toBe(true);
+      expect(html).toContain(`/assets/landing/${shot}-${MIXES[0]!.id}.avif`);
+      for (const [i, mix] of MIXES.entries()) for (const part of i ? ["", "-slice"] : [""]) expect(existsSync(`${import.meta.dir}/../assets/landing/${shot}-${mix.id}${part}.avif`)).toBe(true);
+    }
+  });
+
+  test("is built with its own texts alone in each language, and characters its font has", async () => {
+    const out = await mkdtemp(join(tmpdir(), "landing-"));
+    try {
+      await buildLanding(out);
+      const page = await readFile(join(out, "fr/index.html"), "utf8"), words = JSON.parse(/id="dictionary">(.*?)<\/script>/s.exec(page)![1]!) as Record<string, string>;
+      // The whole dictionary has thousands.
+      expect(Object.keys(words).length).toBeLessThan(400);
+      for (const { question } of FAQ) expect(words[question]).toBeTruthy();
+      const files = await readdir(join(out, "build")), chunk = files.find((name) => /^fr-\w+\.js$/.test(name))!;
+      expect(await readFile(join(out, "build", chunk), "utf8")).toContain(words[FAQ[0]!.question]!.slice(0, 12));
+      // desktop/scripts/subset-fonts.ts cuts Onest to these.
+      const shown = ["landing.html", ...["fr", "es", "it", "de"].map((id) => `${id}/index.html`)].map((name) => readFile(join(out, name), "utf8"));
+      const text = (await Promise.all(shown)).map((html) => html.slice(html.indexOf("<body>")).replace(/<[^>]+>/g, "")).join("");
+      expect([...new Set(text)].filter((c) => !LANDING_CHARACTERS.includes(c) && c >= " ")).toEqual([]);
+    } finally {
+      await rm(out, { recursive: true });
     }
   });
 

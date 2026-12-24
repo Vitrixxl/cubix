@@ -18,6 +18,13 @@ export const MIXES: Mix[] = [
   { id: "ink", name: "Ink", deep: "#121214", colour: "#e9e1d2" },
 ];
 
+/** What a mix, by its place, shows of a picture `width` wide when all are side by side (Landing.tsx Screens), in pixels:
+ * its share, and the slant of its edges. */
+export const slice = (i: number, width: number) => {
+  const at = (share: number) => Math.round(Math.min(1, Math.max(0, share)) * width);
+  return { left: at(i / MIXES.length - 0.035), right: at((i + 1) / MIXES.length + 0.035) };
+};
+
 type Rgb = readonly number[];
 const rgb = (hex: string): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
 const hex = (c: Rgb) => "#" + c.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, "0")).join("");

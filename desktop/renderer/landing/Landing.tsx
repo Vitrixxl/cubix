@@ -9,18 +9,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { ArrowUpRight, Check, Coffee, Download, Monitor, Smartphone, type LucideIcon } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { clsx as cn } from "cn/lite";
 import { Logo } from "../logo";
 import { FAQ, FEATURES, IMPORTS, NAME, SOURCE, type Feature } from "./content";
-import { CaseCube, solveCase } from "./CaseCube";
+import { CaseCube } from "./CaseCube";
 import { HeroCube, useInView } from "./HeroCube";
 import { Ball, Letters, Spot, burst, call, clamp, put, reduced, useMoves, useScrub } from "./moves";
+import { LanguagePicker } from "./LanguagePicker";
 import { TimerDemo } from "./TimerDemo";
-import { MIXES, theme, type Mix } from "./mixes";
+import { MIXES, slice, theme, type Mix } from "./mixes";
 import { EVENTS } from "../../../src/shared/puzzles";
-import { locale, tr } from "../../../src/client/i18n";
-import { LanguagePicker, said, useLanguage } from "../base";
-import { language, preferred, setLanguage } from "../../../src/client/i18n";
+import { useLanguage } from "../language";
+import { language, locale, preferred, said, setLanguage, tr } from "../../../src/client/i18n";
 import { localePath } from "../../../src/client/lib/route";
 
 const COFFEE = "https://buymeacoffee.com/vitrixxl";
@@ -69,7 +69,7 @@ function Mark({ size = 22 }: { size?: number }) {
 
 function Action({ href, download, main, icon: Icon, children }: { href: string; download?: boolean; main?: boolean; icon: LucideIcon; children: ReactNode }) {
   return (
-    <a href={href} download={download} className={cn(main ? "btn-main" : "btn", "inline-flex min-h-14 items-center justify-center gap-2.5 rounded-2xl px-6 text-base font-semibold")}>
+    <a href={href} download={download ? "" : undefined} className={cn(main ? "btn-main" : "btn", "inline-flex min-h-14 items-center justify-center gap-2.5 rounded-2xl px-6 text-base font-semibold")}>
       <Icon className="size-5" aria-hidden="true" />
       {children}
     </a>
@@ -134,7 +134,7 @@ function Climb() {
             <Spot id={`climb-${i}`} from={last ? 1 : 0} className={cn("bottom-full left-1/2 -translate-x-1/2", last && "home")} />
             <div className="stair-words flex flex-col items-center gap-0.5 px-1 pt-3 text-center md:pt-5">
               {time && <span className="text-[clamp(0.95rem,2.5vw,2.4rem)] leading-tight font-semibold tracking-[-0.03em]">{time}</span>}
-              <span className={cn("leading-tight font-medium text-balance", last ? "stair-next font-semibold tracking-[-0.03em]" : "text-[clamp(0.66rem,1.1vw,1rem)] opacity-85")}>{tr(label)}</span>
+              <span className={cn("text-balance", last ? "stair-next leading-tight font-semibold tracking-[-0.03em]" : "text-[clamp(0.66rem,1.1vw,1rem)] font-medium opacity-85")}>{tr(label)}</span>
             </div>
           </div>
         );
@@ -179,7 +179,7 @@ function Mixes({ mix, onMix, large, onLook }: { mix: Mix; onMix: Wear; large?: b
         const on = m.id === mix.id;
         return (
           <div key={m.id} data-give className={cn("relative", large && "pops")} style={{ "--i": i } as React.CSSProperties}>
-            <button type="button" aria-pressed={on} aria-label={tr(m.name)} title={tr(m.name)} onClick={(e) => onMix(m, e.currentTarget)} onPointerEnter={(e) => e.pointerType === "mouse" && onLook?.(m)} onPointerLeave={() => onLook?.(null)} className={cn("block cursor-pointer transition-transform duration-200 ease-(--settle) active:scale-95", large ? "flex w-full flex-col overflow-hidden rounded-2xl text-center ring-offset-3 hover:-translate-y-1.5" : "size-9 rounded-full p-1 hover:scale-120", on ? "ring-2 ring-foreground" : "hover:ring-2 hover:ring-border")}>
+            <button type="button" aria-pressed={on} aria-label={tr(m.name)} title={tr(m.name)} onClick={(e) => onMix(m, e.currentTarget)} onPointerEnter={(e) => e.pointerType === "mouse" && onLook?.(m)} onPointerLeave={() => onLook?.(null)} className={cn("cursor-pointer transition-transform duration-200 ease-(--settle) active:scale-95", large ? "flex w-full flex-col overflow-hidden rounded-2xl text-center ring-offset-3 hover:-translate-y-1.5" : "block size-9 rounded-full p-1 hover:scale-120", on ? "ring-2 ring-foreground" : "hover:ring-2 hover:ring-border")}>
               {large ? (
                 <>
                   <span className="block h-14" style={{ background: m.deep }} />
@@ -187,7 +187,7 @@ function Mixes({ mix, onMix, large, onLook }: { mix: Mix; onMix: Wear; large?: b
                 </>
               ) : <span className="block size-full rounded-full" style={{ background: `linear-gradient(${m.deep} 50%, ${m.colour} 50%)` }} />}
             </button>
-            {large && on && <Spot id={`mix-${m.id}`} className="bottom-full left-1/2 -translate-x-1/2 text-(--on-shade-3)" />}
+            {large && on && <Spot id={`mix-${m.id}`} ink="text-(--on-shade-3)" className="bottom-full left-1/2 -translate-x-1/2" />}
           </div>
         );
       })}
@@ -196,9 +196,10 @@ function Mixes({ mix, onMix, large, onLook }: { mix: Mix; onMix: Wear; large?: b
 }
 
 /** The app's own screens in all its mixes at once, a slice each, or whole in the one to `show`. Each picture lies over the
- * one before from its slice's left edge on, so that they part without a gap. */
+ * one before from its slice's left edge on, so that they part without a gap. Only the slices are fetched: a mix's whole
+ * picture is once it is looked at, its ground standing for it meanwhile. */
 const SCREENS = [
-  { name: "desk", alt: "Qbix on a computer: the F2L cases", width: 1440, height: 900, className: "min-w-0 flex-1 rounded-t-3xl max-sm:hidden" },
+  { name: "desk", alt: "Qbix on a computer: the F2L cases", width: 2160, height: 1350, className: "min-w-0 flex-1 rounded-t-3xl max-sm:hidden" },
   { name: "phone", alt: "Qbix on a phone: the timer", width: 588, height: 1266, className: "w-[24%] max-w-72 rounded-t-3xl max-sm:mx-auto max-sm:w-3/4 md:rounded-t-[2rem]" },
 ];
 function Screens({ mix, show }: { mix: Mix; show: Mix | null }) {
@@ -206,7 +207,8 @@ function Screens({ mix, show }: { mix: Mix; show: Mix | null }) {
   useEffect(() => {
     if (seen && !reduced()) setParted(true);
   }, [seen]);
-  const whole = MIXES.indexOf(show ?? mix);
+  const whole = MIXES.indexOf(show ?? mix), looked = useRef(new Set([0]));
+  if (show) looked.current.add(whole);
   return (
     <div ref={box} className="flex items-end gap-4 px-(--side) pt-14 md:gap-10 md:pt-20">
       {SCREENS.map(({ name, alt, width, height, className }) => (
@@ -215,7 +217,15 @@ function Screens({ mix, show }: { mix: Mix; show: Mix | null }) {
             const from = parted && !show ? (i / MIXES.length) * 100 : i <= whole ? 0 : 100;
             // Cut on a slant, as the duel's edge.
             const cut = from === 0 ? "0% 0, 100% 0, 100% 100%, 0% 100%" : `${from + 3}% 0, 101% 0, 101% 100%, ${from - 3 + (from === 100 ? 4 : 0)}% 100%`;
-            return <img key={m.id} src={`${SHOT}${name}-${m.id}.webp`} alt={i === whole ? tr(alt) : ""} width={width} height={height} loading="lazy" decoding="async" className={cn("block h-auto w-full transition-[clip-path] duration-700 ease-(--settle)", i > 0 && "absolute inset-0")} style={{ clipPath: `polygon(${cut})`, transitionDelay: parted && !show ? `${i * 35}ms` : "0ms" }} />;
+            const { left, right } = slice(i, width), part = [left, right].map((x) => `${(x / width) * 100}%`);
+            // Its ground beside its slice, not under it: the cut's edge would show it through, as a dark line.
+            const ground = i > 0 ? `linear-gradient(90deg, ${m.deep} ${part[0]}, transparent 0 ${part[1]}, ${m.deep} 0)` : undefined;
+            return (
+              <div key={m.id} className={cn("transition-[clip-path] duration-700 ease-(--settle)", i > 0 && "absolute inset-0")} style={{ background: ground, clipPath: `polygon(${cut})`, transitionDelay: parted && !show ? `${i * 35}ms` : "0ms" }}>
+                {i > 0 && <img src={`${SHOT}${name}-${m.id}-slice.avif`} alt="" loading="lazy" decoding="async" className="absolute inset-y-0 h-full max-w-none" style={{ left: part[0], width: `calc(${((right - left) / width) * 100}% + 1px)` }} />}
+                {looked.current.has(i) && <img src={`${SHOT}${name}-${m.id}.avif`} alt={i === whole ? tr(alt) : ""} width={width} height={height} loading="lazy" decoding="async" className="relative block h-auto w-full" />}
+              </div>
+            );
           })}
         </div>
       ))}
@@ -253,7 +263,10 @@ function Cases() {
         </div>
         <ul className="grid grid-cols-4 gap-x-2 gap-y-5 px-(--side) pt-7 pb-10 sm:grid-cols-6 lg:grid-cols-8">
           {list.map(({ id, setup }, i) => {
-            const known = learned.has(id), solve = (e: React.SyntheticEvent) => solveCase(e.currentTarget.querySelector("canvas")!, setup);
+            const known = learned.has(id), solve = (e: React.SyntheticEvent) => {
+              const canvas = e.currentTarget.querySelector("canvas")!;
+              void import("./player").then(({ solveCase }) => solveCase(canvas, setup));
+            };
             return (
               <li key={id} className="pops" style={{ "--i": i } as React.CSSProperties}>
                 {/* Pointed at or pressed, the case is solved. */}
@@ -297,7 +310,7 @@ function Training() {
                 {done && <Check className="stands size-[1em] shrink-0" strokeWidth={3} aria-hidden="true" />}
               </span>
               <span className="day-what"><span className="block overflow-hidden text-xl font-medium md:text-3xl"><span className="block pt-3 md:pt-6">{tr(what)}</span></span></span>
-              {now && <Spot id={`day-${i}`} from={1} className="right-(--side) bottom-0 text-(--deep)" />}
+              {now && <Spot id={`day-${i}`} from={1} ink="text-(--deep)" className="right-(--side) bottom-0" />}
             </li>
           );
         })}
@@ -423,7 +436,7 @@ export function Landing() {
             <a href="#faq" className={nav}>{tr("Questions")}</a>
           </nav>
           <span className="flex-1" />
-          <LanguagePicker className="btn h-10 w-auto rounded-xl border-0 text-base max-sm:hidden" />
+          <LanguagePicker className="h-10 max-sm:hidden" />
           <a href="#download" className="btn-main inline-flex h-10 items-center rounded-xl px-4 text-base font-semibold">{tr("Download")}</a>
         </div>
       </header>
@@ -557,7 +570,7 @@ export function Landing() {
         </section>
 
         <Rising className="on-colour flex flex-col items-start gap-10 px-(--side) py-20 md:py-28">
-          <Title className={HUGE} end={<Spot id="end" className="relative ml-[0.22em] inline-block size-[0.46em] md:size-[0.46em]" onLand={(spot) => { const { x, y, width } = spot.getBoundingClientRect(); burst(x + width / 2, y); }} />}>{tr("Ready for your next PB?")}</Title>
+          <Title className={HUGE} end={<Spot id="end" size="relative ml-[0.22em] inline-block size-[0.46em]" onLand={(spot) => { const { x, y, width } = spot.getBoundingClientRect(); burst(x + width / 2, y); }} />}>{tr("Ready for your next PB?")}</Title>
           <Get />
         </Rising>
       </main>
@@ -575,7 +588,7 @@ export function Landing() {
         <a href="/privacy">{tr("Privacy policy")}</a>
         <a href="/terms">{tr("Terms of use")}</a>
         <a href="/privacy#cookies">{tr("Cookies")}</a>
-        <LanguagePicker className="btn w-auto rounded-xl border-0 text-base sm:hidden" />
+        <LanguagePicker className="h-9 sm:hidden" />
         <span className="w-full text-sm">{tr("Not affiliated with Rubik's Brand Ltd or the World Cube Association.")}</span>
       </footer>
       <Ball />

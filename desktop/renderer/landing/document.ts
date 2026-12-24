@@ -32,7 +32,7 @@ export function structuredData(language: Language = "en") {
       offers: { "@type": "Offer", price: "0", priceCurrency: "EUR" },
       featureList: FEATURES.flatMap((feature) => feature.points.map((point) => t(point))),
       image: SITE + "/og.png",
-      screenshot: SITE + "/assets/landing/desk-aubergine.webp",
+      screenshot: SITE + "/assets/landing/desk-aubergine.avif",
       inLanguage: LANGUAGES.map((l) => l.id),
       isAccessibleForFree: true,
       sameAs: [SOURCE],
