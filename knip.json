@@ -32,8 +32,7 @@
       "ignoreDependencies": [
         "shadcn",
         "tailwindcss",
-        "tw-animate-css",
-        "ws"
+        "tw-animate-css"
       ]
     },
     "mobile": {
