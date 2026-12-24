@@ -22,6 +22,8 @@ pub enum Fit {
 /// A face's place for its weight, past which stand the icons.
 const ICONS: u16 = 9999;
 
+pub fn family(weight: u16) -> egui::FontFamily { if weight == ICONS { crate::theme::icons() } else { crate::theme::text(weight) } }
+
 /// Everything of a text but its words and its colour.
 #[derive(Clone, Copy)]
 struct Style {
@@ -58,6 +60,7 @@ pub fn begin(ctx: &Context) {
             k.laid.clear();
             k.inked.clear();
             k.mark = Some(mark);
+            crate::letters::lost();
         }
         k.pass += 1;
         let pass = k.pass;
@@ -81,8 +84,8 @@ fn find(ctx: &Context, s: &str, style: Style) -> (u64, Arc<Galley>) {
         })
     });
     if let Some(g) = found { return (key, g) }
-    let family = if style.weight == ICONS { crate::theme::icons() } else { crate::theme::text(style.weight) };
-    let format = TextFormat { font_id: FontId::new(style.size, family), color: Color32::PLACEHOLDER, valign: style.valign, ..Default::default() };
+    crate::letters::used(s, style.size, style.weight);
+    let format = TextFormat { font_id: FontId::new(style.size, family(style.weight)), color: Color32::PLACEHOLDER, valign: style.valign, ..Default::default() };
     let mut job = LayoutJob::single_section(s.to_string(), format);
     job.halign = style.halign;
     job.break_on_newline = !matches!(style.fit, Fit::Single(_));

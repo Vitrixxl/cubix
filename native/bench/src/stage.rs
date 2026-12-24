@@ -335,7 +335,9 @@ impl Stage {
             "keep" => {
                 std::fs::create_dir_all(rest).map_err(|e| e.to_string())?;
                 self.app.flush().map_err(|e| e.to_string())?;
-                std::fs::copy(qbix_core::store::default_dir().join("qbix.json"), std::path::Path::new(rest).join("qbix.json")).map_err(|e| e.to_string())?;
+                let (from, to) = (qbix_core::store::default_dir(), std::path::Path::new(rest));
+                std::fs::copy(from.join("qbix.json"), to.join("qbix.json")).map_err(|e| e.to_string())?;
+                let _ = std::fs::copy(from.join("letters"), to.join("letters"));
                 println!("kept {rest}");
             }
             "texts" => { self.read(None); }

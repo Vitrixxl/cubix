@@ -128,6 +128,8 @@ fn main() {
     // A folder of its own: the app writes in it, never in the one it was given.
     let folder = std::env::temp_dir().join(format!("qbix-bench-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("a folder for the app");
+    // The letters it remembers, where it has run before.
+    if let Some(d) = &data { let _ = std::fs::copy(std::path::Path::new(d).join("letters"), folder.join("letters")); }
     let kept = data.map(|d| std::fs::read(std::path::Path::new(&d).join("qbix.json")).unwrap_or_else(|e| fail(&format!("{d}/qbix.json: {e}"))));
     let mut store: serde_json::Value = kept.map_or_else(|| serde_json::json!({}), |b| serde_json::from_slice(&b).expect("a store"));
     // Never the real server, whatever the copy says: a store given with an account would send it what is tried here.

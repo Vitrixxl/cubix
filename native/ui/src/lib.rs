@@ -21,6 +21,7 @@ mod help;
 mod intro;
 mod icon;
 mod kit;
+mod letters;
 mod page;
 mod picker;
 mod pictures;
@@ -473,7 +474,10 @@ impl App {
         self.drain();
         if self.moving { return ui.ctx().request_repaint() }
         // Nothing moves and no time runs: what would make a page's arrival stumble is done now.
-        if self.beat().is_none_or(|b| b >= Duration::from_secs(1)) { words::room(ui.ctx()) }
+        if self.beat().is_none_or(|b| b >= Duration::from_secs(1)) {
+            words::room(ui.ctx());
+            if letters::ready(ui.ctx()) { ui.ctx().request_repaint() }
+        }
         // At rest, a frame only when something is due: the time that counts, the end of what the app had to say.
         let gone = qbix_core::clock::now() - now;
         for due in [self.beat(), self.toast_until.map(|u| u - now)].into_iter().flatten() { ui.ctx().request_repaint_after(due.saturating_sub(gone)) }
