@@ -191,7 +191,13 @@ static BEGUN: std::sync::Mutex<Option<std::thread::JoinHandle<Store>>> = std::sy
 pub fn begin() {
     let mut begun = BEGUN.lock().unwrap_or_else(|e| e.into_inner());
     if begun.is_some() { return }
-    *begun = Some(std::thread::spawn(|| Store::open(&qbix_core::store::default_dir())));
+    *begun = Some(std::thread::spawn(|| {
+        let store = Store::open(&qbix_core::store::default_dir());
+        // A first scramble, for the tables the others are found with: they take a moment.
+        let context = store.settings.context.clone();
+        std::thread::spawn(move || qbix_core::scramble::practice(&context, 0));
+        store
+    }));
     // The cases, the methods, the guides: read once, by the first page that asks for them otherwise.
     std::thread::spawn(|| {
         qbix_core::catalog::catalog();

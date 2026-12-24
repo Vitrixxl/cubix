@@ -214,6 +214,19 @@ fn prune_table(na: usize, nb: usize, a: &[u16], b: &[u16], moves: usize) -> Vec<
     dist
 }
 
+/// Two halves of the work, each on a core of its own where there are threads.
+#[cfg(not(target_family = "wasm"))]
+fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
+    std::thread::scope(|s| {
+        let a = s.spawn(a);
+        let b = b();
+        (a.join().unwrap(), b)
+    })
+}
+
+#[cfg(target_family = "wasm")]
+fn both<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) { (a(), b()) }
+
 fn build() -> Tables {
     let mut moves = [SOLVED; 18];
     for f in 0..6 {
@@ -236,15 +249,18 @@ fn build() -> Tables {
         }
     }
     let all: Vec<usize> = (0..18).collect();
-    let (twist, flip, slice) = (move_table(&moves, 2187, &all, Cube::twist), move_table(&moves, 2048, &all, Cube::flip), move_table(&moves, 495, &all, Cube::slice));
-    let (cperm, eperm, sperm) = (move_table(&moves, 40320, &PHASE2_MOVES, Cube::cperm), move_table(&moves, 40320, &PHASE2_MOVES, Cube::eperm), move_table(&moves, 24, &PHASE2_MOVES, Cube::sperm));
-    Tables {
-        twist_slice: prune_table(2187, 495, &twist, &slice, 18),
-        flip_slice: prune_table(2048, 495, &flip, &slice, 18),
-        cperm_sperm: prune_table(40320, 24, &cperm, &sperm, 10),
-        eperm_sperm: prune_table(40320, 24, &eperm, &sperm, 10),
-        moves, in_phase2, after, turned, back, twist, flip, slice, cperm, eperm, sperm,
-    }
+    let (slice, sperm) = (move_table(&moves, 495, &all, Cube::slice), move_table(&moves, 24, &PHASE2_MOVES, Cube::sperm));
+    let first = |size, coord| {
+        let table = move_table(&moves, size, &all, coord);
+        (prune_table(size, 495, &table, &slice, 18), table)
+    };
+    let second = |coord| {
+        let table = move_table(&moves, 40320, &PHASE2_MOVES, coord);
+        (prune_table(40320, 24, &table, &sperm, 10), table)
+    };
+    let (((twist_slice, twist), (flip_slice, flip)), ((cperm_sperm, cperm), (eperm_sperm, eperm))) =
+        both(|| both(|| first(2187, Cube::twist), || first(2048, Cube::flip)), || both(|| second(Cube::cperm), || second(Cube::eperm)));
+    Tables { moves, in_phase2, after, turned, back, twist, flip, slice, cperm, eperm, sperm, twist_slice, flip_slice, cperm_sperm, eperm_sperm }
 }
 
 static TABLES: OnceLock<Tables> = OnceLock::new();
