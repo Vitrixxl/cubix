@@ -46,6 +46,8 @@ pub enum Msg {
     WebStarted(Result<account::AppSignIn, ApiError>),
     WebPolled(Result<Option<Auth>, ApiError>),
     WebCancel,
+    /// The sign-in page's address, for a browser the app could not open or another one.
+    WebCopy,
     Category(&'static str),
     Award(String),
     Drawer(bool),
@@ -62,6 +64,8 @@ pub struct Page {
     config: Option<Config>,
     /// A sign-in waiting in the browser: its code, and when it was started.
     web: Option<(String, std::time::Instant)>,
+    /// No browser could be opened for it: the person opens its page themselves.
+    unopened: bool,
     with: &'static str,
     name: String,
     busy: bool,
@@ -156,7 +160,7 @@ impl Figures {
 
 impl Page {
     pub fn new() -> Self {
-        Self { config: None, web: None, with: "google", name: String::new(), busy: false, error: None, menu: Spring::dialog(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, solve: None, figures: Default::default(), activity: Default::default(), trained: Default::default(), climb: Default::default(), year: Default::default() }
+        Self { config: None, web: None, unopened: false, with: "google", name: String::new(), busy: false, error: None, menu: Spring::dialog(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, revision: u64::MAX, solve: None, figures: Default::default(), activity: Default::default(), trained: Default::default(), climb: Default::default(), year: Default::default() }
     }
 
     fn tab(ctx: &Ctx) -> Tab {
@@ -237,7 +241,7 @@ impl Page {
                 self.busy = false;
                 match r {
                     Ok(s) => {
-                        if !crate::ctx::open_url(&account::app_page(&ctx.store.settings.server, &s.code, self.with)) { self.error = Some(t("No browser could be opened.")) }
+                        self.unopened = !crate::ctx::open_url(&account::app_page(&ctx.store.settings.server, &s.code, self.with));
                         self.web = Some((s.code.clone(), std::time::Instant::now()));
                         return self.poll(ctx, s.code);
                     }
@@ -261,6 +265,10 @@ impl Page {
                 }
             }
             Msg::WebCancel => self.web = None,
+            Msg::WebCopy => if let Some((code, _)) = &self.web {
+                ctx.toast(t("Link copied"));
+                return Task::copy(account::app_page(&ctx.store.settings.server, code, self.with));
+            },
             Msg::Config(r) => self.config = r.ok(),
             Msg::SignedIn(r) => {
                 self.busy = false;
@@ -462,10 +470,10 @@ impl Page {
                 if c.google.is_some() && kit::button(Look::Primary, None, t("Continue with Google"), false).width(W::Fill).enabled(!self.busy).show(ui).clicked() { out.push(Msg::Web("google")) }
                 if c.wca && kit::button(if c.google.is_some() { Look::Soft } else { Look::Primary }, None, t("Continue with WCA"), false).width(W::Fill).enabled(!self.busy).show(ui).clicked() { out.push(Msg::Web("wca")) }
                 if self.web.is_some() {
+                    kit::small(ui, if self.unopened { t("No browser could be opened. Copy the link, open it in your browser, then come back here.") } else { t("Finish signing in in your browser, then come back here.") });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let w = ui.available_width() - 80.0;
-                        ui.allocate_ui(vec2(w, 32.0), |ui| kit::small(ui, t("Finish signing in in your browser, then come back here.")));
+                        if kit::button(Look::Soft, None, t("Copy the link"), true).show(ui).clicked() { out.push(Msg::WebCopy) }
                         if kit::button(Look::Ghost, None, t("Cancel"), true).show(ui).clicked() { out.push(Msg::WebCancel) }
                     });
                 }
@@ -530,7 +538,7 @@ impl Page {
                     ui.spacing_mut().item_spacing.x = 14.0;
                     kit::avatar(ui, &name, 52.0);
                     ui.vertical(|ui| {
-                        ui.set_width(220.0);
+                        ui.set_width(if ctx.phone { ui.available_width() } else { 360.0 });
                         ui.spacing_mut().item_spacing.y = 2.0;
                         tx(ui, name.clone(), 20.0, 600, ink());
                         kit::small(ui, if signed_in { wca } else { t("Guest · the data stays on this device") });
@@ -546,7 +554,12 @@ impl Page {
                 }
                 ui.add_space(32.0);
                 if !signed_in {
-                    kit::sec(ui, t("Account"), None, |ui| self.sign_in(ui, ctx, out));
+                    // A desktop's buttons stay the size of what they say, not the window's. In a block of its own: the section's is already as
+                    // wide as its line, and egui never makes one narrower than what it holds.
+                    kit::sec(ui, t("Account"), None, |ui| ui.vertical(|ui| {
+                        if !ctx.phone { ui.set_max_width(480.0) }
+                        self.sign_in(ui, ctx, out)
+                    }));
                     ui.add_space(30.0);
                 }
             });

@@ -209,9 +209,14 @@ pub fn pick_file() -> Option<(String, Vec<u8>)> {
     Some((String::new(), bytes))
 }
 
-/// Opens an address in the person's browser (the system's: xdg-open on Linux, UIKit's on the iPhone).
+/// Opens an address in the person's browser (the system's; UIKit's on the iPhone).
 #[cfg(not(target_os = "android"))]
-pub fn open_url(url: &str) -> bool { webbrowser::open(url).is_ok() }
+pub fn open_url(url: &str) -> bool {
+    use std::process::{Command, Stdio};
+    // A launcher may quote its command (Exec="/opt/brave/brave" %U): webbrowser and xdg-open then look for a file whose
+    // name has the quotes, and find no browser. GLib's opener reads it as the standard says.
+    webbrowser::open(url).is_ok() || cfg!(target_os = "linux") && Command::new("gio").args(["open", url]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
 
 /// Opens an address in the person's browser: an ACTION_VIEW intent started from the activity.
 #[cfg(target_os = "android")]
