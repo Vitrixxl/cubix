@@ -4,10 +4,10 @@
 use super::*;
 
 /// What stands on the page's colour: how much, large; what of; and what more there is to say of it.
-struct Sum {
-    figure: String,
-    of: String,
-    said: String,
+pub(super) struct Sum {
+    pub figure: String,
+    pub of: String,
+    pub said: String,
 }
 
 /// Where a module's cases can come from.
@@ -19,7 +19,7 @@ const CLOSE: f32 = 10.0;
 const LABEL: f32 = 26.0;
 
 /// `n` said without its number, which is written apart: "cases", "tries".
-fn unit(n: usize, one: &str, many: &str) -> String { qbix_core::i18n::plural(n, one, many).replacen(&n.to_string(), "", 1).trim().to_string() }
+pub(super) fn unit(n: usize, one: &str, many: &str) -> String { qbix_core::i18n::plural(n, one, many).replacen(&n.to_string(), "", 1).trim().to_string() }
 
 /// `room` cut in columns, each as wide as its portion.
 fn cut<const N: usize>(room: Rect, portions: [f32; N]) -> [Rect; N] {
@@ -74,10 +74,11 @@ fn bars(ui: &mut Ui, by_set: &[(String, usize)]) {
     kit::column(ui, 6.0, |ui| shelf(ui, "bars", &keys, |ui, i| {
         let (set, n) = &by_set[i];
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
-        let bar = Rect::from_min_size(rect.min, vec2(follow(ui, ("bar-width", set), (rect.width() - 56.0) * (0.3 + 0.7 * *n as f32 / top)), h));
         let shade = SHADES[i.min(2)];
+        // As long as its share, and as its name at least.
+        let name = crate::press::galley1(ui, t(set), 17.0, 600, on_shade(shade), rect.width() - 88.0);
+        let bar = Rect::from_min_size(rect.min, vec2(follow(ui, ("bar-width", set), ((rect.width() - 56.0) * (0.3 + 0.7 * *n as f32 / top)).max(name.size().x + 32.0)), h));
         ui.painter().rect_filled(bar, 0.0, shade_of(follow(ui, ("bar-shade", set), shade)));
-        let name = crate::press::galley1(ui, t(set), 17.0, 600, on_shade(shade), bar.width() - 28.0);
         ui.painter().galley(pos2(bar.left() + 16.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
         crate::press::label_at(ui.painter(), pos2(bar.right() + 12.0, bar.center().y), egui::Align2::LEFT_CENTER, n.to_string(), 20.0, 600, ink2());
     }));
