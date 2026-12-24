@@ -298,7 +298,7 @@ impl Before {
     }
 }
 
-fn faded(s: &mut egui::Shape, k: f32) { adjust_colors(s, move |c| if *c != Color32::PLACEHOLDER { *c = c.gamma_multiply(k) }) }
+pub(crate) fn faded(s: &mut egui::Shape, k: f32) { adjust_colors(s, move |c| if *c != Color32::PLACEHOLDER { *c = c.gamma_multiply(k) }) }
 
 /// What was drawn from `start` on takes the place of `old`: the same shapes stay, the others go in the first half of the
 /// way and come in the second.
