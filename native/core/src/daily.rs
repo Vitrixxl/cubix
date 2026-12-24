@@ -69,7 +69,8 @@ pub fn scramble(day: &str, event: &str) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct Place {
     pub rank: u32,
-    pub beats: u32,
+    /// The share of the field it beats, in percent.
+    pub beats: f64,
     pub time_ms: f64,
     pub penalty: crate::time::Penalty,
     #[serde(default)]
