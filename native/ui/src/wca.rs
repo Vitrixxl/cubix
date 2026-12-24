@@ -372,7 +372,7 @@ impl Page {
                             Tab::Competitions => self.competitions(ui, ctx, v, out),
                             Tab::People => self.people(ui, ctx, v, out),
                         }
-                        if !two(ctx) { self.pages(ui, ctx, out) }
+                        if !beside(ctx) { self.pages(ui, ctx, out) }
                     });
                 }),
                 Some(Err(e)) => kit::middle(ui, "wca-error", |ui| {
@@ -390,7 +390,7 @@ impl Page {
         let Some(Ok(v)) = self.list.as_ref().and_then(|l| self.loaded.get(&l.path)) else { return };
         let Some(pages) = v["pages"].as_i64().filter(|_| Self::tab(ctx) == Tab::Competitions || self.asked_query.trim().chars().count() < 2) else { return };
         let ranked = v["ranked"].as_i64().map(|n| tf("{0} ranked", &[&grouped(n)]));
-        if two(ctx) { pager(ui, self.page, pages, ranked, out) } else { ui.allocate_ui(vec2(ui.available_width(), 44.0), |ui| pager(ui, self.page, pages, ranked, out)); }
+        if beside(ctx) { pager(ui, self.page, pages, ranked, out) } else { ui.allocate_ui(vec2(ui.available_width(), 44.0), |ui| pager(ui, self.page, pages, ranked, out)); }
     }
 
     /// Over the table: what narrows it. A region (or a country) chosen in its dialog, single or average, past or
@@ -443,7 +443,7 @@ impl Page {
                         if let Some(i) = kit::segments(ui, &kinds) { out.push(Msg::Kind(["single", "average"][i])) }
                         search(ui, out, &t("A name in this ranking"), 280.0);
                         me_button(ui, out);
-                        self.pages(ui, ctx, out);
+                        if beside(ctx) { self.pages(ui, ctx, out) }
                     });
                 }
             }
@@ -452,7 +452,12 @@ impl Page {
                 let when = [(t("Upcoming"), !Self::past(ctx)), (t("Past"), Self::past(ctx))];
                 if phone {
                     kit::row(ui, 8.0, |ui| {
-                        ui.allocate_ui(vec2(196.0, 44.0), |ui| if let Some(i) = kit::segments(ui, &when) { out.push(Msg::Status(["upcoming", "past"][i])) });
+                        // The place has the room its name takes, the segments what is left.
+                        let place = Self::country(ctx);
+                        let place = if place.is_empty() { t("Anywhere") } else { self.region_name(&place) };
+                        let names: f32 = when.iter().map(|k| crate::press::width(ui, &k.0, 14.0, 600)).sum();
+                        let when_w = (ui.available_width() - 8.0 - crate::press::width(ui, &place, 14.0, 600) - 78.0).min(196.0).max(names + 40.0);
+                        ui.allocate_ui(vec2(when_w, 44.0), |ui| if let Some(i) = kit::segments(ui, &when) { out.push(Msg::Status(["upcoming", "past"][i])) });
                         region_button(ui, out, Some(ui.available_width()));
                     });
                     search(ui, out, &t("A competition's name"), ui.available_width());
@@ -461,7 +466,7 @@ impl Page {
                         if let Some(i) = kit::segments(ui, &when) { out.push(Msg::Status(["upcoming", "past"][i])) }
                         region_button(ui, out, None);
                         search(ui, out, &t("A competition's name"), 280.0);
-                        self.pages(ui, ctx, out);
+                        if beside(ctx) { self.pages(ui, ctx, out) }
                     });
                 }
             }
@@ -499,37 +504,42 @@ impl Page {
         let phone = ctx.phone;
         let mut records: Vec<&Value> = rows(v).iter().collect();
         records.sort_by_key(|r| EVENTS.iter().position(|e| r["event"].as_str() == Some(e)).unwrap_or(99));
-        let first = if phone { 96.0 } else { 200.0 };
+        // On a phone the events' names take two lines, no word of theirs cut: the holders have the rest.
+        let first = if phone { records.iter().flat_map(|r| label_of(&s(r, "event")).split(' ').map(|w| crate::press::width(ui, w, 14.0, 500)).collect::<Vec<_>>()).fold(48.0, f32::max) + 28.0 } else { 200.0 };
         let heads = |ui: &mut Ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
             let each = (rect.width() - first - 16.0) / 2.0;
             for (x, label) in [(rect.left() + 16.0, t("Event")), (rect.left() + first, t("Single")), (rect.left() + first + each, t("Average"))] { label_at(ui.painter(), pos2(x, rect.center().y), Align2::LEFT_CENTER, label, 12.0, 500, ink3()); }
-            kit::rule(ui);
         };
         tables(ui, ctx, records.len(), heads, |ui, i| {
             let r = records[i];
             let ev = s(r, "event");
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
-            let each = (rect.width() - first - 16.0) / 2.0;
-            // On a phone a long name takes two lines rather than reach the times.
+            let each = (ui.available_width() - first - 16.0) / 2.0;
+            // The times, and under them who holds them, on two lines where one is too short.
+            let held = ["single", "average"].map(|k| r.get(k).filter(|h| !h.is_null()).map(|held| {
+                let names: Vec<String> = rows(&held["holders"]).iter().map(|x| format!("{}\u{a0}{}", s(x, "country"), latin(&s(x, "name")))).collect();
+                let room = each - 20.0;
+                let who = crate::press::galley(ui, some(ui, &names, 12.0, room, 2), 12.0, 400, ink3(), room);
+                (held, galley1(ui, wca_result(&ev, k, n(held, "best")), 15.0, 600, ink(), room), who)
+            }));
+            let tall = held.iter().flatten().map(|(_, value, who)| value.size().y + who.size().y).fold(0.0, f32::max);
+            between(ui);
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (tall + 26.0).max(60.0)), Sense::hover());
             let name = crate::press::galley(ui, label_of(&ev), 14.0, 500, ink(), first - 24.0);
             let nh = name.size().y;
             ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - nh / 2.0), name, egui::Color32::WHITE);
-            for (i, k) in ["single", "average"].into_iter().enumerate() {
-                let Some(held) = r.get(k).filter(|h| !h.is_null()) else { continue };
+            for (i, held) in held.into_iter().enumerate() {
+                let Some((held, value, who)) = held else { continue };
                 let cell = Rect::from_min_size(pos2(rect.left() + first + each * i as f32 - 8.0, rect.top() + 6.0), vec2(each - 4.0, rect.height() - 12.0));
-                let holders = rows(&held["holders"]);
-                let response = ui.interact(cell, ui.make_persistent_id(("record", &ev, k)), Sense::click());
+                let response = ui.interact(cell, ui.make_persistent_id(("record", &ev, i)), Sense::click());
                 let (h, p) = crate::press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
                 ui.painter().rect_filled(cell, 8.0, fade(mix(track(), line2(), p), h.max(p) * 0.7));
-                let value = galley1(ui, wca_result(&ev, k, n(held, "best")), 15.0, 600, ink(), cell.width() - 16.0);
-                let who = galley1(ui, holders.iter().map(|x| format!("{} {}", s(x, "country"), latin(&s(x, "name")))).collect::<Vec<_>>().join(", "), 12.0, 400, ink3(), cell.width() - 16.0);
-                let top = cell.center().y - (value.size().y + who.size().y + 2.0) / 2.0;
+                // The two times of an event on one line, whatever their holders take.
+                let top = cell.center().y - (tall + 2.0) / 2.0;
                 ui.painter().galley(pos2(cell.left() + 8.0, top), value.clone(), egui::Color32::WHITE);
                 ui.painter().galley(pos2(cell.left() + 8.0, top + value.size().y + 2.0), who, egui::Color32::WHITE);
-                if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && let Some(first) = holders.first() { out.push(self.someone(first)) }
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && let Some(first) = rows(&held["holders"]).first() { out.push(self.someone(first)) }
             }
-            kit::rule(ui);
         });
     }
 
@@ -539,8 +549,11 @@ impl Page {
         if items.is_empty() { return table(ui, |ui| empty_row(ui, t("No competition found"))) }
         tables(ui, ctx, items.len(), |_| {}, |ui, i| {
             let c = &items[i];
-            let (rect, response) = row(ui, ("competition", &s(c, "id")), if wide { 72.0 } else { 76.0 }, false);
-            if !ui.is_rect_visible(rect) { return kit::rule(ui) }
+            // A phone has a long name on two lines.
+            let name = (!wide).then(|| crate::press::galley(ui, s(c, "name"), 15.0, 600, ink(), ui.available_width() - 108.0));
+            let more = name.as_ref().map_or(0.0, |g| g.size().y * (1.0 - 1.0 / g.rows.len().max(1) as f32));
+            let (rect, response) = row(ui, ("competition", &s(c, "id")), if wide { 72.0 } else { 76.0 + more }, false);
+            if !ui.is_rect_visible(rect) { return }
             let p = ui.painter();
             // Its first day, as a calendar's leaf.
             let leaf = Rect::from_min_size(pos2(rect.left() + 14.0, rect.center().y - 23.0), vec2(46.0, 46.0));
@@ -551,9 +564,10 @@ impl Page {
             let x = leaf.right() + 14.0;
             let days = if wide { label_at(p, pos2(rect.right() - 40.0, rect.center().y), Align2::RIGHT_CENTER, dates(c), 13.0, 500, ink2()).left() } else { rect.right() - 20.0 };
             let room = days - 14.0 - x;
-            let name = galley1(ui, s(c, "name"), 15.0, 600, ink(), room);
+            let name = name.unwrap_or_else(|| galley1(ui, s(c, "name"), 15.0, 600, ink(), room));
             let where_ = galley1(ui, self.place(c), 13.0, 400, ink3(), room);
-            let events = galley1(ui, rows(&c["events"]).iter().filter_map(Value::as_str).map(label_of).collect::<Vec<_>>().join(", "), 12.0, 400, ink3(), room);
+            let events: Vec<String> = rows(&c["events"]).iter().filter_map(Value::as_str).map(label_of).collect();
+            let events = galley1(ui, some(ui, &events, 12.0, room, 1), 12.0, 400, ink3(), room);
             let total = name.size().y + where_.size().y + events.size().y + 4.0;
             let mut y = rect.center().y - total / 2.0;
             for g in [name, where_, events] {
@@ -563,7 +577,6 @@ impl Page {
             }
             kit::icon_at(ui.painter(), pos2(rect.right() - 20.0, rect.center().y), icon::CHEVRON_RIGHT, 15.0, ink3());
             if response.clicked() { out.push(self.meeting(c)) }
-            kit::rule(ui);
         });
     }
 
@@ -670,10 +683,7 @@ impl Page {
                     let mut aside = |ui: &mut Ui| kit::aside(ui, comps.len().to_string());
                     kit::sec(ui, t("Competitions"), Some(&mut aside), |ui| table(ui, |ui| for c in comps.iter().take(60) {
                         let (rect, response) = row(ui, ("person-competition", &s(c, "id")), 56.0, false);
-                        if !ui.is_rect_visible(rect) {
-                            kit::rule(ui);
-                            continue;
-                        }
+                        if !ui.is_rect_visible(rect) { continue }
                         let room = rect.width() - 16.0 - if phone { 34.0 } else { 140.0 };
                         let name = galley1(ui, s(c, "name"), 14.0, 600, ink(), room);
                         let sub = galley1(ui, if phone { format!("{} · {}", dates(c), self.place(c)) } else { self.place(c) }, 12.0, 400, ink3(), room);
@@ -684,7 +694,6 @@ impl Page {
                         if !phone { label_at(ui.painter(), pos2(rect.right() - 40.0, rect.center().y), Align2::RIGHT_CENTER, dates(c), 13.0, 500, ink2()); }
                         kit::icon_at(ui.painter(), pos2(rect.right() - 20.0, rect.center().y), icon::CHEVRON_RIGHT, 15.0, ink3());
                         if response.clicked() { out.push(self.meeting(c)) }
-                        kit::rule(ui);
                     }));
                 });
             });
@@ -735,10 +744,7 @@ impl Page {
             kit::label(ui, format!("{} · {}", round_name(&s(round, "round")), format_name(&format)));
             table(ui, |ui| for (k, r) in rows(&round["results"]).iter().enumerate() {
                 let (rect, response) = row(ui, ("result", &s(r, "id"), k), if phone { 56.0 } else { 46.0 }, false);
-                if !ui.is_rect_visible(rect) {
-                    kit::rule(ui);
-                    continue;
-                }
+                if !ui.is_rect_visible(rect) { continue }
                 let main = if averaged { wca_result(event, "average", n(r, "average")) } else { wca_result(event, "single", n(r, "best")) };
                 let p = ui.painter();
                 rank_mark(p, pos2(rect.left() + 28.0, rect.center().y), n(r, "pos"));
@@ -759,7 +765,6 @@ impl Page {
                 let name = galley1(ui, latin(&s(r, "name")), 14.0, 600, ink(), room.max(40.0));
                 ui.painter().galley(pos2(code.right() + 8.0, y - name.size().y / 2.0), name, egui::Color32::WHITE);
                 if response.clicked() { out.push(self.someone(r)) }
-                kit::rule(ui);
             });
         }
     }
@@ -810,7 +815,10 @@ fn waiting(ui: &mut Ui, what: &str) {
 /// The items of an answer.
 fn rows(v: &Value) -> &[Value] { v.as_array().map_or(&[], Vec::as_slice) }
 
-/// Whether the window has room for a list in two columns, its pages turned over them.
+/// Whether the window has room for the pages at the end of the filters' line.
+fn beside(ctx: &Ctx) -> bool { !ctx.phone && ctx.width >= 1080.0 }
+
+/// Whether the window has room for a list in two columns.
 fn two(ctx: &Ctx) -> bool { !ctx.phone && ctx.width >= 1240.0 }
 
 /// `n` lines in a card, or in two side by side where there is room, the first half in the first; `head` over each.
@@ -854,10 +862,10 @@ fn personal(ui: &mut Ui, phone: bool, v: &Value) {
         label_at(p, pos2(x, y), anchor, what, size, weight, colour);
     };
     for (i, (label, _)) in cols.iter().enumerate() { cell(ui.painter(), i, rect.center().y, if label.len() > 2 { t(label) } else { label.to_string() }, 12.0, 500, ink3()) }
-    kit::rule(ui);
     let Some(records) = v["records"].as_object() else { return };
     for ev in EVENTS {
         let Some(r) = records.get(ev) else { continue };
+        between(ui);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if phone { 52.0 } else { 42.0 }), Sense::hover());
         let (y, p) = (rect.center().y, ui.painter());
         cell(p, 0, y, label_of(ev), 14.0, 500, ink());
@@ -875,7 +883,6 @@ fn personal(ui: &mut Ui, phone: bool, v: &Value) {
                 for (m, value) in [nr, cr, wr].into_iter().enumerate() { cell(p, base + 1 + m, y, grouped(value), 13.0, 500, rank_colour(value)) }
             }
         }
-        kit::rule(ui);
     }
 }
 
@@ -888,6 +895,16 @@ fn table(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
+/// The hairline between a table's line and the one over it: none at its rounded ends.
+fn between(ui: &mut Ui) { if ui.min_rect().height() > 0.5 { kit::rule(ui) } }
+
+/// As many of `all` as `lines` of `room` hold, then how many are left out ("3×3, 2×2 +4"): nothing is cut in its middle.
+fn some(ui: &Ui, all: &[String], size: f32, room: f32, lines: usize) -> String {
+    let said = |k: usize| if k == all.len() { all.join(", ") } else { format!("{} +{}", all[..k].join(", "), all.len() - k) };
+    let fits = |s: &str| if lines == 1 { crate::press::width(ui, s, size, 400) <= room } else { crate::press::galley(ui, s, size, 400, ink3(), room).rows.len() <= lines };
+    (1..=all.len()).rev().map(&said).find(|s| fits(s)).unwrap_or_else(|| if all.is_empty() { String::new() } else { said(1) })
+}
+
 /// The table's head: its columns' names (the first two from the left, a third in the middle on the desktop), the
 /// result's at the right.
 fn head(ui: &mut Ui, left: &[(&str, f32)], middle: Option<String>, right: &str) {
@@ -898,11 +915,11 @@ fn head(ui: &mut Ui, left: &[(&str, f32)], middle: Option<String>, right: &str) 
     if let Some((name, _)) = left.get(1) { label_at(p, pos2(rect.left() + 60.0, y), Align2::LEFT_CENTER, *name, 12.0, 500, ink3()); }
     if let Some(m) = middle { label_at(p, pos2(rect.right() - 340.0, y), Align2::LEFT_CENTER, m, 12.0, 500, ink3()); }
     label_at(p, pos2(rect.right() - 16.0, y), Align2::RIGHT_CENTER, right, 12.0, 500, ink3());
-    kit::rule(ui);
 }
 
 /// A row of a table to press: lit under the pointer, darker pressed, tinted with the accent when `on`.
 fn row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, height: f32, on: bool) -> (Rect, egui::Response) {
+    between(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let response = ui.interact(rect, ui.make_persistent_id(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let (h, p) = crate::press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
@@ -922,10 +939,7 @@ fn empty_row(ui: &mut Ui, what: String) {
 fn person_row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, rank: Option<i64>, name: &str, country: &str, country_name: Option<String>, right: &str, mine: bool) -> bool {
     let (rect, response) = row(ui, id, 48.0, mine);
     // A row scrolled out of sight takes its room and nothing more.
-    if !ui.is_rect_visible(rect) {
-        kit::rule(ui);
-        return false;
-    }
+    if !ui.is_rect_visible(rect) { return false }
     let p = ui.painter();
     let y = rect.center().y;
     let x = if let Some(r) = rank {
@@ -945,7 +959,6 @@ fn person_row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, rank: Opt
         let gh = g.size().y;
         ui.painter().galley(pos2(rect.right() - 340.0, y - gh / 2.0), g, egui::Color32::WHITE);
     }
-    kit::rule(ui);
     response.clicked()
 }
 
