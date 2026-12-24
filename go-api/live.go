@@ -8,17 +8,27 @@ package main
 //   - "coaching": chat messages, bookings, presence and the signalling of calls;
 //   - "social": the community's events (server to app only);
 //   - "duel": the one-on-one races, their queue included;
-//   - "match": the battles and tournament matches open on screen, each named by its id.
+//   - "match": the battles and tournament matches open on screen, each named by its id;
+//   - "api": the API's own requests, for the native app (`calls` in its `auth`): on a poor line, one message each way
+//     instead of a connection, its handshakes and its headers.
 //
 // The server pings every socket; browsers answer protocol pings themselves, even in a background tab whose timers are
 // throttled, so an open app needs no message of its own to stay connected.
 
 import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -265,7 +275,7 @@ func liveUpgrade(state *AppState, w http.ResponseWriter, r *http.Request) {
 	}
 	// Until it signs in, a socket may send only its small `auth` message: no large frame is buffered nor decoded.
 	conn.SetReadLimit(liveGameMax)
-	live(state, conn, ip)
+	live(state, conn, ip, r)
 }
 
 // liveSend writes a message; a peer that does not read it within 15 seconds is dropped.
@@ -321,6 +331,11 @@ type liveClient struct {
 	// The practice cursor the app holds, for the changes streamed to it.
 	slot      *LiveSlot
 	delivered int64
+	// The native app: it makes its API requests here, and reads the changes itself once told of them.
+	calls bool
+	// The request that opened the socket, whose address and user agent its calls carry; how many run at once.
+	request *http.Request
+	running chan struct{}
 	// Coaching, community, duel and match messages, in the order they were sent.
 	tx *wsOutbox
 	// A call starts with a burst of ICE candidates; then a few messages a second.
@@ -336,9 +351,12 @@ func (c *liveClient) uid() string {
 	return str(idx(c.user, "id"))
 }
 
-func live(state *AppState, conn *websocket.Conn, ip netip.Addr) {
+func live(state *AppState, conn *websocket.Conn, ip netip.Addr, request *http.Request) {
 	defer conn.Close()
-	c := &liveClient{state: state, conn: conn, ip: ip, id: newUUID(), slot: newLiveSlot(), tx: newWsOutbox(),
+	// Its calls end with the socket.
+	ctx, gone := context.WithCancel(context.Background())
+	defer gone()
+	c := &liveClient{state: state, conn: conn, ip: ip, id: newUUID(), slot: newLiveSlot(), tx: newWsOutbox(), request: request.WithContext(ctx), running: make(chan struct{}, liveCallsMax),
 		coachingRate: newLiveBucket(200, 20), duelRate: newLiveBucket(30, 3), matchRate: newLiveBucket(30, 5), matches: map[int64]int{}}
 	defer c.leave()
 	// The app says who it is at once, read here before anything else; afterwards any frame, a pong included, shows it
@@ -416,6 +434,16 @@ func live(state *AppState, conn *websocket.Conn, ip netip.Addr) {
 				continue
 			case websocket.PingMessage:
 				continue
+			case websocket.BinaryMessage:
+				// A call too long for its text, gzipped.
+				limit := int64(liveGameMax)
+				if c.member {
+					limit = liveSyncMax
+				}
+				if message.data, err = gunzip(message.data, limit); err != nil || !c.calls {
+					wsClose(conn, 1008, "Invalid message")
+					return
+				}
 			case websocket.TextMessage:
 			default:
 				wsClose(conn, 1008, "Invalid message")
@@ -429,7 +457,7 @@ func live(state *AppState, conn *websocket.Conn, ip netip.Addr) {
 			channel := str(idx(body, "channel"))
 			limit := liveGameMax
 			switch channel {
-			case "sync":
+			case "sync", "api":
 				limit = liveSyncMax
 			case "coaching":
 				limit = liveCoachingMax
@@ -448,6 +476,8 @@ func live(state *AppState, conn *websocket.Conn, ip netip.Addr) {
 				c.onDuel(body)
 			case "match":
 				c.onMatch(body)
+			case "api":
+				c.onCall(body)
 			}
 			if !ok {
 				return
@@ -484,6 +514,14 @@ func (c *liveClient) auth(body any) bool {
 		state.traffic.log.seen(c.uid())
 		ready["user"] = accountsPublic(c.user)
 	}
+	if c.calls = eqInt(idx(body, "calls"), 1); c.calls {
+		// Who it is, the app knows; the build of it the site offers saves it a request.
+		delete(ready, "user")
+		ready["calls"] = 1
+		if build := liveBuild(); build != nil {
+			ready["build"] = build
+		}
+	}
 	if c.member {
 		if idx(body, "after") != nil {
 			after, ok := asInt(idx(body, "after"))
@@ -501,6 +539,9 @@ func (c *liveClient) auth(body any) bool {
 			return false
 		}
 		ready["cursor"] = cursor
+		// A device that fell behind reads what it missed itself, told by that cursor: only what comes after it is
+		// streamed. The first native apps always said 0, and got the account's whole history at each solve.
+		c.delivered = max(c.delivered, cursor)
 		state.hub.add(uid, c.id, c.slot)
 		state.coaching.add(uid, c.id, c.tx)
 	}
@@ -534,6 +575,10 @@ func (c *liveClient) stream() bool {
 		if err != nil {
 			return nil, err
 		}
+		if c.calls {
+			cursor, err := syncCursor(db, str(user["id"]))
+			return M{"cursor": cursor}, err
+		}
 		return syncPull(db, str(user["id"]), after, true, true)
 	})
 	if err != nil {
@@ -549,9 +594,134 @@ func (c *liveClient) stream() bool {
 		return true
 	}
 	page["channel"] = "sync"
-	page["type"] = "changes"
-	page["after"] = after
+	if page["type"] = "changes"; c.calls {
+		page["type"] = "news"
+	} else {
+		page["after"] = after
+	}
 	return liveSend(c.conn, page)
+}
+
+// liveBuild: the build of the native app the site offers (download/qbix.json, beside its APK), nil when there is none.
+func liveBuild() any {
+	dir, _ := webDirectory()
+	text, err := os.ReadFile(filepath.Join(dir, "download/qbix.json"))
+	if err != nil {
+		return nil
+	}
+	offer, _ := decodeJSON(text)
+	return idx(offer, "build")
+}
+
+func gunzip(data []byte, limit int64) ([]byte, error) {
+	r, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	out, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err == nil && int64(len(out)) > limit {
+		err = errors.New("too large")
+	}
+	return out, err
+}
+
+// liveCallsMax: the calls of a socket answered at once; one more is refused, and the app makes it over HTTP.
+const liveCallsMax = 8
+
+// liveAnswer collects what a handler writes, for a call's answer.
+type liveAnswer struct {
+	status int
+	header http.Header
+	body   bytes.Buffer
+}
+
+func (a *liveAnswer) Header() http.Header { return a.header }
+
+func (a *liveAnswer) WriteHeader(status int) {
+	if a.status == 0 {
+		a.status = status
+	}
+}
+
+func (a *liveAnswer) Write(b []byte) (int, error) {
+	a.WriteHeader(http.StatusOK)
+	return a.body.Write(b)
+}
+
+// onCall: an API request made on the socket, `{id, method, path, body, etag}`, through the same limits, log and routes as
+// over HTTP. Its answer is a binary message: a line of JSON (`id`, `status`, `as` when its body is not plain JSON, `etag`),
+// then the body. A body the app holds already, by its `etag`, is not sent again (304).
+func (c *liveClient) onCall(call any) {
+	id, ok := asInt(idx(call, "id"))
+	if !ok || !c.calls {
+		return
+	}
+	reply := func(head M, body []byte) {
+		head["id"] = id
+		c.tx.answer(append(append(jsonBytes(head), '\n'), body...))
+	}
+	method, path := str(idx(call, "method")), str(idx(call, "path"))
+	// What only reads, and the sync, whose uploads may be sent twice: lost with the socket, they are made again.
+	if method != "GET" && (method != "POST" || !strings.HasPrefix(path, "sync?")) {
+		reply(M{"status": http.StatusMethodNotAllowed}, nil)
+		return
+	}
+	var sent []byte
+	if value := idx(call, "body"); value != nil {
+		sent = jsonBytes(value)
+	}
+	r, err := http.NewRequestWithContext(c.request.Context(), method, "/api/"+path, bytes.NewReader(sent))
+	if err != nil {
+		reply(M{"status": http.StatusBadRequest}, nil)
+		return
+	}
+	r.RemoteAddr = c.request.RemoteAddr
+	for _, name := range []string{"X-Forwarded-For", "User-Agent"} {
+		if values := c.request.Header.Values(name); len(values) > 0 {
+			r.Header[http.CanonicalHeaderKey(name)] = values
+		}
+	}
+	if c.token != "" {
+		r.Header.Set("Authorization", c.token)
+	}
+	select {
+	case c.running <- struct{}{}:
+	default:
+		reply(M{"status": http.StatusServiceUnavailable}, nil)
+		return
+	}
+	go func() {
+		defer func() { <-c.running }()
+		// As the HTTP server does, a handler that panics ends its own request, not the process.
+		defer func() {
+			if p := recover(); p != nil {
+				internal(p)
+				reply(M{"status": http.StatusInternalServerError}, nil)
+			}
+		}()
+		answer := &liveAnswer{header: http.Header{}}
+		c.state.calls.ServeHTTP(answer, r)
+		head, body := M{"status": answer.status}, answer.body.Bytes()
+		if answer.header.Get("Content-Type") == packedType {
+			head["as"] = "pack"
+		} else {
+			if method == "GET" && answer.status == http.StatusOK {
+				sum := sha256.Sum256(body)
+				etag := hex.EncodeToString(sum[:8])
+				if eqStr(idx(call, "etag"), etag) {
+					reply(M{"status": http.StatusNotModified}, nil)
+					return
+				}
+				head["etag"] = etag
+			}
+			if len(body) > gzipMin {
+				var small bytes.Buffer
+				writeGzip(&small, body)
+				head["as"], body = "gzip", small.Bytes()
+			}
+		}
+		reply(head, body)
+	}()
 }
 
 // onSync: an upload or a pull, answered under its `requestId`.

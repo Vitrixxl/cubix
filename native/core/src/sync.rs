@@ -1,9 +1,11 @@
 //! The account's synchronisation: the outbox goes up a batch at a time (POST /sync), the changes since the device's
-//! cursor come down (GET /sync). The interface runs the calls away from its thread; these functions say what to send
-//! and fold the answers into the store.
+//! cursor come down with its answer, or alone (GET /sync), packed (pack.rs) when the server knows how. The interface runs
+//! the calls away from its thread; these functions say what to send and fold the answers into the store.
+use crate::api::{Api, ApiError, Body};
 use crate::store::{Op, Session, Solve, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 /// A batch of operations ready to go up, as /sync takes them.
 #[derive(Clone, Debug)]
@@ -139,7 +141,38 @@ pub struct Change {
     pub value: Option<Value>,
 }
 
-pub fn pull_path(store: &Store) -> String { format!("sync?after={}&learningGroups=1&journey=1", store.cursor) }
+/// What an exchange with the server brings: the ids of what went up, and the changes since the device's cursor (none from
+/// an older server when something went up: they are asked for next).
+#[derive(Clone, Debug, Default)]
+pub struct Answer {
+    pub pushed: Option<PushResult>,
+    pub page: Option<Page>,
+}
+
+/// One exchange, away from the interface's thread: `push` goes up, if there is one, and the changes after `cursor` come
+/// down.
+pub fn exchange(api: &Api, cursor: i64, push: Option<&Push>) -> Result<Answer, ApiError> {
+    let ask = |packed: u8| {
+        let path = format!("sync?after={cursor}&learningGroups=1&journey=1&packed={packed}");
+        // A page of a year's solves takes its time on a poor line.
+        push.map_or_else(|| api.read(&path, 60), |p| api.sync(&path, &p.body))
+    };
+    let body = ask(1)?;
+    match read(&body, push) {
+        // A packed page that cannot be read is asked for again, plain.
+        Err(_) if body.packed => read(&ask(0)?, push),
+        answer => answer,
+    }
+}
+
+fn read(body: &Body, push: Option<&Push>) -> Result<Answer, ApiError> {
+    if body.packed {
+        let (ids, page) = crate::pack::read(&body.bytes).map_err(|_| ApiError::Network("an unreadable page".into()))?;
+        let results = |p: &Push| p.ids.iter().cloned().zip(&ids).map(|(id, n)| PushValue { id, value: if *n > 0 { json!({ "id": n }) } else { Value::Null } }).collect();
+        return Ok(Answer { pushed: push.map(|p| PushResult { results: results(p) }), page: serde_json::from_value(page).ok() });
+    }
+    Ok(if push.is_some() { Answer { pushed: Some(body.json()?), page: None } } else { Answer { pushed: None, page: Some(body.json()?) } })
+}
 
 /// Folds a page of the server's changes into the store; a row with a change still waiting to go up keeps it.
 pub fn merge(store: &mut Store, page: Page) {
@@ -148,6 +181,8 @@ pub fn merge(store: &mut Store, page: Page) {
     let mut changes = page.changes;
     // Sessions first: solves refer to them.
     changes.sort_by_key(|c| c.kind == "solves");
+    // The solves here, by the server's id: a full page would look through them all thousands of times.
+    let known: Option<HashMap<i64, i64>> = (changes.len() > 100).then(|| store.solves.iter().map(|s| (s.server_id.unwrap_or(s.id), s.id)).collect());
     for change in changes {
         match change.kind.as_str() {
             "sessions" => {
@@ -162,14 +197,18 @@ pub fn merge(store: &mut Store, page: Page) {
                 }
             }
             "solves" => {
-                let local = store.solves.iter().find(|s| s.server_id == Some(change.id)).map_or(change.id, |s| s.id);
+                let found = match &known {
+                    Some(k) => k.get(&change.id).copied(),
+                    None => store.solves.iter().find(|s| s.server_id.unwrap_or(s.id) == change.id).map(|s| s.id),
+                };
+                let local = found.unwrap_or(change.id);
                 match change.value.and_then(|v| serde_json::from_value::<Solve>(v).ok()) {
                     Some(mut s) => {
                         if dirty(store, "solves", local) { continue }
                         s.id = local;
                         s.server_id = Some(change.id);
                         if let Some(sid) = s.session_id { s.session_id = Some(store.sessions.iter().find(|x| x.server_id == Some(sid)).map_or(sid, |x| x.id)) }
-                        store.solves.retain(|x| x.id != local);
+                        if found.is_some() { store.solves.retain(|x| x.id != local) }
                         store.insert(s);
                     }
                     None => {
@@ -241,6 +280,44 @@ mod tests {
         assert_eq!(s.get(901).unwrap().session_id, Some(session));
         assert!(s.is_learned("OLL 27"));
         assert_eq!(s.cursor, 5);
+    }
+
+    #[test]
+    fn an_answer_is_read_packed_or_plain() {
+        let push = Push { ids: ["a", "b", "c"].map(String::from).to_vec(), body: Value::Null };
+        // The ids go to the operations in their order; one that made nothing has none.
+        let packed = Body { packed: true, bytes: include_bytes!("../../../tests/fixtures/sync-page.bin").to_vec() };
+        let answer = read(&packed, Some(&push)).unwrap();
+        assert_eq!(answer.pushed.unwrap().results.iter().map(|r| (r.id.as_str(), r.value["id"].as_i64())).collect::<Vec<_>>(), [("a", Some(901)), ("b", None), ("c", Some(902))]);
+        // The same page, whichever way it came, leaves the same store.
+        let plain = Body { packed: false, bytes: include_bytes!("../../../tests/fixtures/sync-page.json").to_vec() };
+        let fold = |body: &Body| {
+            let mut s = Store::memory();
+            merge(&mut s, read(body, None).unwrap().page.unwrap());
+            assert_eq!((s.cursor, s.sessions.len()), (80600, 3));
+            serde_json::to_value(&s).unwrap()
+        };
+        assert_eq!(fold(&packed), fold(&plain));
+        // An older server answers an upload with its results alone, and a page that is not one is no refusal.
+        let old = Body { packed: false, bytes: br#"{"results":[{"id":"a","value":{"id":4,"time_ms":1}}]}"#.to_vec() };
+        let answer = read(&old, Some(&push)).unwrap();
+        assert!(answer.page.is_none() && answer.pushed.unwrap().results[0].value["id"] == 4);
+        assert!(!read(&Body { packed: false, bytes: b"<html>Sign in to the hotel".to_vec() }, None).unwrap_err().refused());
+    }
+
+    #[test]
+    fn a_full_page_replaces_the_rows_already_here() {
+        let mut s = Store::memory();
+        s.sign_in(User { id: "u".into(), username: "dev".into(), is_guest: false, created_at: String::new(), wca_id: None }, "t".into());
+        let c = Context::default();
+        let mine = s.add(None, &c, NewSolve { time_ms: 9_000, ..Default::default() });
+        let push = next_push(&mut s, false).unwrap();
+        pushed(&mut s, PushResult { results: vec![PushValue { id: push.ids[0].clone(), value: json!({ "id": 950 }) }] });
+        let page = |ms: i64| serde_json::from_value::<Page>(json!({ "cursor": ms, "changes": (900..1100).map(|id| json!({ "kind": "solves", "id": id, "value": { "id": id, "time_ms": ms, "penalty": "none", "created_at": crate::date::iso(id * 1000) } })).collect::<Vec<_>>() })).unwrap();
+        for ms in [1000, 2000] {
+            merge(&mut s, page(ms));
+            assert_eq!((s.solves.len(), s.solves.iter().all(|x| x.time_ms as i64 == ms), s.get(mine).unwrap().server_id), (200, true, Some(950)));
+        }
     }
 
     #[test]

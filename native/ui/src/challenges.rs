@@ -162,10 +162,15 @@ impl Page {
         Some(mid.iter().sum::<f64>() / mid.len() as f64)
     }
 
+    /// The duels' lobby follows how many are there: asked for as it opens, and once the socket is up.
+    pub fn watch(&self, ctx: &Ctx) {
+        if let (Some(live), Tab::Duel, Duel::Lobby) = (&ctx.live, Self::tab(ctx), &self.duel) { live.send("duel", json!({ "type": "watch", "event": Self::event(ctx) })) }
+    }
+
     pub fn enter(&mut self, ctx: &Ctx) -> Task<Msg> {
         match Self::tab(ctx) {
             Tab::Duel => {
-                if let (Some(live), Duel::Lobby) = (&ctx.live, &self.duel) { live.send("duel", json!({ "type": "watch", "event": Self::event(ctx) })) }
+                self.watch(ctx);
                 Task::none()
             }
             Tab::Daily => self.load_daily(ctx, None, false),

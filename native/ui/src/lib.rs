@@ -82,8 +82,8 @@ enum Message {
     Latest(Option<u64>),
     Installed(bool),
     SyncTick,
-    Pushed(Vec<String>, Result<sync::PushResult, ApiError>),
-    Pulled(Result<sync::Page, ApiError>),
+    /// An exchange with the server is over: the operations it sent up, if any, and what came of it.
+    Synced(Vec<String>, Result<sync::Answer, ApiError>),
     Timer(timer::Msg),
     Settings(settings::Msg),
     Help(help::Msg),
@@ -159,6 +159,12 @@ pub struct App {
     syncing: bool,
     single: bool,
     pull_due: bool,
+    /// The account's cursor as the socket last said it: past this device's, there is something to read.
+    news: i64,
+    /// The socket is up, and says what changes: the beat has nothing to ask.
+    linked: bool,
+    /// The site has not been asked yet whether it offers a newer build.
+    build_due: bool,
     // The runtime: messages coming back from threads, and what wakes the window for them.
     tx: Sender<Message>,
     rx: Receiver<Message>,
@@ -254,7 +260,11 @@ impl App {
             moving: true,
             syncing: false,
             single: false,
-            pull_due: true,
+            pull_due: false,
+            news: 0,
+            linked: false,
+            // A build made to be served asks the server whether it offers a newer one.
+            build_due: ctx::build() > 0,
             tx,
             rx,
             queue: Default::default(),
@@ -273,10 +283,9 @@ impl App {
         if std::env::var_os("QBIX_SOLVE").is_some() { (app.profile.solve, app.profile.open) = (app.ctx.store.solves.last().map(|s| s.id), true) }
         let first = app.enter_section();
         app.run(first);
-        // A build made to be served asks the server whether it offers a newer one.
-        let server = app.ctx.store.settings.server.clone();
-        let latest = if ctx::build() > 0 { Task::perform(ctx::spawn(move || qbix_core::api::latest_build(&server)), Message::Latest) } else { Task::none() };
-        app.run(Task::batch([task.map(Message::Timer), latest, Task::done(Message::SyncTick)]));
+        app.run(task.map(Message::Timer));
+        // The socket says whether anything changed since this device was last here; one that holds nothing yet reads at once.
+        if app.ctx.store.cursor == 0 { app.run(Task::done(Message::SyncTick)) } else if app.ctx.store.signed_in() { app.ctx.sync = SyncState::Syncing }
         // Linux says its dark mode through the desktop portal: once now, then at each change.
         #[cfg(target_os = "linux")]
         {
@@ -292,9 +301,10 @@ impl App {
                 }
             });
         }
-        // A beat every 45 seconds: the account's changes are pulled then.
+        // A beat every 45 seconds, the first sooner: the account's changes are pulled then, if no socket tells of them.
         let beat = app.tx.clone();
         std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
             while beat.send(Message::SyncTick).is_ok() {
                 std::thread::sleep(Duration::from_secs(45));
             }
@@ -403,13 +413,13 @@ impl App {
         if self.live.as_ref() != Some(&key) {
             let generation = self.live_generation.fetch_add(1, Ordering::Relaxed) + 1;
             let (current, tx, wake) = (self.live_generation.clone(), self.tx.clone(), self.egui.clone());
-            let sender = qbix_core::live::connect(&key.0, key.1.clone(), 0, move |e| {
+            let sender = qbix_core::live::connect(&key.0, key.1.clone(), self.ctx.store.cursor, move |e| {
                 let live = current.load(Ordering::Relaxed) == generation && tx.send(Message::Live(LiveIn::Event(e))).is_ok();
                 if let Some(w) = &wake { w.request_repaint() }
                 live
             });
             self.queue.push_back(Message::Live(LiveIn::Connected(sender)));
-            self.live = Some(key);
+            (self.live, self.linked, self.news) = (Some(key), false, 0);
         }
         if !self.radio_started && (self.radio || self.ctx.store.settings.smart_cube.is_some()) {
             self.radio_started = true;
@@ -729,46 +739,61 @@ impl App {
             }
             Message::Live(LiveIn::Connected(sender)) => {
                 self.ctx.live = Some(sender);
-                if self.section == Section::Challenges { self.challenges.enter(&self.ctx).map(Message::Challenges) } else { Task::none() }
+                Task::none()
+            }
+            Message::Live(LiveIn::Event(qbix_core::live::Event::Ready(v))) => {
+                self.linked = true;
+                self.news = v["cursor"].as_i64().unwrap_or(0);
+                // Nothing came since: it is up to date.
+                if self.ctx.store.signed_in() && self.news <= self.ctx.store.cursor && !self.syncing && !self.pull_due && matches!(self.ctx.sync, SyncState::Syncing | SyncState::Offline) { self.ctx.sync = SyncState::Synced }
+                if self.section == Section::Challenges { self.challenges.watch(&self.ctx) }
+                match v["build"].as_u64() {
+                    Some(b) if std::mem::take(&mut self.build_due) => Task::done(Message::Latest(Some(b))),
+                    _ => self.ask_build(),
+                }
+            }
+            Message::Live(LiveIn::Event(qbix_core::live::Event::Closed)) => {
+                self.linked = false;
+                // The first beat will not wait for a socket that does not open.
+                self.pull_due |= self.ctx.sync == SyncState::Syncing && !self.syncing;
+                self.ask_build()
             }
             Message::Live(LiveIn::Event(qbix_core::live::Event::Message(v))) => match v["channel"].as_str().unwrap_or("") {
                 "duel" => self.challenges.live(&v, &mut self.ctx).map(Message::Challenges),
                 "match" => self.challenges.tournaments.live(&v, &self.ctx).map(|m| Message::Challenges(challenges::Msg::Tournaments(m))),
                 "social" => self.social.live(&v, &self.ctx).map(Message::Social),
                 "sync" => {
-                    self.pull_due = true;
+                    self.news = v["cursor"].as_i64().unwrap_or(i64::MAX);
                     Task::none()
                 }
                 _ => Task::none(),
             },
-            Message::Live(LiveIn::Event(_)) => Task::none(),
             Message::SyncTick => {
-                self.pull_due = true;
+                self.pull_due |= !self.linked || self.ctx.sync != SyncState::Synced;
                 Task::none()
             }
-            Message::Pushed(ids, result) => {
+            Message::Synced(ids, result) => {
                 self.syncing = false;
                 match result {
-                    Ok(r) => {
-                        sync::pushed(&mut self.ctx.store, r);
-                        self.single = false;
+                    // Signed out meanwhile: the account's rows are no longer this device's.
+                    _ if !self.ctx.store.signed_in() => {}
+                    Ok(answer) => {
+                        if let Some(r) = answer.pushed {
+                            sync::pushed(&mut self.ctx.store, r);
+                            self.single = false;
+                        }
+                        if let Some(page) = answer.page {
+                            self.pull_due = page.more;
+                            sync::merge(&mut self.ctx.store, page);
+                            self.ctx.sync = SyncState::Synced;
+                            if let Some(live) = &self.ctx.live { live.holds(self.ctx.store.cursor) }
+                        } else {
+                            // An older server says what changed only when asked.
+                            self.pull_due = true;
+                        }
                         self.ctx.changed();
                     }
                     Err(e) => self.sync_failed(&ids, e),
-                }
-                Task::none()
-            }
-            Message::Pulled(result) => {
-                self.syncing = false;
-                match result {
-                    Ok(page) => {
-                        let more = page.more;
-                        sync::merge(&mut self.ctx.store, page);
-                        self.pull_due = more;
-                        self.ctx.sync = SyncState::Synced;
-                        self.ctx.changed();
-                    }
-                    Err(e) => self.sync_failed(&[], e),
                 }
                 Task::none()
             }
@@ -841,22 +866,25 @@ impl App {
             self.ctx.sync = SyncState::Synced;
         }
         if self.syncing || !self.ctx.store.signed_in() || self.ctx.sync == SyncState::SignIn { return Task::none() }
-        if matches!(self.ctx.sync, SyncState::Offline | SyncState::Error(_)) && !self.pull_due { return Task::none() }
-        let api = self.ctx.api();
-        if let Some(push) = sync::next_push(&mut self.ctx.store, self.single) {
-            self.syncing = true;
-            self.ctx.sync = SyncState::Syncing;
-            let ids = push.ids.clone();
-            return Task::perform(ctx::spawn(move || api.post::<sync::PushResult>("sync", &push.body)), move |r| Message::Pushed(ids, r));
-        }
-        if self.pull_due {
-            self.pull_due = false;
-            self.syncing = true;
-            self.ctx.sync = SyncState::Syncing;
-            let path = sync::pull_path(&self.ctx.store);
-            return Task::perform(ctx::spawn(move || api.get::<sync::Page>(&path)), Message::Pulled);
-        }
-        Task::none()
+        let due = self.pull_due || self.news > self.ctx.store.cursor;
+        if matches!(self.ctx.sync, SyncState::Offline | SyncState::Error(_)) && !due { return Task::none() }
+        let push = sync::next_push(&mut self.ctx.store, self.single);
+        if push.is_none() && !due { return Task::none() }
+        // Whatever goes up, the changes come down with its answer; what is refused leaves them due. News from now on ask
+        // for them again.
+        (self.pull_due, self.news) = (due && push.is_some(), 0);
+        self.syncing = true;
+        self.ctx.sync = SyncState::Syncing;
+        let (api, cursor) = (self.ctx.api(), self.ctx.store.cursor);
+        let ids = push.as_ref().map(|p| p.ids.clone()).unwrap_or_default();
+        Task::perform(ctx::spawn(move || sync::exchange(&api, cursor, push.as_ref())), move |r| Message::Synced(ids, r))
+    }
+
+    /// Asks the site whether it offers a newer build, once, when the socket did not say.
+    fn ask_build(&mut self) -> Task<Message> {
+        if !std::mem::take(&mut self.build_due) { return Task::none() }
+        let server = self.ctx.store.settings.server.clone();
+        Task::perform(ctx::spawn(move || qbix_core::api::latest_build(&server)), Message::Latest)
     }
 
     /// The page's drawer (whether it is open, and what it shows), which of the section's pages is shown.

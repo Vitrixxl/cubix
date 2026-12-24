@@ -6,7 +6,8 @@ on wgpu, drawn by the app itself, no web view. It talks to the same Go API as th
 - `core/`: everything without an interface. Puzzles and events (`data/puzzles.json`), scrambles of every type
   (`scrambler/`), step training (cross, XCross, EOLine…), the algorithm catalogue (`data/catalog.json`) and the solving
   methods, the timer, times and averages, the store kept on the device and its synchronisation with the account
-  (`/api/sync`), the app's socket (duel, matches, messages), the daily scramble (the web's exactly), awards and levels,
+  (`/api/sync`, its pages packed by `go-api/pack.go` and read by `pack.rs`), the app's socket (duel, matches, messages,
+  and the API's own requests while it is open), the daily scramble (the web's exactly), awards and levels,
   spaced repetition, blindfolded memo (Speffz), the analysis of smart cube solves (CFOP steps), other timers' exports,
   and the smart cubes' protocols (GAN, MoYu, QiYi, Giiker, GoCube), tested on captures of real cubes.
 - `ui/`: the interface, in egui. Each page keeps its state and answers messages (`update`); a frame draws the pages
@@ -50,6 +51,9 @@ cargo build --profile quick -p qbix-bench
 target/quick/qbix-bench --size 392x844 "tap @TARGET; settle; texts; film menu 0.05; tap @ELLIPSIS; settle; cut"
 target/quick/qbix-bench --data ~/some/folder "settle; time algs; tap Algs; wait 1; end"   # a copy of its qbix.json
 ```
+
+`bun scripts/weigh.ts` weighs what the app, or the site, puts on the network: a proxy that counts each request's bytes, and
+can play a slow line. Point a copy of a `qbix.json` at its port.
 
 ## Android
 

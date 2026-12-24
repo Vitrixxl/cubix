@@ -93,7 +93,7 @@ impl Ctx {
         if let Err(e) = self.store.save() { self.toast(format!("{}: {e}", qbix_core::t("This change could not be saved"))) }
     }
 
-    pub fn api(&self) -> Api { Api::new(&self.store.settings.server, self.store.token.clone()) }
+    pub fn api(&self) -> Api { Api { live: self.live.clone(), ..Api::new(&self.store.settings.server, self.store.token.clone()) } }
 
     pub fn toast(&mut self, text: String) { self.toast = Some((text, None)) }
 

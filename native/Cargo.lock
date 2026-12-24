@@ -2804,6 +2804,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "chrono",
+ "flate2",
  "scrambler",
  "serde",
  "serde_json",
