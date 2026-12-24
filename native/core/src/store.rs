@@ -553,6 +553,15 @@ impl Store {
         id
     }
 
+    /// A session that was lost, there again as it was but for its number.
+    pub(crate) fn session_again(&mut self, lost: &Session) -> i64 {
+        let session = Session { id: self.id(), server_id: None, ..lost.clone() };
+        let id = session.id;
+        self.queue_session(&session);
+        self.sessions.insert(self.sessions.partition_point(|x| x.created_at <= session.created_at), session);
+        id
+    }
+
     /// The timer session of `context` solves go to: this run's, made with its first solve.
     pub fn session(&mut self, context: &Context) -> i64 {
         match self.current_session(context) {

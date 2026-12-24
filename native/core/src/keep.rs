@@ -161,7 +161,7 @@ fn rescue(store: &mut Store, changes: Vec<Change>) {
         let same = |s: &Session| found.session_row(s.id).is_some_and(|f| f.created_at == s.created_at);
         // Its session if it is there, one made again if not.
         if let Some(id) = s.session_id && !store.session_row(id).is_some_and(same) && let Some(lost) = found.session_row(id) {
-            s.session_id = Some(match store.sessions.iter().find(|x| x.created_at == lost.created_at) { Some(x) => x.id, None => store.new_session(&lost.mode, &lost.context(), lost.case_ids.clone(), lost.name.clone()) });
+            s.session_id = Some(match store.sessions.iter().find(|x| x.created_at == lost.created_at) { Some(x) => x.id, None => store.session_again(lost) });
         }
         if s.id < 0 {
             store.next += 1;
@@ -743,6 +743,23 @@ mod tests {
         assert_eq!(plain(&dir.stopped().0).0.solves.len(), 7);
         desk.settle().unwrap();
         assert_eq!((said(&plain(&dir.0).0), dir.names()), (said(&back), vec!["qbix.json".to_string()]));
+    }
+
+    /// Stopped before the first file with a journal's name is written: the session begun keeps its own date.
+    #[test]
+    fn a_session_rescued_keeps_its_date() {
+        let dir = Dir::new("rescued");
+        fs::write(dir.file(), OLD).unwrap();
+        let (mut s, mut d) = plain(&dir.0);
+        let c = Context::default();
+        let session = s.session(&c);
+        s.sessions.find_mut(&session).unwrap().created_at.0 -= 60_000;
+        let began = s.session_row(session).unwrap().created_at;
+        s.add(Some(session), &c, NewSolve { time_ms: 9000, ..Default::default() });
+        save(&mut s, &mut d);
+        let (back, _) = plain(&dir.0);
+        assert_eq!((back.solves.len(), back.sessions.len(), back.sessions.last().unwrap().created_at), (3, 2, began));
+        assert_eq!(back.solves.last().unwrap().session_id, Some(back.sessions.last().unwrap().id));
     }
 
     /// A file that cannot be read is kept aside, and what the journals hold is there.
