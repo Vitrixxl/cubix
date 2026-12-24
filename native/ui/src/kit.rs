@@ -296,6 +296,7 @@ pub fn tile(ui: &mut Ui, size: f32, r: f32, bg: Color, draw: impl FnOnce(&egui::
 /// An icon centred at a point.
 /// A value that follows `target` on a spring egui keeps under `id`, from `from` the first time it is asked for;
 /// `None` leaves it going where it went. Asks for frames while it moves.
+#[track_caller]
 pub fn glide(ctx: &egui::Context, id: egui::Id, from: f32, target: Option<f32>, make: fn(f32) -> crate::spring::Spring) -> f32 {
     let dt = ctx.input(|i| i.stable_dt).min(1.0 / 20.0);
     let (v, moving) = ctx.data_mut(|d| {
@@ -362,7 +363,8 @@ pub fn big_field(ui: &mut Ui, placeholder: &str, value: &mut String, size: f32) 
 pub fn field_of(ui: &mut Ui, placeholder: &str, value: &mut String, size: f32, margin: Margin) -> Response {
     let id = ui.next_auto_id().with("field");
     let focused = ui.memory(|m| m.has_focus(id));
-    Frame::new().fill(sunken().into()).corner_radius(14).stroke(Stroke::new(if focused { 1.5 } else { 1.0 }, if focused { acc() } else { crate::theme::line() })).inner_margin(margin).show(ui, |ui| {
+    let k = glide(ui.ctx(), id.with("focus"), 0.0, Some(focused as u8 as f32), crate::spring::Spring::quick).clamp(0.0, 1.0);
+    Frame::new().fill(sunken().into()).corner_radius(14).stroke(Stroke::new(1.0 + 0.5 * k, mix(crate::theme::line(), acc(), k))).inner_margin(margin).show(ui, |ui| {
         let r = ui.add(egui::TextEdit::singleline(value).id(id).font(egui::FontId::new(size, text(400))).text_color(ink().into()).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
         // What it is for, in the colour it is given: egui would wash its own out.
         if value.is_empty() { press::label_at(ui.painter(), r.rect.left_center(), egui::Align2::LEFT_CENTER, placeholder, size, 400, if lies_on_block() { ink2() } else { ink3() }); }
@@ -487,7 +489,6 @@ pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<
     } else {
         (14.0 * (room - 14.0 * n) / names.max(1.0)).clamp(11.0, 14.0)
     };
-    let names: Vec<_> = items.iter().map(|(name, on)| words::laid(ui.ctx(), name, size, if *on { 600 } else { 500 }, Fit::Line)).collect();
     // Each segment as wide as its name in bold, chosen or not: the track keeps its width from one choice to the next,
     // and the thumb slides rather than jump.
     let widths: Vec<f32> = items.iter().map(|(name, _)| press::width(ui, name, size, 600)).collect();
@@ -528,11 +529,18 @@ pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<
         crate::surface::fill(painter, thumb, corner, raised());
     }
     let mut pressed = None;
-    for (i, (g, r)) in names.into_iter().zip(&rects).enumerate() {
+    for (i, ((name, on), r)) in items.iter().zip(&rects).enumerate() {
         let response = ui.interact(*r, id.with(i), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let (over, _) = crate::press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), false);
-        let colour = if items[i].1 { ink() } else { mix(ink3(), ink(), over * 0.7) };
-        words::paint(ui.painter(), r.center() - g.size() / 2.0, g, colour);
+        // Its name thickens as the thumb comes, and thins as it leaves.
+        let on = *on as u8 as f32;
+        let k = glide(ui.ctx(), response.id.with("on"), on, Some(on), crate::spring::Spring::quick).clamp(0.0, 1.0);
+        let colour = mix(ink3(), ink(), k.max(over * 0.7));
+        for (weight, share) in [(500, 1.0 - k), (600, k)] {
+            if share < 0.01 { continue }
+            let g = words::laid(ui.ctx(), name, size, weight, Fit::Line);
+            words::paint(ui.painter(), r.center() - g.size() / 2.0, g, fade(colour, share));
+        }
         if response.clicked() { pressed = Some(i) }
     }
     pressed
@@ -557,6 +565,9 @@ pub fn bar(ui: &mut Ui, ratio: f32, colour: Color, height: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     fill_rect(ui.painter(), rect, height, track());
     let r = ratio.clamp(0.0, 1.0);
+    let key = response.id.with("bar");
+    if crate::turn::arrives() { ui.data_mut(|d| { d.remove::<crate::spring::Spring>(key); }) }
+    let r = glide(ui.ctx(), key, r, Some(r), crate::spring::Spring::smooth).clamp(0.0, 1.0);
     if r > 0.0 { fill_rect(ui.painter(), Rect::from_min_size(rect.min, vec2(rect.width() * r, height)), height, colour) }
     response
 }
@@ -869,11 +880,15 @@ pub fn slide(ui: &mut Ui, name: &str, value: f32, range: std::ops::RangeInclusiv
         next += by as f32 * step;
     }
     let next = (((next - lo) / step).round() * step + lo).clamp(lo, hi);
-    let x = left + width * ((next - lo) / (hi - lo)).clamp(0.0, 1.0);
+    // Under the finger it is where the finger is; pressed further along, or moved by the arrows, it goes there.
+    let at = ((next - lo) / (hi - lo)).clamp(0.0, 1.0);
+    let key = r.id.with("at");
+    if r.dragged() { ui.data_mut(|d| { d.insert_temp(key, crate::spring::Spring::quick(at)); }) }
+    let x = left + width * glide(ui.ctx(), key, at, Some(at), crate::spring::Spring::quick).clamp(0.0, 1.0);
     let line = |to: f32| Rect::from_min_max(egui::pos2(left - 3.0, y - 3.0), egui::pos2(to, y + 3.0));
     fill_rect(ui.painter(), line(left + width + 3.0), 3.0, track());
     fill_rect(ui.painter(), line(x), 3.0, acc());
-    let knob = if r.dragged() || r.has_focus() { 12.0 } else { 10.0 };
+    let knob = glide(ui.ctx(), r.id.with("knob"), 10.0, Some(if r.dragged() || r.has_focus() { 12.0 } else { 10.0 }), crate::spring::Spring::quick);
     ui.painter().circle_filled(egui::pos2(x, y), knob, ink());
     r.on_hover_cursor(egui::CursorIcon::PointingHand);
     ((next - value).abs() > step / 4.0).then_some(next)
@@ -1005,7 +1020,8 @@ pub fn card_button(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, on: 
     }).response.rect;
     let response = ui.interact(rect, id, Sense::click());
     let (h, p) = crate::press::springs(ui, id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
-    let fill = if on { acc_tint2() } else { mix(sunken(), mix(track(), crate::theme::line2(), p), h.max(p)) };
+    let (rest, _) = press::worn(ui, id, Look::Chip { on }, if on { acc_tint2() } else { sunken() }, [Color::TRANSPARENT; 3]);
+    let fill = if on { rest } else { mix(rest, mix(track(), crate::theme::line2(), p), h.max(p)) };
     ui.painter().set(ground, egui::epaint::RectShape::filled(rect, 14, fill));
     response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }

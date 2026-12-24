@@ -151,7 +151,10 @@ impl Stage {
             if !self.restless { std::thread::sleep(Duration::from_millis(3)) }
             if still > 12 { return }
         }
-        println!("settle: still asking for frames after 8 s");
+        let mut by: Vec<String> = self.egui.repaint_causes().iter().map(|c| format!("{}:{}", c.file.rsplit('/').next().unwrap_or(""), c.line)).collect();
+        by.sort();
+        by.dedup();
+        println!("settle: still asking for frames after 8 s, from {}", by.join(", "));
     }
 
     /// Up to `most` real seconds, until nothing has come for a while.

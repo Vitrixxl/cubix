@@ -106,7 +106,7 @@ impl Host {
         self.textures.append(full.textures_delta);
         let (shapes, ppp, moves) = (full.shapes, full.pixels_per_point, self.app.moving());
         let asked = std::mem::take(&mut self.asked);
-        let as_was = asked && !moves && self.textures.is_empty() && self.still.as_ref().is_some_and(|(s, p)| *p == ppp && s.len() == shapes.len() && s.iter().zip(&shapes).all(|(a, b)| a.clip_rect == b.clip_rect && same(&a.shape, &b.shape)));
+        let as_was = asked && !moves && self.textures.is_empty() && self.still.as_ref().is_some_and(|(s, p)| *p == ppp && s.len() == shapes.len() && s.iter().zip(&shapes).all(|(a, b)| (a.clip_rect, a.transform_after_tessellation) == (b.clip_rect, b.transform_after_tessellation) && same(&a.shape, &b.shape)));
         let least = if !self.shown {
             UNSEEN
         } else if as_was {

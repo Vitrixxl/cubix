@@ -35,6 +35,7 @@ mod theme;
 mod timer;
 mod tournaments;
 mod training;
+mod turn;
 mod wca;
 mod words;
 
@@ -131,14 +132,13 @@ pub struct App {
     drawer_key: String,
     /// A section was just entered: its page is not a change of page.
     entered: bool,
-    /// The page shown (its place among the section's pages) and where the entering one slides from.
-    tab: usize,
-    slide: Vec2,
-    /// The section just left, sliding out, and which of the two is drawn over the other.
-    from: Option<Section>,
-    flip: bool,
-    /// The prefs before the message being handled: what the page left by a change of tab is drawn from.
-    before: std::collections::BTreeMap<String, String>,
+    /// The page shown: whether it has the window for itself, how deep it is in its section, its place among the pages
+    /// there; and the change from the one left.
+    place: (bool, i32, usize),
+    turn: turn::Turn,
+    before: turn::Before,
+    /// Where the section just entered comes from: 1 from the right, -1 from the left.
+    way: f32,
     enter: Spring,
     /// The intro's time, in seconds, and whether it stands still there (QBIX_INTRO, for the captures).
     intro: f32,
@@ -235,13 +235,12 @@ impl App {
             menu: Spring::dialog(if std::env::var_os("QBIX_MENU").is_some() { 1.0 } else { 0.0 }),
             content: Spring::smooth(1.0),
             drawer_key: String::new(),
-            tab: 0,
+            place: (false, 0, 0),
             entered: true,
             // Under the intro the page waits a little low, and rises into place as it opens.
-            slide: Vec2::new(0.0, 0.06),
-            from: None,
-            flip: false,
+            turn: turn::Turn::new(),
             before: Default::default(),
+            way: 0.0,
             enter: Spring::smooth(if intro < intro::REVEAL { 0.0 } else { 1.0 }),
             intro,
             intro_still: still.is_some(),
@@ -309,9 +308,15 @@ impl App {
         app
     }
 
-    /// Sets egui up for the app: its faces and its look. Called before the first frame, and when the theme changes.
+    /// Sets egui up for the app, before the first frame: its faces and its look.
     pub fn setup(&mut self, ctx: &egui::Context) {
-        if self.egui.is_none() { ctx.set_fonts(theme::fonts()) }
+        ctx.set_fonts(theme::fonts());
+        self.look(ctx);
+        self.egui = Some(ctx.clone());
+    }
+
+    /// egui's own look, which follows the theme.
+    fn look(&self, ctx: &egui::Context) {
         ctx.all_styles_mut(|style| {
             style.visuals = if theme::is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
             style.visuals.panel_fill = theme::ground().into();
@@ -320,7 +325,6 @@ impl App {
             style.interaction.selectable_labels = false;
             style.spacing.item_spacing = Vec2::new(8.0, 8.0);
         });
-        self.egui = Some(ctx.clone());
     }
 
     /// Runs what a message asked for: messages now go to the queue, work goes to a thread and comes back as one.
@@ -389,6 +393,7 @@ impl App {
 
         let mut out = Vec::new();
         self.draw(ui, &mut out);
+        self.before.draw(ui.ctx());
         // The page may have asked its colour elsewhere: it goes there.
         self.moving |= self.stand.restless();
         // What a press did counts from the press, the rest from when it was let go.
@@ -415,13 +420,16 @@ impl App {
         while let Ok(m) = self.rx.try_recv() {
             self.queue.push_back(m)
         }
-        let before = theme::revision();
+        let before = (theme::revision(), qbix_core::i18n::language());
         while let Some(m) = self.queue.pop_front() {
             let task = self.update(m);
             self.run(task);
         }
         // A new theme: egui's own look follows.
-        if theme::revision() != before && let Some(e) = self.egui.clone() { self.setup(&e) }
+        if (theme::revision(), qbix_core::i18n::language()) != before && let Some(e) = self.egui.clone() {
+            self.before.keep(&e, qbix_core::i18n::language() != before.1);
+            self.look(&e);
+        }
     }
 
     /// The app's socket, open again when the server or the account changes; the radio, once asked for.
@@ -528,10 +536,7 @@ impl App {
             return self.update(*m);
         }
         // Any message may start a motion of a page's own: one frame finds out.
-        if !matches!(message, Message::Frame(_)) {
-            self.moving = true;
-            self.before = self.ctx.store.settings.prefs.clone();
-        }
+        if !matches!(message, Message::Frame(_)) { self.moving = true }
         let task = match message {
             Message::Pick(_) | Message::Confirm(_) | Message::At(..) => Task::none(),
             Message::SubMenu(open) => {
@@ -548,22 +553,17 @@ impl App {
             Message::Go(s) => {
                 if s == Section::Devices { self.radio = true }
                 if s != self.section {
-                    // The sections in the navigation's order: along the bottom of a phone, down the desktop's rail.
+                    // The sections in the navigation's order, along the bottom of the window.
                     let place = |x: Section| shell::MAIN.iter().map(|m| m.0).chain(shell::REST.iter().map(|r| r.0)).position(|y| y == x).unwrap_or(0) as f32;
-                    let way = (place(s) - place(self.section)).signum();
-                    self.slide = if self.ctx.phone { Vec2::new(way, 0.0) } else { Vec2::new(0.0, way) };
-                    self.from = Some(self.section);
-                    self.ctx.store.settings.past = None;
-                    self.flip = !self.flip;
+                    self.way = (place(s) - place(self.section)).signum();
                     self.section = s;
                     self.entered = true;
-                    self.enter.set(0.0);
-                    self.enter.to(1.0);
                     // The new page's drawer, when it was left open, slides in again.
                     self.drawer.set(0.0);
-                    return self.enter_section();
+                    self.enter_section()
+                } else {
+                    Task::none()
                 }
-                Task::none()
             }
             Message::Frame(at) => {
                 let dt = self.last_frame.map_or(1.0 / 120.0, |l| (at - l).as_secs_f32());
@@ -886,12 +886,12 @@ impl App {
         Task::none()
     }
 
-    /// The page's drawer (whether it is open, and what it shows), which of the section's pages is shown.
-    fn page_state(&self) -> (bool, String, usize) {
+    /// The page's drawer (whether it is open, and what it shows), which of the section's pages is shown (`place`).
+    fn page_state(&self) -> (bool, String, (bool, i32, usize)) {
         let v = self.page(self.section);
         let tab = v.tabs.iter().position(|t| t.2).unwrap_or(0);
         let (open, key) = v.drawer.map_or((false, String::new()), |d| (d.open, d.key));
-        (open, key, tab)
+        (open, key, (v.solo, v.depth, tab))
     }
 
     /// After every message: the shell's springs follow the page, the toast shows what the page said.
@@ -901,18 +901,25 @@ impl App {
             Section::Training => self.training.refresh_stats(&self.ctx),
             _ => {}
         }
-        let (open, key, tab) = self.page_state();
-        // Another page of the same section slides in from its side.
-        if tab != self.tab {
-            if !self.entered {
-                self.from = Some(self.section);
-                self.flip = !self.flip;
-                self.ctx.store.settings.past = Some(std::mem::take(&mut self.before));
-                self.slide = Vec2::new(if tab > self.tab { 1.0 } else { -1.0 }, 0.0);
-                self.enter.set(0.0);
-                self.enter.to(1.0);
-            }
-            self.tab = tab;
+        let (open, key, place) = self.page_state();
+        let was = std::mem::replace(&mut self.place, place);
+        // Another section comes in from its side, as another page of the same one does; a training that takes the whole
+        // window rises over it, and goes back down.
+        use turn::Reach;
+        let side = |on: bool| Vec2::new(if on { 1.0 } else { -1.0 }, 0.0);
+        let change = if self.entered {
+            Some((if was.0 || place.0 { Reach::Window } else { Reach::Page }, Vec2::new(self.way, 0.0)))
+        } else if place.0 != was.0 {
+            Some((Reach::Window, Vec2::new(0.0, if place.0 { 1.0 } else { -1.0 })))
+        } else if place.1 != was.1 {
+            Some((if place.0 { Reach::Window } else { Reach::Page }, side(place.1 > was.1)))
+        } else {
+            (place.2 != was.2).then(|| (Reach::Body, side(place.2 > was.2)))
+        };
+        if let Some((reach, way)) = change.filter(|c| c.1 != Vec2::ZERO) {
+            self.turn.leave(reach, way);
+            self.enter.set(0.0);
+            self.enter.to(1.0);
         }
         self.entered = false;
         self.drawer.to(if open { 1.0 } else { 0.0 });
@@ -1018,26 +1025,12 @@ impl App {
                 shell::confirm(ui, phone, m, question, detail, action, Message::Confirm(true), Message::Confirm(false), out);
             }));
         }
-        // The page left: another section, or the same one as its prefs had it (another of its pages).
-        let (leaving, leaving_chrome) = match self.from.filter(|_| self.enter.value < 1.0) {
-            Some(s) => {
-                qbix_core::store::read_past(true);
-                let mut left = self.page(s);
-                qbix_core::store::read_past(false);
-                let body = std::mem::replace(&mut left.body, Box::new(|_, _| {}));
-                // Another section's title and tools go with its body; another page of the same section keeps them.
-                (Some(body), (s != self.section).then_some(left))
-            }
-            None => (None, None),
-        };
         let pending = self.ctx.store.outbox.len();
         let frame = shell::Frame {
             section: self.section,
             view,
-            leaving,
-            leaving_chrome,
-            flip: self.flip,
-            motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, slide: self.slide },
+            turn: &self.turn,
+            motion: shell::Motion { drawer: self.drawer.value, content: self.content.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, menu_open: self.menu.target > 0.5 },
             phone: self.ctx.phone,
             stand: &self.stand,
             toast: self.toast_text.clone().map(|(text, action)| (text, action.map(|a| (qbix_core::t(if a == ToastAction::Update { "Update" } else { "Undo" }), Message::Toast(a))))),
