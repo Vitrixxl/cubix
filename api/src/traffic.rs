@@ -110,7 +110,8 @@ impl Traffic {
         // one list (RFC 9110): reading the first alone would trust a client-sent line.
         let mut current = peer;
         for line in headers.get_all("x-forwarded-for").iter().rev() {
-            for hop in line.to_str().unwrap_or("").rsplit(',') {
+            // Read whatever its bytes: a client's `é` must not hide the address the proxy wrote after it.
+            for hop in String::from_utf8_lossy(line.as_bytes()).rsplit(',') {
                 if !self.trusted.contains(&current) {
                     return current;
                 }
@@ -290,7 +291,7 @@ mod tests {
         let from = |peer: &str, lines: &[&str]| {
             let mut headers = HeaderMap::new();
             for line in lines {
-                headers.append("x-forwarded-for", line.parse().unwrap());
+                headers.append("x-forwarded-for", HeaderValue::from_bytes(line.as_bytes()).unwrap());
             }
             traffic.ip(ip(peer), &headers)
         };
@@ -298,6 +299,7 @@ mod tests {
         assert_eq!(from("127.0.0.1", &["198.51.100.1, 203.0.113.7, 10.0.0.1"]), ip("203.0.113.7"));
         assert_eq!(from("127.0.0.1", &["::ffff:192.0.2.7"]), ip("192.0.2.7"));
         assert_eq!(from("127.0.0.1", &["spoofed"]), ip("127.0.0.1"));
+        assert_eq!(from("127.0.0.1", &["é, 203.0.113.7"]), ip("203.0.113.7"));
         assert_eq!(from("127.0.0.1", &[]), ip("127.0.0.1"));
         assert_eq!(from("192.0.2.9", &["203.0.113.7"]), ip("192.0.2.9"));
     }

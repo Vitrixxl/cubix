@@ -10,6 +10,7 @@ use crate::{
     accounts::{DAY_MS, now},
     db::{Db, add_column, cell, exec},
     error::Result,
+    traffic::key,
     value::{Value, json},
 };
 use rusqlite::{Connection, params};
@@ -380,7 +381,9 @@ fn add(batch: &mut Batch, event: Event, lately: &mut Throttles) {
             let (kind, important, store) = classify(&entry.method, &entry.path, entry.status);
             batch.urgent |= kind != "admin" || important;
             let today = day(entry.at);
-            let ip = entry.ip.to_string();
+            // A refused IPv6 client is its /64, as its limit counts it: one that changes address each time would write a row
+            // per request.
+            let ip = if entry.status == 429 { key(entry.ip) } else { entry.ip }.to_string();
             let t = batch
                 .traffic
                 .entry((today.clone(), ip.clone()))
@@ -636,6 +639,14 @@ mod tests {
         }
         assert_eq!(batch.rows.len(), 2);
         assert_eq!(batch.traffic[&(day(1_000_000), ip.to_string())].limited, 1001);
+        // An IPv6 client that takes another address of its /64 each time is one client.
+        let mut batch = Batch::default();
+        for i in 0..1000 {
+            let ip = format!("2001:db8:1:2::{i:x}").parse().unwrap();
+            let entry = Entry { at: 1_000_000, ip, method: "GET".into(), path: "/api/moves".into(), status: 429, ms: 0., agent: None, actor: None };
+            add(&mut batch, Event::Request(entry), &mut lately);
+        }
+        assert_eq!((batch.rows.len(), batch.traffic.len()), (1, 1));
     }
 
     #[test]

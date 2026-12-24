@@ -29,19 +29,19 @@ fn copy(db: &Path, target: &Path) -> Result<()> {
     if let Some(dir) = target.parent() {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     }
-    let mut temporary = target.as_os_str().to_owned();
-    temporary.push(".tmp");
-    let temporary = Path::new(&temporary);
+    // A copy that fails, on a full disk, leaves its journal too.
+    let (temporary, journal) = (target.with_added_extension("tmp"), target.with_added_extension("tmp-journal"));
+    let clean = || [&temporary, &journal].map(fs::remove_file);
     // VACUUM INTO refuses an existing file: one a crash left behind is useless anyway.
-    let _ = fs::remove_file(temporary);
+    let _ = clean();
     let connection = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     connection.busy_timeout(Duration::from_secs(10))?;
     if let Err(error) = connection.execute("VACUUM INTO ?", [temporary.to_string_lossy()]) {
-        let _ = fs::remove_file(temporary);
+        let _ = clean();
         return Err(error.into());
     }
     // Password hashes and session tokens: the owner's only.
-    fs::set_permissions(temporary, fs::Permissions::from_mode(0o600))?;
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
     fs::rename(temporary, target)?;
     Ok(())
 }
@@ -128,6 +128,10 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         for other in ["manual-snapshot.db", "cubix-latest.db", "cubix-2020-01-01.db.tmp"] {
             fs::write(dir.join(other), "keep").unwrap();
+        }
+        // What a copy killed halfway left goes with the next one of its day.
+        for end in [".tmp", ".tmp-journal"] {
+            fs::write(dir.join(format!("cubix-2026-10-01.db{end}")), "half").unwrap();
         }
         for day in 1..=9 {
             daily(&path, &dir, &name(&format!("2026-10-0{day}"))).unwrap();
