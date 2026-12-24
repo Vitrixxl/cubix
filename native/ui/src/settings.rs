@@ -11,7 +11,7 @@ use crate::task::Task;
 use crate::theme::*;
 use egui::{Ui, vec2};
 use qbix_core::api::ApiError;
-use qbix_core::store::User;
+use qbix_core::store::{Store, User};
 use qbix_core::{account, i18n, t, tf};
 
 #[derive(Debug, Clone)]
@@ -35,6 +35,9 @@ pub enum Msg {
     /// The file explorer opened, to pick a file to import; then what was picked.
     Pick,
     Picked(Option<(String, Vec<u8>)>),
+    /// What a file to import holds, once read; where the export was written.
+    Read(Result<qbix_core::import::Import, String>),
+    Exported(Result<String, String>),
 }
 
 pub struct Page {
@@ -129,35 +132,31 @@ impl Page {
                 Err(e) => self.error = Some(e.message()),
             },
             Msg::Pick => return Task::perform(crate::ctx::spawn(crate::ctx::pick_file), Msg::Picked),
-            Msg::Picked(Some((_, bytes))) => self.import_text(&String::from_utf8_lossy(&bytes), ctx),
+            Msg::Picked(Some((_, bytes))) => return Self::import(ctx, move || Ok(bytes)),
             Msg::Picked(None) => {}
-            Msg::Export(kind) => match export(ctx, kind) {
-                Ok(path) => ctx.toast(tf("Saved in {0}", &[&path])),
-                Err(e) => ctx.toast(e),
-            },
-        }
-        Task::none()
-    }
-
-    /// Reads another timer's export (or Qbix's) and adds its solves.
-    pub fn import_file(&mut self, path: &str, ctx: &mut Ctx) {
-        match std::fs::read(path) {
-            Ok(b) => self.import_text(&String::from_utf8_lossy(&b), ctx),
-            Err(e) => ctx.toast(e.to_string()),
-        }
-    }
-
-    fn import_text(&mut self, text: &str, ctx: &mut Ctx) {
-        let fallback = ctx.store.settings.context.event_id();
-        match qbix_core::import::read(text, &fallback) {
-            Ok(import) => {
+            Msg::Read(Ok(import)) => {
                 let added = qbix_core::import::apply(&mut ctx.store, &import);
                 ctx.changed();
                 let skipped: usize = import.skipped.values().sum();
                 ctx.toast(if skipped > 0 { tf("{0}: {1} solves imported, {2} left out", &[&import.app, &added, &skipped]) } else { tf("{0}: {1} solves imported", &[&import.app, &added]) });
             }
-            Err(e) => ctx.toast(e),
+            // Thousands of solves take a while to write: a thread does it, from a copy.
+            Msg::Export(kind) => {
+                let (store, name) = (ctx.store.clone(), ctx.username());
+                return Task::perform(spawn(move || export(&store, &name, kind)), Msg::Exported);
+            }
+            Msg::Exported(Ok(path)) => ctx.toast(tf("Saved in {0}", &[&path])),
+            Msg::Exported(Err(e)) | Msg::Read(Err(e)) => ctx.toast(e),
         }
+        Task::none()
+    }
+
+    /// Reads another timer's export (or Qbix's), away from the interface; its solves are added once it is read.
+    pub fn import_file(&self, path: std::path::PathBuf, ctx: &Ctx) -> Task<Msg> { Self::import(ctx, move || std::fs::read(path).map_err(|e| e.to_string())) }
+
+    fn import(ctx: &Ctx, bytes: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static) -> Task<Msg> {
+        let fallback = ctx.store.settings.context.event_id();
+        Task::perform(spawn(move || qbix_core::import::read(&String::from_utf8_lossy(&bytes()?), &fallback)), Msg::Read)
     }
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
@@ -318,15 +317,15 @@ fn field_row(ui: &mut Ui, placeholder: &str, value: String, button: String, read
 }
 
 /// Writes every solve to the Downloads folder (the data folder where there is none).
-fn export(ctx: &Ctx, kind: &str) -> Result<String, String> {
+fn export(store: &Store, name: &str, kind: &str) -> Result<String, String> {
     let dir = std::env::var_os("XDG_DOWNLOAD_DIR").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("Downloads"))).filter(|d| d.is_dir()).unwrap_or_else(qbix_core::store::default_dir);
     let day = qbix_core::date::iso(qbix_core::store::now_ms() as i64)[..10].to_string();
-    let path = dir.join(format!("qbix-{}-{day}.{kind}", ctx.username().to_lowercase()));
+    let path = dir.join(format!("qbix-{}-{day}.{kind}", name.to_lowercase()));
     let text = if kind == "json" {
-        serde_json::to_string_pretty(&serde_json::json!({ "app": "Qbix", "sessions": ctx.store.sessions, "solves": ctx.store.solves })).map_err(|e| e.to_string())?
+        serde_json::to_string_pretty(&serde_json::json!({ "app": "Qbix", "sessions": store.sessions, "solves": store.solves })).map_err(|e| e.to_string())?
     } else {
         let mut out = String::from("date,puzzle,mode,scramble_type,time_ms,penalty,time,scramble,comment\n");
-        for s in &ctx.store.solves {
+        for s in &store.solves {
             let q = |v: &str| format!("\"{}\"", v.replace('"', "\"\""));
             out.push_str(&format!("{},{},{},{},{},{},{},{},{}\n", s.created_at, s.puzzle_id, s.solve_mode, s.scramble_type, s.time_ms, serde_json::to_value(s.penalty).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(), qbix_core::time::fmt_solve(s.time_ms, s.penalty), q(s.scramble.as_deref().unwrap_or("")), q(s.comment.as_deref().unwrap_or(""))));
         }

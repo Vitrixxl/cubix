@@ -75,11 +75,32 @@ pub fn last_average(times: &[Option<f64>], n: usize) -> Option<f64> {
     if times.len() < n { None } else { average_of(&times[times.len() - n..]) }
 }
 
-/// The average of `n` ending at each time, oldest first.
-// ponytail: O(len × n), a few hundred thousand steps for a long session's Ao100; the monotone-queue version of
-// format.ts if sessions ever reach tens of thousands of solves.
+/// The average of `n` ending at each time, oldest first: in one pass, whatever `n` is (its sum is kept, and the times
+/// that may still be its best or its worst).
 pub fn rolling(times: &[Option<f64>], n: usize) -> Vec<Option<f64>> {
-    (0..times.len()).map(|i| if i + 1 < n { None } else { average_of(&times[i + 1 - n..=i]) }).collect()
+    use std::collections::VecDeque;
+    if n < 3 { return vec![None; times.len()] }
+    let (mut sum, mut dnfs) = (0.0, 0);
+    let (mut low, mut high): (VecDeque<(usize, f64)>, VecDeque<(usize, f64)>) = (VecDeque::with_capacity(n + 1), VecDeque::with_capacity(n + 1));
+    times.iter().enumerate().map(|(i, t)| {
+        match t {
+            None => dnfs += 1,
+            Some(t) => {
+                sum += t;
+                while low.back().is_some_and(|x| x.1 >= *t) { low.pop_back(); }
+                low.push_back((i, *t));
+                while high.back().is_some_and(|x| x.1 <= *t) { high.pop_back(); }
+                high.push_back((i, *t));
+            }
+        }
+        if i >= n {
+            match times[i - n] { None => dnfs -= 1, Some(t) => sum -= t }
+            for side in [&mut low, &mut high] { if side.front().is_some_and(|x| x.0 + n <= i) { side.pop_front(); } }
+        }
+        if i + 1 < n || dnfs > 1 { return None }
+        let (min, max) = (low.front()?.1, high.front()?.1);
+        Some((sum - min - if dnfs > 0 { 0.0 } else { max }) / (n - 2) as f64)
+    }).collect()
 }
 
 pub fn mean(times: &[Option<f64>]) -> Option<f64> {
@@ -127,6 +148,9 @@ mod tests {
         let r = rolling(&t(&[10.0, 20.0, 30.0, 40.0, 50.0, 60.0]), 5);
         assert_eq!(r[3], None);
         assert_eq!(r[5], Some(40.0));
+        let mut rng = crate::Rng::new(5);
+        let many: Vec<Option<f64>> = (0..900).map(|i| (rng.below(if i < 400 { 40 } else { 9 }) > 0).then(|| 5000.0 + rng.below(9000) as f64)).collect();
+        for n in [3, 5, 12, 50, 100] { assert_eq!(rolling(&many, n), (0..900).map(|i| if i + 1 < n { None } else { average_of(&many[i + 1 - n..=i]) }).collect::<Vec<_>>()) }
         assert_eq!(best(&one_dnf), Some(20.0));
         assert_eq!(mean(&t(&[10.0, 20.0])), Some(15.0));
     }
