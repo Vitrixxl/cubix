@@ -26,6 +26,8 @@ CREATE INDEX IF NOT EXISTS idx_social_messages_sender ON social_messages(sender_
 CREATE INDEX IF NOT EXISTS idx_social_messages_tournament ON social_messages(tournament_id) WHERE tournament_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_coach_messages_sender ON coach_messages(sender_id);
 CREATE INDEX IF NOT EXISTS idx_shared_solves_user ON shared_solves(user_id);
+-- How many players learned a case with each algorithm: the rows of the cases asked alone, not every player's.
+CREATE INDEX IF NOT EXISTS idx_learned_cases_choices ON learned_cases(case_id) WHERE learned=1 AND algs IS NOT NULL;
 -- Read messages disappear from this small index; unread counts never scan the whole chat.
 CREATE INDEX IF NOT EXISTS idx_coach_messages_unread
     ON coach_messages(conversation_id,sender_id) WHERE read_at IS NULL;

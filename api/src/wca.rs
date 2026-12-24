@@ -55,9 +55,9 @@ const PAGE: usize = 50;
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 
-/// How many requests wait on the sources at once. Each holds a thread of the pool the site's files are read on, which a slow
-/// WCA would otherwise take whole.
-static WAITING: Semaphore = Semaphore::const_new(32);
+/// How many requests wait on the sources at once. Each holds one of the 512 threads the site's files are read on, which a
+/// slow WCA would otherwise take whole.
+static WAITING: Semaphore = Semaphore::const_new(128);
 
 type Shared = Arc<dyn Any + Send + Sync>;
 

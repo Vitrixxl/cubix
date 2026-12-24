@@ -19,6 +19,7 @@ use crate::{
     value::{Map, Value, json, parse},
     wca::{DOWN, is_id},
 };
+use aws_lc_rs::constant_time::verify_slices_are_equal;
 use hyper::{StatusCode, http::uri::Authority};
 use rusqlite::params;
 use std::{
@@ -104,7 +105,8 @@ impl WcaAuth {
             return fail(400, "The WCA refused the sign-in. Try again.");
         }
         let answer = fetch(&format!("{}/api/v0/me", self.site), wait, Some(token), None).filter(|answer| answer.status == 200);
-        let me = answer.and_then(|answer| parse(&answer.body)).ok_or_else(down)?["me"].take();
+        let answer = answer.and_then(|answer| parse(&answer.body)).ok_or_else(down)?;
+        let me = &answer["me"];
         let account = me["id"].as_i64().filter(|id| *id != 0).ok_or_else(down)?;
         let wca_id = me["wca_id"].as_str().filter(|id| is_id(id)).map(str::to_owned);
         Ok(Person { account: account.to_string(), wca_id, name: me["name"].text().into() })
@@ -180,7 +182,8 @@ pub async fn callback(state: &'static AppState, req: Req) -> Res {
 pub async fn finish(state: &'static AppState, token: String, body: &Value) -> Result<Value> {
     let (ticket, nonce) = (string(body, "ticket", 1, 128)?, string(body, "nonce", 16, 128)?);
     let outcome = state.wca_auth.kept().done.remove(ticket);
-    let Some(Outcome { pending, me, .. }) = outcome.filter(|outcome| outcome.pending.nonce == nonce) else {
+    let ours = |outcome: &Outcome| verify_slices_are_equal(outcome.pending.nonce.as_bytes(), nonce.as_bytes()).is_ok();
+    let Some(Outcome { pending, me, .. }) = outcome.filter(ours) else {
         return fail(400, "The WCA sign-in expired. Try again.");
     };
     let me = me?;
@@ -245,6 +248,7 @@ mod tests {
         let person = |code: &str| match code {
             "feliks" => Some(r#"{"me":{"id":1,"wca_id":"2009ZEMD01","name":"Feliks Zemdegs"}}"#.to_owned()),
             "newbie" => Some(r#"{"me":{"id":2,"wca_id":null,"name":"Sam Lee"}}"#.to_owned()),
+            "odd" => Some("[]".to_owned()),
             _ => None,
         };
         let site = fake(move |path, sent| match path {
@@ -265,6 +269,8 @@ mod tests {
         assert_eq!(again["user"]["id"], first["user"]["id"]);
         assert!(page.sign_in("", "newbie", false, "", NONCE).await.unwrap()["user"]["wcaId"].is_null());
         assert_eq!(page.sign_in("", "nobody", false, "", NONCE).await.unwrap_err().status, 400);
+        // An answer that is no person is the WCA's failure, not ours.
+        assert_eq!(page.sign_in("", "odd", false, "", NONCE).await.unwrap_err().status, 502);
         // Linked to an account signed in another way; never to a second account.
         let other = state.db.call(|db| accounts::open(db, Key::Google("g"), "sam")).await.unwrap();
         let bearer = |session: &Value| format!("Bearer {}", session["token"].text());

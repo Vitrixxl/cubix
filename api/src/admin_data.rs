@@ -10,6 +10,7 @@ use crate::{
     error::{ApiError, Result, fail},
     release,
     stats::EFFECTIVE_MS_SQL,
+    tournament,
     value::{Value, json, parse},
 };
 use rusqlite::{Connection, params, params_from_iter};
@@ -547,11 +548,35 @@ pub async fn revoke(state: &'static AppState, id: String) -> Result<Value> {
     state.db.call(revoke).await
 }
 
+/// An account about to go leaves what it plays, or its opponents would stay in a match against nobody: the tournament and
+/// the battle under way are theirs, and its challenges are called off. None of it may keep the account from going.
+fn leave(db: &Connection, state: &AppState, id: &str) -> Result<()> {
+    let user = json!({"id": id});
+    let play = |method: &str, parts: &[&str]| {
+        let _ = tournament::route(db, state, method, parts, &Value::Null, &user);
+    };
+    let tournaments = "SELECT p.tournament_id id FROM tournament_players p JOIN tournaments t ON t.id=p.tournament_id WHERE p.user_id=? AND p.withdrawn=0 AND t.status='running'";
+    for t in all(db, tournaments, [id])? {
+        play("POST", &["tournaments", &t["id"].to_string(), "withdraw"]);
+    }
+    let battles = "SELECT id,status,CASE player_a WHEN ?1 THEN player_b ELSE player_a END other FROM matches WHERE (player_a=?1 OR player_b=?1) AND tournament_id IS NULL AND status IN ('waiting','ready','live')";
+    for battle in all(db, battles, [id])? {
+        match (battle["id"].as_i64(), battle["other"].as_str()) {
+            (Some(id), Some(other)) if battle["status"] == "live" => {
+                let _ = tournament::award(db, state, id, other);
+            }
+            _ => play("DELETE", &["matches", &battle["id"].to_string()]),
+        }
+    }
+    Ok(())
+}
+
 /// Deletes the account and everything it owns in one transaction (see `purge`).
 pub async fn delete(state: &'static AppState, id: String) -> Result<Value> {
     // Requests already answered are stored first, so none re-adds the account's id afterwards.
     state.traffic.log.flush().await;
     let delete = move |db: &Connection| {
+        leave(db, state, &id)?;
         let tx = db.unchecked_transaction()?;
         let account = required(db, "SELECT username,avatar FROM users WHERE id=?", [&id], UNKNOWN)?;
         let (solves, sessions) = purge(db, &id)?;
@@ -565,4 +590,39 @@ pub async fn delete(state: &'static AppState, id: String) -> Result<Value> {
         Ok(json!({"ok": true, "username": account["username"], "solves": solves, "sessions": sessions}))
     };
     state.db.call(delete).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{cell, tests::TempDir};
+
+    /// Those who played against a deleted account are not left in a match against nobody.
+    #[tokio::test]
+    async fn a_deleted_account_leaves_its_matches() {
+        let dir = TempDir::new();
+        let state = AppState::test_with(&dir, |_| {});
+        let begin = |db: &Connection| {
+            db.execute_batch(
+                "INSERT INTO users(id,username) VALUES('gone','gone'),('a','ana'),('b','bob'),('c','cleo');
+                INSERT INTO tournaments(id,name,event,starts_at,points,sets,status,round,rounds,created_at) VALUES(1,'Cup','333',0,1,1,'running',1,2,0);
+                INSERT INTO tournament_players(tournament_id,user_id,registered_at) VALUES(1,'gone',0),(1,'a',0),(1,'b',0),(1,'c',0);
+                INSERT INTO matches(id,tournament_id,round,slot,event,points,sets,player_a,player_b,status,winner,created_by,created_at) VALUES
+                    (1,1,1,0,'333',1,1,'gone','a','live',NULL,NULL,0),(2,1,1,1,'333',1,1,'b','c','done','b',NULL,0),(3,1,2,0,'333',1,1,NULL,NULL,'waiting',NULL,NULL,0),
+                    (4,NULL,1,0,'333',1,1,'b','gone','live',NULL,'b',0),(5,NULL,1,0,'333',1,1,'gone','c','ready',NULL,'gone',0),
+                    (6,NULL,1,0,'333',1,1,'gone',NULL,'waiting',NULL,'gone',0),(7,NULL,1,0,'333',1,1,'a','gone','waiting',NULL,'a',0),
+                    (8,NULL,1,0,'333',1,1,'a','b','live',NULL,'a',0),(9,NULL,1,0,'333',1,1,'gone',NULL,'live',NULL,'gone',0);",
+            )?;
+            Ok(())
+        };
+        state.db.call(begin).await.unwrap();
+        delete(state, "gone".into()).await.unwrap();
+        let read = |db: &Connection| cell(db, "SELECT group_concat(id||' '||status||' '||ifnull(winner,'-'),', ') FROM (SELECT * FROM matches ORDER BY id)", []);
+        let matches = state.db.read(read).await.unwrap();
+        assert_eq!(
+            matches,
+            "1 done a, 2 done b, 3 ready -, 4 done b, 5 cancelled -, 6 cancelled -, 7 cancelled -, 8 live -, 9 live -"
+        );
+        assert_eq!(delete(state, "gone".into()).await.unwrap_err().status, 404);
+    }
 }

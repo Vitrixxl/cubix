@@ -203,7 +203,7 @@ fn run(args: &[String]) -> Result<(), String> {
     if command(args, &path)? {
         return Ok(());
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads(64).build().map_err(|error| error.to_string())?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|error| error.to_string())?;
     let served = runtime.block_on(serve(&host, &port, path));
     // What still runs in the background goes with the process.
     runtime.shutdown_background();

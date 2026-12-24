@@ -26,6 +26,7 @@ struct Keys {
     keys: HashMap<String, Key>,
     until: i64,
     fetched: i64,
+    failed: i64,
 }
 
 static KEYS: Mutex<Option<Keys>> = Mutex::new(None);
@@ -34,20 +35,33 @@ fn refused() -> ApiError {
     ApiError::new(401, "Google sign-in failed. Please try again.")
 }
 
+fn unreachable() -> ApiError {
+    ApiError::new(503, "Google cannot be reached. Please try again.")
+}
+
 /// Whether `signature` is that of `message` by the key named `id`. Blocks on the network when the key is not held.
 fn signed(id: &str, message: &str, signature: &[u8]) -> Result<bool> {
+    let asked = now();
     let mut held = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
     let held = held.get_or_insert_default();
     let current = now() < held.until;
     if !current || (!held.keys.contains_key(id) && now() - held.fetched >= 60_000) {
-        *held = fetch_keys().ok_or_else(|| ApiError::new(503, "Google cannot be reached. Please try again."))?;
+        // A fetch that failed while this sign-in waited for its turn answers it too: else each waits ten seconds more.
+        if held.failed >= asked {
+            return Err(unreachable());
+        }
+        let Some(keys) = fetch_keys(CERTS) else {
+            held.failed = now();
+            return Err(unreachable());
+        };
+        *held = keys;
     }
     let key = held.keys.get(id).ok_or_else(refused)?;
     Ok(key.verify(&RSA_PKCS1_2048_8192_SHA256, message.as_bytes(), signature).is_ok())
 }
 
-fn fetch_keys() -> Option<Keys> {
-    let res = fetch(CERTS, Duration::from_secs(10), None, None).filter(|res| res.status == 200)?;
+fn fetch_keys(from: &str) -> Option<Keys> {
+    let res = fetch(from, Duration::from_secs(10), None, None).filter(|res| res.status == 200)?;
     let number = |text: &Value| {
         let bytes = Base64UrlUnpadded::decode_vec(text.text()).ok()?;
         Some(bytes[bytes.iter().position(|b| *b != 0)?..].to_vec())
@@ -56,7 +70,7 @@ fn fetch_keys() -> Option<Keys> {
     let keys = set["keys"].items().iter();
     let keys = keys.filter_map(|key| Some((key["kid"].text().to_owned(), Key { n: number(&key["n"])?, e: number(&key["e"])? }))).collect();
     let age = text(&res.headers, CACHE_CONTROL).split(',').find_map(|part| part.trim().strip_prefix("max-age=")?.parse().ok());
-    Some(Keys { keys, fetched: now(), until: now() + age.unwrap_or(3600) * 1000 })
+    Some(Keys { keys, fetched: now(), until: now() + age.unwrap_or(3600) * 1000, failed: 0 })
 }
 
 /// What an ID token says of its account.
@@ -87,6 +101,7 @@ pub fn verify(token: &str, client: &str) -> Result<Claims> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::tests::fake;
 
     /// A key made for this test, its private half thrown away: these tokens are all it ever signed.
     const N: &str = "vkZXCwAz3aCsYJXbGB3gsLBq0PNGU6Z1mxujGxME5kYDLTsJcPgybXyqKMreX7wuyzZywqeSW1Hy1ucUsX7vMmlBjeNRcdbxREfAvP0C5et6ABoLmpW3aLL6TBW1RAFQUHoOm3OdrosBEjsUTViPPGwdYytssHaYi63IF5L2Y9-LR3W5nFQz1hlRCB1FJiH02Jhk3WxFtkmiUqPtPGlIrHVlAu54MDtTcWefz7hJ_y5iO2-O90fTbtJcuM2_6PvtU682eN4Ud68bYh5nbnIZ0VdQv2Bu0QnOpdcnjovipO4eqCMsXQi46ArcLCttVjNU7yuti4m02mORpceCyWDcWQ";
@@ -97,7 +112,7 @@ mod tests {
     #[test]
     fn only_google_s_tokens_for_this_app_are_taken() {
         let key = Key { n: Base64UrlUnpadded::decode_vec(N).unwrap(), e: vec![1, 0, 1] };
-        *KEYS.lock().unwrap() = Some(Keys { keys: HashMap::from([("k".into(), key)]), until: i64::MAX, fetched: now() });
+        *KEYS.lock().unwrap() = Some(Keys { keys: HashMap::from([("k".into(), key)]), until: i64::MAX, fetched: now(), failed: 0 });
         let claims = verify(VALID, "app").unwrap();
         assert_eq!((claims.sub.as_str(), claims.name.as_str(), claims.email.as_str()), ("42", "Léna Martin", ""));
         let tampered = format!("{}x{}", &VALID[..40], &VALID[41..]);
@@ -105,5 +120,21 @@ mod tests {
             assert_eq!(verify(bad, "app").unwrap_err().status, 401, "{bad}");
         }
         assert!(verify(VALID, "").is_err());
+        // The keys have expired, and the fetch of a sign-in before this one has just failed: no second wait.
+        *KEYS.lock().unwrap() = Some(Keys { failed: i64::MAX, ..Keys::default() });
+        assert_eq!(verify(VALID, "app").unwrap_err().status, 503);
+    }
+
+    #[test]
+    fn google_s_keys_are_read_as_it_gives_them() {
+        // The keys as Google lists them, one of them unreadable; then nothing.
+        let list = format!(r#"{{"keys":[{{"kid":"k","n":"{N}","e":"AQAB","alg":"RS256","kty":"RSA"}},{{"kid":"bad","n":"!","e":"AQAB"}}]}}"#);
+        let site = fake(move |path, _| (path == "/certs").then(|| list.clone()));
+        let kept = fetch_keys(&format!("{}/certs", site.origin)).unwrap();
+        assert_eq!((kept.keys.len(), kept.until - kept.fetched >= 3_599_000), (1, true));
+        let signed = VALID.rsplit_once('.').unwrap();
+        let signature = Base64UrlUnpadded::decode_vec(signed.1).unwrap();
+        assert!(kept.keys["k"].verify(&RSA_PKCS1_2048_8192_SHA256, signed.0.as_bytes(), &signature).is_ok());
+        assert!(fetch_keys(&site.origin).is_none());
     }
 }

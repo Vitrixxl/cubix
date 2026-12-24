@@ -17,7 +17,6 @@ use crate::{
 use hyper::header;
 use rusqlite::{Connection, params};
 use std::{
-    cell::Cell,
     collections::HashMap,
     sync::{Mutex, PoisonError},
 };
@@ -138,17 +137,38 @@ impl Attempts {
 /// Per-account allowances for writes a free account could otherwise repeat at will (solves, messages): buckets as
 /// traffic.rs keeps per client.
 #[derive(Default)]
-pub struct Allowances(Mutex<HashMap<String, Bucket>>);
+pub struct Allowances {
+    buckets: Mutex<HashMap<String, Bucket>>,
+    /// How many solves an account may still add before its solves are counted again.
+    room: Mutex<HashMap<String, i64>>,
+}
 
 impl Allowances {
     /// Takes a token from the bucket `key` (a kind and an account), which holds `cap` refilled over `seconds`.
     pub fn allow(&self, key: String, cap: f64, seconds: f64) -> bool {
-        let mut buckets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
         if buckets.len() >= 10_000 && !buckets.contains_key(&key) {
             // An hour idle refills every bucket: forgetting it changes nothing.
             buckets.retain(|_, bucket| now() - bucket.at <= 3_600_000);
         }
         buckets.entry(key).or_insert_with(|| Bucket::new(cap)).allow(cap, seconds)
+    }
+
+    /// Whether `uid` may keep one more solve of the `most` an account holds. Counting them reads the account's whole index,
+    /// on the connection that writes: it is done once, then again when the room it found is used up, so a solve deleted or
+    /// rolled back since is seen before anything is refused.
+    fn solve(&self, db: &Connection, uid: &str, most: i64) -> Result<bool> {
+        let mut room = self.room.lock().unwrap_or_else(PoisonError::into_inner);
+        if room.get(uid).is_none_or(|left| *left <= 0) {
+            if room.len() >= 10_000 {
+                room.clear();
+            }
+            room.insert(uid.into(), most - accounts::count(db, "SELECT count(*) FROM solves WHERE user_id=?", [uid])?);
+        }
+        Ok(room.get_mut(uid).is_some_and(|left| {
+            *left -= 1;
+            *left >= 0
+        }))
     }
 }
 
@@ -188,7 +208,8 @@ pub fn shared_solve(db: &Connection, id: &str) -> Result<Value> {
 
 /// The body's `username`, lower-cased: 3–24 letters, numbers or underscores.
 fn username(body: &Value) -> Result<String> {
-    let name = string(body, "username", 3, 24)?.trim().to_lowercase();
+    // Each letter's one lower-case letter: a Turkish `İ` is an `i`, without the dot a text would keep.
+    let name: String = string(body, "username", 3, 24)?.trim().chars().filter_map(|c| c.to_lowercase().next()).collect();
     let valid = name.len() >= 3 && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
     if valid { Ok(name) } else { fail(400, "Use 3–24 letters, numbers or underscores for your username.") }
 }
@@ -352,16 +373,13 @@ async fn respond(state: &'static AppState, req: &Req, bytes: &[u8], actor: &mut 
 pub struct Caller {
     token_hash: Option<String>,
     pub user: Option<Value>,
-    /// The account's solves, counted at its first new solve of the request and kept up to date after, so a sync push of a
-    /// hundred solves counts once.
-    solves: Cell<Option<i64>>,
 }
 
 impl Caller {
     pub fn new(db: &Connection, authorization: &str) -> Result<Self> {
         let token_hash = accounts::bearer_hash(authorization);
         let user = token_hash.as_ref().map_or(Ok(None), |hash| accounts::by_token_hash(db, hash))?;
-        Ok(Self { token_hash, user, solves: Cell::default() })
+        Ok(Self { token_hash, user })
     }
 
     /// The account's id, "" for none.
@@ -373,11 +391,6 @@ impl Caller {
     #[cfg(test)]
     pub fn of(id: &str) -> Self {
         Self { user: (!id.is_empty()).then(|| json!({"id": id, "username": id})), ..Self::default() }
-    }
-
-    /// One more solve kept, or one less.
-    fn counts(&self, change: i64) {
-        self.solves.set(self.solves.get().map(|n| n + change));
     }
 }
 
@@ -474,7 +487,7 @@ pub fn route(db: &Connection, state: &AppState, method: &str, path: &str, query:
             );
             all(db, &sql, params![uid, filter.puzzle, filter.solve_mode, filter.scramble_type, mode, limit])?.into()
         }
-        ("POST", ["solves"]) => new_solve(db, state, uid, body, caller)?,
+        ("POST", ["solves"]) => new_solve(db, state, uid, body)?,
         ("PATCH", ["solves", id]) => {
             // Either field may be edited on its own; the other keeps its value.
             let penalty = body.get("penalty").map(|_| choice(body, "penalty", &PENALTIES)).transpose()?;
@@ -493,9 +506,7 @@ pub fn route(db: &Connection, state: &AppState, method: &str, path: &str, query:
             share_solve(db, uid, id)?
         }
         ("DELETE", ["solves", id]) => {
-            let row = required(db, "DELETE FROM solves WHERE id=? AND user_id=? RETURNING *", [*id, uid], "Unknown solve")?;
-            caller.counts(-1);
-            solve_row(row)?
+            solve_row(required(db, "DELETE FROM solves WHERE id=? AND user_id=? RETURNING *", [*id, uid], "Unknown solve")?)?
         }
         ("PUT", ["journey"]) => journey::put(db, uid, body, state.wca_auth.configured())?,
         ("PUT", ["learning-group-order"]) => order_groups(db, state, uid, body)?,
@@ -554,7 +565,7 @@ fn new_session(db: &Connection, state: &AppState, uid: &str, body: &Value) -> Re
     session_row(required(db, sql, values, "Unknown session")?)
 }
 
-fn new_solve(db: &Connection, state: &AppState, uid: &str, body: &Value, caller: &Caller) -> Result<Value> {
+fn new_solve(db: &Connection, state: &AppState, uid: &str, body: &Value) -> Result<Value> {
     let number = |key: &str| match &body[key] {
         Value::Null => Ok(None),
         v => v.as_f64().map(Some).ok_or_else(ApiError::validation),
@@ -593,11 +604,7 @@ fn new_solve(db: &Connection, state: &AppState, uid: &str, body: &Value, caller:
     if !state.allowances.allow(format!("solves:{uid}"), 1000., 60.) {
         return fail(429, "Too many solves at once. Try again in a minute.");
     }
-    // ponytail: counts the account's index once per request, milliseconds near the cap; a stored counter if it shows.
-    if caller.solves.get().is_none() {
-        caller.solves.set(Some(accounts::count(db, "SELECT count(*) FROM solves WHERE user_id=?", [uid])?));
-    }
-    if caller.solves.get().is_some_and(|n| n >= MAX_SOLVES) {
+    if !state.allowances.solve(db, uid, MAX_SOLVES)? {
         return fail(409, "This account holds 200,000 solves, the most it can keep. Delete old ones to add more.");
     }
     let sql = "INSERT INTO solves(session_id,case_id,time_ms,penalty,scramble,comment,solution,memo_ms,splits,moves,cubes_solved,cubes_attempted,user_id,cube_size,puzzle_id,solve_mode,scramble_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *";
@@ -620,9 +627,7 @@ fn new_solve(db: &Connection, state: &AppState, uid: &str, body: &Value, caller:
         context.solve_mode,
         context.scramble_type
     ];
-    let row = solve_row(required(db, sql, values, "Unknown solve")?)?;
-    caller.counts(1);
-    Ok(row)
+    solve_row(required(db, sql, values, "Unknown solve")?)
 }
 
 /// The order a player learns a track's groups in.
@@ -734,6 +739,7 @@ mod tests {
         // Its own name again, in other letters, is no conflict.
         rename("SAM_cubes").unwrap();
         assert_eq!(cell(&db, "SELECT username FROM users WHERE id='u'", []).unwrap(), "sam_cubes");
+        assert_eq!(rename("\u{130}smail").unwrap(), "ismail");
     }
 
     /// A shared solve is a copy made by its owner alone, under a short id: shared again unchanged it keeps its link,
@@ -790,5 +796,26 @@ mod tests {
         attempts.count("b".into(), 3).unwrap();
         let allowances = Allowances::default();
         assert_eq!([(); 3].map(|()| allowances.allow("a".into(), 2., 60.)), [true, true, false]);
+    }
+
+    /// An account keeps so many solves and no more, whatever was deleted or added between two counts.
+    #[test]
+    fn solves_are_counted_before_they_are_refused() {
+        let db = memory();
+        exec(&db, "INSERT INTO users(id,username) VALUES('u','sam'),('v','lena')", []).unwrap();
+        let allowances = Allowances::default();
+        let add = |uid: &str| {
+            let fits = allowances.solve(&db, uid, 3).unwrap();
+            if fits {
+                exec(&db, "INSERT INTO solves(user_id,time_ms) VALUES(?,9000)", [uid]).unwrap();
+            }
+            fits
+        };
+        assert_eq!([(); 5].map(|()| add("u")), [true, true, true, false, false]);
+        exec(&db, "DELETE FROM solves WHERE id=1", []).unwrap();
+        assert_eq!([add("u"), add("u"), add("v")], [true, false, true]);
+        // One taken into account but never kept (its request failed) leaves its place.
+        assert!(allowances.solve(&db, "v", 3).unwrap());
+        assert_eq!([(); 3].map(|()| add("v")), [true, true, false]);
     }
 }
