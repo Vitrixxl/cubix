@@ -9,7 +9,7 @@ use crate::page::View;
 use crate::press::{Bit, Look, press};
 use crate::task::Task;
 use crate::theme::*;
-use egui::{Sense, Ui, vec2};
+use egui::{Pos2, Rect, Sense, Ui, vec2};
 use qbix_core::{t, tf};
 
 #[derive(Debug, Clone)]
@@ -76,7 +76,7 @@ impl Page {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 18.0;
                     let (rect, _) = ui.allocate_exact_size(vec2(130.0, 130.0), Sense::hover());
-                    cube3d::draw(ui.painter(), rect, cube, &cube3d::WCA, Mask::Full, &View3::default());
+                    crate::drawn::paint(ui, rect.center(), "live", cube, || cube3d::shapes(Rect::from_center_size(Pos2::ZERO, rect.size()), cube, &cube3d::WCA, Mask::Full, &View3::default()));
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         tx(ui, name.clone(), 18.0, 600, ink());

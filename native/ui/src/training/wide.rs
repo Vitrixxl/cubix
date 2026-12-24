@@ -85,7 +85,7 @@ fn bars(ui: &mut Ui, ids: &[String]) {
         ui.painter().rect_filled(bar, 0.0, shade_of(shade));
         let name = crate::press::galley1(ui, set, 17.0, 600, on_shade(shade), bar.width() - 28.0);
         ui.painter().galley(pos2(bar.left() + 16.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
-        crate::press::label_at(ui.painter(), pos2(bar.right() + 12.0, bar.center().y), egui::Align2::LEFT_CENTER, n, 20.0, 600, ink2());
+        crate::press::label_at(ui.painter(), pos2(bar.right() + 12.0, bar.center().y), egui::Align2::LEFT_CENTER, n.to_string(), 20.0, 600, ink2());
     });
 }
 
@@ -397,7 +397,7 @@ impl Page {
                                 let more = n + 1 == lines && parts[i].len() > lines;
                                 let said = if more { format!("+ {}", parts[i].len() - n) } else { m.title() };
                                 let y = r.top() + 66.0 + 24.0 * n as f32;
-                                if !more { crate::press::label_at(ui.painter(), pos2(r.left() + 20.0, y), egui::Align2::LEFT_CENTER, n + 1, 14.0, 600, ink3()); }
+                                if !more { crate::press::label_at(ui.painter(), pos2(r.left() + 20.0, y), egui::Align2::LEFT_CENTER, (n + 1).to_string(), 14.0, 600, ink3()); }
                                 let line = crate::press::galley1(ui, said, 14.0, 500, ink2(), r.width() - 64.0);
                                 ui.painter().galley(pos2(r.left() + 40.0, y - line.size().y / 2.0), line, egui::Color32::WHITE);
                             }
@@ -464,7 +464,7 @@ impl Page {
                 let tone = i.min(3);
                 ui.painter().rect_filled(r, 0.0, shade_of(TONES[tone]));
                 on_tone(tone, || {
-                    crate::press::label_at(ui.painter(), pos2(r.left() + 20.0, r.center().y), egui::Align2::LEFT_CENTER, i + 1, 30.0, 600, ink());
+                    crate::press::label_at(ui.painter(), pos2(r.left() + 20.0, r.center().y), egui::Align2::LEFT_CENTER, (i + 1).to_string(), 30.0, 600, ink());
                     let w = r.width() - 64.0 - 112.0;
                     let (name, sub) = (crate::press::galley1(ui, m.title(), 18.0, 600, ink(), w), crate::press::galley1(ui, Self::summary(m), 13.0, 500, ink3(), w));
                     let y = r.center().y - (name.size().y + sub.size().y + 1.0) / 2.0;

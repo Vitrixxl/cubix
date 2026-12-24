@@ -1,11 +1,14 @@
 //! The interface's languages: its texts are written in English and looked up in the translations the web and the
 //! phone use (src/client/i18n), then in those only this app has (core/data/i18n), `{0}`-style placeholders filled after.
 use std::collections::HashMap;
-use std::sync::{OnceLock, RwLock};
+use std::fmt::Write;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 pub const LANGUAGES: [(&str, &str); 5] = [("en", "English"), ("fr", "Français"), ("es", "Español"), ("it", "Italiano"), ("de", "Deutsch")];
 
-static CURRENT: RwLock<&'static str> = RwLock::new("en");
+/// The interface's language, by its place in `LANGUAGES`: every text of every frame asks for it.
+static CURRENT: AtomicUsize = AtomicUsize::new(0);
 
 fn table(language: &str) -> Option<&'static HashMap<String, String>> {
     // The texts shared with the web, then those only this app has (core/data/i18n); each language read the first time
@@ -26,9 +29,9 @@ fn table(language: &str) -> Option<&'static HashMap<String, String>> {
     }))
 }
 
-pub fn set_language(language: &str) { *CURRENT.write().unwrap() = LANGUAGES.iter().find(|l| l.0 == language).map_or("en", |l| l.0) }
+pub fn set_language(language: &str) { CURRENT.store(LANGUAGES.iter().position(|l| l.0 == language).unwrap_or(0), Relaxed) }
 
-pub fn language() -> &'static str { *CURRENT.read().unwrap() }
+pub fn language() -> &'static str { LANGUAGES[CURRENT.load(Relaxed)].0 }
 
 /// The system's language, when it is one of the app's.
 pub fn system_language() -> &'static str {
@@ -36,17 +39,36 @@ pub fn system_language() -> &'static str {
     LANGUAGES.iter().find(|l| lang.starts_with(l.0)).map_or("en", |l| l.0)
 }
 
+fn translated(text: &str) -> &str { table(language()).and_then(|t| t.get(text)).map_or(text, String::as_str) }
+
 /// `text` in the interface's language.
-pub fn t(text: &str) -> String { table(language()).and_then(|t| t.get(text)).cloned().unwrap_or_else(|| text.to_string()) }
+pub fn t(text: &str) -> String { translated(text).to_string() }
 
 /// `text` translated, then each `{0}`, `{1}`… replaced by its value (the first one also fills `{n}`).
 pub fn tf(text: &str, values: &[&dyn std::fmt::Display]) -> String {
-    let mut out = t(text);
-    for (i, v) in values.iter().enumerate() {
-        out = out.replace(&format!("{{{i}}}"), &v.to_string());
-        if i == 0 { out = out.replace("{n}", &v.to_string()) }
+    let mut left = translated(text);
+    let mut out = String::with_capacity(left.len() + 16);
+    while let Some(open) = left.find('{') {
+        out.push_str(&left[..open]);
+        left = &left[open..];
+        let named = left.find('}').and_then(|end| {
+            let name = &left[1..end];
+            Some((end + 1, values.get(if name == "n" { 0 } else { name.parse().ok()? })?))
+        });
+        // What names no value is a brace like another.
+        let taken = match named {
+            Some((taken, v)) => {
+                let _ = write!(out, "{v}");
+                taken
+            }
+            None => {
+                out.push('{');
+                1
+            }
+        };
+        left = &left[taken..];
     }
-    out
+    out + left
 }
 
 /// "1 solve" or "{n} solves", translated.
@@ -59,6 +81,7 @@ mod tests {
         super::set_language("fr");
         assert_eq!(super::t("Page {0} of {1}"), "Page {0} sur {1}");
         assert_eq!(super::tf("Page {0} of {1}", &[&2, &5]), "Page 2 sur 5");
+        assert_eq!(super::tf("{n} of {0}, {1} {2} {", &[&"{1}", &5]), "{1} of {1}, 5 {2} {");
         assert_eq!(super::t("no such text, anywhere"), "no such text, anywhere");
         // A text only this app has.
         assert_eq!(super::t("Draw order"), "Ordre de tirage");

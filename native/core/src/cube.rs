@@ -10,14 +10,14 @@ pub const BLUE: u8 = 3;
 pub const RED: u8 = 4;
 pub const ORANGE: u8 = 5;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 struct Sticker {
     pos: [i32; 3],
     normal: [i32; 3],
     colour: u8,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Hash)]
 pub struct Cube {
     pub n: usize,
     stickers: Vec<Sticker>,

@@ -73,7 +73,9 @@ fn gather(shape: &Shape, clip: Rect, by: egui::emath::TSTransform, out: &mut Vec
         Shape::Vec(all) => all.iter().for_each(|s| gather(s, clip, by, out)),
         Shape::Text(t) if !t.galley.text().trim().is_empty() => {
             let rect = by * t.galley.rect.translate(t.pos.to_vec2());
-            let faint = t.opacity_factor < 0.15 || t.override_text_color.or_else(|| t.galley.job.sections.first().map(|s| s.format.color)).is_some_and(|c| c.a() < 24 && c != egui::Color32::PLACEHOLDER);
+            // A text kept without its colour says it apart.
+            let colour = t.override_text_color.or_else(|| t.galley.job.sections.first().map(|s| s.format.color)).filter(|c| *c != egui::Color32::PLACEHOLDER).unwrap_or(t.fallback_color);
+            let faint = t.opacity_factor < 0.15 || colour.a() < 24;
             let text = Text { words: t.galley.text().to_string(), rect, seen: rect.intersect(clip), size: t.galley.job.sections.first().map_or(0.0, |s| s.format.font_id.size) * by.scaling, elided: t.galley.elided, faint };
             // A time is drawn a digit at a time: they are one text.
             if text.words.chars().count() == 1

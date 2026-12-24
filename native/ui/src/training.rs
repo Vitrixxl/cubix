@@ -201,6 +201,8 @@ pub struct Page {
     draft: Option<Training>,
     /// The cases of the module being edited, from each of where they can come.
     pools: crate::ctx::Memo<Module, [Vec<String>; 4]>,
+    /// How many cases are due for a review, by the second.
+    due: crate::ctx::Memo<i64, usize>,
     /// The tries of what is trained now (a case, a step).
     tries_of: crate::ctx::Memo<(Kind, String, Option<Context>), Vec<(i64, Option<f64>)>>,
     /// The setup open again, or begun (a puzzle without a plan shows it from its defaults until then).
@@ -293,6 +295,7 @@ impl Page {
             course: None,
             draft: None,
             pools: Default::default(),
+            due: Default::default(),
             tries_of: Default::default(),
             setup: None,
         }
@@ -1125,7 +1128,9 @@ impl Page {
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let (kind, acts) = (Self::kind(ctx), self.acts(ctx));
         let a = self.chrome();
-        let due = training::due_cases(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64).len();
+        // Counted again each second at most: a frame of every motion asks for it.
+        let now = qbix_core::store::now_ms() as i64;
+        let due = *self.due.get(ctx, now / 1000, || training::due_cases(&ctx.store, &self.stats, now).len());
         let setting_up = self.module.is_none() && !self.zen && !self.recap && self.setting_up(ctx);
         let editing = self.editing || self.draft.is_some();
         let body = move |ui: &mut Ui, out: &mut Vec<Msg>| match (acts, self.module) {
@@ -1545,7 +1550,7 @@ impl Page {
                 ui.painter().rect_filled(bar, 0.0, shade_of(SHADES[2]));
                 let name = crate::press::galley1(ui, t(&set), 16.0, 600, on_shade(SHADES[2]), bar.width() - 24.0);
                 ui.painter().galley(pos2(bar.left() + 14.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
-                crate::press::label_at(ui.painter(), pos2(bar.right() + 10.0, bar.center().y), egui::Align2::LEFT_CENTER, n, 16.0, 600, ink3());
+                crate::press::label_at(ui.painter(), pos2(bar.right() + 10.0, bar.center().y), egui::Align2::LEFT_CENTER, n.to_string(), 16.0, 600, ink3());
             });
         }));
     }

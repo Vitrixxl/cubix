@@ -16,6 +16,7 @@ pub use ctx::as_android;
 mod cube3d;
 mod devices;
 mod diagram;
+mod drawn;
 mod help;
 mod intro;
 mod icon;
@@ -35,6 +36,7 @@ mod timer;
 mod tournaments;
 mod training;
 mod wca;
+mod words;
 
 use ctx::{Ctx, SyncState, ToastAction};
 use egui::{Ui, Vec2};
@@ -346,6 +348,8 @@ impl App {
             self.queue.push_back(Message::Resized(size));
         }
         // The window says it, or the platform did (Linux's comes from the portal, in `new`).
+        words::begin(ui.ctx());
+        drawn::begin();
         let told = match SYSTEM_DARK.load(Ordering::Relaxed) {
             0 => ui.input(|i| i.raw.system_theme).map(|t| t == egui::Theme::Dark).filter(|_| !cfg!(target_os = "linux")),
             v => Some(v == 2),

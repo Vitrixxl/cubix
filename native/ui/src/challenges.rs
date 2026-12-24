@@ -834,7 +834,7 @@ pub fn score(ui: &mut Ui, sides: [(String, String, usize, Vec<(String, bool)>); 
             let x = side.left() + 20.0;
             let g = crate::press::galley1(ui, name, 17.0, 600, ink(), side.width() - 30.0);
             p.galley(pos2(x, side.top() + 18.0), g, egui::Color32::WHITE);
-            crate::press::label_at(&p, pos2(x - big * 0.03, side.top() + 52.0 + big * 0.37), egui::Align2::LEFT_CENTER, won, big, 600, ink());
+            crate::press::label_at(&p, pos2(x - big * 0.03, side.top() + 52.0 + big * 0.37), egui::Align2::LEFT_CENTER, won.to_string(), big, 600, ink());
             // What the other does now, where its next time will be.
             let next = times.iter().position(|x| x.0 == "–");
             for (k, (time, won)) in times.into_iter().enumerate() {
