@@ -1008,7 +1008,11 @@ impl App {
 
     /// After every message: the shell's springs follow the page, the toast shows what the page said.
     fn after(&mut self) {
-        if self.section == Section::Training { self.training.refresh_stats(&self.ctx) }
+        match self.section {
+            Section::Profile => self.profile.let_go(&self.ctx),
+            Section::Training => self.training.refresh_stats(&self.ctx),
+            _ => {}
+        }
         let (open, place) = self.page_state();
         let was = std::mem::replace(&mut self.place, place);
         // Another section comes in from its side, as another page of the same one does; a training that takes the whole
@@ -1053,7 +1057,7 @@ impl App {
             Section::Profile => {
                 let mut view = self.profile.view(&self.ctx).map(Message::Profile);
                 // A solve of the statistics opens as the timer shows it: its verdict, its comment, deleting it.
-                if let Some(s) = self.profile.solve.and_then(|id| self.ctx.store.get(id)) {
+                if let Some(s) = self.profile.solve.filter(|_| self.profile.open || self.drawer.value > 0.0).and_then(|id| self.timer.open_solve(&self.ctx, id)) {
                     let id = s.id;
                     let body = page::map_piece(page::piece(move |ui: &mut Ui, out: &mut Vec<timer::Msg>| self.timer.solve_view(ui, id, &self.ctx, out)), Message::Timer);
                     view.drawer = Some(page::Drawer { wide: false, open: self.profile.open, key: format!("solve:{id}"), title: timer::fmt_solve_of(s), sub: Some(qbix_core::date::with_time(s.at())), back: None, close: Message::Profile(profile::Msg::Drawer(false)), body });

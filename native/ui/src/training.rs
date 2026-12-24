@@ -2704,7 +2704,7 @@ impl Page {
         let change = Self::change(changes.iter().map(|x| x.1));
         if means.len() < 2 && change.is_none() { return }
         let mut aside = |ui: &mut Ui| if let Some((text, better)) = &change { tx1(ui, text.clone(), 13.0, 600, if *better { ok() } else { bad() }); };
-        kit::sec(ui, t("Progress"), Some(&mut aside), |ui| if means.len() > 1 { crate::charts::trend(ui, &crate::charts::Trend::of(means, means), true, 120.0) });
+        kit::sec(ui, t("Progress"), Some(&mut aside), |ui| if means.len() > 1 { crate::charts::trend(ui, &crate::charts::Trend::of(means, means), true, 120.0, |i| fmt_time(means[i])) });
     }
 
     /// The groups from the fastest to the slowest; under each, what it gained or lost where `changes` knows.

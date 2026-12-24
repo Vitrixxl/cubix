@@ -502,35 +502,34 @@ const COFFEE: &str = "https://buymeacoffee.com/vitrixxl";
 /// when it goes back to the one it opened from, from the left as it does.
 fn drawer_pane<M: Clone>(ui: &mut Ui, d: Drawer<'_, M>, out: &mut Vec<M>) {
     let way = vec2(if d.back.is_some() { 1.0 } else { -1.0 }, 0.0);
-    crate::swap::swap(ui, "drawer-pane", d.key, Some(way), |ui| {
-        drawer_head(ui, d.title, d.sub, d.back, d.close, out);
+    crate::swap::swap(ui, "drawer-pane", d.key.clone(), Some(way), |ui| {
+        drawer_head(ui, &d.key, d.title, d.sub, d.back, d.close, out);
         (d.body)(ui, out);
     });
 }
 
-fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: Option<M>, close: M, out: &mut Vec<M>) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let round = |g| press(Look::Soft, vec![Bit::Icon(g, 17.0, ink2())]).width(40.0).padding(0.0, 0.0);
-        if let Some(b) = back
-            && round(icon::BACK).show(ui).clicked()
-        {
-            out.push(b)
-        }
-        egui::Sides::new().shrink_left().show(
-            ui,
-            |ui| {
+fn drawer_head<M: Clone>(ui: &mut Ui, pane: &str, title: String, sub: Option<String>, back: Option<M>, close: M, out: &mut Vec<M>) {
+    let round = |g| press(Look::Soft, vec![Bit::Icon(g, 17.0, ink2())]).width(40.0).padding(0.0, 0.0);
+    egui::Sides::new().shrink_left().show(
+        ui,
+        // In one pane, one title for the other, on as many lines as it takes: the way back that comes with it moves nothing at once.
+        |ui| ui.vertical(|ui| crate::swap::fold(ui, ("drawer-head", pane), (&title, back.is_some()), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if let Some(b) = back
+                    && round(icon::BACK).show(ui).clicked()
+                {
+                    out.push(b)
+                }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    kit::tx(ui, title, 20.0, 600, ink());
+                    kit::tx(ui, title.clone(), 20.0, 600, ink());
                     if let Some(s) = sub { kit::tx(ui, s, 13.0, 500, ink3()); }
                 });
-            },
-            |ui| {
-                if round(icon::CLOSE).show(ui).clicked() { out.push(close) }
-            },
-        );
-    });
+            });
+        })),
+        |ui| ui.push_id("close", |ui| round(icon::CLOSE).show(ui).clicked()).inner,
+    ).1.then(|| out.push(close));
 }
 
 /// A drawer's dialog, as wide as it is (on the desktop), or wider for what is seen better large.

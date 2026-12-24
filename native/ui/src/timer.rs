@@ -1283,7 +1283,7 @@ impl Page {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     kit::label(ui, t("Trend"));
                     if n >= 2 {
-                        crate::charts::trend(ui, trend, false, 96.0);
+                        crate::charts::trend(ui, trend, false, 96.0, |i| fmt_time(values[i]));
                     } else {
                         ui.allocate_ui(vec2(ui.available_width(), 96.0), |ui| ui.centered_and_justified(|ui| kit::small(ui, t("Two solves draw a trend"))));
                     }
@@ -1348,10 +1348,13 @@ impl Page {
         });
     }
 
+    /// The solve `id`, or that one just deleted: its drawer still says it as it leaves.
+    pub fn open_solve<'a>(&'a self, ctx: &'a Ctx, id: i64) -> Option<&'a Solve> { ctx.store.get(id).or(self.removed.as_ref().filter(|s| s.id == id)) }
+
     /// A solve's detail: its verdict, what was measured, its scramble, a comment, sharing, deleting. The statistics
     /// show it too.
     pub fn solve_view(&self, ui: &mut Ui, id: i64, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let Some(s) = ctx.store.get(id) else {
+        let Some(s) = self.open_solve(ctx, id) else {
             kit::small(ui, t("This solve was deleted."));
             return;
         };

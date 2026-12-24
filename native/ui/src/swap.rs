@@ -5,7 +5,7 @@ use crate::spring::Spring;
 use egui::emath::TSTransform;
 use egui::epaint::ClippedShape;
 use egui::layers::ShapeIdx;
-use egui::{Id, Rect, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{Id, Pos2, Rect, Ui, UiBuilder, Vec2, pos2, vec2};
 use std::sync::{Arc, Mutex};
 
 struct Kept {
@@ -15,6 +15,8 @@ struct Kept {
     /// The room it had, and the room what left had: one may be wider than the other.
     room: Rect,
     before: Rect,
+    /// Where the room began as the change was made: what leaves follows the page if that scrolls meanwhile.
+    since: Pos2,
     last: Vec<ClippedShape>,
     left: Vec<ClippedShape>,
     way: Option<Vec2>,
@@ -42,7 +44,7 @@ pub(crate) fn takes_up(ui: &mut Ui, room: Rect, takes: f32, gap: f32) {
 
 fn run<R>(ui: &mut Ui, id: Id, key: Id, way: Option<Vec2>, fold: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
-    let kept = ui.data_mut(|d| d.get_temp_mut_or_insert_with(id.with("swap"), || Arc::new(Mutex::new(Kept { key, at: 0, room: Rect::NOTHING, before: Rect::NOTHING, last: vec![], left: vec![], way: None, k: Spring::smooth(1.0), tall: [0.0; 3] }))).clone());
+    let kept = ui.data_mut(|d| d.get_temp_mut_or_insert_with(id.with("swap"), || Arc::new(Mutex::new(Kept { key, at: 0, room: Rect::NOTHING, before: Rect::NOTHING, since: Pos2::ZERO, last: vec![], left: vec![], way: None, k: Spring::smooth(1.0), tall: [0.0; 3] }))).clone());
     let room = ui.available_rect_before_wrap();
     let (now, dt, px) = (ctx.cumulative_frame_nr(), ui.input(|i| i.stable_dt).min(1.0 / 20.0), ctx.pixels_per_point());
     let (k, come, from, clip) = {
@@ -52,7 +54,7 @@ fn run<R>(ui: &mut Ui, id: Id, key: Id, way: Option<Vec2>, fold: bool, add: impl
             s.k.set(1.0);
         } else if s.key != key {
             std::mem::swap(&mut s.left, &mut s.last);
-            (s.way, s.tall[0], s.before) = (way, s.tall[2], s.room);
+            (s.way, s.tall[0], s.before, s.since) = (way, s.tall[2], s.room, room.min);
             s.k.set(0.0);
             s.k.to(1.0);
         }
@@ -62,6 +64,9 @@ fn run<R>(ui: &mut Ui, id: Id, key: Id, way: Option<Vec2>, fold: bool, add: impl
         // Across, it goes past the page's margins, to the window's sides.
         let clip = ui.clip_rect().intersect(if fold { Rect::EVERYTHING } else if k < 1.0 { room.union(s.before).expand2(vec2(crate::kit::margin(), 0.0)) } else { room.expand2(vec2(crate::kit::margin(), 0.0)) });
         let whole = |v: Vec2| ((v * clip.size()) * px).round() / px;
+        // Among a page's lines, no more is seen than the room they take.
+        let clip = if fold && k < 1.0 { clip.intersect(Rect::from_min_max(pos2(clip.left(), room.top() - 4.0), pos2(clip.right(), room.top() + s.tall[2].max(0.0) + 4.0))) } else { clip };
+        let along = ((room.min - s.since) * px).round() / px;
         let gone = s.way.map(|w| whole(w * -k));
         // The two touch: what one leaves the other takes.
         let come = s.way.filter(|_| k < 1.0).zip(gone).map(|(w, g)| g + whole(w));
@@ -69,7 +74,7 @@ fn run<R>(ui: &mut Ui, id: Id, key: Id, way: Option<Vec2>, fold: bool, add: impl
             let list = g.entry(layer);
             let from = list.next_idx().0;
             for old in &s.left {
-                let (to, seen) = gone.map_or((Vec2::ZERO, (1.0 - k * 2.0).max(0.0)), |g| (g, 1.0));
+                let (to, seen) = gone.map_or((along, (1.0 - k * 2.0).max(0.0)), |g| (along + g, 1.0));
                 let cut = old.clip_rect.translate(to).intersect(clip);
                 if seen <= 0.0 || !cut.is_positive() { continue }
                 let at = list.next_idx();
@@ -91,7 +96,7 @@ fn run<R>(ui: &mut Ui, id: Id, key: Id, way: Option<Vec2>, fold: bool, add: impl
     let r = if fold {
         let mut inner = ui.new_child(UiBuilder::new().max_rect(room));
         let tall = kept.lock().unwrap().tall;
-        if k < 1.0 { inner.set_clip_rect(clip.intersect(Rect::from_min_max(pos2(clip.left(), room.top() - 4.0), pos2(clip.right(), room.top() + tall[2].max(0.0))))) }
+        if k < 1.0 { inner.set_clip_rect(clip) }
         let r = draw(&mut inner);
         let (gap, used) = (ui.spacing().item_spacing.y, inner.min_rect().height());
         // The gap under it comes and goes with it.
@@ -174,4 +179,99 @@ pub fn button(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, look: crate::
     let size = if small { 13.0 } else { 14.0 };
     let wide = names.iter().map(|n| crate::press::galley(ui, n.clone(), size, 600, crate::theme::ink(), f32::INFINITY).size().x).fold(0.0, f32::max);
     crate::kit::button(look, None, text, small).written(k).width(crate::press::W::Fixed(wide + if small { 24.0 } else { 32.0 })).id(id)
+}
+
+/// A list of lines all as tall, one of which goes (or comes back): those under it close over it as it is cut (or open
+/// for it), all in one piece.
+#[derive(Clone, Default)]
+pub struct Closing {
+    state: Arc<Mutex<Lines>>,
+    /// The line whose place closes, and how much of it is still open.
+    pub at: usize,
+    open: f32,
+    /// The line that came back.
+    born: Option<usize>,
+    doomed: Option<i64>,
+}
+
+#[derive(Default)]
+struct Lines {
+    key: Option<Id>,
+    revision: u64,
+    ids: Vec<i64>,
+    at: usize,
+    born: Option<usize>,
+    open: Option<Spring>,
+    /// The line about to go, its drawing as it was last seen and where.
+    doomed: Option<i64>,
+    kept: Option<(i64, Rect, Vec<ClippedShape>)>,
+}
+
+/// How tall a line is, its rule with it.
+const LINE: f32 = 41.0;
+
+impl Closing {
+    /// The lines `ids` of the list `key`, as they stand at the store's `revision`.
+    pub fn of(ui: &Ui, revision: u64, key: impl std::hash::Hash + std::fmt::Debug, ids: impl Iterator<Item = i64>) -> Self {
+        let state = ui.data_mut(|d| d.get_temp_mut_or_insert_with::<Arc<Mutex<Lines>>>(Id::unique("closing"), Default::default).clone());
+        let key = Id::unique(key);
+        let mut s = state.lock().unwrap();
+        if s.key != Some(key) || s.revision != revision {
+            let ids: Vec<i64> = ids.collect();
+            if s.key == Some(key) && s.ids != ids {
+                let at = s.ids.iter().zip(&ids).position(|(a, b)| a != b).unwrap_or(s.ids.len().min(ids.len()));
+                // One line less, or one more: anything else is another list.
+                let less = s.ids.get(at + 1..).is_some_and(|rest| rest.iter().zip(&ids[at.min(ids.len())..]).all(|(a, b)| a == b));
+                let more = ids.get(at + 1..).is_some_and(|rest| rest.iter().zip(&s.ids[at.min(s.ids.len())..]).all(|(a, b)| a == b));
+                let mut open = Spring::smooth(if less { 1.0 } else { -1.0 });
+                open.to(0.0);
+                s.open = (less || more).then_some(open);
+                s.born = (more && !less).then_some(at);
+                if !less || s.kept.as_ref().map(|k| k.0) != s.ids.get(at).copied() { s.kept = None }
+                s.at = at;
+                s.doomed = None;
+            }
+            (s.key, s.revision, s.ids) = (Some(key), revision, ids);
+        }
+        let dt = ui.input(|i| i.stable_dt).min(1.0 / 20.0);
+        if let Some(open) = &mut s.open {
+            if open.step(dt) { ui.ctx().request_repaint() } else { (s.open, s.born) = (None, None) }
+        }
+        let c = Self { state: state.clone(), at: if s.open.is_some() { s.at } else { usize::MAX }, open: s.open.map_or(0.0, |o| o.value), born: s.born, doomed: s.doomed };
+        drop(s);
+        c
+    }
+
+    /// How far line `row` is from its place.
+    pub fn shift(&self, row: usize) -> f32 { if self.open != 0.0 && row >= self.at + self.born.is_some() as usize { self.open * LINE } else { 0.0 } }
+
+    /// How much of line `row` is seen: one that comes back shows once there is room for it.
+    pub fn seen(&self, row: usize) -> f32 { if self.born == Some(row) { ((1.0 + self.open) * 2.0 - 1.0).clamp(0.0, 1.0) } else { 1.0 } }
+
+    /// Draws the line that goes in what is left of its place, `rect` being that of the line that takes it.
+    pub fn gone(&self, ui: &Ui, rect: Rect) {
+        let s = self.state.lock().unwrap();
+        let Some((_, was, shapes)) = s.kept.as_ref().filter(|_| self.open > 0.0 && self.born.is_none()) else { return };
+        let left = Rect::from_min_size(rect.min, vec2(rect.width(), self.open * LINE)).intersect(ui.clip_rect());
+        let to = rect.min - was.min;
+        ui.ctx().graphics_mut(|g| {
+            let list = g.entry(ui.layer_id());
+            for x in shapes {
+                let at = list.next_idx();
+                list.add(left, x.shape.clone());
+                list.mutate_shape(at, |y| y.transform_after_tessellation = TSTransform::from_translation(to) * x.transform_after_tessellation);
+            }
+        });
+    }
+
+    /// Line `id` is asked to go: its drawing is kept from now on.
+    pub fn doom(&self, id: i64) { self.state.lock().unwrap().doomed = Some(id) }
+    pub fn doomed(&self, id: i64) -> bool { self.doomed == Some(id) }
+
+    /// Where a line begins in what is painted, then its drawing, kept for when it goes.
+    pub fn begins(ui: &Ui) -> usize { ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx().0) }
+    pub fn keep(&self, ui: &Ui, id: i64, begins: usize, rect: Rect) {
+        let mut s = self.state.lock().unwrap();
+        s.kept = Some((id, rect, ui.ctx().graphics(|g| g.get(ui.layer_id()).map_or_else(Vec::new, |l| l.all_entries().skip(begins).cloned().collect()))));
+    }
 }
