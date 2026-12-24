@@ -1015,7 +1015,9 @@ fn pager(ui: &mut Ui, page: i64, pages: i64, total: Option<String>, out: &mut Ve
         if arrow(icon::CHEVRON_RIGHT).enabled(page < pages).id("wca-next").show(ui).clicked() { out.push(Msg::Page(page + 1)) }
         if arrow(icon::CHEVRON_LEFT).enabled(page > 1).id("wca-previous").show(ui).clicked() { out.push(Msg::Page(page - 1)) }
         ui.add_space(8.0);
-        tx1(ui, total.map_or_else(|| of.clone(), |t| format!("{of} · {t}")), 13.0, 500, ink3());
+        // How many they are out of, where there is room to say it.
+        let full = total.map(|t| format!("{of} · {t}")).filter(|s| crate::press::width(ui, s, 13.0, 500) <= ui.available_width());
+        tx1(ui, full.unwrap_or(of), 13.0, 500, ink3());
     });
 }
 
