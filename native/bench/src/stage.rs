@@ -11,10 +11,16 @@ struct Text {
     words: String,
     rect: Rect,
     seen: Rect,
+    /// What is seen of its ink, without the room a font keeps over and under it.
+    ink: Rect,
     size: f32,
     /// Cut with an ellipsis.
     elided: bool,
+    /// A word cut in two by the end of a line.
+    broken: bool,
     faint: bool,
+    /// Its rank among what is painted, from the bottom.
+    rank: usize,
 }
 
 /// What a frame took (ms), and made.
@@ -39,6 +45,8 @@ pub struct Stage {
     events: Vec<Event>,
     pointer: Pos2,
     texts: Vec<Text>,
+    /// What hides all that is under it: its rank, its place.
+    covers: Vec<(usize, Rect)>,
     /// Whether the app asked for another frame at once.
     restless: bool,
     primitives: Vec<egui::ClippedPrimitive>,
@@ -68,13 +76,16 @@ fn key(name: &str) -> Option<Key> {
     })
 }
 
-fn gather(shape: &Shape, clip: Rect, by: egui::emath::TSTransform, out: &mut Vec<Text>) {
+fn gather(shape: &Shape, clip: Rect, by: egui::emath::TSTransform, rank: usize, out: &mut Vec<Text>, covers: &mut Vec<(usize, Rect)>) {
     match shape {
-        Shape::Vec(all) => all.iter().for_each(|s| gather(s, clip, by, out)),
+        Shape::Vec(all) => all.iter().for_each(|s| gather(s, clip, by, rank, out, covers)),
+        Shape::Rect(r) if r.fill.a() == 255 => covers.push((rank, (by * r.rect).intersect(clip))),
         Shape::Text(t) if !t.galley.text().trim().is_empty() => {
             let rect = by * t.galley.rect.translate(t.pos.to_vec2());
             let faint = t.opacity_factor < 0.15 || t.override_text_color.or_else(|| t.galley.job.sections.first().map(|s| s.format.color)).is_some_and(|c| c.a() < 24 && c != egui::Color32::PLACEHOLDER);
-            let text = Text { words: t.galley.text().to_string(), rect, seen: rect.intersect(clip), size: t.galley.job.sections.first().map_or(0.0, |s| s.format.font_id.size) * by.scaling, elided: t.galley.elided, faint };
+            // A word goes on at the line under: neither ends there, at a space or a hyphen.
+            let broken = t.galley.rows.windows(2).any(|r| !r[0].ends_with_newline && [r[0].glyphs.last(), r[1].glyphs.first()].iter().all(|g| g.is_some_and(|g| g.chr.is_alphanumeric())));
+            let text = Text { words: t.galley.text().to_string(), rect, seen: rect.intersect(clip), ink: (by * t.galley.mesh_bounds.translate(t.pos.to_vec2())).intersect(clip), size: t.galley.job.sections.first().map_or(0.0, |s| s.format.font_id.size) * by.scaling, elided: t.galley.elided, broken, faint, rank };
             // A time is drawn a digit at a time: they are one text.
             if text.words.chars().count() == 1
                 && let Some(last) = out.last_mut()
@@ -86,6 +97,7 @@ fn gather(shape: &Shape, clip: Rect, by: egui::emath::TSTransform, out: &mut Vec
                 last.words += &text.words;
                 last.rect |= text.rect;
                 last.seen |= text.seen;
+                last.ink |= text.ink;
                 return;
             }
             out.push(text);
@@ -102,7 +114,7 @@ impl Stage {
         let opened = begun.elapsed().as_secs_f64() * 1000.0;
         let gpu = Gpu::new();
         println!("app opened in {opened:.1} ms · {} · {}x{} {}", gpu.name(), o.size.x, o.size.y, if o.touch { "touched" } else { "pointed at" });
-        Self { app, egui: egui::Context::default(), gpu, o, now: 0.0, events: vec![], pointer: Pos2::ZERO, texts: vec![], restless: true, primitives: vec![], film: None, timed: None }
+        Self { app, egui: egui::Context::default(), gpu, o, now: 0.0, events: vec![], pointer: Pos2::ZERO, texts: vec![], covers: vec![], restless: true, primitives: vec![], film: None, timed: None }
     }
 
     fn pixels(&self) -> [u32; 2] { [(self.o.size.x * self.o.scale).round() as u32, (self.o.size.y * self.o.scale).round() as u32] }
@@ -119,8 +131,9 @@ impl Stage {
         let mut full = self.egui.run_ui(raw, |ui| app.ui(ui));
         let ui = begun.elapsed().as_secs_f64() * 1000.0;
         self.texts.clear();
+        self.covers.clear();
         let shapes = full.shapes.len();
-        for s in &full.shapes { gather(&s.shape, s.clip_rect, s.transform_after_tessellation, &mut self.texts) }
+        for (i, s) in full.shapes.iter().enumerate() { gather(&s.shape, s.clip_rect, s.transform_after_tessellation, i, &mut self.texts, &mut self.covers) }
         self.restless = full.viewport_output.get(&ViewportId::ROOT).is_some_and(|v| v.repaint_delay.is_zero());
         let begun = Instant::now();
         self.primitives = self.egui.tessellate(full.shapes, full.pixels_per_point);
@@ -143,7 +156,8 @@ impl Stage {
     /// Frames until the app asks for none, a few in a row: what it waits for from its threads may still come.
     fn settle(&mut self) {
         let mut still = 0;
-        for _ in 0..(8.0 * self.o.fps) as u32 {
+        // Long enough for notes of the app, five seconds each, one after the other.
+        for _ in 0..(20.0 * self.o.fps) as u32 {
             self.frame();
             still = if self.restless { 0 } else { still + 1 };
             if !self.restless { std::thread::sleep(Duration::from_millis(3)) }
@@ -152,7 +166,7 @@ impl Stage {
         let mut by: Vec<String> = self.egui.repaint_causes().iter().map(|c| format!("{}:{}", c.file.rsplit('/').next().unwrap_or(""), c.line)).collect();
         by.sort();
         by.dedup();
-        println!("settle: still asking for frames after 8 s, from {}", by.join(", "));
+        println!("settle: still asking for frames after 20 s, from {}", by.join(", "));
     }
 
     /// Up to `most` real seconds, until nothing has come for a while.
@@ -175,8 +189,10 @@ impl Stage {
         let (nth, what) = what.split_once(':').and_then(|(n, w)| Some((n.parse::<usize>().ok()?, w))).unwrap_or((1, what));
         let words = match what.strip_prefix('@') { Some(name) => icon(name).ok_or(format!("no icon {name}"))?.to_string(), None => what.to_string() };
         let shown = |t: &&Text| t.seen.is_positive() && t.seen.contains(t.rect.center()) && !t.faint;
-        let same: Vec<&Text> = self.texts.iter().filter(shown).filter(|t| t.words.trim() == words).collect();
-        let found = if same.is_empty() { self.texts.iter().filter(shown).filter(|t| t.words.contains(&words)).collect() } else { same };
+        // Said in English, it is looked for as the interface says it too; the whole of a text rather than a part.
+        let own = qbix_core::i18n::t(&words);
+        let of = |w: &str, whole: bool| self.texts.iter().filter(shown).filter(|t| if whole { t.words.trim() == w } else { t.words.contains(w) }).collect::<Vec<&Text>>();
+        let found = [(&words, true), (&own, true), (&words, false), (&own, false)].into_iter().map(|(w, whole)| of(w, whole)).find(|f| f.len() >= nth).unwrap_or_default();
         found.get(nth - 1).map(|t| t.rect.center()).ok_or_else(|| format!("\"{what}\" is not shown (texts: {})", self.texts.iter().filter(shown).map(|t| t.words.as_str()).take(60).collect::<Vec<_>>().join(" | ")))
     }
 
@@ -259,6 +275,15 @@ impl Stage {
                 self.touch(to, TouchPhase::End);
                 self.frame();
             }
+            "seek" => {
+                let (at, text) = rest.split_once(' ').ok_or("seek X TEXT")?;
+                for _ in 0..80 {
+                    if self.place(text).is_ok() { break }
+                    self.step(&format!("wheel {at} -60"))?;
+                    self.settle();
+                }
+                self.place(text)?;
+            }
             "wheel" => {
                 let (at, by) = rest.rsplit_once(' ').ok_or("wheel X points")?;
                 let (at, by) = (self.place(at)?, number(by, -240.0));
@@ -311,7 +336,10 @@ impl Stage {
                 std::fs::copy(qbix_core::store::default_dir().join("qbix.json"), std::path::Path::new(rest).join("qbix.json")).map_err(|e| e.to_string())?;
                 println!("kept {rest}");
             }
-            "texts" => self.read(),
+            "texts" => { self.read(None); }
+            "check" => {
+                if self.read(Some(rest)) { self.step(&format!("shot {rest}"))? }
+            }
             "find" => println!("found {rest} at {:?}", self.place(rest)?),
             "time" => self.timed = Some((rest.into(), vec![])),
             "end" => {
@@ -332,23 +360,29 @@ impl Stage {
         Ok(())
     }
 
-    /// The texts shown, and what is wrong with them.
-    fn read(&self) {
+    /// The texts shown, and what is wrong with them; or, for a check, those with something wrong alone. Whether some have.
+    fn read(&self, check: Option<&str>) -> bool {
         let window = Rect::from_min_size(Pos2::ZERO, self.o.size);
-        let shown: Vec<&Text> = self.texts.iter().filter(|t| t.seen.is_positive() && !t.faint && t.seen.intersects(window)).collect();
+        let hidden = |r: Rect, from: usize, to: usize| self.covers.iter().any(|c| c.0 > from && c.0 < to && c.1.contains_rect(r));
+        let shown: Vec<&Text> = self.texts.iter().filter(|t| t.seen.is_positive() && !t.faint && t.seen.intersects(window) && !hidden(t.seen, t.rank, usize::MAX)).collect();
+        let mut any = false;
         for (i, t) in shown.iter().enumerate() {
             let mut wrong = vec![];
             if t.elided { wrong.push("cut with an ellipsis".to_string()) }
+            if t.broken { wrong.push("a word cut in two".to_string()) }
             if t.seen.width() < t.rect.width() - 1.5 { wrong.push(format!("{:.0} of its {:.0} points across seen", t.seen.width(), t.rect.width())) }
             if t.rect.left() < -0.5 || t.rect.right() > window.right() + 0.5 { wrong.push("out of the window".into()) }
             if t.size < 11.0 { wrong.push("very small".into()) }
             for u in &shown[..i] {
-                let both = t.seen.intersect(u.seen);
-                if both.is_positive() && t.words != u.words && both.area() > 0.25 * t.seen.area().min(u.seen.area()) { wrong.push(format!("over \"{}\"", u.words.chars().take(30).collect::<String>())) }
+                let both = t.ink.intersect(u.ink);
+                if both.is_positive() && t.words != u.words && both.area() > 0.1 * t.ink.area().min(u.ink.area()) && !hidden(both, u.rank, t.rank) { wrong.push(format!("over \"{}\"", u.words.chars().take(30).collect::<String>())) }
             }
+            any |= !wrong.is_empty();
+            if check.is_some() && wrong.is_empty() { continue }
             let words: String = t.words.chars().map(|c| if ('\u{e000}'..='\u{f8ff}').contains(&c) { '◈' } else if c == '\n' { ' ' } else { c }).take(90).collect();
-            println!("{:5.0},{:<5.0} {:4.0}x{:<4.0} {:4.1}  {words}{}", t.rect.left(), t.rect.top(), t.rect.width(), t.rect.height(), t.size, if wrong.is_empty() { String::new() } else { format!("   ⚠ {}", wrong.join(", ")) });
+            println!("{}{:5.0},{:<5.0} {:4.0}x{:<4.0} {:4.1}  {words}{}", check.map_or_else(String::new, |n| format!("{n}: ")), t.rect.left(), t.rect.top(), t.rect.width(), t.rect.height(), t.size, if wrong.is_empty() { String::new() } else { format!("   ⚠ {}", wrong.join(", ")) });
         }
+        any
     }
 }
 

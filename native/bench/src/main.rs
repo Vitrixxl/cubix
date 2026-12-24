@@ -27,13 +27,15 @@ Steps
   settle              frames until the app asks for none (its motions over, its threads back)
   wait 0.5            that many seconds of the clock
   net 2               up to that many real seconds for the network, until nothing comes any more
-  tap TEXT            presses the text shown ("tap Training"); "tap 2:TEXT" the second one from the top
+  tap TEXT            presses the text shown ("tap Training"), or what the interface's language says for it;
+                      "tap 2:TEXT" the second one from the top
   tap @TRASH          presses an icon, by its name in ui/src/icon.rs
   tap 120,300         presses a place
   down X | up         a press begun, let go; X as for tap
   move X | gone       the pointer goes there, leaves the window
   drag X Y 0.25       pressed at X, let go at Y after that many seconds (flung if it is short)
   wheel 300,400 -240  a touchpad's strokes there, that many points in all
+  seek 300,400 TEXT   what is there scrolled until the text is shown
   key space           a key pressed and let go: space escape enter up down left right back backspace, or a letter
   hold space | free space
   type TEXT           typed in the field that has the focus
@@ -42,6 +44,7 @@ Steps
   film NAME 0.05      from here, a picture every 0.05 s…
   cut                 …until here → NAME.png, a sheet of them, and how much changed at each frame
   texts               the texts shown: place, size, and what is wrong with them (cut, out of the window, one over another)
+  check NAME          those of them with something wrong alone, and, if there are any, the window → NAME.png
   find TEXT           whether it is shown, and where (ends the run with an error if it is not)
   time NAME           from here, each frame is timed…
   end                 …until here: the interface, the triangles, the GPU, what was allocated
