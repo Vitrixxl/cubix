@@ -11,7 +11,7 @@ use crate::press::{Bit, Look, W, press};
 use crate::shell;
 use crate::shelf::{follow, shelf};
 use crate::spring::Spring;
-use crate::swap::{fold, swap};
+use crate::swap::fold;
 use crate::task::Task;
 use crate::task::keyboard::{self, Key, key::Named};
 use crate::theme::*;
@@ -1990,11 +1990,11 @@ impl Page {
                 if ui.available_height() < 380.0 {
                     return Self::list(ui, "choose", |ui| {
                         whole(ui, out);
-                        swap(ui, "choose", only_learned, way, |ui| rows(ui, out))
+                        crate::swap::swap(ui, "choose", only_learned, way, |ui| rows(ui, out))
                     });
                 }
                 whole(ui, out);
-                swap(ui, "choose", only_learned, way, |ui| Self::list(ui, "choose", |ui| rows(ui, out)));
+                crate::swap::swap(ui, "choose", only_learned, way, |ui| Self::list(ui, "choose", |ui| rows(ui, out)));
             },
         );
     }
@@ -2009,7 +2009,7 @@ impl Page {
         ui.spacing_mut().item_spacing.y = 14.0;
         let items = [(t("Learned"), only_learned), (t("All cases"), !only_learned)];
         if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Set("training.pick", if i == 0 { "learned" } else { "all" }.into())) }
-        swap(ui, "set-cases", only_learned, Some(vec2(if only_learned { -1.0 } else { 1.0 }, 0.0)), |ui| if of == 0 { kit::middle(ui, "set-cases", |ui| kit::empty(ui, t("No learned case in this set"), t("Choose among all cases to pick from every one."))) } else { Self::list(ui, "set-cases", |ui| {
+        crate::swap::swap(ui, "set-cases", only_learned, Some(vec2(if only_learned { -1.0 } else { 1.0 }, 0.0)), |ui| if of == 0 { kit::middle(ui, "set-cases", |ui| kit::empty(ui, t("No learned case in this set"), t("Choose among all cases to pick from every one."))) } else { Self::list(ui, "set-cases", |ui| {
             ui.spacing_mut().item_spacing.y = 14.0;
             if kit::option(ui, t("The whole set"), tf("{0} of {1} chosen", &[&chosen, &of]), chosen == of) { out.push(Msg::ToggleSet(id.to_string())) }
             // By group, as the algorithms show them: a case is found by its shape. Every tile as wide as the
@@ -2063,7 +2063,7 @@ impl Page {
 
     /// The daily training: today's parts in their order, what each asks for and how far it is, the streak over them;
     /// the start at the foot. What they are is set up in the setup, changed in the settings' pane.
-    fn daily_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) { swap(ui, "daily", routine::chosen(&ctx.store).is_empty(), None, |ui| self.day(ui, ctx, out)) }
+    fn daily_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) { crate::swap::swap(ui, "daily", routine::chosen(&ctx.store).is_empty(), None, |ui| self.day(ui, ctx, out)) }
 
     fn day(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let store = &ctx.store;
@@ -2157,7 +2157,7 @@ impl Page {
         let draw = |ui: &mut Ui| {
             ui.painter().rect_filled(rect.expand2(vec2(0.0, 0.5)), 0.0, mix(shade_of(shade), ink(), 0.04 * over + 0.08 * down));
             // The next one says more, one done less: its words change as it does.
-            kit::place(ui, rect, Align::Min, |ui| swap(ui, ("part-words", m), (next, tone.is_none()), None, |ui| {
+            kit::place(ui, rect, Align::Min, |ui| crate::swap::swap(ui, ("part-words", m), (next, tone.is_none()), None, |ui| {
                 let (left, right) = (rect.left() + kit::margin(), rect.right() - kit::margin());
                 let p = ui.painter().clone();
                 let counted = |y: f32, colour: Color| if finished {

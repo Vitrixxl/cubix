@@ -107,9 +107,9 @@ impl Page {
         let at = Rect::from_min_max(pos2(room.left(), edge), room.max);
         let x = room.left() + kit::digits_width(ui, &sum.figure, full, false) + 28.0;
         kit::place(ui, at, Align::Min, |ui| {
-            swap(ui, "sum-figure", word(&sum.figure), None, |ui| kit::digits(ui, pos2(room.left(), y), &sum.figure, full, false, ink));
+            crate::swap::swap(ui, "sum-figure", word(&sum.figure), None, |ui| kit::digits(ui, pos2(room.left(), y), &sum.figure, full, false, ink));
             let x = follow(ui, ("sum-x", word(&sum.figure)), x);
-            block::over(y, || swap(ui, "sum-words", word(&sum.of) + &word(&sum.said), None, |ui| {
+            block::over(y, || crate::swap::swap(ui, "sum-words", word(&sum.of) + &word(&sum.said), None, |ui| {
                 let of = crate::press::galley1(ui, sum.of, 28.0, 600, ink(), room.right() - x);
                 let said = crate::press::galley1(ui, sum.said, 17.0, 500, ink3(), room.right() - x);
                 let foot = foot + 5.0;
@@ -133,7 +133,7 @@ impl Page {
         // Another case, another state, or another way to draw it: the one goes, the other comes.
         let whole = Rect::from_min_max(stage.min, under.max);
         if !cases {
-            kit::place(ui, whole, Align::Min, |ui| swap(ui, "preview", &self.scramble, None, |ui| {
+            kit::place(ui, whole, Align::Min, |ui| crate::swap::swap(ui, "preview", &self.scramble, None, |ui| {
                 if self.scramble.is_empty() { return }
                 kit::place(ui, stage, Align::Center, |ui| kit::middle(ui, "preview", |ui| diagram::turnable(ui, &self.scramble, stage.size())));
                 let moves = crate::press::galley(ui, self.scramble.clone(), 15.0, 500, ink3(), under.width());
@@ -148,7 +148,7 @@ impl Page {
         let gone = (self.now - self.shown_at).as_secs_f32();
         let (i, at) = ((gone / turn) as usize, gone % turn);
         let case = ids.get(i * 7 % ids.len().max(1)).and_then(|id| catalog().case(id));
-        kit::place(ui, whole, Align::Min, |ui| swap(ui, "preview", (case.map(|c| &c.id), shown.solid, shown.hints), None, |ui| {
+        kit::place(ui, whole, Align::Min, |ui| crate::swap::swap(ui, "preview", (case.map(|c| &c.id), shown.solid, shown.hints), None, |ui| {
             kit::place(ui, stage, Align::Center, |ui| kit::middle(ui, "preview", |ui| match case {
                 Some(c) => { diagram::case_in(ui, c, stage.size(), shown); }
                 None => kit::empty(ui, t("Choose your cases"), t("Train the cases you learned, whole sets, or those you are slowest at.")),
@@ -156,7 +156,7 @@ impl Page {
         }));
         if let Some(c) = case {
             let asks = timed && at < seconds;
-            kit::place(ui, under, Align::Min, |ui| swap(ui, "preview-said", (&c.id, asks), None, |ui| {
+            kit::place(ui, under, Align::Min, |ui| crate::swap::swap(ui, "preview-said", (&c.id, asks), None, |ui| {
                 if !asks {
                     crate::press::label_at(ui.painter(), under.center(), egui::Align2::CENTER_CENTER, c.title(), 17.0, 600, if timed { acc_ink() } else { ink2() });
                     return;
@@ -171,7 +171,7 @@ impl Page {
         kit::place(ui, Rect::from_min_max(pos2(room.left(), room.bottom() - foot), room.max), Align::Min, |ui| {
             ui.spacing_mut().item_spacing.y = CLOSE;
             if let Some(m) = Self::view_choice(ui, shown.solid, true) { out.push(m) }
-            swap(ui, "hidden", shown.solid, None, |ui| {
+            crate::swap::swap(ui, "hidden", shown.solid, None, |ui| {
                 if !shown.solid { return }
                 grid(ui, 1, 1, 56.0, |ui, _, r| if tile(ui, r, "hidden", shown.hints, t("Hidden stickers"), t("The stickers of the far sides that matter, beside the cube"), None) { out.push(Self::hints_toggle(shown.hints)) });
             });
