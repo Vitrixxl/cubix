@@ -1,5 +1,5 @@
 /**
- * The web app's fonts (Bricolage Grotesque, and Geist for the landing page), cut to the characters it writes and packed as WOFF2: `bun desktop/scripts/subset-fonts.ts`
+ * The web app's fonts (Bricolage Grotesque, Geist for its first launch, and Onest for the landing page), cut to the characters it writes and packed as WOFF2: `bun desktop/scripts/subset-fonts.ts`
  * writes desktop/assets/fonts/*.woff2 from the TTFs beside them, and the PDF's Bricolage at its two weights
  * (BricolageGrotesque-600.ttf, -800.ttf: a PDF embeds one weight a font, not a variable font). Run again only when the app writes a character
  * outside these ranges; a missing one falls back to the system's sans-serif.
@@ -9,6 +9,8 @@
  */
 import { dlopen, FFIType, ptr, toArrayBuffer } from "bun:ffi";
 import { brotliCompressSync, constants } from "node:zlib";
+import subsetFont from "subset-font";
+import { LANDING_CHARACTERS } from "../renderer/landing/content";
 
 const DIR = "desktop/assets/fonts";
 const WEIGHTS = ["Regular", "Medium", "SemiBold", "Bold"];
@@ -103,6 +105,12 @@ for (const name of ["BricolageGrotesque", ...WEIGHTS.map((weight) => `Geist-${we
   await Bun.write(`${DIR}/${name}.woff2`, out);
   console.log(`${name}.woff2: ${out.length} bytes (TTF ${ttf.length})`);
 }
+
+// The landing page's Onest, a visitor's first bytes: only what its five languages write, in the weights it draws (normal to
+// semibold), its tables transformed as WOFF2 can, which the packing above does not do.
+const onest = await subsetFont(Buffer.from(await Bun.file(`${DIR}/source/Onest.woff2`).arrayBuffer()), LANDING_CHARACTERS, { targetFormat: "woff2", variationAxes: { wght: { min: 400, max: 600 } } });
+await Bun.write(`${DIR}/Onest.woff2`, onest);
+console.log(`Onest.woff2: ${onest.length} bytes`);
 
 // The PDF's (desktop/renderer/printSheet.tsx): the weights it writes, as TTF.
 const bricolage = new Uint8Array(await Bun.file(`${DIR}/BricolageGrotesque.ttf`).arrayBuffer());

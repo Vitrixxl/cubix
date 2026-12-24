@@ -7,7 +7,7 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     quick_graphics();
-    qbixhost::run(winit::event_loop::EventLoop::with_user_event().build().expect("an event loop"));
+    qbixhost::run(winit::event_loop::EventLoop::with_user_event().build().expect("an event loop"), || {});
 }
 
 /// A quick start: Vulkan on the integrated card, a sleeping NVIDIA card left asleep (waking it

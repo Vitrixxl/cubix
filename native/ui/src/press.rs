@@ -6,7 +6,8 @@
 use crate::spring::Spring;
 use crate::surface::{boxed, fill, radius};
 use crate::theme::*;
-use egui::{Align2, FontId, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
+use crate::words::{self, Fit};
+use egui::{Align2, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,9 +62,9 @@ impl From<f32> for W {
 }
 
 enum Sized {
-    Galley(Arc<egui::Galley>),
-    Icon(Arc<egui::Galley>),
-    Stack(Vec<Arc<egui::Galley>>, f32),
+    Galley(Arc<egui::Galley>, Color),
+    Icon(Arc<egui::Galley>, Color),
+    Stack(Vec<(Arc<egui::Galley>, Color)>, f32),
     Fill,
     Paint(Vec2, Box<dyn FnOnce(&egui::Painter, Rect)>),
 }
@@ -71,39 +72,30 @@ enum Sized {
 impl Sized {
     fn size(&self) -> Vec2 {
         match self {
-            Sized::Galley(g) | Sized::Icon(g) => g.size(),
-            Sized::Stack(lines, gap) => vec2(lines.iter().map(|g| g.size().x).fold(0.0, f32::max), lines.iter().map(|g| g.size().y).sum::<f32>() + gap * lines.len().saturating_sub(1) as f32),
+            Sized::Galley(g, _) | Sized::Icon(g, _) => g.size(),
+            Sized::Stack(lines, gap) => vec2(lines.iter().map(|g| g.0.size().x).fold(0.0, f32::max), lines.iter().map(|g| g.0.size().y).sum::<f32>() + gap * lines.len().saturating_sub(1) as f32),
             Sized::Fill => Vec2::ZERO,
             Sized::Paint(s, _) => *s,
         }
     }
 }
 
-pub fn galley(ui: &Ui, s: String, size: f32, weight: u16, colour: Color, wrap: f32) -> Arc<egui::Galley> {
-    let font = FontId::new(size, crate::theme::text(weight));
-    ui.fonts_mut(|f| f.layout(s, font, colour.into(), wrap))
-}
+pub fn galley(ui: &Ui, s: impl AsRef<str>, size: f32, weight: u16, colour: Color, wrap: f32) -> Arc<egui::Galley> { words::inked(ui.ctx(), s.as_ref(), size, weight, Fit::Wrap(wrap), colour) }
 
 /// A text on one line, cut with an ellipsis past `width`.
-pub fn galley1(ui: &Ui, s: String, size: f32, weight: u16, colour: Color, width: f32) -> Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(s, FontId::new(size, crate::theme::text(weight)), colour.into());
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
-    ui.fonts_mut(|f| f.layout_job(job))
-}
+pub fn galley1(ui: &Ui, s: impl AsRef<str>, size: f32, weight: u16, colour: Color, width: f32) -> Arc<egui::Galley> { words::inked(ui.ctx(), s.as_ref(), size, weight, Fit::Single(width), colour) }
 
-pub fn icon_galley(ui: &Ui, g: char, size: f32, colour: Color) -> Arc<egui::Galley> { ui.fonts_mut(|f| f.layout_no_wrap(g.to_string(), FontId::new(size, icons()), colour.into())) }
+/// How wide a text is, on one line.
+pub fn width(ui: &Ui, s: &str, size: f32, weight: u16) -> f32 { words::laid(ui.ctx(), s, size, weight, Fit::Line).size().x }
 
 /// Paints an icon with its drawing's middle at `centre`: the font's line around a glyph is not centred on it.
-pub fn paint_icon(painter: &egui::Painter, centre: Pos2, g: Arc<egui::Galley>) { paint_icon_in(painter, centre, g, None) }
-
-fn paint_icon_in(painter: &egui::Painter, centre: Pos2, g: Arc<egui::Galley>, colour: Option<Color>) {
+pub fn paint_icon(painter: &egui::Painter, centre: Pos2, g: Arc<egui::Galley>, colour: Color) {
     let drawn = g.rows.first().and_then(|placed| {
         let glyph = placed.row.glyphs.first()?;
         (!glyph.uv_rect.is_nothing()).then(|| Rect::from_min_size(placed.pos + glyph.pos.to_vec2() + glyph.uv_rect.offset, glyph.uv_rect.size))
     });
     let middle = drawn.map_or_else(|| g.rect.center(), |r| r.center());
-    let at = centre - middle.to_vec2();
-    match colour { Some(c) => painter.galley_with_override_text_color(at, g, c.into()), None => painter.galley(at, g, egui::Color32::WHITE) };
+    words::paint(painter, centre - middle.to_vec2(), g, colour);
 }
 
 /// A row of bits laid out in `rect`: measured, the room left shared by the `Fill`s, each centred across.
@@ -127,20 +119,23 @@ impl RowLayout {
         for (i, c) in inks.iter_mut().zip(written) { *i = c }
         // Lines have what the rest of the row leaves: the bits beside them are measured first.
         let count = bits.iter().filter(|b| !matches!(b, Bit::Fill)).count();
-        let beside: f32 = bits.iter().map(|b| match b {
-            Bit::Text(s, size, w, c) => galley(ui, s.clone(), *size, *w, *c, f32::INFINITY).size().x,
-            Bit::Icon(g, size, c) => icon_galley(ui, *g, *size, *c).size().x,
-            Bit::Paint(size, _) => size.x,
-            _ => 0.0,
-        }).sum::<f32>() + spacing * count.saturating_sub(1) as f32;
+        let mut beside = spacing * count.saturating_sub(1) as f32;
+        for b in &bits {
+            beside += match b {
+                Bit::Text(s, size, w, _) => width(ui, s, *size, *w),
+                Bit::Icon(g, size, _) => words::icon(ui.ctx(), *g, *size).size().x,
+                Bit::Paint(size, _) => size.x,
+                _ => 0.0,
+            }
+        }
         // What is a little too long for its button is written a little smaller.
         let k = if beside > wrap { (wrap / beside).max(0.78) } else { 1.0 };
         let wrap = (wrap - beside).max(10.0);
         let bits = bits.into_iter().map(|b| match b {
-            Bit::Text(s, size, w, c) => Sized::Galley(galley(ui, s, size * k, w, c, f32::INFINITY)),
-            Bit::Icon(g, size, c) => Sized::Icon(icon_galley(ui, g, size, c)),
+            Bit::Text(s, size, w, c) => Sized::Galley(words::laid(ui.ctx(), &s, size * k, w, Fit::Line), c),
+            Bit::Icon(g, size, c) => Sized::Icon(words::icon(ui.ctx(), g, size), c),
             Bit::Fill => Sized::Fill,
-            Bit::Lines(lines, gap) => Sized::Stack(lines.into_iter().map(|(s, size, w, c)| galley(ui, s, size, w, c, wrap)).collect(), gap),
+            Bit::Lines(lines, gap) => Sized::Stack(lines.into_iter().map(|(s, size, w, c)| (words::laid(ui.ctx(), &s, size, w, Fit::Wrap(wrap)), c)).collect(), gap),
             Bit::Paint(size, f) => Sized::Paint(size, f),
         }).collect();
         RowLayout { bits, spacing, inks }
@@ -156,7 +151,6 @@ impl RowLayout {
     /// Draws the row in `rect`, all of it of `colour` when given, or its first bits in `inks` while they change; with no
     /// `Fill` it sits in the middle.
     fn paint(self, painter: &egui::Painter, rect: Rect, colour: Option<Color>, inks: Option<Inks>) {
-        let write = |at: Pos2, g: Arc<egui::Galley>, colour: Option<Color>| match colour { Some(c) => painter.galley_with_override_text_color(at, g, c.into()), None => painter.galley(at, g, egui::Color32::WHITE) };
         let need = self.size();
         let fills = self.bits.iter().filter(|b| matches!(b, Sized::Fill)).count();
         let spare = (rect.width() - need.x).max(0.0);
@@ -174,13 +168,13 @@ impl RowLayout {
             let s = bit.size();
             let colour = if matches!(bit, Sized::Paint(..)) { None } else { colour.or(inks.next()) };
             match bit {
-                Sized::Galley(g) => { write(pos2(x, cy - s.y / 2.0), g, colour); }
-                Sized::Icon(g) => paint_icon_in(painter, pos2(x + s.x / 2.0, cy), g, colour),
+                Sized::Galley(g, c) => words::paint(painter, pos2(x, cy - s.y / 2.0), g, colour.unwrap_or(c)),
+                Sized::Icon(g, c) => paint_icon(painter, pos2(x + s.x / 2.0, cy), g, colour.unwrap_or(c)),
                 Sized::Stack(lines, gap) => {
                     let mut y = cy - s.y / 2.0;
-                    for (i, g) in lines.into_iter().enumerate() {
+                    for (i, (g, c)) in lines.into_iter().enumerate() {
                         let h = g.size().y;
-                        write(pos2(x, y), g, colour.filter(|_| i == 0));
+                        words::paint(painter, pos2(x, y), g, colour.filter(|_| i == 0).unwrap_or(c));
                         y += h + gap;
                     }
                 }
@@ -379,4 +373,9 @@ fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, r: f32, opacity: f32,
 }
 
 /// Text drawn at a point, as the painter's `text` does, in the app's faces.
-pub fn label_at(painter: &egui::Painter, at: Pos2, anchor: Align2, s: impl ToString, size: f32, weight: u16, colour: Color) -> Rect { painter.text(at, anchor, s, FontId::new(size, crate::theme::text(weight)), colour.into()) }
+pub fn label_at(painter: &egui::Painter, at: Pos2, anchor: Align2, s: impl AsRef<str>, size: f32, weight: u16, colour: Color) -> Rect {
+    let g = words::laid(painter.ctx(), s.as_ref(), size, weight, Fit::Line);
+    let rect = anchor.anchor_size(at, g.size());
+    words::paint(painter, rect.min, g, colour);
+    rect
+}

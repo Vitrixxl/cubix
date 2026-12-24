@@ -500,6 +500,9 @@
  "Remove this friend?": "¿Quitar a este amigo?",
  "Tap for the next one": "Toca para pasar al siguiente",
  "Press Space for the next one": "Pulsa Espacio para pasar al siguiente",
+ "Tap to finish": "Toca para terminar",
+ "Press Space to finish": "Pulsa Espacio para terminar",
+ "Finish": "Terminar",
  "No limit": "Sin límite",
  "mean {0}": "media {0}",
  "Next: {0}": "Siguiente: {0}",
@@ -601,5 +604,11 @@
  "Candy": "Caramelo",
  "Moss": "Musgo",
  "Ink": "Tinta",
- "Your {0} record": "Tu récord en {0}"
+ "Your {0} record": "Tu récord en {0}",
+ "[A, B] is A, B, then A and B undone: A B A' B'. [A: B] is A, B, then A undone: A B A'.": "[A, B] es A, B, y luego A y B deshechos: A B A' B'. [A: B] es A, B, y luego A deshecho: A B A'.",
+ "(x, y) turns the top layer by x and the bottom layer by y, in twelfths of a turn (one small wedge); positive is clockwise, negative counter-clockwise.": "(x, y) gira la capa de arriba x y la de abajo y, en doceavos de vuelta (una cuña pequeña); positivo en sentido horario, negativo al contrario.",
+ "/ turns the right half of the puzzle a half turn. It only works when both layers line up along the slice.": "/ gira media vuelta la mitad derecha del puzzle. Solo funciona si las dos capas están alineadas en el corte.",
+ "R++ and R-- turn everything but the left part two fifths of a turn (D++ and D-- the same for everything but the top); U and U' turn the top face a fifth of a turn. Each scramble line ends with a U.": "R++ y R-- giran todo menos la parte izquierda dos quintos de vuelta (D++ y D-- igual, todo menos arriba); U y U' giran la cara de arriba un quinto. Cada línea de la mezcla acaba en U.",
+ "UR, DR, DL and UL put the pin of that corner up; U, R, D, L two pins on a side; ALL every pin. The number then turns those dials by that many hours, + clockwise, - counter-clockwise.": "UR, DR, DL y UL suben el pin de esa esquina; U, R, D y L los dos pines de un lado; ALL todos. El número gira luego esos relojes tantas horas, + en sentido horario, - al contrario.",
+ "y2 turns the clock over to work on its back; the moves after it are read on that side.": "y2 da la vuelta al reloj para trabajar por detrás; los movimientos siguientes se leen por ese lado."
 }

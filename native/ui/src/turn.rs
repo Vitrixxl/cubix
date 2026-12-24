@@ -213,14 +213,14 @@ thread_local! {
     static COLOURS: RefCell<(Vec<Color32>, usize)> = const { RefCell::new((Vec::new(), 0)) };
 }
 
-fn colours_of(s: &egui::Shape) -> Vec<Color32> {
+pub(crate) fn colours_of(s: &egui::Shape) -> Vec<Color32> {
     COLOURS.with_borrow_mut(|c| c.0.clear());
     adjust_colors(&mut s.clone(), |c| COLOURS.with_borrow_mut(|all| all.0.push(*c)));
     COLOURS.with_borrow_mut(|c| std::mem::take(&mut c.0))
 }
 
 /// `s` in the colours `was` had, `k` of the way to its own.
-fn dyed(s: &mut egui::Shape, was: &[Color32], k: f32) {
+pub(crate) fn dyed(s: &mut egui::Shape, was: &[Color32], k: f32) {
     COLOURS.with_borrow_mut(|c| {
         c.0.clear();
         c.0.extend_from_slice(was);
@@ -298,7 +298,7 @@ impl Before {
     }
 }
 
-fn faded(s: &mut egui::Shape, k: f32) { adjust_colors(s, move |c| if *c != Color32::PLACEHOLDER { *c = c.gamma_multiply(k) }) }
+pub(crate) fn faded(s: &mut egui::Shape, k: f32) { adjust_colors(s, move |c| if *c != Color32::PLACEHOLDER { *c = c.gamma_multiply(k) }) }
 
 /// What was drawn from `start` on takes the place of `old`: the same shapes stay, the others go in the first half of the
 /// way and come in the second.

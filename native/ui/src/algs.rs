@@ -2,7 +2,7 @@
 //! a dialog: its picture, its algorithm, learned or not, played on a 3D cube, its other algorithms. A step without
 //! cases (an intuitive one) explains itself, with its moves.
 use crate::block::{self, Block};
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, Memo};
 use crate::diagram::{self, Player, Turned};
 use crate::icon;
 use crate::kit::{self, tx, tx1};
@@ -70,6 +70,8 @@ pub struct Page {
     context: Option<(egui::Pos2, Vec<String>)>,
     context_m: Spring,
     context_open: bool,
+    /// How many of each step's cases are learned, for the puzzle and its method shown.
+    learned: Memo<(String, String), Vec<(usize, usize)>>,
 }
 
 /// The room between two cases of a grid.
@@ -81,7 +83,7 @@ fn chosen<'a>(ctx: &'a Ctx, c: &'a Case) -> Option<String> {
 }
 
 impl Page {
-    pub fn new() -> Self { Self { case: None, shown: Spring::dialog(0.0), open: false, player: None, menu: Spring::dialog(0.0), menu_open: false, query: String::new(), selected: vec![], context: None, context_m: Spring::dialog(0.0), context_open: false } }
+    pub fn new() -> Self { Self { case: None, shown: Spring::dialog(0.0), open: false, player: None, menu: Spring::dialog(0.0), menu_open: false, query: String::new(), selected: vec![], context: None, context_m: Spring::dialog(0.0), context_open: false, learned: Default::default() } }
 
     fn puzzle(ctx: &Ctx) -> String { ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string() }
 
@@ -226,16 +228,10 @@ impl Page {
         }
     }
 
-    fn learned_of(ctx: &Ctx, sets: &[String]) -> (usize, usize) {
-        let mut n = 0;
-        let mut learned = 0;
-        for s in sets {
-            for c in catalog().cases_of_set(s) {
-                n += 1;
-                learned += ctx.store.is_learned(&c.id) as usize;
-            }
-        }
-        (learned, n)
+    /// How many of a step's cases are learned, and how many they are.
+    fn learned_of(ctx: &Ctx, step: &Step) -> (usize, usize) {
+        let ids = || step.sets.iter().flat_map(|s| catalog().cases_of_set(s));
+        (ids().filter(|c| ctx.store.is_learned(&c.id)).count(), ids().count())
     }
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
@@ -253,8 +249,8 @@ impl Page {
             _ => kit::middle(ui, "no-method", |ui| kit::empty(ui, t("No method yet"), t("This puzzle's algorithms are coming."))),
         });
         if let Some(m) = method {
-            view.tabs = m.steps.iter().enumerate().map(|(i, s)| {
-                let (l, n) = Self::learned_of(ctx, &s.sets);
+            let learned = self.learned.get(ctx, (puzzle.clone(), m.id.clone()), || m.steps.iter().map(|s| Self::learned_of(ctx, s)).collect());
+            view.tabs = m.steps.iter().zip(learned.iter()).enumerate().map(|(i, (s, &(l, n)))| {
                 let done = n == 0 && ctx.store.settings.pref(&format!("course.{puzzle}.{}", s.title)) == Some("1");
                 let name = if n > 0 && !ctx.phone && m.steps.len() < 7 { format!("{} {l}/{n}", t(&s.title)) } else if done { format!("{} ✓", t(&s.title)) } else { t(&s.title) };
                 (name, Msg::Step(i), i == step_i)
@@ -263,8 +259,8 @@ impl Page {
         // Cubes lie on the ground, and their colours are the only ones there: the page's own is for what is learned.
         view.block = Block { start: ctx.phone && cases, ..Block::none() };
         if let Some(set) = shown {
-            let (known, all) = Self::learned_of(ctx, std::slice::from_ref(&set.id));
-            view.say = Some(tf("{0} of {1} learned", &[&known, &all]));
+            let ids = || catalog().cases_of_set(&set.id);
+            view.say = Some(tf("{0} of {1} learned", &[&ids().filter(|c| ctx.store.is_learned(&c.id)).count(), &ids().count()]));
         }
         let (menu_open, phone) = (self.menu_open, ctx.phone);
         view.tools = vec![piece(move |ui, out| if crate::picker::button(ui, label, menu_open, 1.0) { out.push(Msg::Menu(!menu_open)) })];
@@ -374,14 +370,14 @@ impl Page {
 
     /// A case in a grid: its diagram, as large as its place, and its name under it, on the page's colour once learned.
     #[allow(clippy::too_many_arguments)]
-    fn card(&self, ui: &mut Ui, ctx: &Ctx, c: &Case, w: f32, named: bool, rects: &mut Vec<(String, Rect)>, out: &mut Vec<Msg>) {
+    fn card<'c>(&self, ui: &mut Ui, ctx: &Ctx, c: &'c Case, w: f32, named: bool, rects: &mut Vec<(&'c str, Rect)>, out: &mut Vec<Msg>) {
         let on = self.selected.contains(&c.id) || (self.open && self.case.as_deref() == Some(c.id.as_str()));
         let size = w - if ctx.phone { 10.0 } else { 20.0 };
         // One line, cut where too long: every tile of a grid is as tall as the others.
-        let detail = named.then(|| crate::press::galley1(ui, c.detail().unwrap_or_default().to_string(), 12.0, 500, ink3(), w - 4.0));
+        let detail = named.then(|| crate::press::galley1(ui, c.detail().unwrap_or_default(), 12.0, 500, ink3(), w - 4.0));
         let h = 6.0 + size + 4.0 + 24.0 + detail.as_ref().map_or(0.0, |d| 3.0 + d.size().y) + 8.0;
         let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-        rects.push((c.id.clone(), rect));
+        rects.push((&c.id, rect));
         if !ui.is_rect_visible(rect) { return }
         let response = press(if on { Look::Chip { on } } else { Look::Tab { on } }, vec![]).radius(12.0).padding(0.0, 0.0).id(("case", c.id.as_str())).show_at(ui, rect);
         // Ctrl adds it to the cases chosen or takes it out; a right press opens their menu (its own, outside them).
@@ -396,15 +392,15 @@ impl Page {
         let pic = Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 6.0), vec2(size, size));
         // A cube in 3D keeps a fifth of its square around it, a drawing from above none.
         diagram::draw_case(ui, if crate::cube3d::top_view(&c.stage) { pic.shrink(size * 0.06) } else { pic.expand(size * 0.05) }, c);
-        kit::case_name(ui, &c.id, pos2(rect.center().x, pic.bottom() + 16.0), &if self.query.trim().is_empty() { c.short() } else { c.title().to_string() }, w, ctx.store.is_learned(&c.id));
+        kit::case_name(ui, &c.id, pos2(rect.center().x, pic.bottom() + 16.0), if self.query.trim().is_empty() { c.short() } else { c.title() }, w, ctx.store.is_learned(&c.id));
         if let Some(d) = detail { ui.painter().galley(pos2(rect.center().x - d.size().x / 2.0, pic.bottom() + 31.0), d, egui::Color32::WHITE) }
         if pressed { out.push(Msg::Case(c.id.clone())) }
     }
 
     /// Cases side by side, `w` wide each, wrapped onto as many rows as they take.
-    fn grid(&self, ui: &mut Ui, ctx: &Ctx, cases: &[&Case], w: f32, rects: &mut Vec<(String, Rect)>, out: &mut Vec<Msg>) {
+    fn grid<'c>(&self, ui: &mut Ui, ctx: &Ctx, cases: &[&'c Case], w: f32, rects: &mut Vec<(&'c str, Rect)>, out: &mut Vec<Msg>) {
         // A line under every name when one of them has a name of its own.
-        let named = cases.iter().any(|c| c.detail().is_some_and(|d| d != format!("{} Perm", c.short())));
+        let named = cases.iter().any(|c| c.named());
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(GAP, 6.0);
             for c in cases { self.card(ui, ctx, c, w, named, rects, out) }
@@ -414,19 +410,13 @@ impl Page {
     fn cases(&self, ui: &mut Ui, ctx: &Ctx, step: &'static Step, out: &mut Vec<Msg>) {
         let set = Self::set(ctx).unwrap_or_default();
         // A phone's row holds four cases, five where a drawing from above and a short name are all they say.
-        let across = if catalog().cases_of_set(&set).any(|c| !crate::cube3d::top_view(&c.stage) || c.detail().is_some_and(|d| d != format!("{} Perm", c.short()))) { 4.0 } else { 5.0 };
+        let across = if catalog().cases_of_set(&set).any(|c| !crate::cube3d::top_view(&c.stage) || c.named()) { 4.0 } else { 5.0 };
         let w = if ctx.phone { ((ctx.width - 2.0 * kit::margin() - GAP * (across - 1.0)) / across).floor().max(48.0) } else { 112.0 };
-        let ids: Vec<String> = catalog().cases_of_set(&set).map(|c| c.id.clone()).collect();
-        let learning: Vec<String> = ids.iter().filter(|id| ctx.store.is_learned(id)).cloned().collect();
         // Training takes the cases learned, or the whole set while none is.
         // The cases chosen together first, when there are.
-        let (train_label, train_ids) = if !self.selected.is_empty() {
-            (qbix_core::i18n::plural(self.selected.len(), "Train the {0} case chosen", "Train the {0} cases chosen"), self.selected.clone())
-        } else if learning.is_empty() {
-            (t("Send set to Training"), ids)
-        } else {
-            (t("Train the learned cases"), learning)
-        };
+        let learning = catalog().cases_of_set(&set).any(|c| ctx.store.is_learned(&c.id));
+        let train_label = if !self.selected.is_empty() { qbix_core::i18n::plural(self.selected.len(), "Train the {0} case chosen", "Train the {0} cases chosen") } else if learning { t("Train the learned cases") } else { t("Send set to Training") };
+        let train_ids = || if !self.selected.is_empty() { self.selected.clone() } else { catalog().cases_of_set(&set).filter(|c| !learning || ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect() };
         // A search looks among the step's cases (its sets' all), in their groups, named after their set when it has
         // several.
         let query = self.query.trim();
@@ -460,7 +450,7 @@ impl Page {
                         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| kit::small(ui, about.clone()))
                     });
                     search_field(ui, 280.0, out);
-                    if kit::button(Look::Primary, None, train_label.clone(), false).show(ui).clicked() { out.push(Msg::Train(train_ids.clone())) }
+                    if kit::button(Look::Primary, None, train_label.clone(), false).show(ui).clicked() { out.push(Msg::Train(train_ids())) }
                 });
             }
             if step.sets.len() > 1 && query.is_empty() {
@@ -483,7 +473,7 @@ impl Page {
                     let top = ui.cursor().min;
                     let last_h: f32 = ui.data(|d| d.get_temp(band_id.with("h"))).unwrap_or(0.0);
                     let back = (!phone).then(|| ui.interact(Rect::from_min_size(top, vec2(ui.available_width(), last_h.max(40.0))), band_id, Sense::click_and_drag()));
-                    let mut rects: Vec<(String, Rect)> = vec![];
+                    let mut rects: Vec<(&str, Rect)> = vec![];
                     for (i, (group, cases)) in groups.iter().enumerate() {
                         if many {
                             if i > 0 { ui.add_space(6.0) }
@@ -508,7 +498,7 @@ impl Page {
                             let band = Rect::from_two_pos(top + from, now);
                             let mut chosen = kept;
                             for (id, r) in &rects {
-                                if r.intersects(band) && !chosen.contains(id) { chosen.push(id.clone()) }
+                                if r.intersects(band) && !chosen.iter().any(|c| c == id) { chosen.push(id.to_string()) }
                             }
                             if chosen != self.selected { out.push(Msg::Select(chosen)) }
                             if back.dragged() {
@@ -531,7 +521,7 @@ impl Page {
                 let w = ui.available_width() - 8.0 - crate::press::galley(ui, t("Train"), 16.0, 600, ink(), f32::INFINITY).size().x - 44.0;
                 let mut query = self.query.clone();
                 if ui.allocate_ui(vec2(w, 46.0), |ui| kit::field(ui, &t("Search"), &mut query)).inner.changed() { out.push(Msg::Query(query)) }
-                if press(Look::Primary, vec![Bit::Text(t("Train"), 16.0, 600, on_acc())]).height(46.0).padding(22.0, 0.0).radius(12.0).show(ui).clicked() { out.push(Msg::Train(train_ids.clone())) }
+                if press(Look::Primary, vec![Bit::Text(t("Train"), 16.0, 600, on_acc())]).height(46.0).padding(22.0, 0.0).radius(12.0).show(ui).clicked() { out.push(Msg::Train(train_ids())) }
             });
         });
     }

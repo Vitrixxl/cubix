@@ -1,13 +1,14 @@
 //! The guides (src/client/lib/guides.ts, exported to core/data/guides.json): their list on the left, the one open on
-//! the right, in the interface's language.
-use crate::ctx::Ctx;
+//! the right, in the interface's language. A phone has the list, then the guide.
+use crate::ctx::{Ctx, Memo};
 use crate::icon;
 use crate::kit::{self, tx};
 use crate::page::{View, piece};
 use crate::press::{Bit, Look, W, press};
+use crate::spring::Spring;
 use crate::task::Task;
 use crate::theme::*;
-use egui::{Margin, Ui, vec2};
+use egui::{Id, Margin, Rect, Ui, UiBuilder, pos2, vec2};
 use qbix_core::t;
 use serde::Deserialize;
 use serde_json::Value;
@@ -37,110 +38,216 @@ pub enum Msg {
 
 pub struct Page {
     open: String,
+    /// How many guides were opened, the one before with where it was as it was left (in heights of the page), and
+    /// where the one open comes from: 1 from under it, -1 from over it.
+    turns: u32,
+    left: Option<String>,
+    way: f32,
     /// A phone: a guide is open over the list.
     reading: bool,
     query: String,
+    /// The last words looked for, which stay while the list comes back.
+    sought: String,
+    found: Memo<(String, &'static str), Vec<(&'static Guide, String)>>,
 }
+
+const SHORTCUTS: &str = "shortcuts";
+/// The least a column of text is wide, the most, and what is between two.
+const COLUMN: f32 = 440.0;
+const WIDEST: f32 = 620.0;
+const BETWEEN: f32 = 56.0;
 
 impl Page {
     // QBIX_QUERY looks for words from the start, for the captures.
-    pub fn new() -> Self { Self { open: "overviewGuide".into(), reading: false, query: std::env::var("QBIX_QUERY").unwrap_or_default() } }
+    pub fn new() -> Self {
+        let query = std::env::var("QBIX_QUERY").unwrap_or_default();
+        Self { open: "overviewGuide".into(), turns: 0, left: None, way: 1.0, reading: false, sought: query.clone(), query, found: Default::default() }
+    }
 
     pub fn update(&mut self, msg: Msg, _ctx: &mut Ctx) -> Task<Msg> {
         match msg {
             Msg::Open(id) => {
-                self.open = id;
+                if id != self.open {
+                    let place = |id: &str| guides().iter().position(|g| g.id == id).unwrap_or(usize::MAX);
+                    self.way = if place(&id) > place(&self.open) { 1.0 } else { -1.0 };
+                    self.left = Some(std::mem::replace(&mut self.open, id));
+                    self.turns += 1;
+                }
                 self.reading = true;
             }
-            Msg::Query(q) => self.query = q,
+            Msg::Query(q) => {
+                if !q.trim().is_empty() { self.sought = q.clone() }
+                self.query = q
+            }
             Msg::Back => self.reading = false,
         }
         Task::none()
     }
 
+    /// Escape, or a phone's back: the list of guides.
+    pub fn escape(&mut self) { self.reading = false }
+
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
-        let phone = ctx.phone;
-        // The guides, a line each: the one open marked on the desktop, where it shows beside the list.
-        // Over it, a field looking for words in their text: while it has some, the passages found take the list's place.
-        let query = self.query.trim();
-        let list = move |ui: &mut Ui, out: &mut Vec<Msg>| {
-            ui.spacing_mut().item_spacing.y = 14.0;
-            let mut q = self.query.clone();
-            if kit::field(ui, &t("Search the guides"), &mut q).changed() { out.push(Msg::Query(q)) }
-            if !query.is_empty() {
-                let found = found(query);
-                if found.is_empty() { kit::small(ui, qbix_core::tf("Nothing in the guides for “{0}”", &[&query])); }
-                kit::column(ui, 8.0, |ui| {
-                    for (i, (g, passage)) in found.into_iter().enumerate() {
-                        if result(ui, i, &t(&g.name), &passage, query) { out.push(Msg::Open(g.id.clone())) }
-                    }
-                });
-                return;
-            }
-            kit::small(ui, qbix_core::i18n::plural(guides().len(), "{0} guide, in the language of the app.", "{0} guides, in the language of the app."));
-            kit::rows(ui, |ui| {
-                let mut entries: Vec<(&str, String)> = guides().iter().map(|g| (g.id.as_str(), t(&g.name))).collect();
-                if !phone { entries.push(("shortcuts", t("Keyboard shortcuts"))) }
-                for (id, name) in entries {
-                    let mut line = kit::line(name).on(true);
-                    if id == self.open && !phone { line = line.right(|ui| { kit::icon_label(ui, icon::CHECK, 14.0, ink3()); }) }
-                    if line.show(ui) { out.push(Msg::Open(id.to_string())) }
-                }
-            });
-        };
-        let content = move |ui: &mut Ui| {
-            kit::scroll(ui, "guide", |ui| {
-                egui::Frame::new().inner_margin(Margin { right: 16, bottom: 30, ..Margin::ZERO }).show(ui, |ui| {
-                    ui.set_max_width(ui.available_width().min(620.0));
-                    if self.open == "shortcuts" {
-                        ui.spacing_mut().item_spacing.y = 16.0;
-                        kit::h2(ui, t("Keyboard shortcuts"));
-                        kit::rows(ui, |ui| {
-                            for (k, what) in [("Space", "Hold, then release to start"), ("Any key", "Stop the solve"), ("Esc", "Cancel a hold, close a panel or a menu"), ("Ctrl Z", "Bring back a deleted solve"), ("S", "Open or close the session"), ("E", "Choose the puzzle"), ("N", "New scramble (in the training: the next case)"), ("H", "Show the case and its algorithm (training)")] {
-                                kit::line(t(what)).right(move |ui| { kit::kbd(ui, t(k)); }).show(ui);
-                            }
-                        });
-                        return;
-                    }
-                    match guides().iter().find(|g| g.id == self.open).or(guides().first()) {
-                        Some(g) => {
-                            ui.spacing_mut().item_spacing.y = 12.0;
-                            kit::h2(ui, t(&g.heading));
-                            // The passage looked for brought into view once, when the guide opens on it.
-                            let mut jump = !query.is_empty() && ui.data(|d| d.get_temp::<(String, String)>(egui::Id::unique("help-jumped"))) != Some((g.id.clone(), query.to_string()));
-                            for b in &g.blocks {
-                                if block(ui, b, query) && jump {
-                                    ui.scroll_to_cursor(Some(egui::Align::Center));
-                                    ui.data_mut(|d| d.insert_temp(egui::Id::unique("help-jumped"), (g.id.clone(), query.to_string())));
-                                    jump = false;
-                                }
-                            }
-                        }
-                        None => {
-                            kit::small(ui, t("No guide"));
-                        }
-                    }
-                });
-            });
-        };
-        if phone {
-            // A phone shows the list, then the guide alone, with its way back.
-            if !self.reading { return View::new(t("Help"), move |ui: &mut Ui, out: &mut Vec<Msg>| kit::scroll(ui, "guides", |ui| list(ui, out))) }
-            let mut view = View::new(t("Help"), move |ui: &mut Ui, _: &mut Vec<Msg>| content(ui));
+        if ctx.phone {
+            // A phone shows the list, then the guide alone, a screen deeper, with its way back.
+            if !self.reading { return View::new(t("Help"), move |ui: &mut Ui, out: &mut Vec<Msg>| kit::scroll(ui, "guides", |ui| self.list(ui, ctx, out))) }
+            let mut view = View::new(t("Help"), move |ui: &mut Ui, _: &mut Vec<Msg>| self.guide(ui, &self.open, self.turns));
+            view.depth = 1;
             view.lead = Some(piece(|ui, out| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if press(Look::Ghost, vec![Bit::Icon(icon::BACK, 18.0, ink3())]).width(W::Fixed(36.0)).height(36.0).radius(9.0).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::Back) }
-                kit::tx1(ui, t("Help"), 24.0, 600, ink());
+                ui.spacing_mut().item_spacing.x = 4.0;
+                // The arrow itself on the page's margin.
+                ui.add_space(-12.0);
+                if press(Look::Ghost, vec![Bit::Icon(icon::BACK, 20.0, ink())]).width(W::Fixed(44.0)).height(44.0).radius(12.0).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::Back) }
+                // Whole, in the size it has room for.
+                let name = guides().iter().find(|g| g.id == self.open).map_or_else(|| t("Help"), |g| t(&g.name));
+                let of = |size: f32| crate::press::galley(ui, name.clone(), size, 600, ink(), f32::INFINITY);
+                let words = of((24.0 * ui.available_width() / of(24.0).size().x).min(24.0));
+                let (rect, _) = ui.allocate_exact_size(words.size(), egui::Sense::hover());
+                ui.painter().galley(rect.min, words, egui::Color32::WHITE);
             }));
             return view;
         }
         View::new(t("Help"), move |ui: &mut Ui, out: &mut Vec<Msg>| {
             let room = kit::rest(ui);
-            let pane = egui::Rect::from_min_size(room.min, vec2(340.0, room.height()));
-            kit::place(ui, pane, egui::Align::Min, |ui| kit::scroll(ui, "guides", |ui| egui::Frame::new().inner_margin(Margin { top: 16, right: 10, bottom: 16, left: 14 }).show(ui, |ui| list(ui, out))));
-            kit::place(ui, egui::Rect::from_min_max(egui::pos2(pane.right() + 32.0, room.top() + 10.0), room.max), egui::Align::Min, content);
+            let pane = Rect::from_min_size(room.min, vec2(330.0_f32.min(room.width() * 0.42), room.height()));
+            kit::place(ui, pane, egui::Align::Min, |ui| kit::scroll(ui, "guides", |ui| egui::Frame::new().inner_margin(kit::PANE).show(ui, |ui| self.list(ui, ctx, out))));
+            let page = Rect::from_min_max(pos2(pane.right() + 36.0, room.top()), room.max);
+            // Another guide pushes the one read out of the page, whole, and takes its place: from under it when it is
+            // further down the list.
+            let key = Id::unique(("guide-turn", self.turns));
+            if self.turns == 0 || crate::turn::arrives() { ui.data_mut(|d| { d.insert_temp(key, Spring::smooth(1.0)); }) }
+            let e = kit::glide(ui.ctx(), key, 0.0, Some(1.0), Spring::smooth).clamp(0.0, 1.0);
+            let at = |ui: &mut Ui, id: &str, turn: u32, y: f32| ui.scope_builder(UiBuilder::new().max_rect(page.translate(vec2(0.0, y.round()))), |ui| {
+                ui.set_clip_rect(page.intersect(ui.clip_rect()));
+                self.guide(ui, id, turn)
+            });
+            if let Some(left) = self.left.as_deref().filter(|_| e < 1.0) { at(ui, left, self.turns - 1, -self.way * e * page.height()); }
+            at(ui, &self.open, self.turns, self.way * (1.0 - e) * page.height());
         })
     }
+
+    /// The guides, a line each: the one open marked on the desktop, where it shows beside the list. Over them, a field
+    /// looking for words in their text: while it has some, the passages found take the list's place.
+    fn list(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        ui.spacing_mut().item_spacing.y = 14.0;
+        let mut q = self.query.clone();
+        if kit::field(ui, &t("Search the guides"), &mut q).changed() { out.push(Msg::Query(q)) }
+        // The one goes out whole before the other comes.
+        let looking = !self.query.trim().is_empty();
+        let key = Id::unique("guides-looking");
+        if crate::turn::arrives() { ui.data_mut(|d| { d.insert_temp(key, Spring::quick(looking as u8 as f32)); }) }
+        let k = kit::glide(ui.ctx(), key, 0.0, Some(looking as u8 as f32), Spring::quick).clamp(0.0, 1.0);
+        ui.multiply_opacity((k * 2.0 - 1.0).abs());
+        if k > 0.5 {
+            let query = self.sought.trim();
+            let found = self.found.get(ctx, (query.to_string(), qbix_core::i18n::language()), || found(query));
+            if found.is_empty() { kit::small(ui, qbix_core::tf("Nothing in the guides for “{0}”", &[&query])); }
+            kit::column(ui, 8.0, |ui| {
+                for (i, (g, passage)) in found.iter().enumerate() {
+                    if result(ui, i, &t(&g.name), passage, query) { out.push(Msg::Open(g.id.clone())) }
+                }
+            });
+            return;
+        }
+        kit::rows(ui, |ui| {
+            let mut entries: Vec<(&str, String)> = guides().iter().map(|g| (g.id.as_str(), t(&g.name))).collect();
+            if !ctx.phone { entries.push((SHORTCUTS, t("Keyboard shortcuts"))) }
+            for (id, name) in entries {
+                if if ctx.phone { kit::line(name).on(true).show(ui) } else { kit::option(ui, name, "", id == self.open) } { out.push(Msg::Open(id.to_string())) }
+            }
+        });
+    }
+
+    /// The guide `id`, the one opened at `turn`: it begins at its top each time.
+    fn guide(&self, ui: &mut Ui, id: &str, turn: u32) {
+        let phone = kit::phone();
+        let query = self.query.trim();
+        kit::scroll(ui, &format!("guide-{turn}"), |ui| {
+            egui::Frame::new().inner_margin(if phone { Margin { bottom: 30, ..Margin::ZERO } } else { kit::PANE }).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 18.0;
+                if id == SHORTCUTS {
+                    ui.set_max_width(ui.available_width().min(WIDEST));
+                    kit::h2(ui, t("Keyboard shortcuts"));
+                    kit::rows(ui, |ui| {
+                        for (k, what) in [("Space", "Hold, then release to start"), ("Any key", "Stop the solve"), ("Esc", "Cancel a hold, close a panel or a menu"), ("Ctrl Z", "Bring back a deleted solve"), ("S", "Open or close the session"), ("E", "Choose the puzzle"), ("N", "New scramble (in the training: the next case)"), ("H", "Show the case and its algorithm (training)")] {
+                            kit::line(t(what)).right(move |ui| { kit::kbd(ui, t(k)); }).show(ui);
+                        }
+                    });
+                    return;
+                }
+                let Some(g) = guides().iter().find(|g| g.id == id).or(guides().first()) else {
+                    kit::small(ui, t("No guide"));
+                    return;
+                };
+                // A phone has the guide's name over it.
+                if !phone || g.heading != g.name { kit::h2(ui, t(&g.heading)); }
+                columns(ui, g, query);
+            });
+        });
+    }
+}
+
+/// A guide's text, its sections one under the other in as many columns as the room has place for, about as tall as each
+/// other and none cut: a wide window shows most of a guide at once.
+fn columns(ui: &mut Ui, g: &Guide, query: &str) {
+    // The passage looked for is brought into view once, when the guide opens on it.
+    let jumped = Id::unique("help-jumped");
+    let mut jump = !query.is_empty() && ui.data(|d| d.get_temp::<(String, String)>(jumped)) != Some((g.id.clone(), query.to_string()));
+    // A section: its title and what is under it.
+    let begins: Vec<usize> = (0..g.blocks.len()).filter(|&i| i == 0 || g.blocks[i].get("h").is_some()).chain([g.blocks.len()]).collect();
+    let sections: Vec<&[Value]> = begins.windows(2).map(|w| &g.blocks[w[0]..w[1]]).collect();
+    let room = ui.available_rect_before_wrap();
+    let n = (((room.width() + BETWEEN) / (COLUMN + BETWEEN)).floor() as usize).max(1);
+    let wide = if n == 1 { room.width().min(WIDEST) } else { (room.width() - BETWEEN * (n - 1) as f32) / n as f32 };
+    let draw = |ui: &mut Ui, s: &[Value], jump: &mut bool| {
+        ui.spacing_mut().item_spacing.y = 12.0;
+        for b in s {
+            if block(ui, b, query) && *jump {
+                ui.scroll_to_cursor(Some(egui::Align::Center));
+                ui.data_mut(|d| d.insert_temp(jumped, (g.id.clone(), query.to_string())));
+                *jump = false;
+            }
+        }
+    };
+    // How tall each is, measured out of sight the first time it is so wide.
+    let key = Id::unique(("guide-heights", &g.id, wide as u32, qbix_core::i18n::language(), query));
+    let tall = ui.data(|d| d.get_temp::<Vec<f32>>(key)).unwrap_or_else(|| {
+        let mut out = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(room.min, vec2(wide, f32::INFINITY))).id_salt("measured").invisible());
+        let tall: Vec<f32> = sections.iter().map(|s| out.scope(|ui| draw(ui, s, &mut false)).response.rect.height()).collect();
+        ui.data_mut(|d| { d.insert_temp(key, tall.clone()); });
+        tall
+    });
+    const GAP: f32 = 26.0;
+    // Where each column begins, none taller than `most`.
+    let fill = |most: f32| {
+        let (mut begins, mut h) = (vec![0], 0.0);
+        for (i, t) in tall.iter().enumerate() {
+            if h > 0.0 && h + GAP + t > most {
+                begins.push(i);
+                h = 0.0;
+            }
+            h += t + if h > 0.0 { GAP } else { 0.0 };
+        }
+        begins
+    };
+    let (mut low, mut high) = (tall.iter().fold(0.0, |a: f32, b| a.max(*b)), tall.iter().map(|t| t + GAP).sum::<f32>());
+    while high - low > 1.0 {
+        let most = (low + high) / 2.0;
+        if fill(most).len() <= n { high = most } else { low = most }
+    }
+    let mut begins = fill(high);
+    begins.push(sections.len());
+    let mut end = room.top();
+    for (c, w) in begins.windows(2).enumerate() {
+        let at = Rect::from_min_size(pos2(room.left() + (wide + BETWEEN) * c as f32, room.top()), vec2(wide, room.height()));
+        let (_, used) = kit::place(ui, at, egui::Align::Min, |ui| {
+            ui.spacing_mut().item_spacing.y = GAP;
+            for s in &sections[w[0]..w[1]] { ui.scope(|ui| draw(ui, s, &mut jump)); }
+        });
+        end = end.max(room.top() + used.y);
+    }
+    ui.advance_cursor_after_rect(Rect::from_min_max(room.min, pos2(room.right(), end)));
 }
 
 fn inline(parts: &[Value]) -> String {
@@ -196,7 +303,7 @@ fn passages(g: &Guide) -> Vec<String> {
         if let Some(items) = b.get("ol").and_then(Value::as_array) { all.extend(items.iter().map(|s| t(s.as_str().unwrap_or("")))) }
         if let (Some(q), Some(a)) = (b.get("q").and_then(Value::as_str), b.get("a").and_then(Value::as_str)) { all.extend([t(q), t(a)]) }
         if let Some(cards) = b.get("cards").and_then(Value::as_array) {
-            for c in cards { all.extend(["h", "p"].map(|k| t(c.get(k).and_then(Value::as_str).unwrap_or("")))) }
+            for c in cards { all.extend(["h", "p"].iter().filter_map(|k| c.get(*k)).filter_map(Value::as_str).map(t)) }
         }
     }
     all
@@ -228,24 +335,17 @@ pub fn matching(q: &str) -> Vec<(String, String)> {
 
 /// A passage found, in its card under its guide's name; true when pressed.
 fn result(ui: &mut Ui, i: usize, guide: &str, passage: &str, q: &str) -> bool {
-    let under = ui.painter().add(egui::Shape::Noop);
-    let inner = egui::Frame::new().inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    kit::card_button(ui, ("help-found", i), false, |ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         tx(ui, guide.to_string(), 13.0, 600, ink3());
         let job = marked(passage, q, 15.0, ink2(), ui.available_width());
         ui.add(egui::Label::new(job).selectable(false));
-    });
-    let r = ui.interact(inner.response.rect, egui::Id::unique(("help-found", i)), egui::Sense::click());
-    let fill = if r.is_pointer_button_down_on() { mix(sunken(), ink(), 0.08) } else if r.hovered() { mix(sunken(), ink(), 0.04) } else { sunken() };
-    ui.painter().set(under, egui::epaint::RectShape::new(inner.response.rect, 12.0, fill, egui::Stroke::new(1.0, line()), egui::StrokeKind::Inside));
-    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    })
 }
 
 /// A block of a guide; true when it holds what is looked for.
 fn block(ui: &mut Ui, b: &Value, q: &str) -> bool {
     if let Some(h) = b.get("h").and_then(Value::as_str) {
-        ui.add_space(16.0);
         tx(ui, t(h), 17.0, 600, ink());
         return !q.is_empty() && !spots(&t(h), q).is_empty();
     }
@@ -274,8 +374,10 @@ fn block(ui: &mut Ui, b: &Value, q: &str) -> bool {
         kit::column(ui, 14.0, |ui| {
             for c in cards {
                 kit::column(ui, 4.0, |ui| {
-                    tx(ui, t(c.get("h").and_then(Value::as_str).unwrap_or("")), 16.0, 600, ink());
+                    if let Some(h) = c.get("h").and_then(Value::as_str) { tx(ui, t(h), 16.0, 600, ink()); }
                     hit |= paragraph(ui, t(c.get("p").and_then(Value::as_str).unwrap_or("")), q);
+                    // Moves, as they are written.
+                    if let Some(moves) = c.get("examples").and_then(Value::as_array) { tx(ui, moves.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("    "), 16.0, 600, acc_ink()); }
                 });
             }
         });

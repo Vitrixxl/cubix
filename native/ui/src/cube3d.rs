@@ -3,7 +3,7 @@
 //! cases' scheme (yellow on top, blue in front), and greyed where a case's stage does not look.
 use crate::theme::Color;
 use egui::epaint::{PathShape, PathStroke};
-use egui::{Painter, Pos2 as Point, Rect, Shape, Stroke};
+use egui::{Pos2 as Point, Rect, Shape, Stroke};
 use qbix_core::cube::Cube;
 
 const fn hex(rgb: u32) -> Color { Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8) }
@@ -17,7 +17,7 @@ pub const WCA: [Color; 6] = [CASE[1], CASE[0], CASE[3], CASE[2], CASE[4], CASE[5
 pub fn body() -> Color { crate::theme::deep(-0.45) }
 
 /// The pieces a case shows (src/shared/cubeAppearance.ts's masks, the ones the catalogue uses).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Hash)]
 pub enum Mask {
     Full,
     Oll,
@@ -101,28 +101,38 @@ fn colour(scheme: &[Color; 6], shows: Shows, face: u8) -> Color {
     }
 }
 
-/// Each cubie's colours, by the cubie's place (doubled coordinates), and whether each is where it belongs.
-fn cubies(cube: &Cube) -> std::collections::HashMap<[i32; 3], (Vec<u8>, bool)> {
+/// The colours a cubie has, a bit each (no piece has one twice), and whether each is where it belongs.
+#[derive(Clone, Copy)]
+struct Cubie {
+    colours: u8,
+    solved: bool,
+}
+
+/// Where a cubie is in the list of them all (doubled coordinates).
+fn place_of(cubie: [i32; 3], n: usize) -> usize { cubie.iter().fold(0, |at, c| at * n + (*c + n as i32 - 1) as usize / 2) }
+
+/// The cube's cubies, by `place_of`.
+fn cubies(cube: &Cube) -> Vec<Cubie> {
     let (edge, centres) = (cube.n as i32 - 1, cube.centres());
-    let mut seen: std::collections::HashMap<[i32; 3], (Vec<u8>, bool)> = Default::default();
+    let mut seen = vec![Cubie { colours: 0, solved: true }; cube.n.pow(3)];
     for (pos, normal, c) in cube.stickers() {
         let home = qbix_core::cube::FACES.iter().position(|f| f.0 == normal).is_some_and(|i| centres[i] == c);
-        let (cs, solved) = seen.entry(cubie_of(pos, normal, edge)).or_insert((vec![], true));
-        cs.push(c);
-        *solved &= home;
+        let cubie = &mut seen[place_of(cubie_of(pos, normal, edge), cube.n)];
+        cubie.colours |= 1 << c;
+        cubie.solved &= home;
     }
-    for (cs, _) in seen.values_mut() { cs.sort_unstable() }
     seen
 }
 
-/// The pieces a case of the first two layers is about, by their colours: those out of their place, and the pair of the
-/// front right.
-pub fn subject(cube: &Cube) -> Vec<Vec<u8>> { cubies(cube).into_values().filter(|(cs, solved)| cs.len() > 1 && !cs.contains(&0) && (!solved || (cs.contains(&2) && cs.contains(&4)))).map(|(cs, _)| cs).collect() }
-
-/// Each cubie's piece, by the cubie's place; `about` are those the case is about.
-fn pieces(cube: &Cube, about: &[Vec<u8>]) -> std::collections::HashMap<[i32; 3], Piece> {
-    cubies(cube).into_iter().map(|(at, (cs, _))| (at, Piece { last: cs.contains(&0), corner: cs.len() == 3, slice: !cs.contains(&4) && !cs.contains(&5), subject: about.contains(&cs) })).collect()
+/// The pieces a case of the first two layers is about: those out of their place, and the pair of the front right. A bit
+/// for each piece, numbered by its colours' own bits.
+pub fn subject(cube: &Cube) -> u64 {
+    const PAIR: u8 = 1 << 2 | 1 << 4;
+    cubies(cube).iter().filter(|c| c.colours.count_ones() > 1 && c.colours & 1 == 0 && (!c.solved || c.colours & PAIR == PAIR)).fold(0, |all, c| all | 1 << c.colours)
 }
+
+/// What a mask needs to know of a cubie; `about` are the pieces the case is about.
+fn piece(c: Cubie, about: u64) -> Piece { Piece { last: c.colours & 1 != 0, corner: c.colours.count_ones() == 3, slice: c.colours & (1 << 4 | 1 << 5) == 0, subject: about & 1 << c.colours != 0 } }
 
 /// The cubie a sticker is on.
 fn cubie_of(pos: [i32; 3], normal: [i32; 3], edge: i32) -> [i32; 3] { std::array::from_fn(|i| if normal[i] != 0 { normal[i] * edge } else { pos[i] }) }
@@ -140,7 +150,7 @@ pub struct View3 {
     /// large with them as without, whatever the case.
     pub room: bool,
     /// The pieces the case is about (`subject`), when the cube drawn is no longer the case itself.
-    pub about: Option<std::rc::Rc<Vec<Vec<u8>>>>,
+    pub about: Option<u64>,
 }
 
 impl Default for View3 {
@@ -159,8 +169,8 @@ const ROOM: f32 = 0.74;
 pub const REACH: egui::Vec2 = egui::vec2(0.9, 0.84);
 pub const REACH_ROOM: egui::Vec2 = egui::vec2(0.88, 0.67);
 
-fn rotate(v: [f32; 3], axis: usize, a: f32) -> [f32; 3] {
-    let (s, c) = a.sin_cos();
+/// Turned about an axis by an angle, given by its sine and cosine.
+fn rotate(v: [f32; 3], axis: usize, (s, c): (f32, f32)) -> [f32; 3] {
     let [x, y, z] = v;
     match axis {
         0 => [x, y * c - z * s, y * s + z * c],
@@ -177,12 +187,14 @@ fn blunt(mut points: Vec<Point>) -> Vec<Point> {
     while points.len() > 1 && points[0].distance(points[points.len() - 1]) < 0.2 { points.pop(); }
     let n = points.len();
     if n < 3 { return vec![] }
+    // The sides around a corner; sharper than some 70 degrees, it is cut. A cube's seen from the front are far from it.
+    let sides = |i: usize| (points[(i + 1) % n] - points[i], points[(i + n - 1) % n] - points[i]);
+    let sharp = |(to, from): (egui::Vec2, egui::Vec2)| to.normalized().dot(from.normalized()) > 0.35;
+    if !(0..n).any(|i| sharp(sides(i))) { return points }
     let mut out = Vec::with_capacity(n + 4);
-    for i in 0..n {
-        let p = points[i];
-        let (to, from) = (points[(i + 1) % n] - p, points[(i + n - 1) % n] - p);
-        // Sharper than some 70 degrees; a cube's corners seen from the front are far from it.
-        if to.normalized().dot(from.normalized()) > 0.35 {
+    for (i, &p) in points.iter().enumerate() {
+        let (to, from) = sides(i);
+        if sharp((to, from)) {
             // As far on both sides, so that neither new corner is sharp in its turn.
             let by = (to.length().min(from.length()) * 0.3).min(0.3);
             let cut = |v: egui::Vec2| p + v.normalized() * by;
@@ -200,25 +212,24 @@ fn blunt(mut points: Vec<Point>) -> Vec<Point> {
 /// face is round.
 fn short_of(across: f32, other: f32) -> f32 { 0.24 * (1.0 - across) + 0.05 * across * (1.0 - other) }
 
-/// Draws `cube` in 3D, filling `size`, as the web app paints it (src/shared/cubeScene.ts): flat colours on a dark
+/// `cube` in 3D, filling `rect`, back to front, as the web app paints it (src/shared/cubeScene.ts): flat colours on a dark
 /// body, the stickers reaching the cube's edges and a hairline apart from their neighbours, their free corners
 /// rounded, the cube's own corners softened, seen from five cube widths away.
-pub fn draw(painter: &Painter, rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &View3) { painter.extend(shapes(rect, cube, scheme, mask, view)) }
-
-/// What `draw` paints, back to front.
 pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &View3) -> Vec<Shape> {
     let size = rect.size();
     let n = cube.n as i32;
     // Doubled coordinates to the unit cube: half size 1, a cubie's half `unit`.
     let unit = 1.0 / n as f32;
-    let eye = |p: [f32; 3]| rotate(rotate(p, 1, view.yaw), 0, view.pitch);
+    let (yaw, pitch) = (view.yaw.sin_cos(), view.pitch.sin_cos());
+    let eye = |p: [f32; 3]| rotate(rotate(p, 1, yaw), 0, pitch);
     let scale = size.x.min(size.y) * 0.2564 * if view.room { ROOM } else { 1.0 };
     let centre = rect.center();
     let project = |p: [f32; 3]| {
         let k = 10.0 / (10.0 - p[2]);
         Point::new(centre.x + p[0] * scale * k, centre.y - p[1] * scale * k)
     };
-    let turn = |p: [f32; 3], cubie: [i32; 3]| match &view.turning {
+    let turning = view.turning.as_ref().map(|(axis, layers, angle)| (*axis, layers, angle.sin_cos()));
+    let turn = |p: [f32; 3], cubie: [i32; 3]| match &turning {
         Some((axis, layers, angle)) if layers.contains(&cubie[*axis]) => rotate(p, *axis, *angle),
         _ => p,
     };
@@ -247,6 +258,8 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
     /// How round a corner of the cube itself is: as the faces around it are seen.
     const OWN: f32 = -1.0;
     const CORNERS: [(f32, f32); 4] = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
+    // The round of each corner, from one side to the next.
+    let arcs: [[(f32, f32); 7]; 4] = std::array::from_fn(|i| std::array::from_fn(|k| (std::f32::consts::FRAC_PI_2 * i as f32 + std::f32::consts::FRAC_PI_2 * k as f32 / 6.0).sin_cos()));
     // A point of a face's plane, on the screen.
     let at = |cubie: [i32; 3], centre: [f32; 3], u: usize, v: usize, du: f32, dv: f32| {
         let mut p = centre;
@@ -257,7 +270,7 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
     // A face's outline: how far it reaches on each side of its two axes (+u, -u, +v, -v) and how round each corner is;
     // the cube's own are `short_of` it.
     let outline = |cubie: [i32; 3], centre: [f32; 3], u: usize, v: usize, reach: [f32; 4], round: [f32; 4]| -> Vec<Point> {
-        let mut pts = vec![];
+        let mut pts = Vec::with_capacity(28);
         for (i, (cu, cv)) in CORNERS.iter().enumerate() {
             let (hu, hv, r) = (reach[if *cu > 0.0 { 0 } else { 1 }], reach[if *cv > 0.0 { 2 } else { 3 }], round[i]);
             if r == OWN {
@@ -278,11 +291,7 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
                 pts.push(at(cubie, centre, u, v, cu * hu, cv * hv));
                 continue;
             }
-            let start = std::f32::consts::FRAC_PI_2 * i as f32;
-            for k in 0..=6 {
-                let a = start + std::f32::consts::FRAC_PI_2 * k as f32 / 6.0;
-                pts.push(at(cubie, centre, u, v, cu * (hu - r) + r * a.cos(), cv * (hv - r) + r * a.sin()));
-            }
+            pts.extend(arcs[i].map(|(sin, cos)| at(cubie, centre, u, v, cu * (hu - r) + r * cos, cv * (hv - r) + r * sin)));
         }
         pts
     };
@@ -310,17 +319,18 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
             }
         }
     }
-    let about = view.about.clone().unwrap_or_else(|| std::rc::Rc::new(if matches!(mask, Mask::F2l | Mask::LastSlot) { subject(cube) } else { vec![] }));
-    let (kinds, solved) = (pieces(cube, &about), cubies(cube));
+    let about = view.about.unwrap_or_else(|| if matches!(mask, Mask::F2l | Mask::LastSlot) { subject(cube) } else { 0 });
+    let cubies = cubies(cube);
     for (pos, normal, colour_of) in cube.stickers() {
         let axis = normal.iter().position(|v| *v != 0).unwrap();
         let cubie = cubie_of(pos, normal, edge);
+        let own = cubies[place_of(cubie, cube.n)];
+        let piece = piece(own, about);
         if !faces_eye(normal.map(|v| v as f32), pos.map(|v| v as f32 * unit), cubie) {
             // A sticker turned away: drawn beyond its side, smaller, when it tells something of the case (a piece
             // the mask shows, of the last layer or out of its place); never the bottom's.
-            let piece = kinds.get(&cubie).copied().unwrap_or_default();
             let how = shows(mask, piece, colour_of);
-            if !view.hints || normal[1] == -1 || matches!(how, Shows::Hidden | Shows::Lost) || (!piece.last && solved.get(&cubie).is_none_or(|c| c.1)) { continue }
+            if !view.hints || normal[1] == -1 || matches!(how, Shows::Hidden | Shows::Lost) || (!piece.last && own.solved) { continue }
             let fill = colour(scheme, how, colour_of);
             const SHRINK: f32 = 0.85;
             let mut centre = pos.map(|v| v as f32 * unit * SHRINK);
@@ -342,7 +352,7 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
             (false, false) => unit * if corner_piece { 0.24 } else { 0.52 },
             _ => 0.0,
         });
-        shapes.push(Face { depth, points: outline(cubie, centre, u, v, reach, round), fill: colour(scheme, shows(mask, kinds.get(&cubie).copied().unwrap_or_default(), colour_of), colour_of), line: false });
+        shapes.push(Face { depth, points: outline(cubie, centre, u, v, reach, round), fill: colour(scheme, shows(mask, piece, colour_of), colour_of), line: false });
         // A hairline of the body along the cube's edges, where two faces' stickers meet.
         let seen = beside(cubie, u, v);
         for (side, &on) in out.iter().enumerate() {
@@ -372,8 +382,9 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
     shapes.into_iter().map(|q| if q.line { Shape::line_segment([q.points[0], q.points[1]], Stroke::new(1.0, q.fill)) } else { Shape::Path(PathShape { points: blunt(q.points), closed: true, fill: q.fill.into(), stroke: PathStroke::NONE }) }).collect()
 }
 
-/// Draws a last-layer case from above: the top face and, around it, the top row of each side.
-pub fn draw_top(painter: &Painter, rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask) {
+/// A last-layer case from above: the top face and, around it, the top row of each side.
+pub fn top_shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask) -> Vec<Shape> {
+    let mut shapes = vec![];
     let size = rect.size();
     let n = cube.n;
     let net = cube.net();
@@ -384,20 +395,20 @@ pub fn draw_top(painter: &Painter, rect: Rect, cube: &Cube, scheme: &[Color; 6],
     let gap = cell * 0.09;
     let origin = Point::new(rect.left() + (size.x - cell * n as f32) / 2.0, rect.top() + (size.y - cell * n as f32) / 2.0);
     let m = n as i32 - 1;
-    let sticker = |_: (), x: f32, y: f32, w: f32, h: f32, c: Color| {
-        let r = (w.min(h) * 0.22).min(5.0);
-        painter.rect_filled(Rect::from_min_size(Point::new(x + gap / 2.0, y + gap / 2.0), egui::vec2(w - gap, h - gap)), r, c);
-    };
     let ni = n as i32;
     // Seen from above, a case shows its last layer alone: each sticker's piece is where it sits.
     let tone = |face_colour: u8, pos: [i32; 3]| colour(scheme, shows(mask, Piece { last: true, corner: pos[0].abs() >= m && pos[2].abs() >= m, ..Default::default() }, face_colour), face_colour);
     // By day the stickers lie on the cube's body: yellow and white would be lost on the pale ground.
-    if !crate::theme::is_dark() { painter.rect_filled(Rect::from_center_size(rect.center(), egui::Vec2::splat(cell * n as f32 + 2.0 * strip + 3.0 * gap)), cell * 0.3, body()); }
+    if !crate::theme::is_dark() { shapes.push(Shape::rect_filled(Rect::from_center_size(rect.center(), egui::Vec2::splat(cell * n as f32 + 2.0 * strip + 3.0 * gap)), cell * 0.3, body())) }
+    let mut sticker = |x: f32, y: f32, w: f32, h: f32, c: Color| {
+        let r = (w.min(h) * 0.22).min(5.0);
+        shapes.push(Shape::rect_filled(Rect::from_min_size(Point::new(x + gap / 2.0, y + gap / 2.0), egui::vec2(w - gap, h - gap)), r, c));
+    };
     for row in 0..n {
         for col in 0..n {
             let c = net[0][row * n + col];
             let pos = [(col as i32) * 2 - m, ni, (row as i32) * 2 - m];
-            sticker((), origin.x + col as f32 * cell, origin.y + row as f32 * cell, cell, cell, tone(c, pos));
+            sticker(origin.x + col as f32 * cell, origin.y + row as f32 * cell, cell, cell, tone(c, pos));
         }
     }
     let total = cell * n as f32;
@@ -405,14 +416,15 @@ pub fn draw_top(painter: &Painter, rect: Rect, cube: &Cube, scheme: &[Color; 6],
         let f = i as f32 * cell;
         // Back (B's top row seen from above runs right to left), left, right, front.
         let b = net[4][n - 1 - i];
-        sticker((), origin.x + f, origin.y - strip - gap * 0.2, cell, strip, tone(b, [0, m, -m]));
+        sticker(origin.x + f, origin.y - strip - gap * 0.2, cell, strip, tone(b, [0, m, -m]));
         let l = net[1][i];
-        sticker((), origin.x - strip - gap * 0.2, origin.y + f, strip, cell, tone(l, [-m, m, 0]));
+        sticker(origin.x - strip - gap * 0.2, origin.y + f, strip, cell, tone(l, [-m, m, 0]));
         let r = net[3][n - 1 - i];
-        sticker((), origin.x + total + gap * 0.2, origin.y + f, strip, cell, tone(r, [m, m, 0]));
+        sticker(origin.x + total + gap * 0.2, origin.y + f, strip, cell, tone(r, [m, m, 0]));
         let fr = net[2][i];
-        sticker((), origin.x + f, origin.y + total + gap * 0.2, cell, strip, tone(fr, [0, m, m]));
+        sticker(origin.x + f, origin.y + total + gap * 0.2, cell, strip, tone(fr, [0, m, m]));
     }
+    shapes
 }
 
 #[cfg(test)]
