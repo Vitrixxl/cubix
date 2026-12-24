@@ -598,6 +598,9 @@ static PHONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 /// Whether the window is a phone's: the pieces that differ there read it rather than take it from every caller.
 pub fn phone() -> bool { PHONE.load(std::sync::atomic::Ordering::Relaxed) }
 pub fn set_phone(on: bool) { PHONE.store(on, std::sync::atomic::Ordering::Relaxed) }
+
+/// Whether a finger presses, however wide the window is: a tablet, a computer whose screen was touched.
+pub fn touched(ui: &Ui) -> bool { phone() || crate::ctx::android() || cfg!(target_os = "ios") || ui.input(|i| i.has_touch_screen()) }
 /// A tool of the page's bar: a quiet icon on the desktop, a filled square under the thumb on a phone.
 pub fn tool_look() -> Look { if phone() { Look::Soft } else { Look::Ghost } }
 pub fn tool_size() -> f32 { if phone() { 44.0 } else { 36.0 } }
@@ -750,7 +753,8 @@ fn coast(ui: &mut Ui, id: &str) -> f32 {
 /// Filters that wrap onto the next line: outlined, the chosen one tinted with the accent. The index pressed.
 pub fn pills(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> {
     let mut pressed = None;
-    let pill = |name: &str, on: bool| press(Look::Chip { on }, vec![Bit::Text(name.into(), 14.0, 500, if on { ink() } else { ink3() })]).height(if phone() { 38.0 } else { 32.0 }).radius(8.0).padding(11.0, 0.0);
+    let h = if touched(ui) { 38.0 } else { 32.0 };
+    let pill = |name: &str, on: bool| press(Look::Chip { on }, vec![Bit::Text(name.into(), 14.0, 500, if on { ink() } else { ink3() })]).height(h).radius(8.0).padding(11.0, 0.0);
     if !phone() {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
