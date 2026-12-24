@@ -970,6 +970,9 @@ impl Page {
 
     /// Whether a try is being timed: the whole window then stops it.
     pub fn running(&self) -> bool { self.timer.phase == Phase::Running }
+    pub fn let_go(&mut self) { self.timer.cancel() }
+    /// Whether a training is on, with nothing over it: Space is its own.
+    pub fn pad(&self) -> bool { (self.zen || self.module.is_some()) && !self.open && !self.editing && !self.recap }
     pub fn busy(&self) -> bool { self.timer.needs_ticks() }
 
     /// How soon a time that counts changes, when nothing moves: the try's, or the module's when it goes by the minute.

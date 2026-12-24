@@ -243,6 +243,14 @@ impl Page {
     /// Whether the field is awaited, but not for long enough to say so.
     fn soon(&self) -> bool { self.daily_board.is_none() && self.now.saturating_duration_since(self.asked).as_secs_f32() < 0.3 }
 
+    /// Whether the page is a timer's pad, with nothing over it: Space is the timer's.
+    pub fn pad(&self, ctx: &Ctx) -> bool { (Self::tab(ctx) == Tab::Daily || self.racing()) && !self.menu_open && !self.chat_open }
+
+    pub fn let_go(&mut self, ctx: &Ctx) {
+        self.timer.cancel();
+        if let Some(p) = &mut self.tournaments.play { p.let_go(ctx) }
+    }
+
     pub fn busy(&self) -> bool { self.timer.needs_ticks() || !self.timing() && !self.held.is_empty() || matches!(self.duel, Duel::Searching { .. }) || self.soon() }
 
     /// How soon a time that counts changes, when nothing moves.

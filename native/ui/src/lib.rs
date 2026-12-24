@@ -75,6 +75,8 @@ enum Message {
     Live(LiveIn),
     Ble(BleIn),
     Go(Section),
+    /// What was held (a key, a finger) starts nothing.
+    LetGo,
     /// A phone's menu of the section's pages, opened or closed.
     SubMenu(shell::Menu),
     /// A choice made in that menu.
@@ -448,18 +450,32 @@ impl App {
         let events = ui.input(|i| i.events.clone());
         let came = Some(std::mem::take(&mut self.came)).filter(|c| c.len() == events.len());
         let when = |i: usize| came.as_ref().map_or(now, |c| c[i]);
+        // The window left, or a touch the system took: nothing will say that what is held is let go of. A key's own release
+        // may come with it (X11, Windows), which is not one's.
+        let cancelled = events.iter().any(|e| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. }));
+        let taken = cancelled || events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)));
+        // egui would believe the finger still down.
+        if cancelled { ui.input_mut(|i| i.pointer = Default::default()) }
+        // Tab gives the keys to a button: where Space is a timer's, it takes them back.
+        if events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Space, pressed: true, .. })) && !ui.ctx().text_edit_focused() && self.ask.is_none() && match self.section {
+            Section::Timer => self.timer.pad(&self.ctx),
+            Section::Training => self.training.pad(),
+            Section::Challenges => self.challenges.pad(&self.ctx),
+            _ => false,
+        } && let Some(id) = ui.memory(|m| m.focused()) { ui.memory_mut(|m| m.surrender_focus(id)) }
         // Keys typed in a field are the field's, but for those that open the search and move in what it found.
         let typing = ui.ctx().egui_wants_keyboard_input();
         let moves = |k: egui::Key| self.palette.is_some() && matches!(k, egui::Key::ArrowUp | egui::Key::ArrowDown | egui::Key::Enter | egui::Key::Escape);
         if typing { ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key, .. } if moves(*key)))) }
         for (i, event) in events.iter().enumerate() {
             if let egui::Event::Key { key, pressed, repeat, modifiers, .. } = *event {
-                if typing && !moves(key) && !(key == egui::Key::K && modifiers.command) { continue }
+                if typing && !moves(key) && !(key == egui::Key::K && modifiers.command) || taken && !pressed { continue }
                 let key = keyboard::of(key);
                 let key = Message::Key(if pressed { keyboard::Event::KeyPressed { key, modifiers: keyboard::Modifiers { command: modifiers.command, alt: modifiers.alt }, repeat } } else { keyboard::Event::KeyReleased { key } });
                 self.queue.push_back(Message::At(when(i), Box::new(key)));
             }
         }
+        if taken { self.queue.push_back(Message::LetGo) }
         for file in ui.input(|i| i.raw.dropped_files.clone()) {
             self.queue.push_back(Message::Dropped(file.path().to_path_buf()))
         }
@@ -641,9 +657,16 @@ impl App {
                 theme::apply_settings(&self.ctx.store.settings);
                 Task::none()
             }
+            Message::LetGo => {
+                self.timer.let_go();
+                self.training.let_go();
+                self.challenges.let_go(&self.ctx);
+                Task::none()
+            }
             Message::Go(s) => {
                 if s == Section::Devices { self.radio = true }
                 if s != self.section {
+                    self.timer.leave();
                     // The sections in the navigation's order, along the bottom of the window.
                     let place = |x: Section| shell::MAIN.iter().map(|m| m.0).chain(shell::REST.iter().map(|r| r.0)).position(|y| y == x).unwrap_or(0) as f32;
                     self.way = (place(s) - place(self.section)).signum();
@@ -699,8 +722,9 @@ impl App {
                 _ => Task::none(),
             },
             Message::Key(_) if self.ask.is_some() => Task::none(),
-            // Ctrl+K opens the search over the whole app, and closes it; while it is open it takes the keys.
-            Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Character(c), modifiers, .. }) if c == "k" && modifiers.command => self.update(Message::Palette(self.palette.is_none())),
+            // Ctrl+K opens the search over the whole app, and closes it; while it is open it takes the keys. A solve that runs
+            // is stopped by any key, this one too.
+            Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Character(c), modifiers, .. }) if c == "k" && modifiers.command && !(self.timer.running() || self.training.running() || self.challenges.beat().is_some()) => self.update(Message::Palette(self.palette.is_none())),
             Message::Key(keyboard::Event::KeyPressed { key, .. }) if self.palette.is_some() => {
                 use keyboard::key::Named as N;
                 let n = self.found(self.palette.as_deref().unwrap_or("")).len();
@@ -723,6 +747,7 @@ impl App {
             }
             Message::Key(_) if self.palette.is_some() => Task::none(),
             Message::Palette(open) => {
+                let _ = self.update(Message::LetGo);
                 self.palette = open.then(String::new);
                 self.palette_at = 0;
                 self.palette_m.to(open as u8 as f32);
@@ -854,10 +879,7 @@ impl App {
                 self.ctx.ble = Some(h);
                 Task::none()
             }
-            Message::Ble(BleIn::Report(r)) => {
-                self.smart(r);
-                Task::none()
-            }
+            Message::Ble(BleIn::Report(r)) => self.smart(r),
             Message::Live(LiveIn::Connected(sender)) => {
                 self.ctx.live = Some(sender);
                 Task::none()
@@ -930,7 +952,7 @@ impl App {
     }
 
     /// What the radio said: the smart cube's state follows it.
-    fn smart(&mut self, r: ble::Report) {
+    fn smart(&mut self, r: ble::Report) -> Task<Message> {
         use qbix_core::smart::Event;
         let sm = &mut self.ctx.smart;
         sm.revision += 1;
@@ -967,10 +989,11 @@ impl App {
             ble::Report::Cube(Event::Move { turn, at }) => {
                 if let Some(c) = &mut sm.cube { c.apply(&turn); }
                 sm.turns.push((turn.clone(), at));
-                self.timer.smart_turn(&turn, at, &mut self.ctx);
+                if self.section == Section::Timer { return self.timer.smart_turn(&turn, at, &mut self.ctx).map(Message::Timer) }
             }
             ble::Report::Cube(Event::Battery(b)) => sm.battery = Some(b),
-            ble::Report::Cube(Event::Orientation(_)) => sm.revision -= 1,
+            // Its gyroscope serves nothing yet: the radio keeps it.
+            ble::Report::Cube(Event::Orientation(_)) => {}
             ble::Report::Disconnected(e) => {
                 let was = sm.name.take();
                 sm.cube = None;
@@ -979,6 +1002,7 @@ impl App {
                 if let Some(name) = was { self.ctx.toast(e.unwrap_or_else(|| qbix_core::tf("{0} disconnected", &[&name]))) }
             }
         }
+        Task::none()
     }
 
     fn sync_failed(&mut self, ids: &[String], e: ApiError) {

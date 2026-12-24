@@ -38,6 +38,8 @@ Steps
   seek 300,400 TEXT   what is there scrolled until the text is shown
   key space           a key pressed and let go: space escape enter up down left right back backspace, or a letter
   hold space | free space
+  taken               the system takes the finger that is down
+  away                the window loses the keys
   type TEXT           typed in the field that has the focus
   size 392x844        the window resized
   shot NAME           the window as it is → NAME.png

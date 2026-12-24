@@ -306,6 +306,16 @@ impl Stage {
                 self.key(rest, what == "hold")?;
                 self.frame();
             }
+            "taken" => {
+                // As egui-winit says it: the button is never let go of.
+                self.events.push(Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase: TouchPhase::Cancel, pos: self.pointer, force: None });
+                self.events.push(Event::PointerGone);
+                self.frame();
+            }
+            "away" => {
+                self.events.push(Event::WindowFocused(false));
+                self.frame();
+            }
             "type" => {
                 self.events.push(Event::Text(rest.into()));
                 self.frame();

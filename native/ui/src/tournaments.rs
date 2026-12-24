@@ -199,6 +199,12 @@ impl Play {
         self.timer_phase(ctx);
     }
 
+    pub fn let_go(&mut self, ctx: &Ctx) {
+        if !matches!(self.timer.phase, Phase::Holding | Phase::Ready) { return }
+        self.timer.cancel();
+        self.timer_phase(ctx);
+    }
+
     pub fn penalty(&mut self, p: Penalty, ctx: &Ctx) {
         let Some(seat) = self.seat else { return };
         if let Some(last) = self.solves().last() {
@@ -215,7 +221,7 @@ impl Play {
     pub fn key(&mut self, event: &keyboard::Event, ctx: &Ctx) {
         match event {
             keyboard::Event::KeyPressed { repeat: false, key, .. } if self.timer.phase == Phase::Running || *key == Key::Named(Named::Space) => self.press(ctx),
-            keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. } => self.timer.cancel(),
+            keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. } => self.let_go(ctx),
             keyboard::Event::KeyReleased { key: Key::Named(Named::Space), .. } => self.release(ctx),
             _ => {}
         }

@@ -130,17 +130,18 @@ const QIYI_KEY: [u8; 16] = [87, 177, 249, 171, 205, 90, 232, 167, 156, 185, 140,
 #[derive(Default)]
 struct CubeClock {
     offset: Option<i64>,
+    /// The last turn's time, by the cube and as it was given.
+    last: (i64, i64),
 }
 
 impl CubeClock {
+    /// The two clocks drift apart: they are set together again after a pause, never between the turns of a solve, which
+    /// would last that much more. A lag of ten seconds is not the radio's: the cube's clock was set back.
     fn at(&mut self, cube: i64, local: i64) -> i64 {
-        let off = *self.offset.get_or_insert(local - cube);
-        let mut at = cube + off;
-        if (at - local).abs() > 2000 {
-            self.offset = Some(local - cube);
-            at = local;
-        }
-        at.min(local)
+        if cube - self.last.0 > 5_000 || self.offset.is_some_and(|o| (cube + o - local).abs() > 10_000) { self.offset = None }
+        let at = (cube + *self.offset.get_or_insert(local - cube)).max(self.last.1);
+        self.last = (cube, at);
+        at
     }
 }
 
@@ -263,6 +264,14 @@ impl GanGen34 {
             events.push(Event::Move { turn, at });
             self.last = next;
         }
+        // A turn the cube says again comes without its time: it was no later than the next one.
+        let mut after = i64::MAX;
+        for e in events.iter_mut().rev() {
+            if let Event::Move { at, .. } = e {
+                *at = after.min(*at);
+                after = *at;
+            }
+        }
         if self.waiting.len() > 16 {
             self.waiting.clear();
             self.last = -1;
@@ -323,7 +332,7 @@ impl Decoder for GanGen34 {
             return gan_state(&m, o + 32, 2).map(Event::Facelets).into_iter().collect();
         }
         if !self.gen4 && kind == 0x10 { return vec![Event::Battery(m[3].min(100))] }
-        if self.gen4 && kind == 0xef { return vec![Event::Battery(m[1 + length].min(100))] }
+        if self.gen4 && kind == 0xef { return m.get(1 + length).map(|b| Event::Battery((*b).min(100))).into_iter().collect() }
         if self.gen4 && kind == 0xec {
             return vec![Event::Orientation(self.gyro.orientation(signed15(bits(&m, 32, 16)), signed15(bits(&m, 48, 16)), signed15(bits(&m, 64, 16)), signed15(bits(&m, 16, 16))))];
         }
@@ -345,7 +354,7 @@ impl Decoder for MoYu32 {
         if data.len() < 16 { return vec![] }
         let m = self.cipher.decrypt(data);
         match m[0] {
-            163 => {
+            163 if m.len() > 19 => {
                 let mut f = String::new();
                 for face in [2usize, 5, 0, 3, 4, 1] {
                     for j in 0..8 {
@@ -430,7 +439,7 @@ impl Decoder for QiYi {
         vec![(0, qiyi_frame(&c))]
     }
     fn receive(&mut self, _: usize, data: &[u8], at: i64, out: &mut Vec<(usize, Vec<u8>)>) -> Vec<Event> {
-        let Some(m) = qiyi_open(data) else { return vec![] };
+        let Some(m) = qiyi_open(data).filter(|m| m.len() >= 36) else { return vec![] };
         let op = m[2];
         let ts = be32(&m, 3);
         let ack = |out: &mut Vec<(usize, Vec<u8>)>| out.push((0, qiyi_frame(&m[2..7])));
@@ -523,6 +532,7 @@ impl Decoder for GoCube {
                 let mut i = 3;
                 while i < n - 4 {
                     let c = d[i] as usize;
+                    if c >= 12 { break }
                     events.push(Event::Move { turn: format!("{}{}", &"BFUDRL"[c >> 1..(c >> 1) + 1], if c & 1 != 0 { "'" } else { "" }), at });
                     i += 2;
                 }
@@ -700,5 +710,98 @@ mod tests {
         let mut r = crate::cube::Cube::solved(3);
         r.apply("R");
         assert_eq!(&facelets_of(&r)[..9], "UUFUUFUUF");
+    }
+
+    /// What a cube says, as it is before the cipher.
+    fn sealed(protocol: &str, m: &[u8]) -> Vec<u8> {
+        match protocol {
+            "gan-gen2" | "gan-gen3" | "gan-gen4" => MacCipher::new(&GAN_KEY, &GAN_IV, &[0; 6]).encrypt(m),
+            "moyu32" => MacCipher::new(&MOYU32_KEY, &MOYU32_IV, &[0; 6]).encrypt(m),
+            "qiyi" => {
+                let mut d = qiyi_open(&qiyi_frame(m)).map_or(vec![], |_| qiyi_frame(m));
+                d.truncate(d.len() / 16 * 16);
+                d
+            }
+            "gocube" => {
+                let mut d = vec![0x2a, m.len() as u8];
+                d.extend(m);
+                d.push(d.iter().fold(0u8, |a, b| a.wrapping_add(*b)));
+                d.extend([0x0d, 0x0a]);
+                d
+            }
+            _ => m.to_vec(),
+        }
+    }
+
+    #[test]
+    fn nothing_a_cube_says_ends_the_radio() {
+        // A wrong identifier typed decrypts to anything: whatever it is, it is only not a cube.
+        let mut seed = 7u64;
+        let mut byte = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as u8
+        };
+        for p in protocols() {
+            let kinds: &[u8] = match p.id {
+                "gan-gen2" => &[0x10, 0x20, 0x40, 0x90],
+                "gan-gen3" => &[0x55],
+                "gan-gen4" => &[0x01, 0xd1, 0xed, 0xef, 0xec],
+                "moyu32" => &[163, 164, 165],
+                "qiyi" => &[0],
+                _ => &[1, 2, 5],
+            };
+            for turn in 0..20_000 {
+                let mut d = decoder(p.id, "", None).unwrap();
+                for _ in 0..3 {
+                    let mut m: Vec<u8> = (0..turn % 100 + if p.id.starts_with("gan") || p.id == "moyu32" { 16 } else { 1 }).map(|_| byte()).collect();
+                    m[0] = kinds[byte() as usize % kinds.len()];
+                    if p.id == "qiyi" { m[0] = [2, 3, 5][byte() as usize % 3] }
+                    d.receive(byte() as usize % 2, &sealed(p.id, &m), 1_000, &mut vec![]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_solve_lasts_what_the_cube_measured() {
+        // One slow by a hundredth, used for ten minutes: a pause of 20 s, then a solve of 60 turns in 30 s, again and again.
+        let (mut c, mut cube, mut local) = (CubeClock::default(), 0i64, 1_000_000i64);
+        for _ in 0..12 {
+            (cube, local) = (cube + 19_800, local + 20_000);
+            let first = c.at(cube, local);
+            let mut last = first;
+            for i in 0..60 {
+                (cube, local) = (cube + 495, local + 500);
+                // The radio is late by up to 80 ms, and once by 3 s.
+                let late = if i == 30 { 3_000 } else { i * 37 % 80 };
+                let at = c.at(cube, local + late);
+                assert!(at >= last);
+                last = at;
+            }
+            assert_eq!(last - first, 29_700);
+        }
+    }
+
+    #[test]
+    fn a_turn_said_again_comes_before_the_next() {
+        let mut d = decoder("gan-gen4", "GAN", None).unwrap();
+        // The first state says the serial; it need not be a cube.
+        let mut state = message(20, &[0xed, 17, 10, 0]);
+        state[4..].fill(0);
+        let mut out = vec![];
+        d.receive(0, &sealed("gan-gen4", &state), 1_000, &mut out);
+        let turned = |serial: u8, ms: u32| {
+            let mut m = message(20, &[0x01, 9]);
+            m[2..6].copy_from_slice(&ms.to_le_bytes());
+            m[6] = serial;
+            m[8] = 2;
+            sealed("gan-gen4", &m)
+        };
+        let ats = |events: Vec<Event>| events.into_iter().filter_map(|e| if let Event::Move { at, .. } = e { Some(at) } else { None }).collect::<Vec<_>>();
+        assert_eq!(ats(d.receive(0, &turned(11, 100), 2_000, &mut out)), [2_000]);
+        // The twelfth is lost: the thirteenth waits for it.
+        assert!(ats(d.receive(0, &turned(13, 400), 2_300, &mut out)).is_empty());
+        let again = message(20, &[0xd1, 2, 12, 0x11]);
+        assert_eq!(ats(d.receive(0, &sealed("gan-gen4", &again), 2_500, &mut out)), [2_300, 2_300]);
     }
 }

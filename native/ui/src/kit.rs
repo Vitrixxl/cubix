@@ -1037,7 +1037,9 @@ pub fn hold(ui: &mut Ui, rect: Rect, id: &str) -> (bool, bool) {
     // still is a long press to egui, which forgets the press it began, though nothing was released.
     let down = if was { ui.input(|i| i.pointer.any_down()) } else { response.is_pointer_button_down_on() };
     ui.data_mut(|d| d.insert_temp(key, down));
-    (down && !was, was && !down)
+    // Down and up again before the frame: both at once.
+    let tapped = !was && !down && response.clicked();
+    (down && !was || tapped, was && !down || tapped)
 }
 
 /// A card that is a timer's pad: drawn with its content centred, the presses on it reported as (began, ended). The
@@ -1174,5 +1176,22 @@ mod tests {
                 assert!((told - made).abs() < 0.05, "{c} at {size}: {told}, {made}");
             }
         });
+    }
+
+    #[test]
+    fn a_tap_shorter_than_a_frame_is_a_press() {
+        let ctx = egui::Context::default();
+        let button = |pressed| egui::Event::PointerButton { pos: egui::pos2(50.0, 50.0), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let frame = |events: Vec<egui::Event>| {
+            let mut told = (false, false);
+            let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(100.0, 100.0))), events, ..Default::default() }, |ui| told = hold(ui, ui.max_rect(), "pad"));
+            told
+        };
+        frame(vec![]);
+        frame(vec![egui::Event::PointerMoved(egui::pos2(50.0, 50.0))]);
+        assert_eq!(frame(vec![button(true)]), (true, false));
+        assert_eq!(frame(vec![button(false)]), (false, true));
+        assert_eq!(frame(vec![button(true), button(false)]), (true, true));
+        assert_eq!(frame(vec![]), (false, false));
     }
 }
