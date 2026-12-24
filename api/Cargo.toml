@@ -1,0 +1,30 @@
+[package]
+name = "cubix-api"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+argon2 = "0.5"
+base64ct = { version = "1", features = ["alloc"] }
+flate2 = "1"
+getrandom = "0.4"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+httpdate = "1"
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
+libc = "0.2"
+rand = { version = "0.8", optional = true }
+ring = "0.17"
+rusqlite = { version = "0.44", features = ["bundled"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+ureq = { version = "3", default-features = false, features = ["gzip", "rustls"] }
+
+[features]
+# `cubix-api seed`: development data, for compose.dev.yaml. Never in production images.
+seed = ["dep:rand"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
