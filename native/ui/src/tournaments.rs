@@ -253,7 +253,7 @@ impl Play {
         let points = |i: usize| if matches!(status, "done" | "cancelled") { tally(m)[i] } else { score["points"][i].as_i64().unwrap_or(0) };
         let solves = self.solves();
         let current = self.current();
-        let running = self.timer.needs_ticks();
+        let running = self.timing();
         let time = |r: &Value| r.as_object().map(|r| fmt_solve(r.get("ms").and_then(Value::as_f64).unwrap_or(0.0) as u64, serde_json::from_value(r.get("penalty").cloned().unwrap_or(json!("none"))).unwrap_or_default()));
         let result = |x: &Value, k: usize| time(&x["results"][k]).unwrap_or_else(|| "–".into());
         let (over, watching) = (matches!(status, "done" | "cancelled"), self.seat.is_none());

@@ -24,11 +24,15 @@ use qbix_core::time::{Penalty, fmt_solve, fmt_time};
 use qbix_core::timer::{Phase, Stop, Timer};
 use qbix_core::training::{self, CaseStats};
 use qbix_core::{routine, steps, t, tf};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+mod ending;
 mod evolution;
+mod swap;
 mod wide;
+
+use swap::{lying, swap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -182,7 +186,17 @@ pub struct Page {
     focus: Spring,
     hold: Spring,
     ready: Spring,
-    swap: Spring,
+    /// How high the colour stands under a training that runs, what lies on it going with it, and how much of it is left as
+    /// a hold or a count empties it; the page and the window they were last set for.
+    high: Spring,
+    fill: Spring,
+    placed: Option<(i32, f32, f32)>,
+    /// How far in the trainings under way it is: what follows comes in from the right, what is done again from the left.
+    depth: i32,
+    /// A state was asked for and is not there yet: the one before still shows.
+    waiting: bool,
+    /// The last try was made: its press goes on to the figures.
+    ended: bool,
     now: Instant,
     stats: std::sync::Arc<training::Stats>,
     /// The daily module running.
@@ -200,12 +214,14 @@ pub struct Page {
     /// The training the module running is a part of, and the one being edited.
     course: Option<Course>,
     draft: Option<Training>,
-    /// The cases of the module being edited, from each of where they can come.
-    pools: crate::ctx::Memo<Module, [Vec<String>; 4]>,
     /// How many cases are due for a review, by the second.
     due: crate::ctx::Memo<i64, usize>,
+    /// The cases of the module being edited, from each of where they can come: by its puzzle, whether only learned ones are
+    /// chosen, and those chosen.
+    pools: crate::ctx::Memo<(String, bool, u64), [Vec<String>; 4]>,
     /// The tries of what is trained now (a case, a step).
     tries_of: crate::ctx::Memo<(Kind, String, Option<Context>), Vec<(i64, Option<f64>)>>,
+    given: crate::ctx::Memo<(String, Option<&'static str>, bool), Given>,
     choice: crate::ctx::Memo<(String, Option<&'static str>, bool, u64), Choice>,
     /// The setup open again, or begun (a puzzle without a plan shows it from its defaults until then).
     setup: Option<Setup>,
@@ -257,6 +273,24 @@ impl Setup {
     }
 }
 
+/// What lies on the colour with a time (`Page::board`).
+struct Board {
+    digits: String,
+    running: bool,
+    /// What all of it is about: another one, and it changes whole.
+    key: u64,
+    /// The tries shown beside the words, the last one just made or not, and how far it is from the one before.
+    tries: Vec<(i64, Option<f64>)>,
+    just: bool,
+    change: Option<(String, fn() -> Color)>,
+    /// How much of the width the tries have.
+    share: f32,
+    /// Where the words end, on a phone.
+    foot: f32,
+    /// What to do next, and whether it is what a press does now.
+    hint: Option<(String, bool)>,
+}
+
 /// A question of the setup: its place among them, what goes back to the one before, what leaves them.
 struct Ask {
     title: String,
@@ -266,15 +300,32 @@ struct Ask {
     leave: (String, Msg),
 }
 
-/// What the choice of the cases comes to, worked out once for all that shows it: thousands can be chosen.
-struct Choice {
-    pool: Vec<String>,
-    chosen: HashSet<String>,
+/// Where a module's cases can come from.
+const FROM: [(&str, &str); 4] = [("learned", "Learned"), ("slowest", "Slowest"), ("due", "Due for review"), ("picked", "My choice")];
+
+/// What there is to choose cases from, whatever is chosen. A case is told by its place in the catalogue: there are
+/// thousands, and one more chosen must not make the screen wait for all of them to be looked for by name.
+struct Given {
+    is_learned: Vec<bool>,
     learned: Vec<String>,
     recommended: Vec<String>,
+    /// The sets, under their headings, and the cases each gives.
+    groups: Vec<(String, Vec<(&'static qbix_core::catalog::Set, Vec<usize>)>)>,
+}
+
+/// What the choice of the cases comes to, worked out once for all that shows it.
+struct Choice {
+    given: std::rc::Rc<Given>,
+    pool: std::rc::Rc<Vec<String>>,
+    /// Whether each case of the catalogue is chosen.
+    chosen: Vec<bool>,
     /// The sets to choose from, under their headings: how many of each one's cases are chosen, out of how many it gives.
     groups: Vec<(String, Vec<(&'static qbix_core::catalog::Set, usize, usize)>)>,
     by_set: Vec<(String, usize)>,
+}
+
+impl Choice {
+    fn has(&self, case: &str) -> bool { catalog().place(case).is_some_and(|i| self.chosen[i]) }
 }
 
 /// A case drawn over the time, as large as the room it is given.
@@ -311,7 +362,12 @@ impl Page {
             focus: Spring::smooth(0.0),
             hold: Spring::quick(0.0),
             ready: Spring::quick(0.0),
-            swap: Spring::smooth(1.0),
+            high: Spring::dialog(0.0),
+            fill: Spring::dialog(1.0),
+            placed: None,
+            depth: 0,
+            waiting: false,
+            ended: false,
             now: qbix_core::clock::now(),
             stats: Default::default(),
             module: None,
@@ -325,6 +381,7 @@ impl Page {
             draft: None,
             pools: Default::default(),
             due: Default::default(),
+            given: Default::default(),
             choice: Default::default(),
             tries_of: Default::default(),
             setup: None,
@@ -380,45 +437,62 @@ impl Page {
         self.setup.is_some() || (ctx.store.settings.module.is_none() && routine::plan(&ctx.store, &Self::puzzle(ctx)).is_none() && Self::method(ctx).is_some())
     }
 
-    pub fn pool(ctx: &Ctx) -> Vec<String> {
-        let only_learned = Self::only_learned(ctx);
-        // A case the catalog no longer has (renamed, removed) is left out.
-        Self::picked(ctx).into_iter().filter(|id| catalog().case(id).is_some() && (!only_learned || ctx.store.is_learned(id))).collect()
-    }
-
-    fn choice(&self, ctx: &Ctx) -> std::rc::Rc<Choice> {
+    fn given(&self, ctx: &Ctx) -> std::rc::Rc<Given> {
         let (puzzle, only_learned) = (Self::puzzle(ctx), Self::only_learned(ctx));
-        self.choice.get(ctx, (puzzle.clone(), Self::method(ctx).map(|m| m.id.as_str()), only_learned, egui::util::hash(ctx.store.settings.picked())), || {
-            let pool = Self::pool(ctx);
-            let chosen: HashSet<String> = pool.iter().cloned().collect();
+        self.given.get(ctx, (puzzle.clone(), Self::method(ctx).map(|m| m.id.as_str()), only_learned), || {
+            let cat = catalog();
+            let mut learned: Vec<usize> = ctx.store.learned.keys().filter_map(|id| cat.place(id)).collect();
+            learned.sort_unstable();
+            let mut is_learned = vec![false; cat.cases.len()];
+            for &i in &learned { is_learned[i] = true }
             // A set counts its learned cases only, when those are chosen from; one without any is left out.
-            let count = |s: &'static qbix_core::catalog::Set| {
-                let cases = || catalog().cases_of_set(&s.id).filter(|c| !only_learned || ctx.store.is_learned(&c.id));
-                (s, cases().filter(|c| chosen.contains(&c.id)).count(), cases().count())
-            };
-            Choice {
-                learned: catalog().cases.iter().filter(|c| c.puzzle() == puzzle && ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect(),
+            let of = |s: &'static qbix_core::catalog::Set| (s, cat.cases_of_set(&s.id).filter_map(|c| cat.place(&c.id)).filter(|&i| !only_learned || is_learned[i]).collect::<Vec<_>>());
+            Given {
+                groups: Self::groups(ctx).into_iter().map(|(name, sets)| (name, sets.into_iter().map(of).filter(|s| !s.1.is_empty()).collect::<Vec<_>>())).filter(|g| !g.1.is_empty()).collect(),
+                learned: learned.into_iter().map(|i| &cat.cases[i]).filter(|c| c.puzzle() == puzzle).map(|c| c.id.clone()).collect(),
                 recommended: training::recommend(&ctx.store, &ctx.stats(), 8).into_iter().map(|r| r.0).collect(),
-                groups: Self::groups(ctx).into_iter().map(|(name, sets)| (name, sets.into_iter().map(count).filter(|s| s.2 > 0).collect::<Vec<_>>())).filter(|g| !g.1.is_empty()).collect(),
-                by_set: Self::by_set(&pool),
-                pool,
-                chosen,
+                is_learned,
             }
         })
     }
 
-    /// How many cases of each set there are among `ids`, the most first.
-    fn by_set(ids: &[String]) -> Vec<(String, usize)> {
-        let mut of: HashMap<&str, usize> = HashMap::new();
-        let mut order: Vec<&str> = vec![];
-        for c in ids.iter().filter_map(|id| catalog().case(id)) {
-            let n = of.entry(&c.set_label).or_default();
-            if *n == 0 { order.push(&c.set_label) }
-            *n += 1;
+    fn choice(&self, ctx: &Ctx) -> std::rc::Rc<Choice> {
+        let only_learned = Self::only_learned(ctx);
+        self.choice.get(ctx, (Self::puzzle(ctx), Self::method(ctx).map(|m| m.id.as_str()), only_learned, egui::util::hash(ctx.store.settings.picked())), || {
+            let (cat, given) = (catalog(), self.given(ctx));
+            // A case the catalog no longer has (renamed, removed) is left out.
+            let picked: Vec<usize> = ctx.store.settings.picked().iter().filter_map(|id| cat.place(id)).filter(|&i| !only_learned || given.is_learned[i]).collect();
+            let mut chosen = vec![false; cat.cases.len()];
+            for &i in &picked { chosen[i] = true }
+            Choice {
+                groups: given.groups.iter().map(|(name, sets)| (name.clone(), sets.iter().map(|(s, cases)| (*s, cases.iter().filter(|&&i| chosen[i]).count(), cases.len())).collect())).collect(),
+                by_set: Self::by_set(picked.iter().map(|&i| &cat.cases[i])),
+                pool: std::rc::Rc::new(picked.iter().map(|&i| cat.cases[i].id.clone()).collect()),
+                chosen,
+                given,
+            }
+        })
+    }
+
+    /// How many cases of each set there are among `cases`, the most first.
+    fn by_set(cases: impl Iterator<Item = &'static Case>) -> Vec<(String, usize)> {
+        let mut list: Vec<(&str, usize)> = vec![];
+        let mut at = 0;
+        for c in cases {
+            // Most often of the same set as the one before.
+            if list.get(at).is_none_or(|x| x.0 != c.set_label) {
+                at = list.iter().position(|x| x.0 == c.set_label).unwrap_or(list.len());
+                if at == list.len() { list.push((&c.set_label, 0)) }
+            }
+            list[at].1 += 1;
         }
-        let mut list: Vec<(String, usize)> = order.into_iter().map(|s| (s.to_string(), of[s])).collect();
         list.sort_by_key(|x| std::cmp::Reverse(x.1));
-        list
+        list.into_iter().map(|(s, n)| (s.to_string(), n)).collect()
+    }
+
+    /// The cases the module edited has from each of where they can come, in the order of `FROM`.
+    fn pools(&self, ctx: &Ctx, m: &Module) -> std::rc::Rc<[Vec<String>; 4]> {
+        self.pools.get(ctx, (m.puzzle.clone(), Self::only_learned(ctx), egui::util::hash(&m.cases)), || FROM.map(|(from, _)| Module { from: from.into(), ..m.clone() }.pool(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64)))
     }
 
     /// `list` in as many lines as there is room for, the last ones together.
@@ -431,17 +505,14 @@ impl Page {
         list
     }
 
-    /// The cases chosen, learned or not: while the learned ones only are trained, the others wait in it.
-    fn picked(ctx: &Ctx) -> Vec<String> { ctx.store.settings.picked().to_vec() }
-
     /// The cases this round draws from: the pool, or the cases due for a review.
-    fn round(&self, ctx: &Ctx) -> Vec<String> {
-        if let Some(m) = &ctx.store.settings.module { return m.pool(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64) }
+    fn round(&self, ctx: &Ctx) -> std::rc::Rc<Vec<String>> {
+        if let Some(m) = &ctx.store.settings.module { return m.pool(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64).into() }
         match (self.acts(ctx), self.module) {
-            (_, Some("learn")) => routine::learn_pool(&ctx.store),
-            (_, Some("recog")) => routine::recog_pool(&ctx.store, &Self::puzzle(ctx)),
-            (Kind::Review, _) => training::due_cases(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64).into_iter().filter(|id| catalog().case(id).is_some_and(|c| c.puzzle() == Self::puzzle(ctx))).collect(),
-            _ => Self::pool(ctx),
+            (_, Some("learn")) => routine::learn_pool(&ctx.store).into(),
+            (_, Some("recog")) => routine::recog_pool(&ctx.store, &Self::puzzle(ctx)).into(),
+            (Kind::Review, _) => training::due_cases(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64).into_iter().filter(|id| catalog().case(id).is_some_and(|c| c.puzzle() == Self::puzzle(ctx))).collect::<Vec<_>>().into(),
+            _ => self.choice(ctx).pool.clone(),
         }
     }
 
@@ -471,7 +542,7 @@ impl Page {
     }
 
     fn next(&mut self, ctx: &mut Ctx) -> Task<Msg> {
-        if self.reached(ctx) { return self.finish(ctx) }
+        if self.last_one(ctx) { return self.finish(ctx) }
         if !self.scramble.is_empty() || self.current.is_some() {
             if self.past.len() >= 50 { self.past.remove(0); }
             self.past.push(Past { current: self.current.clone(), scramble: self.scramble.clone(), auf: self.auf.clone(), revealed: self.revealed, solutions: self.solutions.clone(), last: self.last });
@@ -480,11 +551,11 @@ impl Page {
         self.solutions = None;
         self.timer.reset();
         self.last = None;
-        self.shown_at = qbix_core::clock::now();
+        // Its time runs from when it stands there.
+        self.shown_at = qbix_core::clock::now() + swap::STANDS;
         self.armed = false;
         self.asked += 1;
-        self.swap.set(0.0);
-        self.swap.to(1.0);
+        self.waiting = matches!(self.acts(ctx), Kind::Average | Kind::Blind | Kind::Steps);
         if matches!(self.acts(ctx), Kind::Daily | Kind::Modules) {
             self.current = None;
             self.scramble.clear();
@@ -543,7 +614,7 @@ impl Page {
     fn session(&mut self, ctx: &mut Ctx) -> i64 {
         if let Some(s) = self.session.filter(|s| ctx.store.session_row(*s).is_some()) { return s }
         let c = Context::new(&Self::puzzle(ctx), "standard", "case");
-        let id = ctx.store.new_session("training", &c, Self::pool(ctx), None);
+        let id = ctx.store.new_session("training", &c, self.choice(ctx).pool.to_vec(), None);
         self.session = Some(id);
         id
     }
@@ -552,9 +623,9 @@ impl Page {
         if self.acts(ctx) == Kind::Average {
             routine::today_mut(&mut ctx.store).avg.push((stop.ms, stop.penalty));
             routine::settle(&mut ctx.store);
-            self.revealed = true;
+            (self.revealed, self.ended) = (true, routine::done(&ctx.store, "avg"));
             ctx.changed();
-            return if routine::done(&ctx.store, "avg") { self.finish(ctx) } else { Task::none() };
+            return Task::none();
         }
         let new = NewSolve { time_ms: stop.ms, penalty: stop.penalty, scramble: Some(self.scramble.clone()), case_id: self.current.clone(), ..Default::default() };
         let id = if self.acts(ctx) == Kind::Steps {
@@ -570,14 +641,21 @@ impl Page {
         self.revealed = true;
         self.solves.push(id);
         self.count(ctx);
-        let ended = self.module == Some("learn") && {
-            let ended = routine::learn_tried(&mut ctx.store);
+        if self.module == Some("learn") {
+            self.ended = routine::learn_tried(&mut ctx.store);
             if routine::today(&ctx.store).learn == routine::LEARN_ALONE { ctx.toast(t("Now among the cases you already know")) }
-            ended
-        };
+        }
         ctx.changed();
         self.refresh_stats(ctx);
-        if ended { self.finish(ctx) } else { Task::none() }
+        self.solve(ctx)
+    }
+
+    /// The shortest solutions of the state shown, worked out once they are to be seen.
+    fn solve(&self, ctx: &Ctx) -> Task<Msg> {
+        let (spec, _) = self.target(ctx);
+        if self.acts(ctx) != Kind::Steps || !self.revealed || self.solutions.is_some() || self.waiting || !steps::has_solutions(spec) { return Task::none() }
+        let (asked, scramble) = (self.asked, self.scramble.clone());
+        Task::perform(crate::ctx::spawn(move || steps::solutions(&scramble, spec, 4)), move |r| Msg::Solutions(asked, r))
     }
 
     /// A daily module starts: its cases drawn, its first try ready.
@@ -590,7 +668,7 @@ impl Page {
             return Task::none();
         }
         self.module = Some(module);
-        (self.open, self.recap) = (false, false);
+        (self.open, self.recap, self.ended) = (false, false, false);
         (self.known, self.missed) = (0, 0);
         self.tries.clear();
         self.current = None;
@@ -696,7 +774,8 @@ impl Page {
         self.scramble.clear();
         self.timer.reset();
         // The figures, and what follows when something does: the next module is never started unasked.
-        self.recap = true;
+        (self.recap, self.ended) = (true, false);
+        self.depth += 1;
         Task::none()
     }
 
@@ -709,7 +788,7 @@ impl Page {
             (self.shown_at, self.answered_at, self.counted_at) = (self.shown_at + away, self.answered_at + away, self.counted_at + away);
             if let Some(c) = &mut self.course { c.since += away }
         }
-        for s in [&mut self.menu, &mut self.focus, &mut self.hold, &mut self.ready, &mut self.swap] {
+        for s in [&mut self.menu, &mut self.focus, &mut self.hold, &mut self.ready, &mut self.high, &mut self.fill] {
             moving |= s.step(dt);
         }
         let mut task = Task::none();
@@ -733,7 +812,7 @@ impl Page {
                 }
             }
         }
-        self.follow();
+        self.follow(ctx);
         (moving || self.timer.needs_ticks(), task)
     }
 
@@ -778,11 +857,44 @@ impl Page {
         self.next(ctx)
     }
 
-    fn follow(&mut self) {
+    /// Where all that moves goes, from what is going on. Nothing does once a time runs: what was around the try has left
+    /// as it was held, and comes back after it.
+    fn follow(&mut self, ctx: &Ctx) {
         let phase = self.timer.phase;
-        self.hold.to((phase == Phase::Holding) as u8 as f32);
-        self.ready.to((phase == Phase::Ready) as u8 as f32);
-        self.focus.to((phase == Phase::Running) as u8 as f32);
+        let held = self.timer.held(self.now).powi(2);
+        if phase == Phase::Running {
+            for (s, at) in [(&mut self.hold, 0.0), (&mut self.ready, 0.0), (&mut self.focus, 1.0)] { s.set(at) }
+        } else {
+            self.hold.to((phase == Phase::Holding) as u8 as f32);
+            self.ready.to((phase == Phase::Ready) as u8 as f32);
+            if held > 0.0 && held >= self.focus.value { self.focus.set(held) } else { self.focus.to(0.0) }
+        }
+        let high = self.rest(ctx, self.module);
+        // On a page that comes in, in a window of another size, all is already in its place.
+        let place = (self.zen || self.module.is_some() || self.recap).then_some((self.depth, ctx.width, ctx.height));
+        if place.is_none() || self.placed != place || phase == Phase::Running { self.high.set(high) } else { self.high.to(high) }
+        match self.left(ctx) {
+            Some(share) => self.fill.set(share),
+            None if self.placed != place => self.fill.set(1.0),
+            None => self.fill.to(1.0),
+        }
+        self.placed = place;
+    }
+
+    /// How much of the colour is left under a training that runs: a hold empties it until the try is over, a case shown for
+    /// some seconds as they go; none where neither does.
+    fn left(&self, ctx: &Ctx) -> Option<f32> {
+        if self.recap { return None }
+        if self.timed(ctx, self.module) {
+            return match self.timer.phase {
+                Phase::Idle | Phase::Stopped | Phase::Inspecting => None,
+                Phase::Running => Some(0.0),
+                _ => Some(1.0 - self.timer.held(self.now)),
+            };
+        }
+        let seconds = Self::seconds(ctx);
+        let recognition = self.acts(ctx) == Kind::Recognition && (self.zen || self.module.is_some());
+        (recognition && !self.revealed && seconds > 0).then(|| 1.0 - ((self.now - self.shown_at).as_secs_f32() / seconds as f32).clamp(0.0, 1.0))
     }
 
     /// Whether a try is being timed: the whole window then stops it.
@@ -818,6 +930,8 @@ impl Page {
             Msg::Release => {
                 if let Some(stop) = self.timer.release(now) { task = self.stopped(stop, ctx) }
             }
+            // The state asked for is on its way: asked again, or judged, it would be the one before.
+            Msg::Next | Msg::Found(_) if self.waiting && !self.scramble.is_empty() => {}
             // A press meant for the case whose time just ran out does not skip its answer.
             Msg::Next if self.acts(ctx) == Kind::Recognition && self.tries.last().is_some_and(|x| x.2) && now - self.answered_at < Duration::from_millis(400) => {}
             Msg::Next if self.acts(ctx) == Kind::Recognition => task = self.recog_next(ctx),
@@ -829,15 +943,9 @@ impl Page {
                 }
                 task = self.next(ctx)
             }
-            // No state drawn yet: its solutions would be those of a solved cube.
-            Msg::Reveal if self.acts(ctx) == Kind::Steps && self.scramble.is_empty() => {}
             Msg::Reveal => {
                 self.revealed = !self.revealed;
-                if self.acts(ctx) == Kind::Steps && self.solutions.is_none() {
-                    let (s, _) = self.target(ctx);
-                    let (asked, scramble) = (self.asked, self.scramble.clone());
-                    task = Task::perform(crate::ctx::spawn(move || steps::solutions(&scramble, s, 4)), move |r| Msg::Solutions(asked, r));
-                }
+                task = self.solve(ctx);
             }
             Msg::Drawer(Some(p)) if self.open && self.pane == p => self.open = false,
             Msg::Drawer(Some(p)) => {
@@ -863,19 +971,21 @@ impl Page {
                 self.current = None;
                 task = self.next(ctx);
             }
+            // Those chosen, learned or not: while the learned ones only are trained, the others wait among them.
             Msg::ToggleSet(set) => {
-                let mut pool = Self::picked(ctx);
                 let only_learned = Self::only_learned(ctx);
-                let ids: Vec<String> = catalog().cases_of_set(&set).filter(|c| !only_learned || ctx.store.is_learned(&c.id)).map(|c| c.id.clone()).collect();
-                let has: HashSet<String> = pool.iter().cloned().collect();
-                if ids.iter().all(|id| has.contains(id)) {
-                    let gone: HashSet<String> = ids.into_iter().collect();
-                    pool.retain(|id| !gone.contains(id))
-                } else { pool.extend(ids.into_iter().filter(|id| !has.contains(id))) }
+                let of: Vec<&str> = catalog().cases_of_set(&set).filter(|c| !only_learned || ctx.store.is_learned(&c.id)).map(|c| c.id.as_str()).collect();
+                let mut pool = std::mem::take(ctx.store.settings.picked_mut());
+                let mut missing: HashSet<&str> = of.iter().copied().collect();
+                for id in &pool { missing.remove(id.as_str()); }
+                if missing.is_empty() {
+                    let gone: HashSet<&str> = of.into_iter().collect();
+                    pool.retain(|id| !gone.contains(id.as_str()))
+                } else { pool.extend(of.into_iter().filter(|id| missing.contains(id)).map(String::from)) }
                 return self.update(Msg::Pool(pool), ctx);
             }
             Msg::ToggleCase(id) => {
-                let mut pool = Self::picked(ctx);
+                let mut pool = std::mem::take(ctx.store.settings.picked_mut());
                 if let Some(i) = pool.iter().position(|x| *x == id) { pool.remove(i); } else { pool.push(id) }
                 return self.update(Msg::Pool(pool), ctx);
             }
@@ -919,17 +1029,17 @@ impl Page {
                     self.timer.reset();
                     // What was still being worked out for the case left comes too late for this one.
                     self.asked += 1;
+                    (self.waiting, self.ended) = (false, false);
                     // Its answer stays as long as the first time.
-                    (self.shown_at, self.answered_at, self.armed) = (now, now, false);
-                    self.swap.set(0.0);
-                    self.swap.to(1.0);
+                    (self.shown_at, self.answered_at, self.armed) = (now + swap::STANDS, now, false);
+                    task = self.solve(ctx);
                 }
             }
             Msg::Scrambled(asked, s) => {
                 if asked == self.asked {
-                    self.scramble = s;
-                    self.swap.set(0.0);
-                    self.swap.to(1.0);
+                    (self.scramble, self.waiting) = (s, false);
+                    // Its solutions asked for before it came.
+                    task = self.solve(ctx);
                 }
             }
             Msg::Solutions(asked, r) => if asked == self.asked { self.solutions = Some(r) },
@@ -939,6 +1049,7 @@ impl Page {
                 ctx.changed();
             }
             Msg::Start(m) => {
+                if self.recap { self.depth += 1 }
                 if let Some(m) = m.or_else(|| routine::next(&ctx.store)) { task = self.start(&m, ctx) }
             }
             Msg::ModuleEdit(id) => {
@@ -987,10 +1098,12 @@ impl Page {
                 let modules = training.parts(&ctx.store);
                 // Its modules all deleted since: it is made again.
                 if modules.is_empty() { return self.update(Msg::TrainingEdit(Some(id)), ctx) }
+                if self.recap { self.depth -= 1 }
                 task = self.go_on(Course { training, modules, at: 0, since: now, spent: Duration::ZERO, told: vec![] }, ctx);
             }
             Msg::Onward => if let Some(mut c) = self.course.take_if(|c| c.next().is_some()) {
                 c.at += 1;
+                self.depth += 1;
                 task = self.go_on(c, ctx);
             }
             Msg::TrainingEdit(id) => {
@@ -1014,7 +1127,8 @@ impl Page {
             }
             Msg::Begin => {
                 self.zen = true;
-                (self.open, self.recap) = (false, false);
+                if self.recap { self.depth -= 1 }
+                (self.open, self.recap, self.ended) = (false, false, false);
                 (self.known, self.missed) = (0, 0);
                 self.tries.clear();
                 self.solves.clear();
@@ -1022,11 +1136,17 @@ impl Page {
                 task = self.next(ctx);
                 self.past.clear();
             }
+            // Its last try made, what is left of it is its figures.
+            Msg::Stop if self.ended => task = self.finish(ctx),
             Msg::Stop => {
                 // A recognition left with cases done ends on its figures.
                 // So does a module of which something was done.
                 let figures = (self.zen || self.module.is_some()) && ((self.acts(ctx) == Kind::Recognition && !self.tries.is_empty()) || !self.solves.is_empty() && ctx.store.settings.module.is_some() || self.known + self.missed > 0 || self.course.as_ref().is_some_and(|c| !c.told.is_empty()));
-                if figures { self.tell(ctx) }
+                if figures {
+                    self.tell(ctx);
+                    self.depth += !self.recap as i32;
+                }
+                self.ended = false;
                 (self.module, self.recap, self.zen) = (None, figures, false);
                 if !figures { self.leave(ctx) }
                 self.past.clear();
@@ -1117,7 +1237,7 @@ impl Page {
             Msg::AvgDelete => {
                 routine::today_mut(&mut ctx.store).avg.pop();
                 routine::settle(&mut ctx.store);
-                self.revealed = false;
+                (self.revealed, self.ended) = (false, false);
                 ctx.changed();
             }
             Msg::Order(o) => {
@@ -1129,7 +1249,7 @@ impl Page {
                 ctx.changed();
             }
         }
-        self.follow();
+        self.follow(ctx);
         task
     }
 
@@ -1180,7 +1300,7 @@ impl Page {
             }
             _ => {}
         }
-        self.follow();
+        self.follow(ctx);
         task
     }
 
@@ -1250,8 +1370,7 @@ impl Page {
                     let count = match (m.goal, m.minutes) { (0, false) => n.to_string(), (_, true) => format!("{}:{:02} / {} min", n / 60, n % 60, m.goal), _ => format!("{n} / {of}") };
                     // In a training of several, which of them it is.
                     let name = self.course.as_ref().map_or_else(|| m.title(), |c| format!("{}/{} · {}", c.at + 1, c.modules.len(), m.title()));
-                    // A phone's line has no room for the bar beside both.
-                    Some((name, (m.goal > 0 && !(ctx.phone && self.course.is_some())).then(|| (n as f32 / of as f32).min(1.0)), count))
+                    Some((name, (m.goal > 0).then(|| (n as f32 / of as f32).min(1.0)), count))
                 }
                 None if zen => {
                     let count = match acts {
@@ -1268,30 +1387,37 @@ impl Page {
             let Some((name, ratio, count)) = progress else { return body(ui, out) };
             ui.spacing_mut().item_spacing.y = 16.0;
             ui.horizontal(|ui| {
+                ui.multiply_opacity(a);
                 ui.spacing_mut().item_spacing.x = 12.0;
-                if press(Look::Soft, vec![Bit::Icon(icon::CLOSE, 20.0, fade(ink(), a))]).width(W::Fixed(44.0)).height(44.0).radius(22.0).padding(0.0, 0.0).opacity(a).show(ui).clicked() { out.push(Msg::Stop) }
+                if press(Look::Soft, vec![Bit::Icon(icon::CLOSE, 20.0, ink())]).width(W::Fixed(44.0)).height(44.0).radius(22.0).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::Stop) }
                 let back = !self.past.is_empty();
-                let r = press(Look::Soft, vec![Bit::Icon(icon::BACK, 18.0, fade(if back { ink() } else { ink3() }, a))]).width(W::Fixed(44.0)).height(44.0).radius(22.0).padding(0.0, 0.0).opacity(a).enabled(back).show(ui);
+                let r = press(Look::Soft, vec![Bit::Icon(icon::BACK, 18.0, if back { ink() } else { ink3() })]).width(W::Fixed(44.0)).height(44.0).radius(22.0).padding(0.0, 0.0).enabled(back).show(ui);
                 if kit::hint(r, t("Back to the one before")).clicked() { out.push(Msg::Back) }
-                let counted = crate::press::galley(ui, count.clone(), 13.0, 500, ink3(), f32::INFINITY).size().x;
-                // A long name is cut before it takes the bar's place.
-                let least = if ratio.is_some() { 36.0 + 12.0 } else { 0.0 };
-                let name = crate::press::galley1(ui, name, 15.0, 600, fade(ink(), a), (ui.available_width() - counted - 12.0 - least).max(20.0));
-                let (at, _) = ui.allocate_exact_size(name.size(), egui::Sense::hover());
-                ui.painter().galley(at.min, name, egui::Color32::WHITE);
-                let w = (ui.available_width() - counted - 12.0).max(0.0);
-                match ratio {
-                    Some(r) => kit::short_bar(ui, w, r, fade(acc(), a)),
-                    None => ui.add_space(w),
+                let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::hover());
+                let count = crate::press::galley(ui, count, 13.0, 500, ink3(), f32::INFINITY);
+                let room = (line.width() - count.size().x - 12.0).max(20.0);
+                // On a phone's line the bar lies under both: beside them it would take the name's room.
+                let (y, under) = if ctx.phone && ratio.is_some() { (line.center().y - 6.0, true) } else { (line.center().y, false) };
+                let wide = crate::press::galley(ui, name.clone(), 15.0, 600, ink(), f32::INFINITY).size().x;
+                // A long name is written a little smaller before it is cut.
+                let name = crate::press::galley1(ui, name, 15.0 * (room / wide.max(1.0)).clamp(0.84, 1.0), 600, ink(), room);
+                let from = line.left() + name.size().x + 12.0;
+                ui.painter().galley(pos2(line.left(), y - name.size().y / 2.0), name, egui::Color32::WHITE);
+                let end = line.right() - count.size().x;
+                ui.painter().galley(pos2(end, y - count.size().y / 2.0), count, egui::Color32::WHITE);
+                if let Some(r) = ratio {
+                    let (y, left, right) = if under { (line.center().y + 12.0, line.left(), line.right()) } else { (y, from, end - 12.0) };
+                    kit::place(ui, Rect::from_min_max(pos2(left, y - 2.0), pos2(right.max(left), y + 2.0)), Align::Min, |ui| kit::short_bar(ui, right - left, r, acc()));
                 }
-                tx1(ui, count, 13.0, 500, fade(ink3(), a));
             });
             body(ui, out)
         });
         view.chrome = a;
         if self.module.is_some() || zen || self.recap {
             view.solo = true;
-            view.block = self.running_block(ctx, module.map(|m| m.0));
+            view.depth = self.depth;
+            // As high as what lies on it, which goes with it (`follow`), less what a hold or a count has emptied.
+            view.block = Block { live: Some(self.fill.value), ..Block::tall(self.high.value) };
             return view;
         }
         let wide = Self::wide(ctx);
@@ -1399,12 +1525,12 @@ impl Page {
     fn rest(&self, ctx: &Ctx, module: Option<&str>) -> f32 {
         let phone = ctx.phone;
         let foot = if phone { 30.0 } else { 24.0 };
-        if self.recap { return 50.0 + 20.0 + foot }
+        if self.recap { return if phone { 50.0 + 20.0 + foot } else { Self::ended_rest(ctx) } }
         if self.timed(ctx, module) {
             let alone = module == Some("learn") && routine::today(&ctx.store).learn < routine::LEARN_ALONE;
             let words = match self.acts(ctx) {
                 Kind::Average => 0.0,
-                Kind::Steps => if self.revealed && !Self::beside(ctx) { self.listed() } else { 0.0 },
+                Kind::Steps => if self.answered(ctx) && !Self::beside(ctx) { self.listed() } else { 0.0 },
                 // The case's name, its algorithm on as many lines as it takes.
                 _ => if let Some(c) = self.current.as_deref().and_then(|id| catalog().case(id)).filter(|_| self.told(ctx, alone)) {
                     let (long, wide) = (self.alg_told(ctx, c).chars().count() as f32 * if phone { 11.6 } else { 13.0 }, (ctx.width - 2.0 * kit::margin()).max(100.0));
@@ -1412,47 +1538,45 @@ impl Page {
                 } else { 0.0 },
             };
             // On the desktop what is told stands beside the time.
-            return if phone { foot + self.foot(ctx) + 40.0 + self.digits(ctx) * 0.74 + 30.0 + words } else { foot + self.foot(ctx) + 26.0 + self.digits(ctx) * 0.74 + 30.0 + if self.acts(ctx) == Kind::Steps { words } else { 0.0 } };
+            return if phone { foot + self.foot(ctx) + 40.0 + self.digits(ctx) * 0.74 + 30.0 + words } else { foot + self.foot(ctx) + 26.0 + self.digits(ctx) * 0.74 + 30.0 + if self.acts(ctx) == Kind::Steps { words } else if Self::narrow(ctx) && self.acts(ctx) != Kind::Average { 60.0 } else { 0.0 } };
         }
         match (self.acts(ctx), module) {
-            (Kind::Blind, _) => foot + 56.0 + 22.0 + if self.revealed { 196.0 } else { 0.0 },
+            (Kind::Blind, _) => foot + 56.0 + 22.0 + if !self.revealed { 0.0 } else if Self::low(ctx) { 88.0 } else { 196.0 },
             // Planned: what is asked, its solutions, found or not.
-            _ if module == Some("cross") || self.planned(ctx) => foot + 56.0 + 10.0 + 32.0 + 58.0 + if self.revealed && !Self::beside(ctx) { self.listed() } else { 0.0 },
-            _ => foot + self.digits(ctx) * 0.74 + 30.0 + if phone { 112.0 } else { 16.0 },
+            _ if module == Some("cross") || self.planned(ctx) => foot + 56.0 + 10.0 + 32.0 + 58.0 + if self.answered(ctx) && !Self::beside(ctx) { self.listed() } else { 0.0 },
+            _ => foot + self.digits(ctx) * 0.74 + 30.0 + if phone { 126.0 } else { 16.0 },
         }
     }
 
-    /// How high what there is to press is under a try: what comes next, then what the last one is worth once there is one.
+    /// How high the room is of what there is to press under a try: what the last one is worth, then what comes next, always
+    /// in the same place. The desktop keeps it whole before there is a try too: its time never moves.
     fn foot(&self, ctx: &Ctx) -> f32 {
-        let one = if ctx.phone { 52.0 } else { 44.0 };
-        if self.acts(ctx) == Kind::Average { return if self.revealed && !routine::today(&ctx.store).avg.is_empty() { 44.0 } else { 0.0 } }
-        one + if self.last.and_then(|id| ctx.store.get(id)).is_some() { 8.0 + 44.0 } else { 0.0 }
+        if self.acts(ctx) == Kind::Average || Self::low(ctx) { 44.0 } else if ctx.phone { 52.0 + if self.tried(ctx) { 8.0 + 44.0 } else { 0.0 } } else { 44.0 + 8.0 + 44.0 }
     }
 
+    /// Whether there is a last try to judge.
+    fn tried(&self, ctx: &Ctx) -> bool { if self.acts(ctx) == Kind::Average { self.revealed && !routine::today(&ctx.store).avg.is_empty() } else { self.last.and_then(|id| ctx.store.get(id)).is_some() } }
+
+    /// Whether a step's solutions show: asked for, or its try made, where there are some to work out.
+    fn answered(&self, ctx: &Ctx) -> bool { self.revealed && steps::has_solutions(self.target(ctx).0) }
+
     /// How high the solutions found are, one under the other.
-    fn listed(&self) -> f32 { self.solutions.as_ref().map_or(30.0, |list| list.len().min(4) as f32 * 56.0) + 14.0 }
+    fn listed(&self) -> f32 { if self.solutions.as_ref().is_some_and(Vec::is_empty) { return 44.0 } self.solutions.as_ref().map_or(30.0, |list| list.len().min(4) as f32 * 56.0) + 14.0 }
+
+    /// A window lower than a page is made for, a phone on its side: smaller digits, one row to press, no options to change.
+    fn low(ctx: &Ctx) -> bool { !ctx.phone && ctx.height < 520.0 }
+
+    /// A window where the buttons under a time reach beneath the words beside it, a tablet upright: the words end above them.
+    fn narrow(ctx: &Ctx) -> bool { !ctx.phone && !Self::low(ctx) && ctx.width < 1000.0 }
 
     /// How large a try's time is written.
     fn digits(&self, ctx: &Ctx) -> f32 {
         let alone = self.acts(ctx) == Kind::Average;
-        if ctx.phone { if alone { (ctx.height * 0.176).clamp(92.0, 152.0) } else { (ctx.height * 0.115).clamp(64.0, 100.0) } } else if alone { (ctx.height * 0.26).clamp(130.0, 260.0) } else { (ctx.height * 0.19).clamp(110.0, 190.0) }
-    }
-
-    /// The colour under a training that runs: as on the timer, a hold empties it until the try is over; a case shown for some seconds empties it as they go.
-    fn running_block(&self, ctx: &Ctx, module: Option<&str>) -> Block {
-        let tall = Block::tall(self.rest(ctx, module));
-        let live = |share: f32| Block { live: Some(share), ..tall };
-        if self.recap { return if ctx.phone { tall } else { Block::none() } }
-        if self.timed(ctx, module) {
-            return match self.timer.phase {
-                Phase::Idle | Phase::Stopped | Phase::Inspecting => tall,
-                Phase::Running => live(0.0),
-                _ => live(1.0 - self.timer.held(self.now)),
-            };
+        if Self::low(ctx) { return if alone { 96.0 } else { 64.0 } }
+        if ctx.phone { if alone { (ctx.height * 0.176).clamp(92.0, 152.0) } else { (ctx.height * 0.115).clamp(64.0, 100.0) } } else {
+            // What is told stands beside them: a window higher than wide, a tablet, keeps it its room.
+            if alone { (ctx.height * 0.26).clamp(130.0, 260.0) } else { (ctx.height * 0.19).clamp(110.0, 190.0) }.min(ctx.width * 0.16)
         }
-        let recognition = !matches!(self.acts(ctx), Kind::Blind | Kind::Steps) && module != Some("cross") && !self.planned(ctx);
-        let seconds = Self::seconds(ctx);
-        if recognition && !self.revealed && seconds > 0 { live(1.0 - ((self.now - self.shown_at).as_secs_f32() / seconds as f32).clamp(0.0, 1.0)) } else { tall }
     }
 
     /// The setup, a question at a time: how the puzzle is solved, what to learn in that method, how long a day. Its
@@ -1560,7 +1684,7 @@ impl Page {
     /// Cases: what the round draws from, its order, its options; started, a case at a time.
     fn cases_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let choice = self.choice(ctx);
-        let (pool, learned, recommended) = (&choice.pool, &choice.learned, &choice.recommended);
+        let (pool, learned, recommended) = (&*choice.pool, &choice.given.learned, &choice.given.recommended);
         let start = if pool.is_empty() { (t("Choose cases first"), false, Msg::Begin) } else { (tf("Train {0}", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]), true, Msg::Begin) };
         if Self::wide(ctx) { return self.cases_wide(ui, ctx, start, out) }
         Self::config(ui, "cases", out, start, |ui, out| {
@@ -1590,7 +1714,8 @@ impl Page {
     }
 
     /// How high the number of cases due stands over the controls.
-    fn review_rest(ctx: &Ctx) -> f32 { (ctx.height * 0.17).clamp(if ctx.height < 480.0 { 50.0 } else { 90.0 }, 150.0) + 76.0 }
+    fn review_rest(ctx: &Ctx) -> f32 { if Self::low(ctx) { 72.0 } else { Self::review_size(ctx) + 76.0 } }
+    fn review_size(ctx: &Ctx) -> f32 { if Self::low(ctx) { return 64.0 } (ctx.height * 0.17).clamp(90.0, 150.0) }
 
     /// Review: the cases due today; started, each one as in Cases.
     fn review_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
@@ -1602,14 +1727,16 @@ impl Page {
         let said = if n == 0 { t("Every learned case is fresh. Come back tomorrow.") } else { qbix_core::i18n::plural(n, "case to review today", "cases to review today") };
         {
             let edge = ui.available_rect_before_wrap().bottom() - Self::review_rest(ctx);
-            let size = Self::review_rest(ctx) - 76.0;
+            let (size, low) = (Self::review_size(ctx), Self::low(ctx));
             // Over its button, wherever that is.
             let x = if ctx.phone { ui.max_rect().left() } else { ui.max_rect().center().x - ui.max_rect().width().min(600.0) / 2.0 };
-            let y = edge + 24.0 + size * 0.37;
+            let y = edge + if low { 12.0 } else { 24.0 } + size * 0.37;
             kit::digits(ui, pos2(x, y), &n.to_string(), size, false, ink);
             block::over(edge + 40.0, || {
                 let g = crate::press::galley(ui, said, 17.0, 500, ink3(), ui.max_rect().width());
-                ui.painter().galley(pos2(x, y + size * 0.37 + 14.0), g, egui::Color32::WHITE);
+                // Under the figure, or beside it where the window is low.
+                let at = if low { pos2(x + kit::digits_width(ui, &n.to_string(), size, false) + 20.0, y + size * 0.37 + 4.0 - g.size().y) } else { pos2(x, y + size * 0.37 + 14.0) };
+                ui.painter().galley(at, g, egui::Color32::WHITE);
             });
         }
         // What they are made of keeps over the colour.
@@ -1618,13 +1745,14 @@ impl Page {
             // Where they come from: their sets, the largest first.
             // As many as there is room for; none in a low window, which the number fills.
             let most = (room - Self::review_rest(ctx) - 10.0) / 52.0;
-            let by_set = if most < 1.0 { vec![] } else { Self::upto(Self::by_set(&due), most.clamp(2.0, 7.0) as usize) };
+            let by_set = if most < 1.0 { vec![] } else { Self::upto(Self::by_set(due.iter().filter_map(|id| catalog().case(id))), most.clamp(2.0, 7.0) as usize) };
             let top = by_set.iter().map(|x| x.1).max().unwrap_or(1) as f32;
             kit::column(ui, 6.0, |ui| for (set, n) in by_set {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), egui::Sense::hover());
-                let bar = Rect::from_min_size(rect.min, vec2((rect.width() - 44.0) * (0.34 + 0.66 * n as f32 / top), rect.height()));
+                // As long as its share, and as its name at least.
+                let name = crate::press::galley1(ui, t(&set), 16.0, 600, on_shade(SHADES[2]), rect.width() - 72.0);
+                let bar = Rect::from_min_size(rect.min, vec2(((rect.width() - 44.0) * (0.34 + 0.66 * n as f32 / top)).max(name.size().x + 28.0), rect.height()));
                 ui.painter().rect_filled(bar, 0.0, shade_of(SHADES[2]));
-                let name = crate::press::galley1(ui, t(&set), 16.0, 600, on_shade(SHADES[2]), bar.width() - 24.0);
                 ui.painter().galley(pos2(bar.left() + 14.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
                 crate::press::label_at(ui.painter(), pos2(bar.right() + 10.0, bar.center().y), egui::Align2::LEFT_CENTER, n.to_string(), 16.0, 600, ink3());
             });
@@ -1686,7 +1814,7 @@ impl Page {
                 let specs: Vec<&steps::Spec> = steps::specs().iter().filter(|s| s.method == method).collect();
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.allocate_ui(vec2(52.0, if ctx.phone { 38.0 } else { 32.0 }), |ui| {
+                    ui.allocate_ui(vec2(52.0, if kit::touched(ui) { 38.0 } else { 32.0 }), |ui| {
                         ui.set_min_width(52.0);
                         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| tx1(ui, method, 13.0, 500, ink3()))
                     });
@@ -1714,36 +1842,25 @@ impl Page {
             let (title, sub) = if self.acts(ctx) == Kind::Review { (t("Nothing to review today"), t("The cases you learned come back here when they are due, sooner when they go badly.")) } else { (t("Choose your cases"), t("Train the cases you learned, whole sets, or those you are slowest at.")) };
             return kit::middle(ui, "no-case", |ui| kit::empty(ui, title, sub));
         };
-        let a = self.chrome();
-        let last = self.last.and_then(|id| ctx.store.get(id)).map(|s| fmt_solve(s.time_ms, s.penalty));
         // The case itself, turned by the random AUF as its moves would have: always without its setup, else once shown.
         let told = self.told(ctx, alone);
         let drawn = (told || !Self::setup_shown(ctx)) && !self.scramble.is_empty();
         let shown = Self::shown(ctx);
         let picture: Option<Picture> = drawn.then(|| Box::new(move |ui: &mut Ui, room: egui::Vec2| { diagram::scrambled(ui, c, &self.scramble, room, shown); }) as Picture);
         if !alone { self.live_options(ui, ctx, c, true, out) }
-        self.stage(
-            ui,
-            ctx,
-            last,
-            out,
-            picture,
-            |ui| {
-                if told {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    tx(ui, c.title().to_string(), 18.0, 600, fade(ink3(), a));
-                    // Large enough to be read while the cube is in the hands.
-                    tx(ui, self.alg_told(ctx, c), if ctx.phone { 22.0 } else if ui.available_width() < 620.0 { 28.0 } else { 36.0 }, 600, fade(ink(), a));
-                }
-            },
-            |ui, out| {
-                let mut list = vec![];
-                if !alone && !Self::solution_shown(ctx) { list.push((Look::Soft, Some(icon::EYE), if self.revealed { t("Hide case") } else { t("Reveal case") }, Msg::Reveal)) }
-                list.push((if self.goes_on() { Look::Primary } else { Look::Soft }, None, t("Next case"), Msg::Next));
-                Self::actions(ui, list, out);
-                self.fixes(ui, ctx, out);
-            },
-        );
+        let mut list = vec![];
+        if !alone && !Self::solution_shown(ctx) { list.push((Look::Soft, Some(icon::EYE), if self.revealed { t("Hide case") } else { t("Reveal case") }, Msg::Reveal)) }
+        list.push((if self.goes_on() { Look::Primary } else { Look::Soft }, None, t(if self.goes_on() && self.last_one(ctx) { "Finish" } else { "Next case" }), Msg::Next));
+        self.stage(ui, ctx, out, picture, |ui| if told { Self::named(ui, ctx, c.title().to_string(), self.alg_told(ctx, c)) }, list);
+    }
+
+    /// A case told: its name, then its algorithm, large enough to be read while the cube is in the hands.
+    fn named(ui: &mut Ui, ctx: &Ctx, name: String, alg: String) {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            tx(ui, name, 18.0, 600, ink3());
+            tx(ui, alg, if ctx.phone || Self::low(ctx) || ui.available_width() < 420.0 { 22.0 } else if ui.available_width() < 620.0 { 28.0 } else { 36.0 }, 600, ink());
+        });
     }
 
     /// A case's algorithm as it stands, turned by its AUF: that turn undone first.
@@ -1769,37 +1886,23 @@ impl Page {
     /// A step to solve: the state on a cube under the time, its shortest solutions on demand.
     fn steps_zen(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let (spec, _) = self.target(ctx);
-        let last = self.last.and_then(|id| ctx.store.get(id)).map(|s| fmt_solve(s.time_ms, s.penalty));
         // The state to solve over the time, as large as the room lets it be, as a case is: turned by a drag.
-        let beside = Self::beside(ctx);
-        let picture: Option<Picture> = (!self.scramble.is_empty()).then(|| Box::new(move |ui: &mut Ui, room: egui::Vec2| self.state_cube(ui, room, beside)) as Picture);
-        self.stage(
-            ui,
-            ctx,
-            last,
-            out,
-            picture,
-            |ui| {
-                if self.revealed && !beside { self.solutions_list(ui) }
-            },
-            |ui, out| {
-                let mut list = vec![];
-                if steps::has_solutions(spec) { list.push((Look::Soft, Some(icon::EYE), if self.revealed { t("Hide") } else { t("Solutions") }, Msg::Reveal)) }
-                list.push((if self.goes_on() { Look::Primary } else { Look::Soft }, None, t("New state"), Msg::Next));
-                Self::actions(ui, list, out);
-                self.fixes(ui, ctx, out);
-            },
-        );
+        let (beside, answered) = (Self::beside(ctx), self.answered(ctx));
+        let picture: Option<Picture> = (!self.scramble.is_empty()).then(|| Box::new(move |ui: &mut Ui, room: egui::Vec2| self.state_cube(ui, room, beside && answered)) as Picture);
+        let mut list = vec![];
+        if steps::has_solutions(spec) { list.push((Look::Soft, Some(icon::EYE), if self.revealed { t("Hide") } else { t("Solutions") }, Msg::Reveal)) }
+        list.push((if self.goes_on() { Look::Primary } else { Look::Soft }, None, t(if self.goes_on() && self.last_one(ctx) { "Finish" } else { "New state" }), Msg::Next));
+        self.stage(ui, ctx, out, picture, |ui| if answered && !beside { self.solutions_list(ui) }, list);
     }
 
     /// Whether the window is wide enough for the solutions to stand beside the cube, which then keeps its size.
     fn beside(ctx: &Ctx) -> bool { !ctx.phone && ctx.width - (ctx.height - 300.0) > 700.0 }
 
-    /// A state on a cube, as large as `room` lets it be; its solutions, once asked, on its right when `beside`.
-    fn state_cube(&self, ui: &mut Ui, room: egui::Vec2, beside: bool) {
+    /// A state on a cube, as large as `room` lets it be, with its solutions on its right when `told`.
+    fn state_cube(&self, ui: &mut Ui, room: egui::Vec2, told: bool) {
         let right = ui.max_rect().right();
         let cube = diagram::turnable(ui, &self.scramble, room).rect;
-        if !self.revealed || !beside { return }
+        if !told { return }
         let slot = Rect::from_min_max(pos2(cube.right() + 24.0, cube.top()), pos2(right.min(cube.right() + 384.0), cube.bottom()));
         // Its own layer of the layout: what stands beside the cube does not count in the room under it.
         let mut side = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::top_down(Align::Center)));
@@ -1808,7 +1911,10 @@ impl Page {
 
     /// The shortest solutions of the state, or that they are searched.
     fn solutions_list(&self, ui: &mut Ui) {
+        let room = ui.available_height();
         match &self.solutions {
+            // Beside a small cube, the first ones alone, without their rows.
+            Some(list) if room < 200.0 && !kit::phone() => for (m, _) in list.iter().take(((room / 30.0) as usize).clamp(1, 4)) { tx1(ui, steps::held(m), 17.0, 600, ink()); },
             Some(list) => { ui.allocate_ui(vec2(ui.available_width().min(420.0), 0.0), |ui| kit::rows(ui, |ui| for (m, slot) in list.iter().take(4) { kit::alg_line(steps::held(m)).value(slot.clone()).show(ui); })); }
             None => { kit::small(ui, t("Searching the shortest solutions…")); }
         }
@@ -1820,7 +1926,6 @@ impl Page {
             ui,
             ctx,
             out,
-            |ui| self.scrambled(ui, ctx, 1.0),
             |ui, room| {
                 if !self.scramble.is_empty() {
                     let mut cube = qbix_core::cube::Cube::solved(3);
@@ -1834,10 +1939,12 @@ impl Page {
                 if self.revealed && !self.scramble.is_empty() {
                     let m = qbix_core::bld::memo(&self.scramble);
                     let turned = |p: &qbix_core::bld::Part| if p.turned.is_empty() { t("None") } else { p.turned.iter().collect::<String>() };
-                    kit::small(ui, t("Edges"));
-                    tx(ui, qbix_core::bld::pairs(&m.edges.targets).join(" · "), 18.0, 600, ink());
-                    kit::small(ui, t("Corners"));
-                    tx(ui, qbix_core::bld::pairs(&m.corners.targets).join(" · "), 18.0, 600, ink());
+                    let part = |ui: &mut Ui, name: String, p: &qbix_core::bld::Part| {
+                        kit::small(ui, name);
+                        tx(ui, qbix_core::bld::pairs(&p.targets).join(" · "), 18.0, 600, ink());
+                    };
+                    let both = [(t("Edges"), &m.edges), (t("Corners"), &m.corners)];
+                    if Self::low(ctx) { ui.columns_const(|uis: &mut [Ui; 2]| for (ui, (name, p)) in uis.iter_mut().zip(both) { part(ui, name, p) }) } else { for (name, p) in both { part(ui, name, p) } }
                     kit::small(ui, format!("{} {} · {} {} · {} {}", t("Edges flipped in place"), turned(&m.edges), t("Corners twisted in place"), turned(&m.corners), t("Parity"), if m.edges.parity || m.corners.parity { t("Yes") } else { t("No") }));
                 }
             },
@@ -1856,33 +1963,45 @@ impl Page {
     /// After a try, a press brings the next case instead of starting a time: what the pad says and lights.
     fn goes_on(&self) -> bool { self.timer.phase == Phase::Stopped && self.revealed }
 
+    /// Whether the try just made was the last one asked: what comes next is the end.
+    fn last_one(&self, ctx: &Ctx) -> bool { self.ended || self.reached(ctx) }
+
+    /// Whether it is pressed with a finger, a tablet as wide as a desktop's window too: what to press is said so.
+    fn touched(ctx: &Ctx) -> bool { ctx.phone || crate::ctx::android() }
+
+    fn next_hint(&self, ctx: &Ctx) -> String {
+        t(match (self.last_one(ctx), Self::touched(ctx)) {
+            (false, true) => "Tap for the next one",
+            (false, false) => "Press Space for the next one",
+            (true, true) => "Tap to finish",
+            (true, false) => "Press Space to finish",
+        })
+    }
+
     fn pad_hint(&self, ctx: &Ctx) -> String {
         match self.timer.phase {
-            _ if self.goes_on() && ctx.phone => t("Tap for the next one"),
-            _ if self.goes_on() => t("Press Space for the next one"),
+            _ if self.goes_on() => self.next_hint(ctx),
             Phase::Holding => t("Keep holding…"),
             Phase::Ready => t("Release to start"),
-            Phase::Running if ctx.phone => t("Tap to stop"),
+            Phase::Running if Self::touched(ctx) => t("Tap to stop"),
             Phase::Running => t("Any key to stop"),
-            _ if ctx.phone => t("Hold, then release to start"),
+            _ if Self::touched(ctx) => t("Hold, then release to start"),
             _ => t("Hold Space, release to start"),
         }
     }
 
-    /// What the last try is worth, a penalty or nothing, under what there is to press.
-    fn fixes(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        if let Some(s) = self.last.and_then(|id| ctx.store.get(id)) { Self::judged(ui, s.penalty, Msg::Penalty, Msg::Delete, out) }
-    }
-
-    fn judged(ui: &mut Ui, penalty: Penalty, judge: fn(Penalty) -> Msg, delete: Msg, out: &mut Vec<Msg>) {
+    /// What the last try is worth, a penalty or nothing.
+    fn judged(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        let average = self.acts(ctx) == Kind::Average;
+        let Some(penalty) = (if average { routine::today(&ctx.store).avg.last().map(|x| x.1) } else { self.last.and_then(|id| ctx.store.get(id)).map(|s| s.penalty) }) else { return };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             for (label, p) in [("+2", Penalty::Plus2), ("DNF", Penalty::Dnf)] {
                 let on = penalty == p;
-                if press(if on { Look::Primary } else { Look::Soft }, vec![Bit::Text(label.into(), 14.0, 600, if on { on_acc() } else { ink2() })]).width(W::Fixed(64.0)).height(44.0).radius(12.0).padding(0.0, 0.0).show(ui).clicked() { out.push(judge(p)) }
+                if press(if on { Look::Primary } else { Look::Soft }, vec![Bit::Text(label.into(), 14.0, 600, if on { on_acc() } else { ink2() })]).width(W::Fixed(64.0)).height(44.0).radius(12.0).padding(0.0, 0.0).show(ui).clicked() { out.push(if average { Msg::AvgPenalty(p) } else { Msg::Penalty(p) }) }
             }
             let w = if kit::phone() { W::Fixed(ui.available_width()) } else { W::Shrink };
-            if press(Look::Soft, vec![Bit::Text(t("Delete last try"), 14.0, 600, ink2())]).width(w).height(44.0).radius(12.0).show(ui).clicked() { out.push(delete) }
+            if press(Look::Soft, vec![Bit::Text(t("Delete last try"), 14.0, 600, ink2())]).width(w).height(44.0).radius(12.0).show(ui).clicked() { out.push(if average { Msg::AvgDelete } else { Msg::Delete }) }
         });
     }
 
@@ -1950,9 +2069,9 @@ impl Page {
     /// case, or the slowest.
     fn choose_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let choice = self.choice(ctx);
-        let (pool, learned, recommended) = (&choice.pool, &choice.learned, &choice.recommended);
+        let (pool, learned, recommended) = (&*choice.pool, &choice.given.learned, &choice.given.recommended);
         let only_learned = Self::only_learned(ctx);
-        let same = |b: &[String]| !b.is_empty() && pool.len() == b.len() && b.iter().all(|x| choice.chosen.contains(x));
+        let same = |b: &[String]| !b.is_empty() && pool.len() == b.len() && b.iter().all(|x| choice.has(x));
         kit::with_foot(
             ui,
             "choose-clear",
@@ -2012,7 +2131,7 @@ impl Page {
         let choice = self.choice(ctx);
         let only_learned = Self::only_learned(ctx);
         let given = |c: &Case| !only_learned || ctx.store.is_learned(&c.id);
-        let (chosen, of) = (catalog().cases_of_set(id).filter(|c| given(c) && choice.chosen.contains(&c.id)).count(), catalog().cases_of_set(id).filter(|c| given(c)).count());
+        let (chosen, of) = (catalog().cases_of_set(id).filter(|c| given(c) && choice.has(&c.id)).count(), catalog().cases_of_set(id).filter(|c| given(c)).count());
         // The learned cases alone, or all: as in the choice of the sets, what shows is what is trained.
         ui.spacing_mut().item_spacing.y = 14.0;
         let items = [(t("Learned"), only_learned), (t("All cases"), !only_learned)];
@@ -2034,7 +2153,7 @@ impl Page {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                         for &c in &cs {
-                            let on = choice.chosen.contains(&c.id);
+                            let on = choice.has(&c.id);
                             let size = (w - 24.0).min(120.0);
                             let (rect, _) = ui.allocate_exact_size(vec2(w, 12.0 + size + 8.0 + 24.0 + 10.0), egui::Sense::hover());
                             // Hundreds of them: only those in sight are drawn.
@@ -2259,28 +2378,15 @@ impl Page {
 
     /// The end of a training: what it tells, then its buttons (a name, its look and what it does each), always in sight.
     /// In the middle of a desktop's window, the buttons under the thumb on a phone; what does not fit scrolls.
-    fn ending(ui: &mut Ui, id: &str, width: f32, buttons: Vec<(String, Look, Msg)>, out: &mut Vec<Msg>, tells: impl FnOnce(&mut Ui)) {
-        // As wide as what it stands under, which leaves the scroll bar its room.
-        let foot = |ui: &mut Ui, out: &mut Vec<Msg>| {
-            egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| kit::row(ui, 8.0, |ui| {
-                let w = (ui.available_width() - 8.0 * (buttons.len() - 1) as f32) / buttons.len() as f32;
-                for (name, look, m) in buttons {
-                    if kit::button(look, None, name, false).width(W::Fixed(w)).height(50.0).radius(12.0).show(ui).clicked() { out.push(m) }
-                }
-            }));
-        };
-        let tells = |ui: &mut Ui| egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), bottom: 8, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, tells));
+    fn ending(ui: &mut Ui, id: &str, buttons: Vec<(String, Look, Msg)>, out: &mut Vec<Msg>, tells: impl FnOnce(&mut Ui)) {
         let room = kit::rest(ui);
-        let w = room.width().min(width);
-        kit::place(ui, Rect::from_center_size(room.center(), vec2(w, room.height())), Align::Min, |ui| {
-            // A phone's buttons lie on the page's colour, what is told stops over it.
-            if kit::phone() { return kit::with_foot(ui, (id, "foot"), 34.0, out, |ui, out| block::over(room.bottom() - 25.0, || foot(ui, out)), |ui, _| { kit::scroll(ui, id, tells); }) }
-            kit::middle(ui, (id, "middle"), |ui| {
-                ui.spacing_mut().item_spacing.y = 24.0;
-                kit::scroll_upto(ui, id, (room.height() - 90.0).max(160.0), tells);
-                foot(ui, out);
-            });
-        });
+        // The buttons lie on the page's colour, what is told stops over it.
+        kit::place(ui, room, Align::Min, |ui| kit::with_foot(ui, (id, "foot"), 34.0, out, |ui, out| lying(ui, |ui| kit::row(ui, 8.0, |ui| {
+            let w = (ui.available_width() - 8.0 * (buttons.len() - 1) as f32) / buttons.len() as f32;
+            for (name, look, m) in buttons {
+                if kit::button(look, None, name, false).width(W::Fixed(w)).height(50.0).radius(12.0).show(ui).clicked() { out.push(m) }
+            }
+        })), |ui, _| kit::scroll(ui, id, |ui| egui::Frame::new().inner_margin(Margin { bottom: 8, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, tells)))));
     }
 
     /// At the end of a part of the daily training: done, or the next one, started only when asked.
@@ -2298,22 +2404,27 @@ impl Page {
         let Some(m) = &ctx.store.settings.module else { return };
         let daily = ctx.store.settings.prefs.get("training.kind").is_none_or(|k| k == "daily");
         let buttons = if daily { Self::then_next(ctx) } else { vec![(t("Done"), Look::Soft, Msg::Stop), (t("Start again"), Look::Primary, Msg::Begin)] };
-        let wide = !ctx.phone && m.has_cases();
-        Self::ending(ui, "module-recap", if wide { 960.0 } else { 560.0 }, buttons, out, |ui| {
+        if !ctx.phone {
+            let (kept, solved) = (m.kind == "recognition", self.solved(ctx));
+            return self.module_end(ui, ctx, m.title(), if kept { &self.tries } else { &solved }, kept, buttons, out);
+        }
+        Self::ending(ui, "module-recap", buttons, out, |ui| {
             kit::h2(ui, m.title());
-            self.module_figures(ui, ctx, m, wide);
+            self.module_figures(ui, ctx, m);
         });
     }
 
+    /// The solves of the module just run as they are now: one deleted is out, a penalty counts.
+    fn solved(&self, ctx: &Ctx) -> Vec<training::RecogTry> { self.solves.iter().filter_map(|id| ctx.store.get(*id)).filter_map(|s| Some((s.case_id.map_or_else(String::new, |c| c.to_string()), s.value()? as u64, false))).collect() }
+
     /// What the module just run came to.
-    fn module_figures(&self, ui: &mut Ui, ctx: &Ctx, m: &Module, wide: bool) {
+    fn module_figures(&self, ui: &mut Ui, ctx: &Ctx, m: &Module) {
         let recognised = m.kind == "recognition";
-        // The solves as they are now: one deleted is out, a penalty counts.
-        let solved: Vec<training::RecogTry> = self.solves.iter().filter_map(|id| ctx.store.get(*id)).filter_map(|s| Some((s.case_id.map_or_else(String::new, |c| c.to_string()), s.value()? as u64, false))).collect();
+        let solved = self.solved(ctx);
         let tries = if recognised { &self.tries } else { &solved };
         if self.known + self.missed > 0 { kit::stats(ui, vec![(t("Tries"), (self.known + self.missed).to_string()), (t("Found"), self.known.to_string()), (t("Missed"), self.missed.to_string())]) }
         if tries.is_empty() && self.known + self.missed == 0 { kit::stats(ui, vec![(t("Tries"), if m.minutes { self.past.len() } else { self.done as usize }.to_string())]) }
-        self.figures_of(ui, ctx, tries, recognised, wide);
+        self.figures_of(ui, ctx, tries, recognised);
     }
 
     /// Between two modules of a training, and at its end: each of them and what it came to, then the figures of the one
@@ -2326,25 +2437,27 @@ impl Page {
         };
         // The module just left, but when nothing was done of it.
         let last = ctx.store.settings.module.as_ref().filter(|_| c.told.get(c.at).is_some_and(Option::is_some));
-        let wide = !ctx.phone && last.is_some_and(Module::has_cases);
-        Self::ending(ui, "course-recap", if wide { 960.0 } else { 560.0 }, buttons, out, |ui| {
-            kit::column(ui, 6.0, |ui| {
-                kit::h2(ui, c.training.name.clone());
-                let s = c.spent.as_secs();
-                kit::small(ui, format!("{} · {}:{:02}", tf("{0} of {1}", &[&(c.at + 1).min(c.modules.len()), &c.modules.len()]), s / 60, s % 60));
-            });
-            kit::rows(ui, |ui| for (i, m) in c.modules.iter().enumerate() {
-                let line = kit::line(m.title()).sub(Self::summary(m));
-                match c.told.get(i) {
-                    Some(Some(told)) => line.value(told.clone()).right(|ui| { kit::icon_label(ui, icon::CHECK, 16.0, ok()); }).show(ui),
-                    Some(None) => line.value(t("Passed")).show(ui),
-                    None => line.show(ui),
-                };
-            });
+        if !ctx.phone { return self.course_end(ui, ctx, c, last, buttons, out) }
+        Self::ending(ui, "course-recap", buttons, out, |ui| {
+            kit::h2(ui, c.training.name.clone());
+            Self::course_list(ui, c);
             if let Some(m) = last {
-                kit::sec(ui, m.title(), None, |ui| kit::column(ui, 28.0, |ui| self.module_figures(ui, ctx, m, wide)));
+                kit::sec(ui, m.title(), None, |ui| kit::column(ui, 28.0, |ui| self.module_figures(ui, ctx, m)));
             }
         });
+    }
+
+    /// The modules of a training, how far it is among them, and what each came to.
+    fn course_list(ui: &mut Ui, c: &Course) {
+        let s = c.spent.as_secs();
+        kit::sec(ui, format!("{} · {}:{:02}", tf("{0} of {1}", &[&(c.at + 1).min(c.modules.len()), &c.modules.len()]), s / 60, s % 60), None, |ui| kit::rows(ui, |ui| for (i, m) in c.modules.iter().enumerate() {
+            let line = kit::line(m.title()).sub(Self::summary(m));
+            match c.told.get(i) {
+                Some(Some(told)) => line.value(told.clone()).right(|ui| { kit::icon_label(ui, icon::CHECK, 16.0, ok()); }).show(ui),
+                Some(None) => line.value(t("Passed")).show(ui),
+                None => line.show(ui),
+            };
+        }));
     }
 
     /// What a module is, in a line: what it trains, on what, and how much of it.
@@ -2458,19 +2571,14 @@ impl Page {
         });
     }
 
-    /// The cases of the module being edited, from each of where they can come, and which of those it has.
-    fn pools_of(&self, ctx: &Ctx, m: &Module) -> (std::rc::Rc<[Vec<String>; 4]>, usize) {
-        let pools = self.pools.get(ctx, m.clone(), || wide::FROM.map(|(from, _)| Module { from: from.into(), ..m.clone() }.pool(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64)));
-        (pools, wide::FROM.iter().position(|f| f.0 == m.from).unwrap_or(0))
-    }
-
     /// A module's settings, all of them: its name, what it trains and on what, how it goes, what ends it, and whether
     /// it is part of the daily training.
     fn editor_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let Some(m) = &ctx.store.settings.module else { return };
         if Self::wide(ctx) { return self.editor_wide(ui, ctx, m, out) }
-        let (pools, at) = self.pools_of(ctx, m);
-        let empty = m.has_cases() && m.from == "picked" && pools[at].is_empty();
+        let pools = self.pools(ctx, m);
+        let of = &pools[FROM.iter().position(|f| f.0 == m.from).unwrap_or(0)];
+        let empty = m.has_cases() && m.from == "picked" && of.is_empty();
         let save = if empty { (t("Choose cases first"), false, Msg::ModuleSave) } else { (t("Save"), true, Msg::ModuleSave) };
         Self::config(ui, "module-editor", out, save, |ui, out| {
             let change = |out: &mut Vec<Msg>, f: &dyn Fn(&mut Module)| {
@@ -2492,9 +2600,9 @@ impl Page {
                 if !m.has_cases() { return }
                 kit::sec(ui, t("Cases"), None, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    let items: Vec<(String, bool)> = wide::FROM.iter().map(|f| (t(f.1), f.0 == m.from)).collect();
-                    if let Some(i) = kit::pills(ui, &items) { change(out, &|m| m.from = wide::FROM[i].0.into()) }
-                    let n = qbix_core::i18n::plural(pools[at].len(), "{0} case", "{0} cases");
+                    let items: Vec<(String, bool)> = FROM.iter().map(|f| (t(f.1), f.0 == m.from)).collect();
+                    if let Some(i) = kit::pills(ui, &items) { change(out, &|m| m.from = FROM[i].0.into()) }
+                    let n = qbix_core::i18n::plural(of.len(), "{0} case", "{0} cases");
                     fold(ui, "module-from", m.from == "picked", |ui| if m.from != "picked" { kit::small(ui, tf("{0} now", &[&n])); } else if kit::pick(ui, t("Choose cases"), n) { out.push(Msg::Drawer(Some(Pane::Choose))) });
                 });
             });
@@ -2533,29 +2641,40 @@ impl Page {
     /// The end of a recognition: its figures, then done or again.
     fn recog_recap(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let buttons = vec![(t("Done"), Look::Soft, Msg::Stop), (t("Start again"), Look::Primary, Msg::Begin)];
-        Self::ending(ui, "recog-recap", 960.0, buttons, out, |ui| {
+        if !ctx.phone { return self.module_end(ui, ctx, t("Recognition"), &self.tries, true, buttons, out) }
+        Self::ending(ui, "recog-recap", buttons, out, |ui| {
             kit::h2(ui, t("Recognition"));
-            self.figures_of(ui, ctx, &self.tries, true, !ctx.phone);
+            self.figures_of(ui, ctx, &self.tries, true);
         });
     }
 
-    /// What the recognition just done tells: its times, how it goes against the sessions before, its groups and the
-    /// cases to improve; the last two side by side when `wide`. Only a recognition is kept with those before (`kept`).
-    fn figures_of(&self, ui: &mut Ui, ctx: &Ctx, tries: &[training::RecogTry], kept: bool, wide: bool) {
+    /// What the tries just made tell: their times, how they go against the sessions before, their groups and the cases to
+    /// improve. Only a recognition is kept with those before (`kept`).
+    fn figures_of(&self, ui: &mut Ui, ctx: &Ctx, tries: &[training::RecogTry], kept: bool) {
         let Some(r) = training::recognition(tries) else { return };
+        Self::times_of(ui, &r, kept);
+        let changes = if kept { Self::changes_of(ctx, tries) } else { vec![] };
+        if kept { Self::recog_curve(ui, &Self::sessions_of(ctx, &r), &changes) }
+        if !r.groups.is_empty() { Self::groups_list(ui, &r, &changes) }
+        if !r.slow.is_empty() { Self::slow_list(ui, &r, &changes) }
+    }
+
+    /// The times of some tries: how many, their mean, their ends.
+    fn times_of(ui: &mut Ui, r: &training::Recognition, kept: bool) {
         let time = |ms: f64| fmt_time(Some(ms));
         let last = if r.out > 0 { (t("Time ran out"), r.out.to_string()) } else { (t("Standard deviation"), time(r.deviation)) };
         kit::stats(ui, vec![(t(if kept { "Cases" } else { "Tries" }), r.count.to_string()), (t("Mean"), time(r.mean)), (t("Median"), time(r.median)), (t("Best"), time(r.best)), (t("Worst"), time(r.worst)), last]);
-        if !kept { return if !r.groups.is_empty() { Self::recog_lists(ui, &r, &[], wide) } }
-        // This session is the last one kept.
-        let all = &ctx.store.recognition;
-        let mut before = all.iter();
-        before.next_back();
-        let changes = training::recog_changes(before, tries);
-        // The sessions beside this one, over the sets it was on.
-        Self::recog_curve(ui, &training::recog_curve(all.iter(), |c| r.groups.iter().any(|g| g.0 == c.set)), &changes);
-        Self::recog_lists(ui, &r, &changes, wide);
     }
+
+    /// How far each case of the session just made, the last one kept, is from those before.
+    fn changes_of<'a>(ctx: &Ctx, tries: &'a [training::RecogTry]) -> Vec<(&'a str, f64)> {
+        let mut before = ctx.store.recognition.iter();
+        before.next_back();
+        training::recog_changes(before, tries)
+    }
+
+    /// The mean of each session beside this one, over the sets it was on.
+    fn sessions_of(ctx: &Ctx, r: &training::Recognition) -> Vec<Option<f64>> { training::recog_curve(ctx.store.recognition.iter(), |c| r.groups.iter().any(|g| g.0 == c.set)) }
 
     /// Recognition as it goes over the sessions, whenever it is asked: the mean of each, then the groups and the cases
     /// to improve by their last tries.
@@ -2568,7 +2687,8 @@ impl Page {
             egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, |ui| {
                 kit::stats(ui, vec![(t("Mean"), fmt_time(Some(r.mean))), (t("Median"), fmt_time(Some(r.median))), (t("Best"), fmt_time(Some(r.best)))]);
                 Self::recog_curve(ui, &training::recog_curve(ctx.store.recognition.iter(), |c| c.puzzle() == puzzle), &[]);
-                Self::recog_lists(ui, &r, &[], false);
+                Self::groups_list(ui, &r, &[]);
+                if !r.slow.is_empty() { Self::slow_list(ui, &r, &[]) }
             }));
         });
     }
@@ -2587,63 +2707,55 @@ impl Page {
         kit::sec(ui, t("Progress"), Some(&mut aside), |ui| if means.len() > 1 { crate::charts::trend(ui, &crate::charts::Trend::of(means, means), true, 120.0) });
     }
 
-    /// Recognition's groups from the fastest to the slowest, and the cases slower than the mean, side by side when
-    /// `wide`; under each, what it gained or lost where `changes` knows.
-    fn recog_lists(ui: &mut Ui, r: &training::Recognition, changes: &[(&str, f64)], wide: bool) {
-        let time = |ms: f64| fmt_time(Some(ms));
-        let tries = |n: usize| qbix_core::i18n::plural(n, "{0} try", "{0} tries");
+    /// The groups from the fastest to the slowest; under each, what it gained or lost where `changes` knows.
+    fn groups_list(ui: &mut Ui, r: &training::Recognition, changes: &[(&str, f64)]) {
         let one_set = r.groups.iter().all(|g| g.0 == r.groups[0].0);
         let longest = r.groups.last().map_or(1.0, |g| g.2.max(1.0));
-        let groups = |ui: &mut Ui| {
-            kit::sec(ui, t("Groups, fastest first"), None, |ui| kit::rows(ui, |ui| for &(set, group, mean, n) in &r.groups {
-                let name = if one_set { t(group) } else { format!("{} · {}", catalog().set(set).map_or_else(String::new, |s| t(&s.label)), t(group)) };
-                let change = Self::change(changes.iter().filter(|x| catalog().case(x.0).is_some_and(|c| c.set == set && c.group == group)).map(|x| x.1));
-                kit::line(name).sub(change.map_or_else(|| tries(n), |c| format!("{} · {}", tries(n), c.0))).right(move |ui| {
-                    kit::short_bar(ui, 72.0, (mean / longest) as f32, acc());
-                    tx1(ui, time(mean), 15.0, 600, ink());
-                }).show(ui);
-            }));
-        };
-        let slow = |ui: &mut Ui| {
-            kit::sec(ui, t("Cases to improve"), None, |ui| kit::rows(ui, |ui| for &(c, mean, n) in r.slow.iter().take(8) {
-                let change = Self::change(changes.iter().filter(|x| x.0 == c.id).map(|x| x.1));
-                let sub = change.map_or_else(|| tf("{0} s over the mean", &[&time(mean - r.mean)]), |c| c.0);
-                kit::line(c.title().to_string()).lead(move |ui| { diagram::case(ui, c, 44.0); }).sub(format!("{} · {sub}", tries(n))).right(move |ui| { tx1(ui, time(mean), 15.0, 600, ink()); }).show(ui);
-            }));
-        };
-        if !wide || r.slow.is_empty() {
-            groups(ui);
-            if !r.slow.is_empty() { slow(ui) }
-            return;
-        }
-        ui.spacing_mut().item_spacing.x = 24.0;
-        ui.columns(2, |cols| {
-            groups(&mut cols[0]);
-            slow(&mut cols[1]);
-        });
+        kit::sec(ui, t("Groups, fastest first"), None, |ui| kit::rows(ui, |ui| for &(set, group, mean, n) in &r.groups {
+            let name = if one_set { t(group) } else { format!("{} · {}", catalog().set(set).map_or_else(String::new, |s| t(&s.label)), t(group)) };
+            let change = Self::change(changes.iter().filter(|x| catalog().case(x.0).is_some_and(|c| c.set == set && c.group == group)).map(|x| x.1));
+            let tries = qbix_core::i18n::plural(n, "{0} try", "{0} tries");
+            kit::line(name).sub(change.map_or_else(|| tries.clone(), |c| format!("{tries} · {}", c.0))).right(move |ui| {
+                kit::short_bar(ui, 72.0, (mean / longest) as f32, acc());
+                tx1(ui, fmt_time(Some(mean)), 15.0, 600, ink());
+            }).show(ui);
+        }));
+    }
+
+    /// The cases slower than the mean, the slowest first; under each, what it gained or lost where `changes` knows.
+    fn slow_list(ui: &mut Ui, r: &training::Recognition, changes: &[(&str, f64)]) {
+        let time = |ms: f64| fmt_time(Some(ms));
+        kit::sec(ui, t("Cases to improve"), None, |ui| kit::rows(ui, |ui| for &(c, mean, n) in r.slow.iter().take(8) {
+            let change = Self::change(changes.iter().filter(|x| x.0 == c.id).map(|x| x.1));
+            let sub = change.map_or_else(|| tf("{0} s over the mean", &[&time(mean - r.mean)]), |c| c.0);
+            kit::line(c.title().to_string()).lead(move |ui| { diagram::case(ui, c, 44.0); }).sub(format!("{} · {sub}", qbix_core::i18n::plural(n, "{0} try", "{0} tries"))).right(move |ui| { tx1(ui, time(mean), 15.0, 600, ink()); }).show(ui);
+        }));
     }
 
     fn recap_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let d = routine::today(&ctx.store);
         let title = if routine::next(&ctx.store).is_none() && !routine::chosen(&ctx.store).is_empty() { t("Done for today") } else { t("Training") };
         // What follows today, started only when asked.
         let buttons = Self::then_next(ctx);
-        // A recognition's figures take two columns.
-        let wide = !ctx.phone && !self.tries.is_empty();
-        Self::ending(ui, "recap", if wide { 960.0 } else { 560.0 }, buttons, out, |ui| {
+        if !ctx.phone { return self.day_end(ui, ctx, title, buttons, out) }
+        Self::ending(ui, "recap", buttons, out, |ui| {
             kit::h2(ui, title);
-            if d.learn > 0 || d.recog > 0 || d.tried > 0 {
-                kit::rows(ui, |ui| {
-                    if d.learn > 0 {
-                        let cases = d.learn_cases.iter().filter_map(|c| catalog().case(c)).map(|c| c.title().to_string()).collect::<Vec<_>>().join(", ");
-                        kit::line(t("Learn new cases")).sub(cases).value(if d.learn >= routine::LEARN_TRIES { t("Learned") } else { format!("{} / {}", d.learn, routine::LEARN_TRIES) }).show(ui);
-                    }
-                    if d.recog > 0 { kit::line(t("Recognition")).sub(qbix_core::i18n::plural(d.recog as usize, "{0} case", "{0} cases")).value(tf("mean {0}", &[&fmt_solve(d.recog_ms / d.recog as u64, Default::default())])).show(ui); }
-                    if d.tried > 0 { kit::line(t("Cross + 1")).sub(tf("{0} moves", &[&d.cross_moves])).value(tf("{0} found of {1}", &[&d.found, &d.tried])).show(ui); }
-                });
-            }
-            self.figures_of(ui, ctx, &self.tries, true, wide);
+            Self::day_list(ui, ctx);
+            self.figures_of(ui, ctx, &self.tries, true);
             self.figures(ui, ctx);
+        });
+    }
+
+    /// What was done today of each part of the daily training.
+    fn day_list(ui: &mut Ui, ctx: &Ctx) {
+        let d = routine::today(&ctx.store);
+        if d.learn + d.recog + d.tried == 0 { return }
+        kit::rows(ui, |ui| {
+            if d.learn > 0 {
+                let cases = d.learn_cases.iter().filter_map(|c| catalog().case(c)).map(|c| c.title().to_string()).collect::<Vec<_>>().join(", ");
+                kit::line(t("Learn new cases")).sub(cases).value(if d.learn >= routine::LEARN_TRIES { t("Learned") } else { format!("{} / {}", d.learn, routine::LEARN_TRIES) }).show(ui);
+            }
+            if d.recog > 0 { kit::line(t("Recognition")).sub(qbix_core::i18n::plural(d.recog as usize, "{0} case", "{0} cases")).value(tf("mean {0}", &[&fmt_solve(d.recog_ms / d.recog as u64, Default::default())])).show(ui); }
+            if d.tried > 0 { kit::line(t("Cross + 1")).sub(tf("{0} moves", &[&d.cross_moves])).value(tf("{0} found of {1}", &[&d.found, &d.tried])).show(ui); }
         });
     }
 
@@ -2677,104 +2789,151 @@ impl Page {
         });
     }
 
+    /// The room left under what is over it, whose foot it follows: a scramble on one more line, a row of choices on one less
+    /// push nothing at once.
+    fn under<'a>(ui: &'a mut Ui, id: &str) -> Ui {
+        let (room, id) = (kit::rest(ui), egui::Id::unique(("training-top", id)));
+        if crate::turn::arrives() { ui.data_mut(|d| { d.remove::<Spring>(id); }) }
+        let top = kit::glide(ui.ctx(), id, room.top(), Some(room.top()), Spring::dialog);
+        ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(room.left(), top), room.max)).layout(egui::Layout::top_down(Align::Min)))
+    }
+
+    /// Whether what changes does it at once: a time runs, or has just stopped.
+    fn cuts(&self) -> bool { self.focus.value > 0.5 }
+
     /// A try laid out as on the timer: the scramble at the top, what is looked at in the room under it, and on the page's
-    /// colour the time, what is told of it, what there is to press (gone while a solve runs). All of it is the pad.
-    #[allow(clippy::too_many_arguments)]
-    fn stage(&self, ui: &mut Ui, ctx: &Ctx, last: Option<String>, out: &mut Vec<Msg>, picture: Option<Picture>, under: impl FnOnce(&mut Ui), foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
+    /// colour the time, what is told of it, what there is to press (`list`). All of it is the pad. What lies on the colour
+    /// goes and comes with it as a hold empties it and a stop fills it again: the time alone stays, never moving.
+    fn stage(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>, picture: Option<Picture>, told: impl FnOnce(&mut Ui), list: Vec<(Look, Option<char>, String, Msg)>) {
         let a = self.chrome();
         let running = matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready);
-        let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { last.unwrap_or_else(|| "0.00".into()) };
+        let average = self.acts(ctx) == Kind::Average;
+        let last = if average { routine::today(&ctx.store).avg.last().filter(|_| self.revealed).map(|&(ms, p)| fmt_solve(ms, p)) } else { self.last.and_then(|id| ctx.store.get(id)).map(|s| fmt_solve(s.time_ms, s.penalty)) };
+        let mut ui = Self::under(ui, "stage");
+        let top = ui.cursor().min;
         // The case is drawn in place of the moves that make it, when its setup is not shown. A step's state comes with
         // its moves: they are what scrambles the cube.
-        if picture.is_none() || self.acts(ctx) == Kind::Steps || Self::setup_shown(ctx) { self.scrambled(ui, ctx, a) }
+        self.scrambled(&mut ui, ctx, picture.is_none() || self.acts(ctx) == Kind::Steps || Self::setup_shown(ctx), a);
         ui.add_space(8.0);
+        let ui = &mut Self::under(&mut ui, "picture");
         let room = kit::rest(ui);
-        let edge = ui.ctx().viewport_rect().bottom() - self.rest(ctx, self.module);
-        let foot_rect = Rect::from_min_max(pos2(room.left(), room.bottom() - self.foot(ctx)), room.max);
-        let (began, ended) = kit::hold(ui, Rect::from_min_max(room.min, pos2(room.right(), foot_rect.top() - 8.0)), "module-pad");
+        // Where the colour's edge is, and where it is going: what stands over it is as large as it will be.
+        let bottom = ui.ctx().viewport_rect().bottom();
+        let (edge, to) = (bottom - self.high.value, bottom - self.high.target);
+        let one = if list.is_empty() { 0.0 } else if ctx.phone { 52.0 } else { 44.0 };
+        let next = Rect::from_min_max(pos2(room.left(), room.bottom() - one), room.max);
+        // What the last try is worth: over what comes next, or after it where the window is low.
+        let judge = if Self::low(ctx) && one > 0.0 { Rect::from_min_max(pos2(room.left() + list.len() as f32 * 198.0 + 8.0, next.top()), next.max) } else { Rect::from_min_max(pos2(room.left(), next.top() - if one > 0.0 { 8.0 } else { 0.0 } - 44.0), pos2(room.right(), next.top())) };
+        let tried = self.tried(ctx);
+        let (began, ended) = kit::hold(ui, Rect::from_min_max(top, pos2(room.right(), if tried { judge.top() } else { next.top() } - 8.0)), "module-pad");
+        // How what is trained has gone: on the colour beside the time or, where that has no room, steps on its edge, as the
+        // timer's, which leave as the try is held.
+        let (tries, just) = self.tries_shown(ctx);
+        let share = Self::steps_room(ctx, room, 0.36, Self::aside(ctx, room, self.digits(ctx)), edge, room.bottom()).map(|_| 0.36);
+        let standing = if share.is_none() && !tries.is_empty() && to - room.top() > 220.0 { ((to - room.top()) * 0.26).clamp(72.0, 130.0) } else { 0.0 };
+        swap(ui, "steps", (self.asked, standing > 0.0), edge, self.cuts(), |ui| if standing > 0.0 {
+            let window = ui.ctx().viewport_rect();
+            self.evolution(ui, Rect::from_min_max(pos2(window.left(), edge - standing), pos2(window.right(), edge)), &tries, just, false, a);
+        });
+        let over = Rect::from_min_max(room.min, pos2(room.right(), edge - 14.0 - standing));
         if began { out.push(Msg::Press) }
         if ended { out.push(Msg::Release) }
-        // How what is trained has gone, gone too while a try runs: on the colour beside the time or, where that has no room,
-        // steps on its edge, as the timer's.
-        let (tries, just) = self.tries_shown(ctx);
-        let seen = a * (1.0 - self.timer.held(self.now)).powi(2);
-        let full = self.digits(ctx);
-        let aside = Self::aside(ctx, room, full);
-        let beside = Self::steps_room(ctx, room, 0.36, aside, edge, foot_rect.bottom());
-        let standing = if beside.is_none() && !tries.is_empty() && edge - room.top() > 220.0 { ((edge - room.top()) * 0.26).clamp(72.0, 130.0) } else { 0.0 };
-        match beside {
-            Some(r) => block::over(r.center().y, || self.evolution(ui, r, &tries, just, true, seen)),
-            None if standing > 0.0 => {
-                let window = ui.ctx().viewport_rect();
-                self.evolution(ui, Rect::from_min_max(pos2(window.left(), edge - standing), pos2(window.right(), edge)), &tries, just, false, seen);
-            }
-            None => {}
-        }
-        let change = Self::change_of(&tries, just && !running);
-        let over = Rect::from_min_max(room.min, pos2(room.right(), edge - 14.0 - standing));
-        if let Some(picture) = picture.filter(|_| over.height() > 60.0) { kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "stage-picture", |ui| picture(ui, over.size()))); }
-        // A long time in smaller digits, in the same room.
-        let size = full.min(100.0 * room.width() / kit::digits_width(ui, &digits, 100.0, running).max(1.0));
-        let y = edge + 26.0 + full * 0.37;
-        kit::digits(ui, pos2(room.left(), y), &digits, size, running, || mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value));
-        // Under the time or, on the desktop, beside it: as far as the longest of the times goes.
-        let words = if ctx.phone { Rect::from_min_max(pos2(room.left(), y + full * 0.37 + 12.0), pos2(room.right(), foot_rect.top() - 12.0)) } else { Rect::from_min_max(pos2(aside, edge + 24.0), pos2(beside.filter(|_| !tries.is_empty()).map_or(room.right(), |r| r.left() - 40.0), foot_rect.bottom())) };
-        // How far the try is from the one before: at the end of a phone's line, over what is told of it on the desktop.
-        if ctx.phone && let Some((by, colour)) = &change && kit::digits_width(ui, &digits, size, false) + 120.0 < room.width() {
-            block::over(y, || crate::press::label_at(ui.painter(), pos2(room.right(), y + size * 0.37 + 4.0), egui::Align2::RIGHT_BOTTOM, by, 21.0, 600, colour()));
-        }
-        block::over(if ctx.phone { words.center().y } else { edge + 60.0 }, || kit::place(ui, words, Align::Min, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            if !ctx.phone && let Some((by, colour)) = &change { tx(ui, tf("{0} vs the last one", &[by]), if ui.available_width() < 420.0 { 21.0 } else { 26.0 }, 600, colour()); }
-            under(ui);
-            tx(ui, self.pad_hint(ctx), 15.0, if self.goes_on() { 600 } else { 500 }, if self.goes_on() { acc_ink() } else { ink3() });
+        // A step's cube is turned by a drag, and the pad has nothing of what is pressed there: a tap on it goes on too. Only
+        // one begun once the try was over: the press that stops it lands there as well.
+        let id = egui::Id::unique("training-cube-tap");
+        let (over_already, mut begun) = ui.data(|d| d.get_temp::<(bool, bool)>(id)).unwrap_or_default();
+        let (pressed, clicked, at) = ui.input(|i| (i.pointer.any_pressed(), i.pointer.any_click(), i.pointer.interact_pos()));
+        if pressed { begun = over_already && !began && at.is_some_and(|p| over.contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id())) }
+        if clicked && std::mem::take(&mut begun) { out.push(Msg::Press) }
+        ui.data_mut(|d| d.insert_temp(id, (self.acts(ctx) == Kind::Steps && self.goes_on(), begun)));
+        let shown = Self::shown(ctx);
+        swap(ui, "picture", (picture.is_some(), &self.scramble, shown.solid, shown.hints, self.revealed, self.solutions.is_some()), over.center().y, false, |ui| if let Some(picture) = picture.filter(|_| over.height() > 40.0) {
+            kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "stage-picture", |ui| picture(ui, over.size())));
+        });
+        let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { last.clone().unwrap_or_else(|| "0.00".into()) };
+        let board = Board { digits, running, key: egui::util::hash((self.asked, last, self.timer.phase == Phase::Stopped, self.revealed, Self::solution_shown(ctx), self.solutions.is_some())), tries: if share.is_some() { tries.clone() } else { vec![] }, change: Self::change_of(&tries, just && !running), share: 0.36, foot: if tried { judge.top() } else { next.top() }, hint: Some((self.pad_hint(ctx), self.goes_on())), just };
+        self.board(ui, ctx, room, edge, board, || mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value), told);
+        lying(ui, |ui| swap(ui, "foot", (tried, self.revealed), 0.0, self.cuts(), |ui| {
+            if tried { kit::place(ui, judge, Align::Min, |ui| self.judged(ui, ctx, out)); }
+            if one > 0.0 { kit::place(ui, next, Align::Min, |ui| Self::actions(ui, list, out)); }
         }));
-        if a > 0.5 {
-            block::over(foot_rect.center().y, || kit::place(ui, foot_rect, Align::Min, |ui| {
-                ui.multiply_opacity(a);
+    }
+
+    /// The time on the page's colour and what lies there with it: how what is trained has gone, how far this try is from the
+    /// one before, what is `told` of it, and what to do next. Under the time or, on the desktop, beside it.
+    #[allow(clippy::too_many_arguments)]
+    fn board(&self, ui: &mut Ui, ctx: &Ctx, room: Rect, edge: f32, b: Board, colour: impl Fn() -> Color, told: impl FnOnce(&mut Ui)) {
+        let (full, cut) = (self.digits(ctx), self.cuts());
+        // A long time in smaller digits, in the same room.
+        let size = full.min(100.0 * room.width() / kit::digits_width(ui, &b.digits, 100.0, b.running).max(1.0));
+        let y = edge + 26.0 + full * 0.37;
+        swap(ui, "digits", b.key, edge, cut, |ui| kit::digits(ui, pos2(room.left(), y), &b.digits, size, b.running, colour));
+        // The words after a try keep off a time longer than most; while it runs nothing moves, they only leave it the room.
+        let (aside, end) = (Self::aside(ctx, room, full), room.left() + kit::digits_width(ui, &b.digits, size, b.running) + 24.0);
+        let hidden = !ctx.phone && b.running && end > aside;
+        let aside = if b.running { aside } else { aside.max(end) };
+        let steps = Self::steps_room(ctx, room, b.share, aside, edge, room.bottom()).filter(|_| !b.tries.is_empty());
+        let words = if ctx.phone { Rect::from_min_max(pos2(room.left(), y + full * 0.37 + 12.0), pos2(room.right(), b.foot - 12.0)) } else { Rect::from_min_max(pos2(aside, edge + 24.0), pos2(steps.map_or(room.right(), |r| r.left() - 40.0), room.bottom())) };
+        // On a phone they come from behind the buttons as the colour rises.
+        let clip = Rect::from_min_max(ui.clip_rect().min, pos2(f32::INFINITY, if ctx.phone { b.foot - 6.0 } else { f32::INFINITY })).intersect(ui.clip_rect());
+        let used = lying(ui, |ui| swap(ui, "words", b.key, edge, cut, |ui| {
+            if let Some(r) = steps { self.evolution(ui, r, &b.tries, b.just, true, 1.0) }
+            // At the end of a phone's line, over what is told of the try on the desktop.
+            if ctx.phone && let Some((by, colour)) = &b.change && kit::digits_width(ui, &b.digits, size, false) + 120.0 < room.width() {
+                crate::press::label_at(ui.painter(), pos2(room.right(), y + size * 0.37 + 4.0), egui::Align2::RIGHT_BOTTOM, by, 21.0, 600, colour());
+            }
+            kit::place(ui, words, Align::Min, |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(clip));
                 ui.spacing_mut().item_spacing.y = 8.0;
-                foot(ui, out)
-            }));
-        }
+                if !ctx.phone && !Self::low(ctx) && let Some((by, colour)) = &b.change { tx(ui, tf("{0} vs the last one", &[by]), if ui.available_width() < 420.0 { 21.0 } else { 26.0 }, 600, colour()); }
+                told(ui);
+            }).1.y
+        }));
+        // What to press is read whatever is under it: a time runs without its colour.
+        let Some((text, strong)) = b.hint.filter(|_| !hidden && (used < 1.0 || !Self::low(ctx))) else { return };
+        let at = words.min + vec2(0.0, if used > 1.0 { used + 8.0 } else { 0.0 });
+        swap(ui, "hint", (&text, (at.y - edge).round() as i32), edge, cut, |ui| block::split(&ui.painter().with_clip_rect(clip), |p| {
+            let g = crate::press::galley(ui, text.clone(), 15.0, if strong { 600 } else { 500 }, if strong { acc_ink() } else { ink3() }, words.width());
+            p.galley(at, g, egui::Color32::WHITE);
+        }));
     }
 
     /// Where the words beside a time of `size` begin on the desktop.
     fn aside(ctx: &Ctx, room: Rect, size: f32) -> f32 { room.left() + (size * 2.75).min(ctx.width * 0.42) }
 
-    /// The scramble of what is trained, at the top of the page.
-    fn scrambled(&self, ui: &mut Ui, ctx: &Ctx, a: f32) {
-        ui.add_space(4.0);
+    /// The scramble of what is trained, at the top of the page, where it is `shown`.
+    fn scrambled(&self, ui: &mut Ui, ctx: &Ctx, shown: bool, a: f32) {
+        if shown { ui.add_space(4.0) }
         let text = if self.scramble.is_empty() { t("Generating a scramble") } else { self.scramble.replace(' ', "\u{2002}") };
-        let size = if ctx.phone { 20.0 } else { 26.0 };
-        let mut job = egui::text::LayoutJob::simple(text, egui::FontId::new(size, crate::theme::text(500)), fade(ink2(), self.swap.value.clamp(0.0, 1.0) * a).into(), ui.available_width());
-        for section in &mut job.sections { section.format.line_height = Some(size * 1.5) }
-        ui.add(egui::Label::new(job).selectable(false));
-    }
-
-    /// Learning: the case and its algorithm in view while it is learned alone, hidden until asked for afterwards.
-    fn average_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let d = routine::today(&ctx.store);
-        let last = d.avg.last().filter(|_| self.revealed).copied();
-        self.stage(ui, ctx, last.map(|(ms, p)| fmt_solve(ms, p)), out, None, |_| {}, |ui, out| {
-            if let Some((_, penalty)) = last { Self::judged(ui, penalty, Msg::AvgPenalty, Msg::AvgDelete, out) }
+        let size = if ctx.phone || Self::low(ctx) { 20.0 } else { 26.0 };
+        swap(ui, "scramble", (&self.scramble, shown), 0.0, false, |ui| {
+            if !shown { return }
+            let mut job = egui::text::LayoutJob::simple(text, egui::FontId::new(size, crate::theme::text(500)), fade(ink2(), a).into(), ui.available_width());
+            for section in &mut job.sections { section.format.line_height = Some(size * 1.5) }
+            ui.add(egui::Label::new(job).selectable(false));
         });
     }
 
-    /// What a module without a timer fills the window with: what to look at, as large as the room lets it be; on the
-    /// page's colour a few words, the answers under the thumb.
+    /// The day's average: a scramble, the time, what it is worth.
+    fn average_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) { self.stage(ui, ctx, out, None, |_| {}, vec![]) }
+
+    /// What a module without a timer fills the window with: its scramble, what to look at as large as the room lets it be;
+    /// on the page's colour a few words, the answers under the thumb.
     #[allow(clippy::too_many_arguments)]
-    fn focus(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>, top: impl FnOnce(&mut Ui), picture: impl FnOnce(&mut Ui, egui::Vec2), under: impl FnOnce(&mut Ui), foot_h: f32, foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
-        top(ui);
+    fn focus(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>, picture: impl FnOnce(&mut Ui, egui::Vec2), under: impl FnOnce(&mut Ui), foot_h: f32, foot: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
+        self.scrambled(ui, ctx, true, 1.0);
         ui.add_space(8.0);
+        let ui = &mut Self::under(ui, "picture");
         let room = kit::rest(ui);
-        let edge = ui.ctx().viewport_rect().bottom() - self.rest(ctx, self.module);
+        let edge = ui.ctx().viewport_rect().bottom() - self.high.value;
         let over = Rect::from_min_max(room.min, pos2(room.right(), edge - 14.0));
-        kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "focus-middle", |ui| picture(ui, over.size())));
+        let told = (self.revealed, self.solutions.is_some());
+        swap(ui, "picture", (&self.scramble, told), over.center().y, false, |ui| kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "focus-middle", |ui| picture(ui, over.size()))));
         let foot_rect = Rect::from_min_max(pos2(room.left(), room.bottom() - foot_h), room.max);
         let words = Rect::from_min_max(pos2(room.left(), edge + 20.0), pos2(room.right(), foot_rect.top() - 8.0));
-        block::over(foot_rect.center().y, || {
-            kit::place(ui, words, Align::Min, under);
-            kit::place(ui, foot_rect, Align::Min, |ui| foot(ui, out));
+        lying(ui, |ui| {
+            swap(ui, "words", (&self.scramble, told), edge, false, |ui| kit::place(ui, words, Align::Min, under));
+            swap(ui, "foot", self.revealed, 0.0, false, |ui| kit::place(ui, foot_rect, Align::Min, |ui| foot(ui, out)));
         });
     }
 
@@ -2804,61 +2963,34 @@ impl Page {
         let shown = Self::shown(ctx);
         // With a smart cube, the case is first set up on it: its time runs once it stands there, until it is solved.
         let smart = seconds == 0 && ctx.smart.cube.is_some();
-        let done = if ctx.phone { t("Tap once it is solved") } else { t("Space once it is solved") };
+        let done = if Self::touched(ctx) { t("Tap once it is solved") } else { t("Space once it is solved") };
         self.live_options(ui, ctx, c, false, out);
+        let ui = &mut Self::under(ui, "stage");
         // The whole window under them is what is pressed: done, then the next case.
         if ui.interact(ui.available_rect_before_wrap(), egui::Id::unique("recog-pad"), egui::Sense::click()).clicked() { out.push(if self.revealed { Msg::Next } else { Msg::Recognised }) }
         let room = kit::rest(ui);
-        let edge = ui.ctx().viewport_rect().bottom() - self.rest(ctx, self.module);
+        let edge = ui.ctx().viewport_rect().bottom() - self.high.value;
         let over = Rect::from_min_max(pos2(room.left(), room.top() + 8.0), pos2(room.right(), edge - 14.0));
-        kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "recog-case", |ui| { diagram::case_in(ui, c, over.size(), shown); }));
+        swap(ui, "picture", (self.asked, &c.id, shown.solid, shown.hints), over.center().y, false, |ui| kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "recog-case", |ui| { diagram::case_in(ui, c, over.size(), shown); })));
         // Its time on the page's colour: the one it took once answered, else the one that runs (or is left).
         let waits = smart && !self.armed && !self.revealed;
         let digits = if self.revealed { self.tries.last().map_or("–".into(), |&(_, ms, missed)| if missed { "–".into() } else { fmt_solve(ms, Default::default()) }) } else if seconds > 0 { format!("{:.1}", (seconds as f32 - elapsed).max(0.0)) } else if waits { "0.0".into() } else { format!("{elapsed:.1}") };
-        let size = self.digits(ctx);
-        let y = edge + 26.0 + size * 0.37;
-        kit::digits(ui, pos2(room.left(), y), &digits, size, !self.revealed, ink);
-        // Under the time or, on the desktop, beside it, larger.
-        let digits_foot = y + size * 0.37 + 4.0;
-        let (x, mut y) = if ctx.phone { (room.left(), y + size * 0.37 + 14.0) } else { (Self::aside(ctx, room, size), edge + 24.0) };
         // Answered: how this case has gone, and how far this time is from the one before.
-        let mut right = room.right();
-        if self.revealed {
-            let (tries, just) = self.tries_shown(ctx);
-            if let Some(r) = Self::steps_room(ctx, room, 0.24, x, edge, room.bottom() - 16.0) {
-                block::over(r.center().y, || self.evolution(ui, r, &tries, just, true, 1.0));
-                right = r.left() - 40.0;
-            }
-            if let Some((by, colour)) = Self::change_of(&tries, just) {
-                block::over(edge + 40.0, || if ctx.phone { crate::press::label_at(ui.painter(), pos2(room.right(), digits_foot), egui::Align2::RIGHT_BOTTOM, by, 21.0, 600, colour()); } else {
-                    let said = crate::press::galley(ui, tf("{0} vs the last one", &[&by]), if right - x < 420.0 { 21.0 } else { 26.0 }, 600, colour(), right - x);
-                    ui.painter().galley(pos2(x, y), said.clone(), egui::Color32::WHITE);
-                    y += said.size().y + 8.0;
-                });
-            }
-        }
-        let mut line = |ui: &Ui, s: String, size: f32, weight: u16, accent: bool| block::over(y + size * 0.6, || {
-            // Beside the steps, an algorithm keeps to one line where it can.
-            let size = if ctx.phone { size } else if accent { size * match right - x { w if w < 460.0 => 1.0, w if w < 620.0 => 1.2, _ => 1.7 } } else { size * 1.1 };
-            let g = crate::press::galley(ui, s, size, weight, if accent { ink() } else { ink3() }, right - x);
-            ui.painter().galley(pos2(x, y), g.clone(), egui::Color32::WHITE);
-            y += g.size().y + 5.0;
-        });
-        if self.revealed {
-            line(ui, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), 18.0, 600, false);
-            line(ui, Self::alg_of(ctx, c), 20.0, 600, true);
-            // The next one comes by itself: said only where there is room.
-            if ctx.phone || seconds == 0 || right - x >= 620.0 { line(ui, if ctx.phone { t("Tap for the next one") } else { t("Press Space for the next one") }, 15.0, 600, false) }
-            if seconds > 0 {
-                let left = 1.0 - (self.now - self.answered_at).as_secs_f32() / Self::pause(ctx).as_secs_f32().max(0.01);
-                let bar = Rect::from_min_size(pos2(room.left(), room.bottom() - 6.0), vec2(room.width() * left.clamp(0.0, 1.0), 6.0));
-                block::over(bar.top(), || crate::surface::fill(ui.painter(), bar, 3.0, ink()));
-            }
+        let (tries, just) = if self.revealed { self.tries_shown(ctx) } else { (vec![], false) };
+        let change = Self::change_of(&tries, just);
+        let hint = if !self.revealed { (!waits).then(|| (if smart { t("Solve it: the cube stops the time") } else { done }, false)) } else { Some((self.next_hint(ctx), true)) };
+        let board = Board { digits, running: !self.revealed, key: egui::util::hash((self.asked, self.revealed, waits)), tries, just, change, share: 0.24, foot: room.bottom(), hint };
+        self.board(ui, ctx, room, edge, board, ink, |ui| if self.revealed {
+            Self::named(ui, ctx, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), Self::alg_of(ctx, c));
         } else if waits {
-            line(ui, t("Set the case up on your cube"), 15.0, 500, false);
-            line(ui, self.scramble.clone(), 20.0, 600, true);
-        } else {
-            line(ui, if smart { t("Solve it: the cube stops the time") } else { done }, 15.0, 500, false);
+            tx(ui, t("Set the case up on your cube"), 15.0, 500, ink3());
+            tx(ui, self.scramble.clone(), 20.0, 600, ink());
+        });
+        // The next one comes by itself, once this has run out.
+        if self.revealed && seconds > 0 {
+            let left = 1.0 - (self.now - self.answered_at).as_secs_f32() / Self::pause(ctx).as_secs_f32().max(0.01);
+            let bar = Rect::from_min_size(pos2(room.left(), room.bottom() - 6.0), vec2(room.width() * left.clamp(0.0, 1.0), 6.0));
+            lying(ui, |ui| crate::surface::fill(ui.painter(), bar, 3.0, ink()));
         }
     }
 
@@ -2866,6 +2998,7 @@ impl Page {
     /// whether their setup and their solution show. One row, each press as tall as the others, from the left on a
     /// phone as the scramble is; gone with the rest while a time runs.
     fn live_options(&self, ui: &mut Ui, ctx: &Ctx, c: &Case, solved: bool, out: &mut Vec<Msg>) {
+        if Self::low(ctx) { return }
         let shown = Self::shown(ctx);
         let h = if ctx.phone { 44.0 } else { 40.0 };
         let chip = |ui: &mut Ui, name: String, on: bool| press(Look::Chip { on }, vec![Bit::Text(name, 14.0, 500, if on { ink() } else { ink2() })]).height(h).radius(12.0).padding(14.0, 0.0).show(ui).clicked();
@@ -2880,7 +3013,7 @@ impl Page {
             if chip(ui, t("Solution"), solution) { out.push(Msg::Set("training.solution", if solution { "off" } else { "on" }.into())) }
         };
         ui.add_space(8.0);
-        ui.horizontal_wrapped(row);
+        swap(ui, "options", (crate::cube3d::top_view(&c.stage), shown.solid), 0.0, false, |ui| ui.horizontal_wrapped(row));
     }
 
     /// Whether the last layer's cases show in 3D rather than from above.
@@ -2918,17 +3051,16 @@ impl Page {
     fn cross_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let (spec, n) = self.target(ctx);
         let asked = if self.module.is_some() { tf("Cross + 1 in {0} moves", &[&n]) } else if spec.moves.is_empty() { t(spec.label) } else { tf("{0} in {1} moves", &[&t(spec.label), &n]) };
-        let beside = Self::beside(ctx);
+        let (beside, answered) = (Self::beside(ctx), self.answered(ctx));
         self.focus(
             ui,
             ctx,
             out,
-            |ui| self.scrambled(ui, ctx, 1.0),
-            |ui, room| if self.scramble.is_empty() { ui.add_space(room.y) } else { self.state_cube(ui, room, beside) },
+            |ui, room| if self.scramble.is_empty() { ui.add_space(room.y) } else { self.state_cube(ui, room, beside && answered) },
             |ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
                 tx(ui, asked, 19.0, 600, ink());
-                if self.revealed && !beside { self.solutions_list(ui) }
+                if answered && !beside { self.solutions_list(ui) }
             },
             56.0 + 10.0 + 32.0,
             |ui, out| {

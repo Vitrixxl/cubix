@@ -235,7 +235,11 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         let said = words(ui, "", say.as_deref(), head.width(), 0.0, a);
         let under = said.first().map_or(0.0, |g| g.size().y + 4.0);
         let gap = if low(window) { 8.0 } else { 14.0 };
-        show(ui, Rect::from_min_max(pos2(window.left() + 40.0, head.bottom() + gap + under), pos2(window.right() - 40.0, l.floor)), out);
+        // A tablet standing up is too narrow for the title, the section's pages and the tools on one line: its pages have
+        // the next one.
+        let row = Rect::from_min_size(pos2(head.left(), head.bottom() + gap + under), vec2(head.width(), 40.0));
+        let row = (!tabs.is_empty() && window.width() < 900.0 && window.height() > window.width()).then_some(row);
+        show(ui, Rect::from_min_max(pos2(window.left() + 40.0, row.map_or(head.bottom() + under, |r| r.bottom()) + gap), pos2(window.right() - 40.0, l.floor)), out);
         pen.end(Part::Body);
         if changing { strip(ui, window, l.nav.top() - 14.0, tone) }
         pen.end(Part::Strip);
@@ -268,9 +272,9 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             if turn.fresh() && turn.reach() > Reach::Body { ui.data_mut(|d| { d.remove::<crate::spring::Spring>(key); }) }
             let from = kit::glide(ui.ctx(), key, named, Some(named), crate::spring::Spring::smooth);
             let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
-            let room = Rect::from_min_max(pos2(head.left() + from + 22.0, head.top()), pos2(head.right() - used - 16.0, head.bottom()));
+            let room = row.unwrap_or(Rect::from_min_max(pos2(head.left() + from + 22.0, head.top()), pos2(head.right() - used - 16.0, head.bottom())));
             // They go while a solve runs, as the rest.
-            let pressed = area(ui, room, head, |ui| {
+            let pressed = area(ui, room, row.unwrap_or(head), |ui| {
                 ui.multiply_opacity(a);
                 kit::segments(ui, &names)
             });

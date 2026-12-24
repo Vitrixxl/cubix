@@ -265,7 +265,8 @@ impl Settings {
 
     /// The cases chosen to train, learned or not.
     pub fn picked(&self) -> &[String] { self.module.as_ref().map(|m| &m.cases).or_else(|| self.training_cases.get("picked")).map_or(&[], Vec::as_slice) }
-    pub fn set_picked(&mut self, cases: Vec<String>) { match &mut self.module { Some(m) => m.cases = cases, None => { self.training_cases.insert("picked".into(), cases); } } }
+    pub fn picked_mut(&mut self) -> &mut Vec<String> { match &mut self.module { Some(m) => &mut m.cases, None => self.training_cases.entry("picked".into()).or_default() } }
+    pub fn set_picked(&mut self, cases: Vec<String>) { *self.picked_mut() = cases }
 }
 
 impl Default for Settings {
