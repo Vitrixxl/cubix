@@ -21,6 +21,8 @@ use qbix_core::time::{Penalty, average_of, effective, fmt_solve, fmt_time};
 use qbix_core::timer::{Phase, Stop, Timer};
 use qbix_core::{date, t, tf};
 use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,10 +49,11 @@ pub enum Msg {
     /// The chat of a phone, which has it in a sheet.
     ChatOpen(bool),
     DuelPenalty(Penalty),
-    Scrambled(Vec<String>),
-    // Daily.
-    Board(Result<Board, ApiError>),
-    History(Result<Vec<Day>, ApiError>),
+    /// The scrambles drawn for a race, and which of its games they are for.
+    Scrambled(String, i64, Vec<String>),
+    // Daily: the event and the day they are of; the first tries the server took, or refused for good.
+    Board((String, String), Vec<First>, Result<Board, ApiError>),
+    History((String, String), Result<Vec<Day>, ApiError>),
     Wca(crate::wca::Msg),
     Tournaments(tournaments::Msg),
 }
@@ -66,8 +69,23 @@ pub struct Record {
     pub result: String,
 }
 
+/// The first try of a day, the one that is ranked: kept until the server has it, whatever comes after it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct First {
+    user: String,
+    event: String,
+    day: String,
+    ms: u64,
+    penalty: Penalty,
+}
+
 #[derive(Default)]
 struct Race {
+    id: String,
+    event: String,
+    /// Whether its scrambles are drawn here, and the last of its games they were drawn for: a rematch is another.
+    host: bool,
+    drawn: i64,
     seat: usize,
     players: Vec<String>,
     scrambles: Vec<String>,
@@ -78,11 +96,15 @@ struct Race {
     chat: Vec<(usize, String)>,
     /// How many of its lines were seen.
     read: usize,
-    kept: bool,
+    /// When it was recorded, once over.
+    kept: Option<i64>,
 }
 
 impl Race {
-    fn round(&self) -> usize { self.results[self.seat].iter().take_while(|r| r.is_some()).count() }
+    /// How many of its solves a side has made.
+    fn made(&self, seat: usize) -> usize { self.results[seat].iter().take_while(|r| r.is_some()).count() }
+    /// The solve being raced: the first one that either has still to make. The server takes no other.
+    fn round(&self) -> usize { self.made(0).min(self.made(1)) }
     fn over(&self) -> bool { self.results.iter().all(|r| r.len() == 5 && r.iter().all(Option::is_some)) }
     fn values(&self, seat: usize) -> Vec<Option<f64>> { self.results[seat].iter().map(|r| r.and_then(|(ms, p)| effective(ms as u64, p))).collect() }
 }
@@ -109,7 +131,11 @@ pub struct Page {
     held: Vec<Value>,
     /// The solve just made, until the server has it: its round and its time.
     sent: Option<(usize, Stop)>,
+    /// Whose field and tournaments are shown: another account's are read anew.
+    account: String,
     // Daily.
+    /// The day shown: its scramble, its field, what a try is sent for.
+    day: String,
     daily_board: Option<Result<Board, String>>,
     daily_history: Option<Vec<Day>>,
     daily_last: Option<Stop>,
@@ -146,6 +172,8 @@ impl Page {
             chat_open: false,
             held: vec![],
             sent: None,
+            account: String::new(),
+            day: daily::today(),
             daily_board: None,
             daily_history: None,
             daily_last: None,
@@ -172,7 +200,15 @@ impl Page {
     /// The daily scramble's event: a puzzle (the 3×3's for an event of another mode).
     fn daily_event(ctx: &Ctx) -> String { qbix_core::puzzles::event(&Self::event(ctx)).map_or_else(|| "333".into(), |e| if e.puzzle.starts_with('r') { "333".into() } else { e.puzzle.clone() }) }
 
-    pub fn records(ctx: &Ctx) -> Vec<Record> { ctx.store.settings.pref("duels").and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default() }
+    /// The races kept on the device, read again only once they changed: pages show them at each frame.
+    pub fn records(ctx: &Ctx) -> Rc<Vec<Record>> {
+        thread_local!(static READ: RefCell<(String, Rc<Vec<Record>>)> = Default::default());
+        let kept = ctx.store.settings.pref("duels").unwrap_or_default();
+        READ.with_borrow_mut(|read| {
+            if read.0 != kept { *read = (kept.into(), Rc::new(serde_json::from_str(kept).unwrap_or_default())) }
+            read.1.clone()
+        })
+    }
 
     /// The level the duel pairs on: the mean of the last twelve timer solves of the event, best and worst aside.
     fn level(ctx: &Ctx) -> Option<f64> {
@@ -191,36 +227,82 @@ impl Page {
     }
 
     pub fn enter(&mut self, ctx: &Ctx) -> Task<Msg> {
+        let account = ctx.store.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+        if self.account != account {
+            self.account = account;
+            self.forget();
+            // A match may be opened from the messages, just before.
+            let play = self.tournaments.play.take();
+            self.tournaments = tournaments::Page::new();
+            self.tournaments.play = play;
+        }
         match Self::tab(ctx) {
             Tab::Duel => {
                 self.watch(ctx);
                 Task::none()
             }
-            Tab::Daily => self.load_daily(ctx, None, false),
+            Tab::Daily => {
+                let today = daily::today();
+                if self.day != today {
+                    self.day = today;
+                    self.forget();
+                }
+                self.load_daily(ctx, None)
+            }
             Tab::Wca => self.wca.enter(ctx, wca_event(ctx)).map(Msg::Wca),
-            Tab::Tournaments => self.tournaments.enter(ctx).map(Msg::Tournaments),
+            Tab::Tournaments => self.tournaments.refresh(ctx).map(Msg::Tournaments),
         }
     }
 
-    fn load_daily(&mut self, ctx: &Ctx, attempt: Option<Stop>, rank: bool) -> Task<Msg> {
-        if self.daily_board.is_none() { self.asked = qbix_core::clock::now() }
-        let (api, event, day) = (ctx.api(), Self::daily_event(ctx), daily::today());
+    /// What is known of another day, or of another event's.
+    fn forget(&mut self) {
+        self.daily_board = None;
+        self.daily_history = None;
+        self.daily_last = None;
+        self.placing = false;
+    }
+
+    fn firsts(ctx: &Ctx) -> Vec<First> { ctx.store.settings.pref("daily.first").and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default() }
+
+    fn keep_firsts(ctx: &mut Ctx, all: &[First]) {
+        ctx.store.settings.set_pref("daily.first", serde_json::to_string(all).unwrap_or_default());
+        ctx.changed();
+    }
+
+    /// Reads the day's field, with `attempt` placed in it; the first tries not sent yet go before.
+    fn load_daily(&mut self, ctx: &Ctx, attempt: Option<Stop>) -> Task<Msg> {
+        self.asked = qbix_core::clock::now();
+        let key = (Self::daily_event(ctx), self.day.clone());
         let signed = ctx.store.signed_in();
+        let user = ctx.store.user.as_ref().filter(|_| signed).map(|u| u.id.clone()).unwrap_or_default();
+        let firsts: Vec<First> = Self::firsts(ctx).into_iter().filter(|f| signed && f.user == user).collect();
+        let (api, (event, day)) = (ctx.api(), key.clone());
         let board = Task::perform(
             spawn(move || {
-                let path = format!("daily/{event}");
-                match attempt {
-                    Some(s) if rank && signed => api.post::<Board>(&path, &json!({ "day": day, "timeMs": s.ms, "penalty": s.penalty })),
-                    Some(s) => api.get(&format!("{path}?day={day}&time={}&penalty={}", s.ms, serde_json::to_value(s.penalty).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default())),
-                    None => api.get(&format!("{path}?day={day}")),
+                let (mut done, mut ranked) = (vec![], None);
+                for f in firsts {
+                    let r = api.post::<Board>(&format!("daily/{}", f.event), &json!({ "day": f.day, "timeMs": f.ms, "penalty": f.penalty }));
+                    let own = f.event == event && f.day == day;
+                    let same = attempt.is_none_or(|s| (s.ms, s.penalty) == (f.ms, f.penalty));
+                    if r.as_ref().err().is_none_or(ApiError::refused) { done.push(f) }
+                    if own && (same || r.is_err()) { ranked = Some(r) }
                 }
+                let path = format!("daily/{event}?day={day}");
+                let board = ranked.unwrap_or_else(|| match attempt {
+                    Some(s) => api.get(&format!("{path}&time={}&penalty={}", s.ms, serde_json::to_value(s.penalty).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default())),
+                    None => api.get(&path),
+                });
+                (done, board)
             }),
-            Msg::Board,
+            { let key = key.clone(); move |(done, board)| Msg::Board(key, done, board) },
         );
         if !signed || attempt.is_some() { return board }
-        let (api, event) = (ctx.api(), Self::daily_event(ctx));
-        Task::batch([board, Task::perform(spawn(move || api.get::<Vec<Day>>(&format!("daily/{event}/history"))), Msg::History)])
+        let (api, event) = (ctx.api(), key.0.clone());
+        Task::batch([board, Task::perform(spawn(move || api.get::<Vec<Day>>(&format!("daily/{event}/history"))), move |r| Msg::History(key, r))])
     }
+
+    /// Whether the day shown is over. Who was scrambling as it ended has five minutes to solve it, and a result stays a minute.
+    fn day_over(&self, now_ms: i64) -> bool { !self.timing() && !self.placing && self.now.saturating_duration_since(self.asked).as_secs() >= 60 && self.day < daily::day_of(now_ms - 5 * 60_000) }
 
     pub fn step(&mut self, dt: f32, now: Instant, ctx: &mut Ctx) -> (bool, Task<Msg>) {
         self.now = now;
@@ -234,22 +316,34 @@ impl Page {
             let told: Vec<Task<Msg>> = std::mem::take(&mut self.held).iter().map(|v| self.told(v, ctx)).collect();
             task = Task::batch(std::iter::once(task).chain(told));
         }
+        if Self::tab(ctx) == Tab::Daily && self.day_over(qbix_core::store::now_ms() as i64) { task = Task::batch([task, self.enter(ctx)]) }
         self.follow(ctx);
         (moving || self.timer.needs_ticks() || matches!(self.duel, Duel::Searching { .. }), task)
     }
 
-    fn timing(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready) }
+    pub fn timing(&self) -> bool { matches!(self.timer.phase, Phase::Running | Phase::Holding | Phase::Ready) }
+
+    pub fn running(&self) -> bool { self.timer.phase == Phase::Running || self.tournaments.running() }
 
     /// Whether the field is awaited, but not for long enough to say so.
     fn soon(&self) -> bool { self.daily_board.is_none() && self.now.saturating_duration_since(self.asked).as_secs_f32() < 0.3 }
 
+    /// Whether the page is a timer's pad, with nothing over it: Space is the timer's.
+    pub fn pad(&self, ctx: &Ctx) -> bool { (Self::tab(ctx) == Tab::Daily || self.racing()) && !self.menu_open && !self.chat_open }
+
+    pub fn let_go(&mut self, ctx: &Ctx) {
+        self.timer.cancel();
+        if let Some(p) = &mut self.tournaments.play { p.let_go(ctx) }
+    }
+
     pub fn busy(&self) -> bool { self.timer.needs_ticks() || !self.timing() && !self.held.is_empty() || matches!(self.duel, Duel::Searching { .. }) || self.soon() }
 
     /// How soon a time that counts changes, when nothing moves.
-    pub fn beat(&self) -> Option<std::time::Duration> { (self.timer.phase == Phase::Running || self.tournaments.running()).then_some(qbix_core::timer::BEAT) }
+    pub fn beat(&self) -> Option<std::time::Duration> { self.running().then_some(qbix_core::timer::BEAT) }
 
-    /// Whether the race waits for a solve of one's own: it has its scrambles, and the last one made has been counted.
-    fn racing(&self) -> bool { matches!(&self.duel, Duel::Racing(r) if !r.scrambles.is_empty() && r.round() < 5 && self.sent.is_none_or(|s| s.0 != r.round())) }
+    /// Whether the race waits for a solve of one's own: it has its scrambles, both are there and have made the solves
+    /// before, and the last one made has been counted.
+    fn racing(&self) -> bool { matches!(&self.duel, Duel::Racing(r) if !r.scrambles.is_empty() && r.present[1 - r.seat] && r.made(r.seat) == r.round() && r.round() < 5 && self.sent.is_none_or(|s| s.0 != r.round())) }
 
     /// The socket is down: an opponent is found and a race goes on only while it is up.
     pub fn down(&mut self, ctx: &mut Ctx) -> Task<Msg> {
@@ -292,9 +386,17 @@ impl Page {
             Tab::Daily => {
                 // The first attempt of the day is the ranked one; the others are placed among the field.
                 let rank = self.daily_board.as_ref().and_then(|b| b.as_ref().ok()).is_none_or(|b| b.mine.is_none());
+                if let Some(user) = ctx.store.user.as_ref().filter(|_| rank && ctx.store.signed_in()).map(|u| u.id.clone()) {
+                    let first = First { user, event: Self::daily_event(ctx), day: self.day.clone(), ms: stop.ms, penalty: stop.penalty };
+                    let mut all = Self::firsts(ctx);
+                    if !all.iter().any(|f| (&f.user, &f.event, &f.day) == (&first.user, &first.event, &first.day)) {
+                        all.push(first);
+                        Self::keep_firsts(ctx, &all);
+                    }
+                }
                 self.daily_last = Some(stop);
                 self.placing = true;
-                self.load_daily(ctx, Some(stop), rank)
+                self.load_daily(ctx, Some(stop))
             }
             _ => Task::none(),
         }
@@ -309,9 +411,16 @@ impl Page {
         self.told(v, ctx)
     }
 
+    /// The community's news, while the page is shown: a tournament or one of its matches changed.
+    pub fn social(&mut self, v: &Value, ctx: &Ctx) -> Task<Msg> {
+        if Self::tab(ctx) != Tab::Tournaments || !matches!(v["type"].as_str(), Some("match" | "tournament")) { return Task::none() }
+        self.tournaments.refresh(ctx).map(Msg::Tournaments)
+    }
+
     fn told(&mut self, v: &Value, ctx: &mut Ctx) -> Task<Msg> {
         match v["type"].as_str().unwrap_or("") {
-            "queued" => self.duel = Duel::Searching { since: qbix_core::clock::now(), searching: 0 },
+            // One may have given up the search before the server answered.
+            "queued" => if !matches!(self.duel, Duel::Lobby) { self.duel = Duel::Searching { since: qbix_core::clock::now(), searching: 0 } },
             "queue" | "waiting" => {
                 let n = v["searching"].as_i64().unwrap_or(0);
                 match &mut self.duel {
@@ -319,34 +428,35 @@ impl Page {
                     _ => self.lobby_count = n,
                 }
             }
+            "match" if matches!(self.duel, Duel::Lobby) => {}
             "match" => {
                 let players = v["players"].as_array().map(|p| p.iter().map(|x| x["name"].as_str().or(x.as_str()).unwrap_or("?").to_string()).collect()).unwrap_or_default();
                 let seat = v["seat"].as_u64().unwrap_or(0) as usize;
-                self.duel = Duel::Racing(Box::new(Race { seat, players, results: [vec![None; 5], vec![None; 5]], present: [true, true], ..Default::default() }));
+                self.duel = Duel::Racing(Box::new(Race { seat, players, results: [vec![None; 5], vec![None; 5]], present: [true, true], id: v["race"].as_str().unwrap_or("").into(), event: v["event"].as_str().unwrap_or("333").into(), host: v["host"].as_bool() == Some(true), ..Default::default() }));
                 self.timer.reset();
                 self.sent = None;
                 ctx.toast(t("Opponent found"));
-                if v["host"].as_bool() == Some(true) {
-                    let event = v["event"].as_str().unwrap_or("333").to_string();
-                    return Task::perform(spawn(move || (0..5).map(|i| qbix_core::scramble(&event, qbix_core::store::now_ms() ^ (i * 7_919))).collect::<Vec<_>>()), Msg::Scrambled);
-                }
             }
             "state" => {
                 if let Duel::Racing(r) = &mut self.duel {
                     r.scrambles = v["scrambles"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
+                    let theirs = r.made(1 - r.seat);
                     for seat in 0..2 {
                         r.results[seat] = v["results"][seat].as_array().map(|a| a.iter().map(|x| x.as_object().map(|o| (o.get("ms").and_then(Value::as_f64).unwrap_or(0.0), serde_json::from_value(o.get("penalty").cloned().unwrap_or(json!("none"))).unwrap_or_default()))).collect()).unwrap_or_else(|| vec![None; 5]);
                         r.rematch[seat] = v["rematch"][seat].as_bool().unwrap_or(false);
                         r.present[seat] = v["present"][seat].as_bool().unwrap_or(true);
                     }
-                    if self.sent.is_some_and(|s| s.0 < r.round()) { self.sent = None }
+                    // Their solve is made: they are at rest, though an app may not say so.
+                    if r.made(1 - r.seat) != theirs { r.other_phase.clear() }
+                    if self.sent.is_some_and(|s| s.0 < r.made(r.seat)) { self.sent = None }
                     if r.results.iter().all(|x| x.iter().all(Option::is_none)) {
-                        r.kept = false;
+                        r.kept = None;
                         self.sent = None;
                         self.timer.reset();
                     }
-                    if r.over() && !r.kept {
-                        r.kept = true;
+                    if r.over() {
+                        // Again when a penalty changes: the record is the one kept then.
+                        let at = *r.kept.get_or_insert_with(|| qbix_core::store::now_ms() as i64);
                         let (mine, theirs) = (r.values(r.seat), r.values(1 - r.seat));
                         let (a, b) = (average_of(&mine), average_of(&theirs));
                         let result = match (a, b) {
@@ -356,12 +466,24 @@ impl Page {
                             (None, Some(_)) => "loss",
                             _ => "draw",
                         };
-                        let rec = Record { at: qbix_core::store::now_ms() as i64, event: Self::event(ctx), opponent: r.players.get(1 - r.seat).cloned().unwrap_or_default(), mine, theirs, result: result.into() };
-                        let mut list = Self::records(ctx);
-                        list.insert(0, rec);
+                        let rec = Record { at, event: r.event.clone(), opponent: r.players.get(1 - r.seat).cloned().unwrap_or_default(), mine, theirs, result: result.into() };
+                        let mut list = Self::records(ctx).to_vec();
+                        match list.iter_mut().find(|x| x.at == at) {
+                            Some(x) => *x = rec,
+                            None => list.insert(0, rec),
+                        }
                         list.truncate(200);
-                        ctx.store.settings.set_pref("duels", serde_json::to_string(&list).unwrap_or_default());
-                        ctx.changed();
+                        let list = serde_json::to_string(&list).unwrap_or_default();
+                        if ctx.store.settings.pref("duels") != Some(&list) {
+                            ctx.store.settings.set_pref("duels", list);
+                            ctx.changed();
+                        }
+                    }
+                    let game = v["game"].as_i64().unwrap_or(1);
+                    if r.host && r.scrambles.is_empty() && r.drawn != game {
+                        r.drawn = game;
+                        let (id, event) = (r.id.clone(), r.event.clone());
+                        return Task::perform(spawn(move || (0..5).map(|i| qbix_core::scramble(&event, qbix_core::store::now_ms() ^ (i * 7_919))).collect::<Vec<_>>()), move |list| Msg::Scrambled(id, game, list));
                     }
                 }
             }
@@ -409,9 +531,7 @@ impl Page {
                 ctx.changed();
                 self.menu_open = false;
                 self.menu.to(0.0);
-                self.daily_board = None;
-                self.daily_history = None;
-                self.daily_last = None;
+                self.forget();
                 return self.enter(ctx);
             }
             Msg::Press => {
@@ -451,16 +571,23 @@ impl Page {
             }
             Msg::DuelPenalty(p) => {
                 if let (Duel::Racing(r), Some(live)) = (&self.duel, &ctx.live) {
-                    let round = r.round().saturating_sub(1);
+                    let round = r.made(r.seat).saturating_sub(1);
                     if let Some(Some((_, cur))) = r.results[r.seat].get(round) {
                         let p = if *cur == p { Penalty::None } else { p };
                         live.send("duel", json!({ "type": "penalty", "round": round, "penalty": p }));
                     }
                 }
             }
-            Msg::Scrambled(list) => if let Some(live) = &ctx.live { live.send("duel", json!({ "type": "scrambles", "list": list })) },
-            Msg::Board(r) => {
+            Msg::Scrambled(race, game, list) => if let (Duel::Racing(r), Some(live)) = (&self.duel, &ctx.live) && (&r.id, r.drawn) == (&race, game) { live.send("duel", json!({ "type": "scrambles", "list": list })) },
+            Msg::Board(key, done, r) => {
+                if !done.is_empty() {
+                    let mut all = Self::firsts(ctx);
+                    all.retain(|f| !done.contains(f));
+                    Self::keep_firsts(ctx, &all);
+                }
                 if let Ok(b) = &r && b.ranked == Some(true) { ctx.toast(t("Your time is ranked")) }
+                // Of the event or the day left since.
+                if key != (Self::daily_event(ctx), self.day.clone()) { return Task::none() }
                 self.placing = false;
                 match r {
                     // The field stays when a try could not be placed in it.
@@ -468,8 +595,8 @@ impl Page {
                     r => self.daily_board = Some(r.map_err(|e| e.message())),
                 }
             }
-            Msg::History(Ok(days)) => self.daily_history = Some(days),
-            Msg::History(Err(_)) => {}
+            Msg::History(key, Ok(days)) => if key == (Self::daily_event(ctx), self.day.clone()) { self.daily_history = Some(days) },
+            Msg::History(_, Err(_)) => {}
             Msg::Wca(m) => return self.wca.update(m, ctx, wca_event(ctx)).map(Msg::Wca),
             Msg::Tournaments(m) => return self.tournaments.update(m, ctx).map(Msg::Tournaments),
         }
@@ -602,6 +729,7 @@ impl Page {
                 })
             }));
         }
+        if self.timer.phase == Phase::Running { view.overlay = Some(whole_pad(Msg::Press)) }
         view
     }
 
@@ -693,7 +821,7 @@ impl Page {
     }
 
     fn race_view(&self, ui: &mut Ui, r: &Race, out: &mut Vec<Msg>) {
-        let (me, round, over) = (r.seat, r.round(), r.over());
+        let (me, made, over) = (r.seat, r.made(r.seat), r.over());
         let other = r.players.get(1 - me).cloned().unwrap_or_default();
         // A solve is won by the lower time; a DNF loses to any time.
         let won = |seat: usize, i: usize| {
@@ -737,18 +865,18 @@ impl Page {
                     });
                     return;
                 }
-                let last = r.results[me].get(round.wrapping_sub(1)).copied().flatten();
+                let last = r.results[me].get(made.wrapping_sub(1)).copied().flatten();
                 // The solve just made is shown before the server has counted it.
-                let shown = self.sent.filter(|s| s.0 == round).map(|s| fmt_solve(s.1.ms, s.1.penalty)).or(last.map(|(ms, p)| fmt_solve(ms as u64, p)));
+                let shown = self.sent.filter(|s| s.0 == made).map(|s| fmt_solve(s.1.ms, s.1.penalty)).or(last.map(|(ms, p)| fmt_solve(ms as u64, p)));
                 let fixable = last.filter(|_| !self.timing() && self.sent.is_none());
                 let mut fixed = vec![];
-                let scramble = if round == 5 { tf("{0} is still solving…", &[&other]) } else { r.scrambles.get(round).cloned().unwrap_or_else(|| t("Waiting for the scrambles…")) };
-                let pressed = stage(ui, "race-pad", Stage { scramble, all: &r.scrambles, time: self.time_shown(shown), running: self.timing(), colour: time_colour(&self.focus, &self.hold, &self.ready), hint: if round == 5 { String::new() } else { kit::pad_hint(ui, self.timer.phase) } }, self.chrome(), |ui| {
+                let (here, ahead) = (r.present[1 - me], made > r.round());
+                let scramble = if !here && !self.timing() { t("Your opponent left the race") } else if ahead { tf("{0} is still solving…", &[&other]) } else { r.scrambles.get(made).cloned().unwrap_or_else(|| t("Waiting for the scrambles…")) };
+                let pressed = stage(ui, "race-pad", Stage { scramble, all: &r.scrambles, time: self.time_shown(shown), running: self.timing(), colour: time_colour(&self.focus, &self.hold, &self.ready), hint: if ahead || !here || r.scrambles.is_empty() { String::new() } else { kit::pad_hint(ui, self.timer.phase) } }, self.chrome(), |ui| {
                     for (label, p) in [("+2", Penalty::Plus2), ("DNF", Penalty::Dnf)] {
                         let on = fixable.is_some_and(|l| l.1 == p);
                         if press(if on { Look::Tonal } else { Look::Soft }, vec![Bit::Text(label.into(), 13.0, 600, if on { acc_ink() } else { ink() })]).height(fix_height()).padding(12.0, 0.0).enabled(fixable.is_some()).id(("race-fix", label)).show(ui).clicked() { fixed.push(Msg::DuelPenalty(p)) }
                     }
-                    let here = r.present[1 - me];
                     if kit::button(if here { Look::Danger } else { Look::Soft }, None, if here { t("Forfeit") } else { t("Back to the lobby") }, true).height(fix_height()).show(ui).clicked() { fixed.push(Msg::Leave) }
                 });
                 pad_presses(pressed, fixed, Msg::Press, Msg::Release, out);
@@ -817,7 +945,7 @@ impl Page {
     /// The daily, laid out as the timer: the day's scramble; its field as steps on the colour's edge, one's
     /// own the full colour; one's time and place on it, then the days before.
     fn daily_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let (day, phone, low) = (daily::today(), ctx.phone, Self::low(ctx));
+        let (day, phone, low) = (self.day.clone(), ctx.phone, Self::low(ctx));
         let key = (day.clone(), Self::daily_event(ctx));
         let scramble = self.scramble.get(ctx, key.clone(), move |_| daily::scramble(&key.0, &key.1));
         // The first one comes a few frames after the page.
@@ -849,7 +977,7 @@ impl Page {
         // The try just made, then the one that is ranked.
         let place = board.and_then(|b| b.as_ref().ok()).filter(|_| !self.placing).and_then(|b| {
             let (new, ranked) = (b.placed.as_ref().filter(|_| self.daily_last.is_some()), b.mine.as_ref());
-            Some((new.or(ranked).or(b.placed.as_ref())?, b, new.is_some() && ranked.is_some()))
+            Some((new.or(ranked).or(b.placed.as_ref())?, b, new.is_some() && ranked.is_some() && b.ranked != Some(true)))
         });
         // The field, standing on the edge.
         if a > 0.02 {
@@ -991,6 +1119,15 @@ pub fn stage(ui: &mut Ui, id: &str, s: Stage, a: f32, fixes: impl FnOnce(&mut Ui
     })
 }
 
+/// While a solve runs the whole window is the pad: a press stops it wherever it lands, on a faded button too, which it
+/// does not press.
+pub fn whole_pad<'a, M: 'a>(stop: M) -> crate::page::Piece<'a, M> {
+    piece(move |ui: &mut Ui, out: &mut Vec<M>| {
+        ui.interact(ui.ctx().viewport_rect(), egui::Id::unique("whole-pad"), egui::Sense::click());
+        if ui.input(|i| i.pointer.any_pressed()) { out.push(stop) }
+    })
+}
+
 /// What a stage's presses ask for: a button pressed in it is not a press of the pad.
 pub fn pad_presses<M>(pressed: (bool, bool), fixed: Vec<M>, press: M, release: M, out: &mut Vec<M>) {
     if !fixed.is_empty() { return out.extend(fixed) }
@@ -1088,5 +1225,118 @@ fn field_steps(ui: &Ui, b: Option<&Board>, mine: Option<f64>, room: f32, a: f32)
     // From how much to how much, at the two ends.
     for (x, side, v, i) in [(window.left() + 10.0, egui::Align2::LEFT_BOTTOM, ends.0, 0), (window.right() - 10.0, egui::Align2::RIGHT_BOTTOM, ends.0 + ends.1 * n as f64, n - 1)] {
         crate::press::label_at(&p, pos2(x, floor - 8.0), side, fmt_time(Some(v)), 13.0, 600, fade(if at == Some(i) { on_shade(1.0) } else { ink2() }, a * there));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task::Job;
+
+    fn ctx() -> Ctx { Ctx::new(qbix_core::store::Store::memory()) }
+
+    /// The server's word on a race: how many solves each has made, all of 10 s.
+    fn state(game: i64, made: [usize; 2], scrambles: usize) -> Value {
+        let side = |n: usize| (0..5).map(|i| if i < n { json!({ "ms": 10_000, "penalty": "none" }) } else { Value::Null }).collect::<Vec<_>>();
+        json!({ "type": "state", "game": game, "scrambles": vec!["R U"; scrambles], "results": [side(made[0]), side(made[1])], "present": [true, true], "rematch": [false, false] })
+    }
+
+    fn matched(ctx: &mut Ctx, seat: usize) -> Page {
+        let mut p = Page::new();
+        p.duel = Duel::Searching { since: qbix_core::clock::now(), searching: 0 };
+        let task = p.told(&json!({ "type": "match", "race": "r", "event": "222", "seat": seat, "host": seat == 0, "players": [{ "name": "a" }, { "name": "b" }] }), ctx);
+        assert!(task.0.is_empty(), "nothing to draw before the race's state");
+        p
+    }
+
+    #[test]
+    fn a_solve_waits_for_the_others_last_one() {
+        let mut ctx = ctx();
+        let mut p = matched(&mut ctx, 1);
+        for (made, may) in [([0, 0], true), ([0, 1], false), ([1, 1], true), ([2, 1], true), ([2, 2], true), ([5, 5], false)] {
+            p.told(&state(1, made, 5), &mut ctx);
+            assert_eq!(p.racing(), may, "{made:?}");
+        }
+        p.told(&state(1, [1, 1], 5), &mut ctx);
+        p.told(&json!({ "type": "left" }), &mut ctx);
+        assert!(!p.racing(), "alone");
+    }
+
+    #[test]
+    fn whoever_hosts_draws_each_games_scrambles_once() {
+        let mut ctx = ctx();
+        let mut p = matched(&mut ctx, 0);
+        let mut drawn = |v: Value| p.told(&v, &mut ctx).0.into_iter().filter_map(|j| if let Job::Work(w) = j { Some(w()) } else { None }).collect::<Vec<_>>();
+        assert!(matches!(&drawn(state(1, [0, 0], 0))[..], [Msg::Scrambled(race, 1, list)] if race == "r" && list.len() == 5));
+        assert!(drawn(state(1, [0, 0], 0)).is_empty() && drawn(state(1, [5, 5], 5)).is_empty());
+        assert!(matches!(&drawn(state(2, [0, 0], 0))[..], [Msg::Scrambled(_, 2, _)]), "a rematch");
+        assert!(matched(&mut ctx, 1).told(&state(1, [0, 0], 0), &mut ctx).0.is_empty(), "a guest waits for them");
+    }
+
+    #[test]
+    fn a_search_given_up_is_not_taken_up_again() {
+        let mut ctx = ctx();
+        let mut p = Page::new();
+        for v in [json!({ "type": "queued" }), json!({ "type": "match", "race": "r", "seat": 0, "host": true }), state(1, [0, 0], 0)] {
+            assert!(p.told(&v, &mut ctx).0.is_empty());
+            assert!(matches!(p.duel, Duel::Lobby), "{v}");
+        }
+    }
+
+    #[test]
+    fn a_penalty_given_after_the_end_corrects_the_record() {
+        let mut ctx = ctx();
+        let mut p = matched(&mut ctx, 0);
+        let mut end = state(1, [5, 5], 5);
+        for i in 0..5 { end["results"][1][i]["ms"] = json!(9_000) }
+        p.told(&end, &mut ctx);
+        let of = |ctx: &Ctx| Page::records(ctx).iter().map(|r| (r.event.clone(), r.result.clone())).collect::<Vec<_>>();
+        assert_eq!(of(&ctx), [("222".to_string(), "loss".to_string())]);
+        for i in 0..2 { end["results"][1][i]["penalty"] = json!("dnf") }
+        p.told(&end, &mut ctx);
+        assert_eq!(of(&ctx), [("222".to_string(), "win".to_string())]);
+    }
+
+    #[test]
+    fn a_late_field_of_another_event_or_day_is_not_shown() {
+        let mut ctx = ctx();
+        ctx.store.settings.set_pref("challenges.tab", "daily");
+        ctx.store.settings.set_pref("challenges.event", "222");
+        let mut p = Page::new();
+        let board = || Ok(serde_json::from_value::<Board>(json!({ "day": "", "total": 3, "buckets": { "from": 0.0, "width": 1.0, "counts": [] }, "mine": null, "placed": null })).unwrap());
+        for (event, day, shown) in [("333", p.day.clone(), false), ("222", "2020-01-01".into(), false), ("222", p.day.clone(), true)] {
+            let _ = p.update(Msg::Board((event.into(), day), vec![], board()), &mut ctx);
+            assert_eq!(p.daily_board.is_some(), shown, "{event}");
+        }
+    }
+
+    #[test]
+    fn the_day_goes_on_five_minutes_and_never_under_a_solve() {
+        let mut p = Page::new();
+        let midnight = 1_790_000_000_000 / 86_400_000 * 86_400_000;
+        p.day = daily::day_of(midnight - 1);
+        p.now = p.asked + std::time::Duration::from_secs(90);
+        assert!(!p.day_over(midnight - 1) && !p.day_over(midnight + 4 * 60_000) && p.day_over(midnight + 5 * 60_000));
+        p.timer.press(p.now);
+        assert!(!p.day_over(midnight + 5 * 60_000), "a hold began");
+    }
+
+    #[test]
+    fn the_first_try_is_kept_until_the_server_has_it() {
+        let mut ctx = ctx();
+        ctx.store.settings.server = "http://127.0.0.1:9".into();
+        ctx.store.settings.set_pref("challenges.tab", "daily");
+        ctx.store.user = Some(serde_json::from_value(json!({ "id": "me", "username": "me" })).unwrap());
+        ctx.store.token = Some("t".into());
+        let mut p = Page::new();
+        for ms in [9_000, 5_000] {
+            for job in p.stopped(Stop { ms, penalty: Penalty::None }, &mut ctx).0 {
+                if let Job::Work(w) = job { let _ = p.update(w(), &mut ctx); }
+            }
+        }
+        let first = Page::firsts(&ctx);
+        assert_eq!(first.iter().map(|f| f.ms).collect::<Vec<_>>(), [9_000], "unreachable, the first one still waits");
+        let _ = p.update(Msg::Board(("333".into(), p.day.clone()), first, Err(ApiError::Status(400, "no".into()))), &mut ctx);
+        assert!(Page::firsts(&ctx).is_empty(), "taken, or refused for good");
     }
 }

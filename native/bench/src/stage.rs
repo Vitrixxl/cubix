@@ -28,6 +28,8 @@ struct Cost {
     triangles: f64,
     hand: f64,
     card: f64,
+    /// Of the interface, then of the triangles.
+    instructions: [u64; 2],
     allocations: u64,
     allocated: u64,
     vertices: usize,
@@ -51,6 +53,7 @@ pub struct Stage {
     primitives: Vec<egui::ClippedPrimitive>,
     film: Option<Film>,
     timed: Option<(String, Vec<Cost>)>,
+    count: crate::count::Instructions,
 }
 
 /// An icon by its name in the app's list.
@@ -115,7 +118,7 @@ impl Stage {
         let opened = begun.elapsed().as_secs_f64() * 1000.0;
         let gpu = Gpu::new();
         println!("app opened in {opened:.1} ms · {} · {}x{} {}", gpu.name(), o.size.x, o.size.y, if o.touch { "touched" } else { "pointed at" });
-        Self { app, egui: egui::Context::default(), gpu, o, now: 0.0, events: vec![], pointer: Pos2::ZERO, texts: vec![], covers: vec![], restless: true, primitives: vec![], film: None, timed: None }
+        Self { app, egui: egui::Context::default(), gpu, o, now: 0.0, events: vec![], pointer: Pos2::ZERO, texts: vec![], covers: vec![], restless: true, primitives: vec![], film: None, timed: None, count: crate::count::Instructions::new() }
     }
 
     fn pixels(&self) -> [u32; 2] { [(self.o.size.x * self.o.scale).round() as u32, (self.o.size.y * self.o.scale).round() as u32] }
@@ -124,27 +127,29 @@ impl Stage {
         let dt = 1.0 / self.o.fps;
         qbix_core::clock::advance(Duration::from_secs_f32(dt));
         self.now += dt as f64;
-        let mut raw = egui::RawInput { time: Some(self.now), predicted_dt: dt, focused: true, max_texture_side: Some(8192), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.o.size)), events: std::mem::take(&mut self.events), ..Default::default() };
+        let mut raw = egui::RawInput { time: Some(self.now), predicted_dt: dt, focused: true, max_texture_side: Some(4096), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.o.size)), events: std::mem::take(&mut self.events), ..Default::default() };
         raw.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.o.scale);
-        let before = allocated();
+        let (before, ran) = (allocated(), self.count.read());
         let begun = Instant::now();
         let app = &mut self.app;
         let mut full = self.egui.run_ui(raw, |ui| app.ui(ui));
         let ui = begun.elapsed().as_secs_f64() * 1000.0;
+        let mut instructions = [self.count.read() - ran, 0];
         self.texts.clear();
         self.covers.clear();
         let shapes = full.shapes.len();
         for (i, s) in full.shapes.iter().enumerate() { gather(&s.shape, s.clip_rect, s.transform_after_tessellation, i, &mut self.texts, &mut self.covers) }
         self.restless = full.viewport_output.get(&ViewportId::ROOT).is_some_and(|v| v.repaint_delay.is_zero());
-        let begun = Instant::now();
+        let (begun, ran) = (Instant::now(), self.count.read());
         self.primitives = self.egui.tessellate(full.shapes, full.pixels_per_point);
         let triangles = begun.elapsed().as_secs_f64() * 1000.0;
+        instructions[1] = self.count.read() - ran;
         let after = allocated();
         let sent = self.gpu.textures(&mut full.textures_delta);
         if self.timed.is_some() || self.film.is_some() {
             let [hand, card] = self.gpu.draw(&self.primitives, self.pixels(), self.o.scale);
             let vertices = self.primitives.iter().map(|p| if let egui::epaint::Primitive::Mesh(m) = &p.primitive { m.vertices.len() } else { 0 }).sum();
-            if let Some((_, costs)) = &mut self.timed { costs.push(Cost { ui, triangles, hand, card, allocations: after.0 - before.0, allocated: after.1 - before.1, vertices, shapes, sent }) }
+            if let Some((_, costs)) = &mut self.timed { costs.push(Cost { ui, triangles, hand, card, instructions, allocations: after.0 - before.0, allocated: after.1 - before.1, vertices, shapes, sent }) }
         }
         if self.film.is_some() {
             let picture = self.gpu.picture();
@@ -306,12 +311,30 @@ impl Stage {
                 self.key(rest, what == "hold")?;
                 self.frame();
             }
+            "taken" => {
+                // As egui-winit says it: the button is never let go of.
+                self.events.push(Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase: TouchPhase::Cancel, pos: self.pointer, force: None });
+                self.events.push(Event::PointerGone);
+                self.frame();
+            }
+            "away" => {
+                self.events.push(Event::WindowFocused(false));
+                self.frame();
+            }
             "type" => {
                 self.events.push(Event::Text(rest.into()));
                 self.frame();
             }
             "size" => {
                 self.o.size = crate::pair(rest).unwrap_or(Vec2::new(1440.0, 900.0));
+                self.frame();
+            }
+            "scale" => {
+                self.o.scale = number(rest, 1.0);
+                self.frame();
+            }
+            "blur" => {
+                self.events.push(Event::WindowFocused(false));
                 self.frame();
             }
             "shot" => {
@@ -335,7 +358,9 @@ impl Stage {
             "keep" => {
                 std::fs::create_dir_all(rest).map_err(|e| e.to_string())?;
                 self.app.flush().map_err(|e| e.to_string())?;
-                std::fs::copy(qbix_core::store::default_dir().join("qbix.json"), std::path::Path::new(rest).join("qbix.json")).map_err(|e| e.to_string())?;
+                let (from, to) = (qbix_core::store::default_dir(), std::path::Path::new(rest));
+                std::fs::copy(from.join("qbix.json"), to.join("qbix.json")).map_err(|e| e.to_string())?;
+                let _ = std::fs::copy(from.join("letters"), to.join("letters"));
                 println!("kept {rest}");
             }
             "texts" => { self.read(None); }
@@ -347,6 +372,10 @@ impl Stage {
             "end" => {
                 let (name, costs) = self.timed.take().ok_or("nothing timed")?;
                 report(&name, &costs);
+            }
+            "memory" => {
+                let of = |what: &str| std::fs::read_to_string("/proc/self/status").ok()?.lines().find(|l| l.starts_with(what))?.split_whitespace().nth(1)?.parse::<f64>().ok();
+                println!("memory: {:.1} MB, {:.1} at most", of("RssAnon").unwrap_or(0.0) / 1024.0, of("VmHWM").unwrap_or(0.0) / 1024.0);
             }
             "idle" => {
                 let n = (number(rest, 3.0) * self.o.fps) as u32;
@@ -401,6 +430,8 @@ fn report(name: &str, costs: &[Cost]) {
     println!("  triangles (ms)      {}", of(&|c| c.triangles));
     println!("  handed over (ms)    {}", of(&|c| c.hand));
     println!("  card (ms)           {}", of(&|c| c.card));
+    println!("  instructions (k)    {}", of(&|c| c.instructions[0] as f64 / 1000.0));
+    println!("  … for triangles     {}", of(&|c| c.instructions[1] as f64 / 1000.0));
     println!("  allocations         {}", of(&|c| c.allocations as f64));
     println!("  allocated (kB)      {}", of(&|c| c.allocated as f64 / 1024.0));
     println!("  vertices            {}", of(&|c| c.vertices as f64));

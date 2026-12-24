@@ -125,12 +125,10 @@ pub struct Page {
     typed: String,
     /// The inspection's alerts already given: none, the one at 8 seconds, the one at 12.
     beeped: u8,
-    /// A smart cube: the scramble is on it, the solve's first turn, its turns.
     /// Comp sim: the round's session and the session it replaced.
     round: Option<(i64, Option<i64>)>,
-    smart_ready: bool,
-    smart_start: i64,
-    smart_solution: Vec<(String, i64)>,
+    /// The turns of the solve that runs, begun by a smart cube's first one; none for a solve begun by hand.
+    turned: Option<Vec<(String, i64)>>,
     now: Instant,
     /// The last solve, when it beat every earlier one of its kind; the seconds since, while its confetti falls.
     record: Option<i64>,
@@ -147,6 +145,8 @@ pub struct Page {
     numbers: Memo<(Context, Option<i64>), Vec<(String, Option<f64>)>>,
     /// The session open in the drawer, and the sessions listed there: each its name, its solves, their best and mean.
     told: Memo<Option<i64>, Told>,
+    /// How many solves the session has.
+    count: Memo<Option<i64>, usize>,
     listed: Memo<Context, Vec<(i64, String, String)>>,
     /// The record a competition's round is held against, but for the round itself.
     record_of: Memo<(Context, Option<i64>), Option<f64>>,
@@ -186,6 +186,8 @@ struct Told {
 
 /// How long a record's confetti falls, in seconds.
 const PARTY: f32 = 2.4;
+/// The most cubes of a Multi-Blind attempt, as the server takes them (src/client/lib/wca.ts).
+const CUBES: usize = 40;
 /// How much larger the time is while it runs.
 const GROWN: f32 = 1.14;
 
@@ -225,9 +227,7 @@ impl Page {
             typed: String::new(),
             beeped: 0,
             round: None,
-            smart_ready: false,
-            smart_start: 0,
-            smart_solution: vec![],
+            turned: None,
             now: qbix_core::clock::now(),
             record: None,
             // QBIX_PARTY=<seconds> shows a record's confetti at that moment, for the captures.
@@ -238,6 +238,7 @@ impl Page {
             steps: Default::default(),
             numbers: Default::default(),
             told: Default::default(),
+            count: Default::default(),
             listed: Default::default(),
             record_of: Default::default(),
         };
@@ -260,6 +261,9 @@ impl Page {
 
     fn mode(ctx: &Ctx) -> &str { &ctx.store.settings.context.solve_mode }
 
+    /// Whether the page is the competition's.
+    fn comp(ctx: &Ctx) -> bool { ctx.store.settings.pref("timer.tab") == Some("comp") && !Self::attempt_mode(ctx) }
+
     fn session(ctx: &mut Ctx) -> i64 {
         let c = ctx.store.settings.context.clone();
         ctx.store.session(&c)
@@ -274,7 +278,7 @@ impl Page {
     fn next_scramble(&mut self, ctx: &Ctx) -> Task<Msg> {
         self.asked += 1;
         let (asked, c, seed) = (self.asked, Self::context(ctx).clone(), self.seed ^ qbix_core::store::now_ms().rotate_left(23) ^ self.asked);
-        let count: usize = if c.solve_mode == "multi-blind" { self.cubes.parse().unwrap_or(2).clamp(2, 60) } else { 1 };
+        let count: usize = if c.solve_mode == "multi-blind" { self.cubes.parse().unwrap_or(2).clamp(2, CUBES) } else { 1 };
         Task::perform(crate::ctx::spawn(move || {
             let one = |s: u64| qbix_core::scramble::practice(&c, s).unwrap_or_else(|| qbix_core::scramble(&qbix_core::scramble::competition_event(&c), s));
             if count == 1 { one(seed) } else { (0..count as u64).map(|i| one(seed.wrapping_add(i * 7919))).collect::<Vec<_>>().join("\n") }
@@ -311,6 +315,7 @@ impl Page {
         let due = self.timer.inspection_elapsed(now).map_or(0, |gone| if gone.as_secs() >= 12 { 2 } else if gone.as_secs() >= 8 { 1 } else { 0 });
         if due > self.beeped { crate::ctx::beep() }
         self.beeped = due;
+        self.keep_round(ctx);
         self.follow();
         (moving || self.timer.needs_ticks(), task)
     }
@@ -342,7 +347,18 @@ impl Page {
         }
         let memo = self.memo.take().filter(|_| Self::mode(ctx) == "blindfolded");
         let splits = (!self.splits.is_empty()).then(|| std::mem::take(&mut self.splits));
-        self.save(ctx, NewSolve { time_ms: stop.ms, penalty: stop.penalty, scramble: self.scramble_shown(), memo_ms: memo, splits, ..Default::default() })
+        // Turned on a smart cube up to its last turn, its time is by the cube's own clock, whatever the radio took. Turns
+        // lost on the way leave a solution that solves nothing: it is not kept.
+        let (turned, mut penalty) = (self.turned.take(), stop.penalty);
+        // Stopped by hand before the cube is solved: a turn away is a +2, more than one a DNF (WCA 10e3).
+        if turned.is_some() && let Some(cube) = ctx.smart.cube.as_ref().filter(|c| !c.is_solved()) && penalty != Penalty::Dnf {
+            let near = "URFDLB".chars().flat_map(|f| ["", "2", "'"].map(|by| format!("{f}{by}"))).any(|m| { let mut c = cube.clone(); c.apply(&m) && c.is_solved() });
+            penalty = if near { Penalty::Plus2 } else { Penalty::Dnf };
+        }
+        let turned = turned.filter(|_| ctx.smart.cube.as_ref().is_some_and(|c| c.is_solved()) && penalty != Penalty::Dnf);
+        let time_ms = turned.as_ref().and_then(|t| Some(qbix_core::time::to_hundredths((t.last()?.1 - t.first()?.1).max(0) as u64))).unwrap_or(stop.ms);
+        let solution = turned.filter(|t| solves(&self.scramble, t)).map(|t| qbix_core::analysis::write(&t));
+        self.save(ctx, NewSolve { time_ms, penalty, scramble: self.scramble_shown(), memo_ms: memo, splits, solution, ..Default::default() })
     }
 
     fn save(&mut self, ctx: &mut Ctx, new: NewSolve) -> Task<Msg> {
@@ -356,6 +372,21 @@ impl Page {
         if beat { self.party = Some(0.0) }
         ctx.changed();
         self.next_scramble(ctx)
+    }
+
+    /// The round is over once its puzzle or its session is left, whatever left it: the solves of its puzzle go where they
+    /// went before it.
+    fn keep_round(&mut self, ctx: &mut Ctx) {
+        if self.round.is_some_and(|(round, _)| self.current_session(&ctx.store) != Some(round)) { self.end_round(ctx) }
+    }
+
+    fn end_round(&mut self, ctx: &mut Ctx) {
+        let Some((round, previous)) = self.round.take() else { return };
+        if let Some(key) = ctx.store.current.iter().find(|(_, s)| **s == round).map(|(k, _)| k.clone()) {
+            match previous { Some(p) => ctx.store.current.insert(key, p), None => ctx.store.current.remove(&key) };
+        }
+        self.timer.inspection = ctx.store.settings.inspection;
+        self.timer.reset();
     }
 
     /// The page's motions after the timer's phase. All of them are over when a solve begins, but for one begun without
@@ -399,9 +430,12 @@ impl Page {
             self.splits.push(self.timer.elapsed(now));
             return Task::none();
         }
-        if !matches!(self.timer.phase, Phase::Running) {
+        if self.timer.phase != Phase::Running {
+            // The page that offers a round and the one that gives its result time nothing.
+            if self.reads(ctx, Self::comp(ctx)) { return Task::none() }
             self.memo = None;
             self.splits.clear();
+            self.turned = None;
         }
         // Pressed again while the colour still rises, it runs out from where it is.
         if matches!(self.timer.phase, Phase::Idle | Phase::Stopped) {
@@ -489,14 +523,14 @@ impl Page {
             Msg::Pick(c) => {
                 let changed = c != *Self::context(ctx);
                 ctx.store.settings.context = c;
-                Self::session(ctx);
                 ctx.changed();
                 // The menu stays open while the puzzle changes its options; a scramble type closes it.
                 if changed {
                     self.timer.reset();
                     self.fmc = None;
                     self.multi = None;
-                    if self.pane == Pane::Cross { self.open = Some(false) }
+                    // A solution's moves or the cubes solved are not typed as a time is.
+                    if self.pane == Pane::Cross || (self.pane == Pane::Entry && qbix_core::puzzles::attempt_mode(Self::mode(ctx))) { self.open = Some(false) }
                     // The one left is not another puzzle's.
                     self.scramble.clear();
                     task = self.next_scramble(ctx);
@@ -532,7 +566,6 @@ impl Page {
             }
             Msg::DeleteSession(id) => {
                 ctx.store.delete_session(id);
-                Self::session(ctx);
                 ctx.changed();
                         self.timer.reset();
                 ctx.toast(t("Session deleted"));
@@ -552,7 +585,7 @@ impl Page {
             }
             Msg::Cubes(s) => {
                 self.cubes = s.chars().filter(char::is_ascii_digit).take(2).collect();
-                if self.timer.phase != Phase::Running && self.cubes.parse::<usize>().is_ok_and(|n| (2..=60).contains(&n)) { task = self.next_scramble(ctx) }
+                if self.timer.phase != Phase::Running && self.cubes.parse::<usize>().is_ok_and(|n| (2..=CUBES).contains(&n)) { task = self.next_scramble(ctx) }
             }
             Msg::Solved(s) => self.solved = s.chars().filter(char::is_ascii_digit).take(2).collect(),
             Msg::SaveMulti => {
@@ -568,6 +601,8 @@ impl Page {
                 if !on { return self.update(Msg::EndRound, ctx) }
             }
             Msg::StartRound => {
+                // After another round, what was before it still waits.
+                self.end_round(ctx);
                 let c = Self::context(ctx).clone();
                 let previous = self.current_session(&ctx.store);
                 let name = tf("Comp {0}", &[&date::short(qbix_core::store::now_ms() as i64)]);
@@ -580,14 +615,9 @@ impl Page {
                 task = self.next_scramble(ctx);
             }
             Msg::EndRound => {
-                if let Some((_, previous)) = self.round.take() && let Some(p) = previous {
-                    let key = qbix_core::store::context_key(Self::context(ctx));
-                    ctx.store.current.insert(key, p);
-                    ctx.changed();
-                }
-                self.timer.inspection = ctx.store.settings.inspection;
+                self.end_round(ctx);
                 self.timer.reset();
-                    }
+            }
             Msg::Share(server) => {
                 let api = ctx.api();
                 return Task::perform(crate::ctx::spawn(move || api.post::<serde_json::Value>(&format!("solves/{server}/share"), &serde_json::json!({}))), Msg::Shared);
@@ -608,56 +638,60 @@ impl Page {
                 }
             }
         }
+        self.keep_round(ctx);
         self.follow();
         task
     }
 
     /// A turn of the connected cube: the solve starts on the first turn once the scramble is on the cube, stops when
     /// the cube is solved, its turns kept as its solution.
-    pub fn smart_turn(&mut self, turn: &str, at: i64, ctx: &mut Ctx) {
-        if Self::context(ctx).puzzle != "333" || Self::attempt_mode(ctx) { return }
-        let Some(cube) = &ctx.smart.cube else { return };
+    pub fn smart_turn(&mut self, turn: &str, at: i64, ctx: &mut Ctx) -> Task<Msg> {
+        // Of a Multi-Blind attempt, it is only one of the cubes.
+        if Self::context(ctx).puzzle != "333" || qbix_core::puzzles::attempt_mode(Self::mode(ctx)) { return Task::none() }
+        let Some(cube) = &ctx.smart.cube else { return Task::none() };
         let now = qbix_core::clock::now();
-        match self.timer.phase {
-            Phase::Running => {
-                self.smart_solution.push((turn.to_string(), at));
-                if cube.is_solved() {
-                    if let Some(stop) = self.timer.press(now) {
-                        let ms = (at - self.smart_start).max(0) as u64;
-                        let solution = Some(qbix_core::analysis::write(&self.smart_solution));
-                        self.smart_solution.clear();
-                        let _ = self.save(ctx, NewSolve { time_ms: qbix_core::time::to_hundredths(ms.max(stop.ms.min(ms + 50))), penalty: stop.penalty, scramble: self.scramble_shown(), solution, ..Default::default() });
-                        let _ = ms;
-                    }
-                }
-            }
-            Phase::Idle | Phase::Stopped if self.smart_ready => {
+        let mut task = Task::none();
+        if self.timer.phase == Phase::Running {
+            if let Some(turns) = &mut self.turned { turns.push((turn.to_string(), at)) }
+            if cube.is_solved() && let Some(stop) = self.timer.press(now) { task = self.stopped(stop, ctx) }
+        } else if !self.scramble.is_empty() && !self.reads(ctx, Self::comp(ctx)) {
+            // As the cube says it, whatever the scramble's wide turns and rotations did to how it is held.
+            let mut goal = qbix_core::cube::Cube::solved(3);
+            goal.apply(&self.scramble);
+            if let Some(r) = qbix_core::alg::upright(&goal) { goal.apply(&r); }
+            let mut before = cube.clone();
+            before.apply(&qbix_core::alg::invert(turn));
+            let goal = goal.net();
+            if before.net() == goal {
                 // The scramble was on the cube: this turn starts the solve.
-                self.smart_ready = false;
-                self.smart_start = at;
-                self.smart_solution = vec![(turn.to_string(), at)];
-                self.timer.hold = Duration::ZERO;
-                self.timer.press(now);
-                self.timer.release(now);
-                self.timer.hold = Duration::from_millis(ctx.store.settings.hold_ms);
-            }
-            _ => {
-                let mut target = qbix_core::cube::Cube::solved(3);
-                target.apply(&self.scramble);
-                self.smart_ready = cube.net() == target.net();
-                if self.smart_ready { ctx.toast(t("Scrambled: the first turn starts the timer")) }
+                self.memo = None;
+                self.splits.clear();
+                self.turned = Some(vec![(turn.to_string(), at)]);
+                if let Some(stop) = self.timer.begin(now) { task = self.stopped(stop, ctx) }
+            } else if cube.net() == goal {
+                ctx.toast(t("Scrambled: the first turn starts the timer"));
             }
         }
         self.follow();
+        task
     }
 
-    /// A deleted solve comes back.
+    /// A deleted solve comes back, unless its session went since (deleted too, or with the account signed out of).
     pub fn undo(&mut self, ctx: &mut Ctx) {
-        if let Some(solve) = self.removed.take() {
+        if let Some(solve) = self.removed.take().filter(|s| s.session_id.is_none_or(|id| ctx.store.session_row(id).is_some())) {
             ctx.store.restore(solve);
             ctx.changed();
-            }
+        }
     }
+
+    /// Whether the page is a timer's pad, with nothing over it: Space is the timer's.
+    pub fn pad(&self, ctx: &Ctx) -> bool { !self.is_open() && !self.menu_open && !self.reads(ctx, Self::comp(ctx)) && !Self::attempt_mode(ctx) }
+
+    /// Another page of the app is opened: what had not started is given up, its inspection too.
+    pub fn leave(&mut self) { if self.busy() { self.timer.reset() } }
+
+    /// The window or the finger is taken away: nothing will say that what was held is let go of.
+    pub fn let_go(&mut self) { self.timer.cancel() }
 
     pub fn key(&mut self, event: keyboard::Event, ctx: &mut Ctx) -> Task<Msg> {
         let now = qbix_core::clock::now();
@@ -672,6 +706,8 @@ impl Page {
                     task = self.press(ctx, now);
                 } else if matches!(self.timer.phase, Phase::Holding | Phase::Ready) {
                     self.timer.cancel();
+                } else if self.timer.phase == Phase::Inspecting {
+                    self.timer.reset();
                 } else if self.open == Some(true) {
                     self.open = Some(false);
                 }
@@ -720,7 +756,7 @@ impl Page {
         let a = self.chrome();
         let c = Self::context(ctx);
         let attempt = Self::attempt_mode(ctx);
-        let comp = ctx.store.settings.pref("timer.tab") == Some("comp") && !attempt;
+        let comp = Self::comp(ctx);
         // What is being solved opens its menu: in the title's place on the desktop, from the round button's menu on a
         // phone, whose top is left to the scramble.
         let mut view = View::new(if ctx.phone { String::new() } else { t("Timer") }, move |ui: &mut Ui, out: &mut Vec<Msg>| {
@@ -815,7 +851,7 @@ impl Page {
     /// Entering a time, the competition round, the session.
     fn tools<'a>(&'a self, ctx: &'a Ctx) -> Vec<crate::page::Piece<'a, Msg>> {
         let a = self.chrome();
-        let comp = ctx.store.settings.pref("timer.tab") == Some("comp") && !Self::attempt_mode(ctx);
+        let comp = Self::comp(ctx);
         let tool = move |glyph: char, on: bool, tip: String, m: Msg| -> crate::page::Piece<'a, Msg> {
             piece(move |ui, out| {
                 let r = press(if on { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(glyph, 18.0, fade(if on { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).radius(10.0).padding(0.0, 0.0).opacity(a).show(ui);
@@ -864,7 +900,8 @@ impl Page {
             });
             return;
         };
-        let solves: Vec<&Solve> = ctx.store.solves_of(session).collect();
+        // A time typed once they are all in is not one of them.
+        let solves: Vec<&Solve> = ctx.store.solves_of(session).take(count).collect();
         let values: Vec<Option<f64>> = solves.iter().map(|s| s.value()).collect();
         let a = self.chrome();
         let cells = |ui: &mut Ui| {
@@ -881,7 +918,7 @@ impl Page {
             }
         };
         if solves.len() >= count {
-            let average = if format == "ao5" { qbix_core::time::average_of(&values[..5]) } else if values.iter().any(Option::is_none) { None } else { mean(&values) };
+            let average = if format == "ao5" { qbix_core::time::average_of(&values) } else if values.iter().any(Option::is_none) { None } else { mean(&values) };
             let result = if format == "bo3" { best(&values) } else { average };
             let record = self.record(ctx, Some(session));
             let versus = match (result, record) {
@@ -1249,9 +1286,11 @@ impl Page {
         let rect = Rect::from_min_size(rest + (run - rest) * f, s);
         // Held, the time turns red; ready, green; it warns as the inspection ends.
         let warned = counted.is_some_and(|left| left <= 3);
-        // On the move, the time is the largest it gets, made smaller: only one that stands has pictures of its size.
-        let from = if f > 0.0 { l.big * GROWN } else { size };
-        if f == 0.0 && !running { kit::digits_ready(ui, [l.big * GROWN, l.big]) }
+        // On the move, the time is the largest it gets, made smaller: only one that stands has pictures of its size. Not where
+        // the pixels are too small to tell: these digits are most of what the picture of all letters holds, once is enough.
+        let (most, fine) = (l.big * GROWN, kit::fine(ui.ctx()));
+        let from = if f > 0.0 || fine { most } else { size };
+        if f == 0.0 && !running { kit::digits_ready(ui, [most, if fine { most } else { l.big }]) }
         kit::digits_from(ui, pos2(rect.left(), rect.center().y), &digits, from, size * pop / from, even, || fade(mix(mix(if warned { warn() } else { ink() }, bad(), self.hold.value), ok(), self.ready.value), shown));
         rect
     }
@@ -1371,7 +1410,7 @@ impl Page {
 
     fn drawer<'a>(&'a self, ctx: &'a Ctx) -> Drawer<'a, Msg> {
         let session = self.current_session(&ctx.store);
-        let n = session.map_or(0, |s| ctx.store.solves_of(s).count());
+        let n = *self.count.get(ctx, session, || session.map_or(0, |s| ctx.store.solves_of(s).count()));
         if ctx.phone && self.picking {
             let c = Self::context(ctx);
             return Drawer { wide: false, open: self.menu_open, key: "pick".into(), title: t("Puzzle and scramble"), sub: None, back: None, close: Msg::Menu(false), body: piece(move |ui, out| kit::scroll(ui, "pick", |ui| if let Some(next) = picker::menu(ui, c, None) { out.push(Msg::Pick(next)) })) };
@@ -1779,26 +1818,43 @@ pub fn fmc_count(scramble: &str, solution: &str) -> Option<usize> {
     cube.is_solved().then(|| solution.split_whitespace().filter(|m| !m.starts_with(['x', 'y', 'z'])).count())
 }
 
-/// A time typed by hand: "12.34", "1:02.30", "12.34+", "DNF".
+/// Whether these turns, made on a smart cube, solve the scramble.
+fn solves(scramble: &str, turns: &[(String, i64)]) -> bool {
+    let mut cube = qbix_core::cube::Cube::solved(3);
+    cube.apply(scramble);
+    if let Some(r) = qbix_core::alg::upright(&cube) { cube.apply(&r); }
+    turns.iter().all(|t| cube.apply(&t.0)) && cube.is_solved()
+}
+
+/// A solve typed by hand (src/client/lib/format.ts): a time, "12.34+" for one with a +2, "DNF" or "DNF(12.34)".
 pub fn parse_typed(s: &str) -> Option<(u64, Penalty)> {
-    let s = s.trim();
-    if s.eq_ignore_ascii_case("dnf") { return Some((0, Penalty::Dnf)) }
-    let (s, penalty) = match s.strip_suffix('+') {
-        Some(rest) => (rest, Penalty::Plus2),
-        None => (s, Penalty::None),
-    };
-    let (minutes, seconds) = match s.split_once(':') {
-        Some((m, sec)) => (m.parse::<u64>().ok()?, sec),
-        None => (0, s),
-    };
-    let secs: f64 = if seconds.contains('.') { seconds.parse().ok()? } else if seconds.len() > 2 && minutes == 0 {
-        // "1234" is 12.34, as competition timers are typed.
-        seconds.parse::<f64>().ok()? / 100.0
+    let s = s.trim().to_lowercase();
+    if let Some(dnf) = s.strip_prefix("dnf") {
+        let ms = if dnf.is_empty() { 0 } else { parse_time(dnf.strip_prefix('(')?.strip_suffix(')')?)? };
+        return Some((ms, Penalty::Dnf));
+    }
+    match s.strip_suffix('+') {
+        Some(rest) => Some((parse_time(rest)?, Penalty::Plus2)),
+        None => Some((parse_time(&s)?, Penalty::None)),
+    }
+}
+
+/// "12.34" or "12,34", "1:02.3", "1:02:03.4"; more than two digits alone are read as competition timers are typed: "1234"
+/// is 12.34 and "12345" is 1:23.45.
+fn parse_time(s: &str) -> Option<u64> {
+    let s = s.trim().replace(',', ".");
+    let number = |s: &str| if s.len() < 10 && s.bytes().all(|b| b.is_ascii_digit()) { s.parse::<u64>().ok() } else { None };
+    let hundredths = if s.len() > 2 && let Some(n) = number(&s) {
+        (n / 1_000_000 * 3600 + n / 10_000 % 100 * 60 + n / 100 % 100) * 100 + n % 100
     } else {
-        seconds.parse().ok()?
+        let (whole, fraction) = s.split_once('.').unwrap_or((&s, ""));
+        let (before, seconds) = whole.rsplit_once(':').map_or((None, whole), |(b, s)| (Some(b), s));
+        let (hours, minutes) = before.map_or(("0", "0"), |b| b.split_once(':').unwrap_or(("0", b)));
+        let seconds = if seconds.is_empty() && !fraction.is_empty() { 0 } else { number(seconds)? };
+        let fraction = if fraction.is_empty() { 0 } else { number(&format!("{fraction}0"))? / 10u64.pow(fraction.len() as u32 - 1) };
+        (number(hours)? * 3600 + number(minutes)? * 60 + seconds) * 100 + fraction
     };
-    let ms = ((minutes as f64 * 60.0 + secs) * 1000.0).round() as u64;
-    (ms > 0 && ms < 24 * 3600 * 1000).then_some((qbix_core::time::to_hundredths(ms), penalty))
+    (hundredths > 0 && hundredths < 24 * 360_000).then_some(hundredths * 10)
 }
 
 #[cfg(test)]
@@ -1812,8 +1868,241 @@ mod tests {
         assert_eq!(parse_typed("1234"), Some((12_340, Penalty::None)));
         assert_eq!(parse_typed("9.99+"), Some((9_990, Penalty::Plus2)));
         assert_eq!(parse_typed("dnf"), Some((0, Penalty::Dnf)));
-        assert_eq!(parse_typed("abc"), None);
+        assert_eq!(parse_typed("12,34"), Some((12_340, Penalty::None)));
+        assert_eq!(parse_typed("9.8765"), Some((9_870, Penalty::None)));
+        assert_eq!(parse_typed(".5"), Some((500, Penalty::None)));
+        assert_eq!(parse_typed("12"), Some((12_000, Penalty::None)));
+        assert_eq!(parse_typed("12345"), Some((83_450, Penalty::None)));
+        assert_eq!(parse_typed("1:02:03.4+"), Some((3_723_400, Penalty::Plus2)));
+        assert_eq!(parse_typed("DNF(12.34)"), Some((12_340, Penalty::Dnf)));
+        for wrong in ["", "0", "0.00", ".", "1:", ":5", "12.3.4", "abc", "-5", "99999999999", "+", "12+3", "12++", "dnf(", "dnf()", "dnf12", "1e3"] { assert_eq!(parse_typed(wrong), None, "{wrong}") }
         assert_eq!(fmc_count("R U", "U' R'"), Some(2));
         assert_eq!(fmc_count("R U", "U R"), None);
+    }
+
+    /// The page on a store kept in memory, and the moment its story begins.
+    fn page() -> (Page, Ctx, Instant) {
+        let ctx = Ctx::new(Store::memory());
+        let (page, _) = Page::new(&ctx);
+        (page, ctx, Instant::now() - Duration::from_secs(600))
+    }
+
+    /// Does `f` as of `ms` after the story began.
+    fn at<R>(t0: Instant, ms: u64, f: impl FnOnce() -> R) -> R { qbix_core::clock::at(t0 + Duration::from_millis(ms), f) }
+
+    fn key(p: &mut Page, ctx: &mut Ctx, key: Key, down: bool) {
+        let _ = p.key(if down { keyboard::Event::KeyPressed { key, modifiers: Default::default(), repeat: false } } else { keyboard::Event::KeyReleased { key } }, ctx);
+    }
+
+    /// A solve timed at the keyboard, its hold begun at `from`: `ms` long.
+    fn timed(p: &mut Page, ctx: &mut Ctx, t0: Instant, from: u64, ms: u64) {
+        at(t0, from, || key(p, ctx, Key::Named(Named::Space), true));
+        at(t0, from + 400, || key(p, ctx, Key::Named(Named::Space), false));
+        at(t0, from + 400 + ms, || key(p, ctx, Key::Named(Named::Space), true));
+        at(t0, from + 450 + ms, || key(p, ctx, Key::Named(Named::Space), false));
+    }
+
+    /// A turn of the connected cube, made at `made` by its clock, heard at `heard`.
+    fn turned(p: &mut Page, ctx: &mut Ctx, t0: Instant, turn: &str, made: u64, heard: u64) -> bool {
+        ctx.smart.cube.get_or_insert_with(|| qbix_core::cube::Cube::solved(3)).apply(turn);
+        let task = at(t0, heard, || p.smart_turn(turn, made as i64, ctx));
+        !task.0.is_empty()
+    }
+
+    #[test]
+    fn a_smart_solve_has_the_cube_s_time_and_the_next_scramble() {
+        let (mut p, mut ctx, t0) = page();
+        p.scramble = "R U".into();
+        for (i, m) in ["R", "U"].iter().enumerate() { assert!(!turned(&mut p, &mut ctx, t0, m, i as u64 * 200, i as u64 * 200)) }
+        assert!(!turned(&mut p, &mut ctx, t0, "U'", 5_000, 5_000));
+        assert!(p.running());
+        assert!(turned(&mut p, &mut ctx, t0, "R'", 15_000, 15_040), "another scramble is asked for");
+        let s = ctx.store.solves.last().unwrap();
+        assert_eq!((s.time_ms, s.solution.as_deref()), (10_000, Some("U'@0 R'@10000")), "what the radio took is not the solve's");
+    }
+
+    #[test]
+    fn a_smart_solve_given_up_is_not_a_time() {
+        for (turns, penalty) in [(&["B'"][..], Penalty::Dnf), (&["B'", "F2", "U'"][..], Penalty::Plus2), (&["B'", "F2", "U'", "R"][..], Penalty::None)] {
+            let (mut p, mut ctx, t0) = page();
+            p.scramble = "R' U F2 B".into();
+            for m in ["R'", "U", "F2", "B"] { turned(&mut p, &mut ctx, t0, m, 0, 0); }
+            for (i, m) in turns.iter().enumerate() { turned(&mut p, &mut ctx, t0, m, 1_000 * (i as u64 + 1), 1_000 * (i as u64 + 1)); }
+            if p.running() { at(t0, 6_000, || key(&mut p, &mut ctx, Key::Named(Named::Space), true)); }
+            assert_eq!(ctx.store.solves.last().map(|s| s.penalty), Some(penalty), "{turns:?}");
+        }
+    }
+
+    #[test]
+    fn a_smart_cube_stops_a_solve_begun_by_hand() {
+        let (mut p, mut ctx, t0) = page();
+        p.scramble = "R U".into();
+        for m in ["R", "U"] { turned(&mut p, &mut ctx, t0, m, 0, 0); }
+        at(t0, 1_000, || key(&mut p, &mut ctx, Key::Named(Named::Space), true));
+        at(t0, 1_400, || key(&mut p, &mut ctx, Key::Named(Named::Space), false));
+        for (m, t) in [("U'", 2_000), ("R'", 9_400)] { turned(&mut p, &mut ctx, t0, m, 1_700_000_000_000 + t, t); }
+        assert_eq!(ctx.store.solves.last().map(|s| s.time_ms), Some(8_000), "timed from the hand's start");
+    }
+
+    #[test]
+    fn a_smart_solve_starts_in_an_inspection() {
+        let (mut p, mut ctx, t0) = page();
+        ctx.store.settings.inspection = true;
+        p.timer.inspection = true;
+        p.scramble = "R".into();
+        turned(&mut p, &mut ctx, t0, "R", 0, 0);
+        at(t0, 1_000, || key(&mut p, &mut ctx, Key::Named(Named::Space), true));
+        turned(&mut p, &mut ctx, t0, "U", 17_000, 17_000);
+        assert!(p.running());
+        turned(&mut p, &mut ctx, t0, "U'", 18_000, 18_000);
+        turned(&mut p, &mut ctx, t0, "R'", 20_000, 20_000);
+        assert_eq!(ctx.store.solves.last().map(|s| (s.time_ms, s.penalty)), Some((3_000, Penalty::Plus2)));
+    }
+
+    #[test]
+    fn another_scramble_waits_for_the_cube_again() {
+        let (mut p, mut ctx, t0) = page();
+        p.scramble = "R U".into();
+        for m in ["R", "U"] { turned(&mut p, &mut ctx, t0, m, 0, 0); }
+        // Another one asked for: the turns that make it start nothing.
+        let _ = p.update(Msg::Next, &mut ctx);
+        p.scramble = "F D".into();
+        turned(&mut p, &mut ctx, t0, "F", 1_000, 1_000);
+        assert!(!p.running());
+        // Nor does a cube turned before its scramble came.
+        p.scramble.clear();
+        ctx.smart.cube = Some(qbix_core::cube::Cube::solved(3));
+        turned(&mut p, &mut ctx, t0, "F", 2_000, 2_000);
+        assert!(!p.running());
+    }
+
+    #[test]
+    fn a_solution_cut_by_the_radio_is_not_kept() {
+        let (mut p, mut ctx, t0) = page();
+        p.scramble = "R U F".into();
+        for m in ["R", "U", "F"] { turned(&mut p, &mut ctx, t0, m, 0, 0); }
+        turned(&mut p, &mut ctx, t0, "F'", 1_000, 1_000);
+        // Out of reach, then back, a turn later.
+        ctx.smart.cube.as_mut().unwrap().apply("U'");
+        turned(&mut p, &mut ctx, t0, "R'", 9_000, 9_000);
+        assert_eq!(ctx.store.solves.last().map(|s| (s.time_ms, s.solution.clone())), Some((8_000, None)));
+    }
+
+    #[test]
+    fn a_smart_cube_leaves_a_multi_blind_attempt_alone() {
+        let (mut p, mut ctx, t0) = page();
+        ctx.store.settings.context = Context::new("333", "multi-blind", "normal");
+        p.scramble = "R\nU".into();
+        at(t0, 0, || key(&mut p, &mut ctx, Key::Named(Named::Space), true));
+        at(t0, 400, || key(&mut p, &mut ctx, Key::Named(Named::Space), false));
+        for m in ["R", "R'"] { turned(&mut p, &mut ctx, t0, m, 2_000, 2_000); }
+        assert!(p.running() && ctx.store.solves.is_empty(), "the first of its cubes is not its end");
+    }
+
+    fn of_session(ctx: &Ctx) -> Vec<(Option<String>, String)> { ctx.store.solves.iter().map(|s| s.session_id.and_then(|id| ctx.store.session_row(id)).map(|s| (s.name.clone(), s.puzzle_id.to_string())).unwrap_or_default()).collect() }
+
+    #[test]
+    fn a_round_leaves_the_practice_as_it_was() {
+        for before in [false, true] {
+            let (mut p, mut ctx, t0) = page();
+            if before { timed(&mut p, &mut ctx, t0, 0, 9_000) }
+            let practice = p.current_session(&ctx.store);
+            let _ = p.update(Msg::Comp(true), &mut ctx);
+            // Nothing is timed on the page that offers a round, nor on its result.
+            timed(&mut p, &mut ctx, t0, 20_000, 1_000);
+            assert_eq!(ctx.store.solves.len(), before as usize);
+            for _ in 0..2 {
+                let _ = p.update(Msg::StartRound, &mut ctx);
+                for i in 0..7 {
+                    at(t0, 40_000 + i * 20_000, || key(&mut p, &mut ctx, Key::Named(Named::Space), true));
+                    at(t0, 40_100 + i * 20_000, || key(&mut p, &mut ctx, Key::Named(Named::Space), false));
+                    timed(&mut p, &mut ctx, t0, 41_000 + i * 20_000, 8_000);
+                }
+            }
+            assert_eq!(ctx.store.solves.len(), 10 + before as usize, "five attempts a round");
+            let _ = p.update(Msg::Comp(false), &mut ctx);
+            assert_eq!(p.current_session(&ctx.store), practice);
+            assert!(!p.timer.inspection);
+        }
+    }
+
+    #[test]
+    fn a_round_left_for_another_puzzle_is_over() {
+        let (mut p, mut ctx, t0) = page();
+        timed(&mut p, &mut ctx, t0, 0, 9_000);
+        let practice = p.current_session(&ctx.store);
+        let _ = p.update(Msg::Comp(true), &mut ctx);
+        let _ = p.update(Msg::StartRound, &mut ctx);
+        let _ = p.update(Msg::Pick(Context::new("444", "standard", "normal")), &mut ctx);
+        assert!(p.round.is_none());
+        let _ = p.update(Msg::Comp(false), &mut ctx);
+        timed(&mut p, &mut ctx, t0, 20_000, 9_000);
+        assert_eq!(of_session(&ctx).last().unwrap().1, "444", "a puzzle's solves are in its own sessions");
+        let _ = p.update(Msg::Pick(Context::default()), &mut ctx);
+        assert_eq!(p.current_session(&ctx.store), practice);
+        // Its session deleted, or another begun: the round goes with it.
+        for leave in [Msg::NewSession, Msg::DeleteSession(0)] {
+            let _ = p.update(Msg::Comp(true), &mut ctx);
+            let _ = p.update(Msg::StartRound, &mut ctx);
+            let leave = if let Msg::DeleteSession(_) = leave { Msg::DeleteSession(p.round.unwrap().0) } else { leave };
+            let _ = p.update(leave, &mut ctx);
+            assert!(p.round.is_none());
+        }
+    }
+
+    #[test]
+    fn a_session_begins_with_its_first_solve() {
+        let (mut p, mut ctx, t0) = page();
+        for puzzle in ["222", "444", "333"] { let _ = p.update(Msg::Pick(Context::new(puzzle, "standard", "normal")), &mut ctx); }
+        assert!(ctx.store.sessions.is_empty(), "a puzzle only looked at has none");
+        timed(&mut p, &mut ctx, t0, 0, 9_000);
+        assert_eq!(ctx.store.sessions.len(), 1);
+    }
+
+    #[test]
+    fn an_attempt_is_not_typed_as_a_time() {
+        let (mut p, mut ctx, _) = page();
+        for (mode, open) in [("one-handed", true), ("multi-blind", false), ("fewest-moves", false)] {
+            let _ = p.update(Msg::Pick(Context::new("333", "standard", "normal")), &mut ctx);
+            p.open = Some(false);
+            let _ = p.update(Msg::Drawer(Some(Pane::Entry)), &mut ctx);
+            let _ = p.update(Msg::Pick(Context::new("333", mode, "normal")), &mut ctx);
+            assert_eq!(p.is_open(), open, "{mode}");
+        }
+    }
+
+    #[test]
+    fn an_inspection_can_be_given_up() {
+        let (mut p, mut ctx, t0) = page();
+        p.timer.inspection = true;
+        for leave in [|p: &mut Page, ctx: &mut Ctx| key(p, ctx, Key::Named(Named::Escape), true), |p: &mut Page, _: &mut Ctx| p.leave()] {
+            at(t0, 0, || key(&mut p, &mut ctx, Key::Named(Named::Space), true));
+            at(t0, 100, || key(&mut p, &mut ctx, Key::Named(Named::Space), false));
+            at(t0, 5_000, || leave(&mut p, &mut ctx));
+            let _ = p.step(0.01, t0 + Duration::from_secs(60), &mut ctx);
+            assert!(!p.busy() && ctx.store.solves.is_empty(), "no DNF of an attempt that was left");
+        }
+    }
+
+    #[test]
+    fn the_last_solve_is_the_last_one_made() {
+        let (mut p, mut ctx, t0) = page();
+        timed(&mut p, &mut ctx, t0, 0, 9_000);
+        // The device's clock was an hour ahead, and is set right.
+        let id = ctx.store.solves.last().unwrap().id;
+        ctx.store.solves.find_mut(&id).unwrap().created_at.0 += 3_600_000;
+        timed(&mut p, &mut ctx, t0, 20_000, 5_000);
+        assert_eq!(p.last(&ctx.store).map(|s| s.time_ms), Some(5_000));
+    }
+
+    #[test]
+    fn a_solve_of_a_session_gone_does_not_come_back() {
+        let (mut p, mut ctx, t0) = page();
+        timed(&mut p, &mut ctx, t0, 0, 9_000);
+        let (id, session) = (ctx.store.solves.last().unwrap().id, p.current_session(&ctx.store).unwrap());
+        let _ = p.update(Msg::Delete(id), &mut ctx);
+        let _ = p.update(Msg::DeleteSession(session), &mut ctx);
+        p.undo(&mut ctx);
+        assert!(ctx.store.solves.is_empty());
     }
 }

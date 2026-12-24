@@ -1,6 +1,7 @@
 //! The app without a window: it is drawn off the screen, on a clock moved by hand, and a script presses, waits and
 //! looks. Its motions are filmed frame by frame, the same at every run, its texts are read back with their places, its
 //! frames are timed. See `HELP`, or run it with nothing.
+mod count;
 mod film;
 mod gpu;
 mod stage;
@@ -38,8 +39,12 @@ Steps
   seek 300,400 TEXT   what is there scrolled until the text is shown
   key space           a key pressed and let go: space escape enter up down left right back backspace, or a letter
   hold space | free space
+  taken               the system takes the finger that is down
+  away                the window loses the keys
   type TEXT           typed in the field that has the focus
   size 392x844        the window resized
+  scale 2             the window on a screen of that many pixels to a point
+  blur                the window loses the keyboard
   shot NAME           the window as it is → NAME.png
   film NAME 0.05      from here, a picture every 0.05 s…
   cut                 …until here → NAME.png, a sheet of them, and how much changed at each frame
@@ -48,6 +53,7 @@ Steps
   find TEXT           whether it is shown, and where (ends the run with an error if it is not)
   time NAME           from here, each frame is timed…
   end                 …until here: the interface, the triangles, the GPU, what was allocated
+  memory              what the app holds in memory, now
   keep DIR            the app's folder as it stands, copied there (for a later --data)
   idle 3              seconds with nothing done: how many frames the app asks for (none, if it is at rest)
 "#;
@@ -118,16 +124,35 @@ fn main() {
             s => script += &format!("{s}\n"),
         }
     }
-    if script.trim().is_empty() {
-        use std::io::{IsTerminal, Read};
-        if std::io::stdin().is_terminal() { return print!("{HELP}") }
-        let _ = std::io::stdin().read_to_string(&mut script);
-    }
+    if script.trim().is_empty() && std::io::IsTerminal::is_terminal(&std::io::stdin()) { return print!("{HELP}") }
     let touch = (android || size.x < 720.0) && !mouse;
     if touch { qbix_ui::as_android() }
     // A folder of its own: the app writes in it, never in the one it was given.
     let folder = std::env::temp_dir().join(format!("qbix-bench-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).expect("a folder for the app");
+    if std::env::var_os("QBIX_BENCH_FOLDER").is_none_or(|f| f != folder) {
+        prepare(&folder, data, &lang, prefs);
+        // SAFETY: before any other thread starts.
+        unsafe {
+            std::env::set_var("QBIX_BENCH_FOLDER", &folder);
+            std::env::set_var("QBIX_DATA_DIR", &folder);
+            if !intro { std::env::set_var("QBIX_INTRO", "9") }
+        }
+        // Begun again, for the app alone: the store read whole just now would be counted in its memory.
+        #[cfg(unix)]
+        if let Ok(own) = std::env::current_exe() { fail(&std::os::unix::process::CommandExt::exec(std::process::Command::new(own).args(std::env::args_os().skip(1))).to_string()) }
+    }
+    if script.trim().is_empty() { let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut script); }
+    let _ = std::fs::create_dir_all(&out);
+    let result = stage::Stage::new(Options { size, scale, touch, fps, out: out.into() }).play(&script);
+    let _ = std::fs::remove_dir_all(&folder);
+    if let Err(e) = result { fail(&e) }
+}
+
+/// The app's folder, a copy of `data` in the language and with the settings asked for.
+fn prepare(folder: &std::path::Path, data: Option<String>, lang: &str, prefs: Vec<String>) {
+    std::fs::create_dir_all(folder).expect("a folder for the app");
+    // The letters it remembers, where it has run before.
+    if let Some(d) = &data { let _ = std::fs::copy(std::path::Path::new(d).join("letters"), folder.join("letters")); }
     let kept = data.map(|d| std::fs::read(std::path::Path::new(&d).join("qbix.json")).unwrap_or_else(|e| fail(&format!("{d}/qbix.json: {e}"))));
     let mut store: serde_json::Value = kept.map_or_else(|| serde_json::json!({}), |b| serde_json::from_slice(&b).expect("a store"));
     // Never the real server, whatever the copy says: a store given with an account would send it what is tried here.
@@ -146,15 +171,6 @@ fn main() {
     // As the app writes it, its fields in their order: that is how it is read fast.
     let store: qbix_core::store::Store = serde_json::from_value(store).expect("a store");
     std::fs::write(folder.join("qbix.json"), serde_json::to_vec(&store).expect("a store")).expect("the app's file");
-    // SAFETY: before any other thread starts.
-    unsafe {
-        std::env::set_var("QBIX_DATA_DIR", &folder);
-        if !intro { std::env::set_var("QBIX_INTRO", "9") }
-    }
-    let _ = std::fs::create_dir_all(&out);
-    let result = stage::Stage::new(Options { size, scale, touch, fps, out: out.into() }).play(&script);
-    let _ = std::fs::remove_dir_all(&folder);
-    if let Err(e) = result { fail(&e) }
 }
 
 fn fail(why: &str) -> ! {

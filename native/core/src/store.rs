@@ -10,7 +10,7 @@ use crate::rows::{Row, Rows, Shared, Word};
 use crate::time::{Penalty, effective};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 fn standard() -> Word { "standard".into() }
@@ -204,6 +204,14 @@ pub struct Op {
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// It was handed to the network: the server may have it, whatever came back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sent: bool,
+}
+
+impl Op {
+    /// Whether the server may know of it: not before it was sent, nor once it was refused.
+    fn may_be_there(&self) -> bool { self.sent && self.error.is_none() }
 }
 
 impl Row for Op {
@@ -293,6 +301,18 @@ impl Default for Settings {
     }
 }
 
+/// What an account signed out of leaves here, for when it signs in again, of what its server does not have: the changes
+/// not gone up yet, with the rows they are about, and what is kept on this device alone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Left {
+    pub sessions: Vec<Session>,
+    pub solves: Vec<Solve>,
+    pub outbox: Vec<Op>,
+    pub routine: BTreeMap<i64, crate::routine::Day>,
+    pub recognition: Vec<crate::training::RecogSession>,
+}
+
 /// A copy costs next to nothing (rows.rs): one is given to whatever works away from the interface.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -316,6 +336,9 @@ pub struct Store {
     pub journey: Shared<BTreeMap<String, Value>>,
     pub outbox: Rows<Op>,
     pub cursor: i64,
+    /// What each account signed out of here left, by its id.
+    #[serde(skip_serializing_if = "nobody")]
+    pub left: Shared<BTreeMap<String, Left>>,
     /// The current timer session of each context, by its key: this run's only. A session lasts while the app is open,
     /// the next launch starts another, and two devices open at once each keep their own.
     #[serde(skip)]
@@ -331,6 +354,7 @@ pub struct Store {
 }
 
 fn none(n: &u64) -> bool { *n == 0 }
+fn nobody(left: &Shared<BTreeMap<String, Left>>) -> bool { left.is_empty() }
 
 pub fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
@@ -352,6 +376,11 @@ pub fn default_dir() -> PathBuf {
 }
 
 pub fn context_key(c: &Context) -> String { format!("{}:{}:{}", c.puzzle, c.solve_mode, c.scramble_type) }
+
+/// A text as the server takes it: longer, it would refuse the row it is in.
+fn cut(text: Option<String>, most: usize) -> Option<String> { text.map(|t| t.trim().chars().take(most).collect::<String>()).filter(|t| !t.is_empty()) }
+fn named(name: Option<String>) -> Option<String> { cut(name, 60) }
+fn commented(comment: Option<String>) -> Option<String> { cut(comment, 500) }
 
 /// What a new solve holds besides its time.
 #[derive(Clone, Debug, Default)]
@@ -383,6 +412,25 @@ impl Store {
             all.sort_by_key(|s| s.created_at);
             store.solves = all.into_iter().collect();
         }
+        Some(store)
+    }
+
+    /// What can be read of a file that holds something this version does not know (a newer one's, a row gone wrong): what
+    /// cannot is left out, a field or one row of a list, and the account's rows are asked for again.
+    pub(crate) fn read_some(bytes: &[u8]) -> Option<Self> {
+        let Value::Object(all) = serde_json::from_slice(bytes).ok()? else { return None };
+        let fits = |name: &str, v: &Value| serde_json::from_value::<Store>(json!({ name: v })).is_ok();
+        let kept = all.into_iter().filter_map(|(name, v)| {
+            let v = match v {
+                v if fits(&name, &v) => v,
+                Value::Array(rows) => rows.into_iter().filter(|r| fits(&name, &json!([r]))).collect(),
+                Value::Object(parts) => Value::Object(parts.into_iter().filter(|(k, p)| fits(&name, &json!({ k: p }))).collect()),
+                _ => return None,
+            };
+            fits(&name, &v).then_some((name, v))
+        }).collect();
+        let mut store: Store = serde_json::from_value(Value::Object(kept)).ok()?;
+        store.cursor = 0;
         Some(store)
     }
 
@@ -457,7 +505,13 @@ impl Store {
         -self.next
     }
 
-    pub(crate) fn queue(&mut self, kind: &str, local: i64, body: Value) {
+    fn queue(&mut self, kind: &str, local: i64, body: Value) { self.queue_at(kind, local, body, Stamp::now()) }
+
+    /// A row goes up with the moment it was made, which the server gives it: a solve of last month stays last month's.
+    fn queue_session(&mut self, s: &Session) { self.queue_at("session", s.id, Self::session_body(s), s.created_at) }
+    pub(crate) fn queue_solve(&mut self, s: &Solve) { self.queue_at("solve", s.id, Self::solve_body(s), s.created_at) }
+
+    fn queue_at(&mut self, kind: &str, local: i64, body: Value, at: Stamp) {
         if !self.signed_in() { return }
         // Only the latest learning mark of a case, order of a track or entry of a key needs to go up.
         let same = |op: &Op| match kind {
@@ -467,7 +521,7 @@ impl Store {
             _ => false,
         };
         if matches!(kind, "learned" | "learning-order" | "journey") { self.outbox.retain(|op| !same(op)) }
-        self.outbox.push(Op { id: op_id(), kind: kind.into(), local, body, created_at: crate::date::iso(now_ms() as i64), error: None });
+        self.outbox.push(Op { id: op_id(), kind: kind.into(), local, body, created_at: crate::date::iso(at.0), error: None, sent: false });
     }
 
     fn session_body(s: &Session) -> Value {
@@ -476,7 +530,7 @@ impl Store {
         body
     }
 
-    pub(crate) fn solve_body(s: &Solve) -> Value {
+    fn solve_body(s: &Solve) -> Value {
         let mut body = json!({ "sessionId": s.session_id, "caseId": s.case_id, "timeMs": s.time_ms, "penalty": s.penalty, "scramble": s.scramble, "comment": s.comment, "puzzle": s.puzzle_id, "solveMode": s.solve_mode, "scrambleType": s.scramble_type });
         if let Some(v) = &s.solution { body["solution"] = json!(v) }
         if let Some(v) = s.memo_ms { body["memoMs"] = json!(v) }
@@ -491,11 +545,10 @@ impl Store {
 
     /// A new session of `mode` for `context`, made the current one of its context when it is the timer's.
     pub fn new_session(&mut self, mode: &str, context: &Context, case_ids: Vec<String>, name: Option<String>) -> i64 {
-        let id = self.id();
+        let (id, name) = (self.id(), named(name));
         let session = Session { id, server_id: None, mode: mode.into(), case_ids, name, puzzle_id: Word::new(&context.puzzle), solve_mode: Word::new(&context.solve_mode), scramble_type: Word::new(&context.scramble_type), created_at: Stamp::now() };
-        let body = Self::session_body(&session);
+        self.queue_session(&session);
         self.sessions.push(session);
-        self.queue("session", id, body);
         if mode == "playground" { self.current.insert(context_key(context), id); }
         id
     }
@@ -517,7 +570,7 @@ impl Store {
     }
 
     pub fn rename_session(&mut self, id: i64, name: Option<String>) {
-        let name = name.map(|n| n.trim().chars().take(60).collect::<String>()).filter(|n| !n.is_empty());
+        let name = named(name);
         if let Some(s) = self.sessions.find_mut(&id) {
             s.name = name.clone();
             self.queue("session-name", id, json!({ "name": name }));
@@ -526,6 +579,13 @@ impl Store {
 
     pub fn add(&mut self, session: Option<i64>, context: &Context, new: NewSolve) -> i64 {
         let id = self.id();
+        let now = Stamp::now();
+        // The clock was put back since the last one: what is timed now still comes after it.
+        let last = self.solves.last().map_or(0, |s| s.created_at.0);
+        let at = new.at.map_or(if (1..86_400_000).contains(&(last - now.0)) { Stamp(last + 1) } else { now }, Stamp);
+        // Where phases end that are not in order, or not within the solve, are not kept: a file may say anything, and the
+        // server refuses the whole solve for them.
+        let splits = new.splits.filter(|s| (1..=7).contains(&s.len()) && s[0] > 0 && s.is_sorted_by(|a, b| a < b) && s[s.len() - 1] < new.time_ms);
         let solve = Solve {
             id,
             server_id: None,
@@ -534,21 +594,20 @@ impl Store {
             time_ms: new.time_ms,
             penalty: new.penalty,
             scramble: new.scramble,
-            comment: new.comment,
-            solution: new.solution,
-            memo_ms: new.memo_ms,
-            splits: new.splits,
+            comment: commented(new.comment),
+            solution: new.solution.filter(|s| s.chars().count() <= 10_000),
+            memo_ms: new.memo_ms.map(|m| m.min(new.time_ms)),
+            splits,
             moves: new.moves,
             cubes_solved: new.cubes.map(|c| c.0),
             cubes_attempted: new.cubes.map(|c| c.1),
             puzzle_id: Word::new(&context.puzzle),
             solve_mode: Word::new(&context.solve_mode),
             scramble_type: Word::new(&context.scramble_type),
-            created_at: new.at.map_or_else(Stamp::now, Stamp),
+            created_at: at,
         };
-        let body = Self::solve_body(&solve);
+        self.queue_solve(&solve);
         self.insert(solve);
-        self.queue("solve", id, body);
         id
     }
 
@@ -654,7 +713,7 @@ impl Store {
     }
 
     pub fn set_comment(&mut self, id: i64, comment: Option<String>) {
-        let comment = comment.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+        let comment = commented(comment);
         if let Some(s) = self.get_mut(id) {
             s.comment = comment.clone();
             self.queue("comment", id, json!({ "comment": comment }));
@@ -670,29 +729,30 @@ impl Store {
 
     pub fn remove(&mut self, id: i64) -> Option<Solve> {
         let solve = self.solves.remove(self.solves.place(&id)?);
-        // A solve that never went up just leaves the outbox.
-        if solve.server_id.is_none() && self.outbox.iter().any(|op| op.kind == "solve" && op.local == id) {
-            self.outbox.retain(|op| op.local != id);
-        } else {
-            self.outbox.retain(|op| !(op.local == id && matches!(op.kind.as_str(), "penalty" | "comment" | "solution")));
-            self.queue("delete", id, Value::Null);
-        }
+        self.gone(&[(id, solve.server_id)]);
         Some(solve)
     }
 
-    /// Puts back a removed solve, as a new one for the server.
-    pub fn restore(&mut self, solve: Solve) {
+    /// The solves taken out of the store, by their ids here and on the server, go from there too.
+    fn gone(&mut self, solves: &[(i64, Option<i64>)]) {
+        let ids: HashSet<i64> = solves.iter().map(|s| s.0).collect();
+        // One the server cannot have just leaves the outbox. One that is going up, or went up without an answer, goes on:
+        // its deletion follows, once the server has said its id.
+        let never: HashSet<i64> = self.outbox.iter().filter(|op| op.kind == "solve" && ids.contains(&op.local) && !op.may_be_there()).map(|op| op.local).collect();
+        if !never.is_empty() { self.outbox.retain(|op| !never.contains(&op.local)) }
+        for (id, server) in solves.iter().filter(|s| !never.contains(&s.0)) { self.queue("delete", *id, json!(server.or((*id > 0).then_some(*id)))) }
+    }
+
+    /// Puts back a removed solve.
+    pub fn restore(&mut self, mut solve: Solve) {
         let id = solve.id;
-        self.outbox.retain(|op| !(op.local == id && op.kind == "delete"));
-        let mut solve = solve;
-        let pending = solve.server_id.is_some() && !self.outbox.iter().any(|op| op.local == id);
-        if solve.server_id.is_some() && !pending {
-            // The deletion went up already: it comes back as a new solve.
-            solve.server_id = None;
-        }
-        if solve.server_id.is_none() {
-            let body = Self::solve_body(&solve);
-            self.queue("solve", id, body);
+        if self.outbox.iter().any(|op| op.local == id && op.kind == "delete" && op.body.is_null()) {
+            // Its deletion still waits for the solve to have gone up: it is called off.
+            self.outbox.retain(|op| !(op.local == id && op.kind == "delete"));
+        } else if self.signed_in() {
+            // The server deleted it, or is about to: it comes back as another solve, which that deletion is not about.
+            (solve.id, solve.server_id) = (self.id(), None);
+            self.queue_solve(&solve);
         }
         // Back in its place, before the solves made in the same millisecond after it.
         let i = self.solves.partition_point(|s| s.created_at < solve.created_at);
@@ -700,10 +760,10 @@ impl Store {
     }
 
     pub fn delete_session(&mut self, id: i64) {
-        let ids: Vec<i64> = self.solves_of(id).map(|s| s.id).collect();
-        for s in ids {
-            self.remove(s);
-        }
+        let solves: Vec<(i64, Option<i64>)> = self.solves_of(id).map(|s| (s.id, s.server_id)).collect();
+        self.solves.retain(|s| s.session_id != Some(id));
+        self.gone(&solves);
+        self.outbox.retain(|op| !(op.local == id && matches!(op.kind.as_str(), "session" | "session-name") && !op.may_be_there()));
         self.sessions.retain(|s| s.id != id);
         self.current.retain(|_, v| *v != id);
     }
@@ -729,17 +789,47 @@ impl Store {
 
     /// An account signed in: the guest's rows go up with it, and the account's come down at the next pull.
     pub fn sign_in(&mut self, user: User, token: String) {
-        let switching = self.user.as_ref().is_some_and(|u| u.id != user.id && !u.is_guest);
-        if switching { self.clear_account() }
+        if self.signed_in() && self.user.as_ref().is_some_and(|u| u.id != user.id) { self.sign_out() }
+        let left = if self.left.contains_key(&user.id) { self.left.remove(&user.id) } else { None };
         self.user = Some(user);
         self.token = Some(token);
+        if let Some(left) = left { self.back(left) }
         // The guest's sessions first: their solves refer to them.
-        let queued: std::collections::HashSet<i64> = self.outbox.iter().map(|op| op.local).collect();
-        for s in self.sessions.clone().iter().filter(|s| s.server_id.is_none() && !queued.contains(&s.id)) { self.queue("session", s.id, Self::session_body(s)) }
-        for s in self.solves.clone().iter().filter(|s| s.server_id.is_none() && !queued.contains(&s.id)) { self.queue("solve", s.id, Self::solve_body(s)) }
+        let queued: HashSet<i64> = self.outbox.iter().map(|op| op.local).collect();
+        for s in self.sessions.clone().iter().filter(|s| s.server_id.is_none() && !queued.contains(&s.id)) { self.queue_session(s) }
+        for s in self.solves.clone().iter().filter(|s| s.server_id.is_none() && !queued.contains(&s.id)) { self.queue_solve(s) }
         let learned: Vec<(String, Vec<String>)> = self.learned.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         for (case, algs) in learned {
             self.set_learned(&case, true, algs);
+        }
+    }
+
+    /// What an account left when it signed out is here again.
+    fn back(&mut self, left: Left) {
+        for s in left.sessions {
+            let i = self.sessions.partition_point(|x| x.created_at <= s.created_at);
+            self.sessions.insert(i, s);
+        }
+        for s in left.solves { self.insert(s) }
+        for op in left.outbox { self.outbox.push(op) }
+        for (day, done) in left.routine { self.routine.entry(day).or_insert(done); }
+        for r in left.recognition {
+            let i = self.recognition.partition_point(|x| x.at <= r.at);
+            self.recognition.insert(i, r);
+        }
+    }
+
+    /// What the server does not have of this account.
+    fn leaving(&self) -> Left {
+        let about: HashSet<i64> = self.outbox.iter().map(|op| op.local).collect();
+        let solves: Vec<Solve> = self.solves.iter().filter(|s| s.server_id.is_none() || about.contains(&s.id)).cloned().collect();
+        let of: HashSet<i64> = solves.iter().filter_map(|s| s.session_id).collect();
+        Left {
+            sessions: self.sessions.iter().filter(|s| s.server_id.is_none() || about.contains(&s.id) || of.contains(&s.id)).cloned().collect(),
+            solves,
+            outbox: self.outbox.iter().cloned().collect(),
+            routine: BTreeMap::clone(&self.routine),
+            recognition: self.recognition.iter().cloned().collect(),
         }
     }
 
@@ -756,8 +846,18 @@ impl Store {
         self.cursor = 0;
     }
 
-    /// Signs out: the account's rows leave the device (they are on the server), the settings stay.
+    /// Signs out: the account's rows leave the device (they are on the server), the settings stay. What is not there is
+    /// put aside for when it signs in again.
     pub fn sign_out(&mut self) {
+        if self.signed_in() && let Some(id) = self.user.as_ref().map(|u| u.id.clone()) {
+            let left = self.leaving();
+            if left != Left::default() { self.left.insert(id, left); }
+        }
+        self.forget();
+    }
+
+    /// The account is no more: nothing of it stays.
+    pub fn forget(&mut self) {
         self.user = None;
         self.token = None;
         self.clear_account();
@@ -808,5 +908,29 @@ mod tests {
         s.add(Some(session), &c, NewSolve { time_ms: 9_000, ..Default::default() });
         s.sign_in(User { id: "u".into(), username: "dev".into(), is_guest: false, created_at: String::new(), wca_id: None }, "t".into());
         assert_eq!(s.outbox.iter().map(|o| o.kind.as_str()).collect::<Vec<_>>(), ["session", "solve"]);
+    }
+
+    #[test]
+    fn what_was_just_timed_is_the_last() {
+        let (mut s, c) = (Store::memory(), Context::default());
+        // The clock was two hours ahead, then was put right.
+        s.add(None, &c, NewSolve { time_ms: 1000, at: Some(now_ms() as i64 + 7_200_000), ..Default::default() });
+        let id = s.add(None, &c, NewSolve { time_ms: 2000, ..Default::default() });
+        assert_eq!(s.solves.last().unwrap().id, id);
+        // Years ahead, the dates are not dragged along.
+        s.add(None, &c, NewSolve { time_ms: 1000, at: Some(now_ms() as i64 + 90_000_000_000), ..Default::default() });
+        let id = s.add(None, &c, NewSolve { time_ms: 2000, ..Default::default() });
+        assert!(s.get(id).unwrap().at() < now_ms() as i64 + 7_300_000);
+    }
+
+    #[test]
+    fn a_session_deleted_takes_its_solves_out_of_the_outbox() {
+        let (mut s, c) = (Store::memory(), Context::default());
+        s.sign_in(User { id: "u".into(), username: "dev".into(), is_guest: false, created_at: String::new(), wca_id: None }, "t".into());
+        let session = s.session(&c);
+        for i in 0..600 { s.add(Some(session), &c, NewSolve { time_ms: 9000 + i, ..Default::default() }); }
+        let kept = s.add(None, &c, NewSolve { time_ms: 1000, ..Default::default() });
+        s.delete_session(session);
+        assert_eq!((s.solves.len(), s.sessions.len(), s.outbox.iter().map(|o| o.local).collect::<Vec<_>>()), (1, 0, vec![kept]));
     }
 }

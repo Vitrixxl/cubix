@@ -8,6 +8,7 @@ use crate::press::{Bit, Look, W, press};
 use crate::spring::Spring;
 use crate::task::Task;
 use crate::theme::*;
+use crate::words;
 use egui::{Id, Margin, Rect, Ui, UiBuilder, pos2, vec2};
 use qbix_core::t;
 use serde::Deserialize;
@@ -269,8 +270,14 @@ fn spots(s: &str, q: &str) -> Vec<usize> {
     (0..=s.len() - q.len()).filter(|&i| s[i..i + q.len()] == q[..]).collect()
 }
 
-/// `s` laid out at `size`, what matches `q` on the accent.
-fn marked(s: &str, q: &str, size: f32, colour: Color, width: f32) -> egui::text::LayoutJob {
+/// `s` at `size`, in the width there is, what matches `q` on the accent.
+fn marked(ui: &mut Ui, s: &str, q: &str, size: f32, colour: Color) {
+    let width = ui.available_width();
+    let g = words::made(ui.ctx(), (s, q, size.to_bits(), width.to_bits(), egui::Color32::from(colour), crate::theme::revision()), || parts(s, q, size, colour, width));
+    ui.add(egui::Label::new(g).selectable(false));
+}
+
+fn parts(s: &str, q: &str, size: f32, colour: Color, width: f32) -> egui::text::LayoutJob {
     let chars: Vec<char> = s.chars().collect();
     let n = q.chars().count();
     let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping { max_width: width, ..Default::default() }, ..Default::default() };
@@ -289,8 +296,7 @@ fn marked(s: &str, q: &str, size: f32, colour: Color, width: f32) -> egui::text:
 
 /// A paragraph; true when it holds what is looked for.
 fn paragraph(ui: &mut Ui, s: String, q: &str) -> bool {
-    let job = marked(&s, q, 16.0, mix(ink(), ink3(), 0.25), ui.available_width());
-    ui.add(egui::Label::new(job).selectable(false));
+    marked(ui, &s, q, 16.0, mix(ink(), ink3(), 0.25));
     !q.is_empty() && !spots(&s, q).is_empty()
 }
 
@@ -338,8 +344,7 @@ fn result(ui: &mut Ui, i: usize, guide: &str, passage: &str, q: &str) -> bool {
     kit::card_button(ui, ("help-found", i), false, |ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         tx(ui, guide.to_string(), 13.0, 600, ink3());
-        let job = marked(passage, q, 15.0, ink2(), ui.available_width());
-        ui.add(egui::Label::new(job).selectable(false));
+        marked(ui, passage, q, 15.0, ink2());
     })
 }
 

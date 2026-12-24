@@ -163,7 +163,8 @@ impl Page {
         let (seconds, pause) = if acts == Kind::Recognition { (Self::seconds(ctx) as f32, Self::pause(ctx).as_secs_f32()) } else { (0.0, 0.0) };
         let timed = seconds > 0.0;
         let turn = if timed { seconds + pause } else { 4.0 };
-        let gone = (self.now - self.shown_at).as_secs_f32();
+        // By the clock: at rest, the page's own time does not move.
+        let gone = (qbix_core::clock::now() - self.shown_at).as_secs_f32();
         let (i, at) = ((gone / turn) as usize, gone % turn);
         let case = ids.get(i * 7 % ids.len().max(1)).and_then(|id| catalog().case(id));
         kit::place(ui, whole, Align::Min, |ui| crate::swap::swap(ui, "preview", (case.map(|c| &c.id), shown.solid, shown.hints), None, |ui| {
@@ -184,7 +185,7 @@ impl Page {
                 bar(1.0, track());
                 bar(1.0 - at / seconds, acc());
             }));
-            if timed { ui.ctx().request_repaint() } else { ui.ctx().request_repaint_after(Duration::from_secs_f32(turn - at + 0.02)) }
+            if asks { ui.ctx().request_repaint() } else { ui.ctx().request_repaint_after(Duration::from_secs_f32(turn - at + 0.02)) }
         }
         let foot = Rect::from_min_max(pos2(room.left(), room.bottom() - foot), room.max);
         let [view, hidden] = if standing(ctx) { cut(foot, [1.0, 1.8]) } else { [foot, Rect::from_min_max(pos2(foot.left(), foot.bottom() - 56.0), foot.max)] };

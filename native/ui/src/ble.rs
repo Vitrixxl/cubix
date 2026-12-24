@@ -228,7 +228,8 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Command>, report: impl Fn(Report) -
             },
             Some((data, uuid)) = async { match &mut connected { Some(s) => s.notes.next().await.map(|n| (n.value, n.uuid)), None => std::future::pending().await } } => {
                 if let Some(s) = &mut connected {
-                    for e in s.hear(&data, &uuid.to_string()).await {
+                    // Its gyroscope speaks all the time, and nothing shows how the cube is held yet: it wakes nobody.
+                    for e in s.hear(&data, &uuid.to_string()).await.into_iter().filter(|e| !matches!(e, Event::Orientation(_))) {
                         if !report(Report::Cube(e)) { return }
                     }
                 }

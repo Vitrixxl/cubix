@@ -22,6 +22,8 @@ pub enum Fit {
 /// A face's place for its weight, past which stand the icons.
 const ICONS: u16 = 9999;
 
+pub fn family(weight: u16) -> egui::FontFamily { if weight == ICONS { crate::theme::icons() } else { crate::theme::text(weight) } }
+
 /// Everything of a text but its words and its colour.
 #[derive(Clone, Copy)]
 struct Style {
@@ -47,7 +49,9 @@ thread_local! {
     static KEPT: RefCell<Kept> = RefCell::default();
 }
 
-/// How many passes a text not asked for stays: a page left for a moment is found as it was.
+/// Past how many texts only those asked for in the last passes stay. To lay one out is most of what a page costs as it
+/// comes: every page seen is found as it was left, for a few MB at most.
+const MANY: usize = 1500;
 const STAY: u64 = 240;
 
 /// A pass begins: what egui forgot is forgotten, and what was not asked for in a while.
@@ -58,11 +62,12 @@ pub fn begin(ctx: &Context) {
             k.laid.clear();
             k.inked.clear();
             k.mark = Some(mark);
+            crate::letters::lost();
         }
         k.pass += 1;
         let pass = k.pass;
         k.inked.retain(|_, v| v.0 + 1 >= pass);
-        if pass % 64 == 0 { k.laid.retain(|_, v| v.0 + STAY >= pass) }
+        if pass % 64 == 0 && k.laid.len() > MANY { k.laid.retain(|_, v| v.0 + STAY >= pass) }
     })
 }
 
@@ -71,18 +76,36 @@ fn key(s: &str, style: Style) -> u64 {
     egui::epaint::util::hash((s, style.size.to_bits(), style.weight, how, width.to_bits(), style.halign as u8, style.valign as u8))
 }
 
-fn find(ctx: &Context, s: &str, style: Style) -> (u64, Arc<Galley>) {
-    let key = key(s, style);
-    let found = KEPT.with_borrow_mut(|k| {
+/// The text laid out under `key`, if it is kept.
+fn kept(key: u64) -> Option<Arc<Galley>> {
+    KEPT.with_borrow_mut(|k| {
         let pass = k.pass;
         k.laid.get_mut(&key).map(|v| {
             v.0 = pass;
             v.1.clone()
         })
-    });
-    if let Some(g) = found { return (key, g) }
-    let family = if style.weight == ICONS { crate::theme::icons() } else { crate::theme::text(style.weight) };
-    let format = TextFormat { font_id: FontId::new(style.size, family), color: Color32::PLACEHOLDER, valign: style.valign, ..Default::default() };
+    })
+}
+
+/// Lays a text out in several manners, unless it is kept: `what` is all it is made of, its colours too.
+pub fn made(ctx: &Context, what: impl std::hash::Hash, job: impl FnOnce() -> LayoutJob) -> Arc<Galley> {
+    let key = egui::epaint::util::hash(("made", what));
+    if let Some(g) = kept(key) { return g }
+    let job = job();
+    for s in &job.sections {
+        let font = &s.format.font_id;
+        if let Some(weight) = [400, 500, 600, 700].into_iter().find(|w| crate::theme::text(*w) == font.family) { crate::letters::used(&job.text[s.byte_range.start.0..s.byte_range.end.0], font.size, weight) }
+    }
+    let g = ctx.fonts_mut(|f| f.layout_job(job));
+    KEPT.with_borrow_mut(|k| k.laid.insert(key, (k.pass, g.clone())));
+    g
+}
+
+fn find(ctx: &Context, s: &str, style: Style) -> (u64, Arc<Galley>) {
+    let key = key(s, style);
+    if let Some(g) = kept(key) { return (key, g) }
+    crate::letters::used(s, style.size, style.weight);
+    let format = TextFormat { font_id: FontId::new(style.size, family(style.weight)), color: Color32::PLACEHOLDER, valign: style.valign, ..Default::default() };
     let mut job = LayoutJob::single_section(s.to_string(), format);
     job.halign = style.halign;
     job.break_on_newline = !matches!(style.fit, Fit::Single(_));
@@ -169,4 +192,21 @@ fn put(ui: &mut Ui, s: &str, size: f32, weight: u16, colour: Color, g: Arc<Galle
     let at = match halign { Align::LEFT => rect.left_top(), Align::Center => rect.center_top(), Align::RIGHT => rect.right_top() };
     paint(ui.painter(), at, g, colour);
     response
+}
+
+/// The picture that keeps every letter drawn doubles once it is full: a frame that takes four times as long as another and
+/// sends it whole to the card, most often as a page arrives. Nearly full, it is made to double now, by a letter as tall
+/// as what is left of it. Past half its width it stays as it is: the next size would take 64 MB, for what few reach.
+pub fn room(ctx: &egui::Context) {
+    let scale = ctx.pixels_per_point();
+    ctx.fonts_mut(|f| {
+        let [w, h] = f.font_image_resolution();
+        let left = h as f32 - f.font_atlas_fill_ratio() * w.max(h) as f32;
+        if left > 100.0 + h as f32 / 20.0 || h >= w / 2 { return }
+        let mut tall = left.max(16.0);
+        while f.font_image_resolution()[1] == h && tall < h as f32 {
+            f.layout_no_wrap("|".into(), egui::FontId::new(tall / scale, crate::theme::text(400)), egui::Color32::PLACEHOLDER);
+            tall *= 1.25;
+        }
+    });
 }

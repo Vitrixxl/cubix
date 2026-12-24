@@ -79,7 +79,9 @@ impl Api {
     /// The body of an answer that is not an error's.
     fn checked(status: u16, body: Body) -> Result<Body, ApiError> {
         if status < 400 { return Ok(body) }
-        let value: Value = serde_json::from_slice(&body.bytes).map_err(|_| ApiError::Status(status, String::new()))?;
+        // Refused in words that are not the server's: what stands before it answered, for it is being started again. Only a
+        // body too long is its business.
+        let value: Value = serde_json::from_slice(&body.bytes).map_err(|_| if matches!(status, 400 | 401 | 413 | 422) || status >= 500 { ApiError::Status(status, String::new()) } else { ApiError::Network(format!("status {status}")) })?;
         Err(ApiError::Status(status, value.get("error").and_then(Value::as_str).map_or_else(|| crate::i18n::t("Something went wrong. Please try again."), String::from)))
     }
 
@@ -144,4 +146,18 @@ pub fn encode(s: &str) -> String {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { out.push(b as char) } else { out.push_str(&format!("%{b:02X}")) }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A proxy's own page says nothing of the request: it is made again later, not given up.
+    #[test]
+    fn a_refusal_is_the_servers_or_is_none() {
+        let refused = |status: u16, bytes: &[u8]| Api::checked(status, Body { packed: false, bytes: bytes.to_vec() }).err().unwrap().refused();
+        assert!(!refused(404, b"404 page not found\n") && !refused(403, b"<html>") && !refused(502, b""));
+        assert!(refused(404, br#"{"error":"Unknown solve"}"#) && refused(422, br#"{"error":"Invalid request"}"#) && refused(413, b"too large"));
+        assert!(Api::checked(401, Body { packed: false, bytes: vec![] }).err().unwrap().expired());
+    }
 }

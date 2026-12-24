@@ -15,6 +15,7 @@ use qbix_core::time::fmt_time;
 use qbix_core::{t, tf};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
@@ -74,6 +75,8 @@ pub struct Page {
     /// Every answer of the WCA, by its path: a page seen again comes at once.
     loaded: HashMap<String, Result<Value, String>>,
     asked: HashSet<String>,
+    /// Since when they are kept.
+    since: Instant,
     /// The countries: their code, their name, their continent; and the names by code.
     countries: Vec<(String, String, String)>,
     names: HashMap<String, String>,
@@ -116,7 +119,7 @@ impl Page {
             Some(("regions", _)) => vec![Open::Regions],
             _ => vec![],
         };
-        Self { loaded: HashMap::new(), asked: HashSet::new(), countries: vec![], names: HashMap::new(), list: None, way: UP, side: 1.0, rounds: None, deeper: 1.0, seek: Default::default(), query: String::new(), asked_query: String::new(), page: 1, person: None, shown: !open.is_empty(), open, find: String::new(), results: None }
+        Self { loaded: HashMap::new(), asked: HashSet::new(), since: qbix_core::clock::now(), countries: vec![], names: HashMap::new(), list: None, way: UP, side: 1.0, rounds: None, deeper: 1.0, seek: Default::default(), query: String::new(), asked_query: String::new(), page: 1, person: None, shown: !open.is_empty(), open, find: String::new(), results: None }
     }
 
     fn tab(ctx: &Ctx) -> Tab {
@@ -212,7 +215,23 @@ impl Page {
         self.results.clone().filter(|e| events.contains(&e.as_str())).or_else(|| events.first().map(|e| e.to_string()))
     }
 
-    pub fn enter(&mut self, ctx: &Ctx, event: &str) -> Task<Msg> { self.fetch(ctx, event) }
+    pub fn enter(&mut self, ctx: &Ctx, event: &str) -> Task<Msg> {
+        // An hour later the WCA may say otherwise.
+        let now = qbix_core::clock::now();
+        if now.saturating_duration_since(self.since) > Duration::from_secs(3600) {
+            self.since = now;
+            self.loaded.clear();
+            self.asked.clear();
+        }
+        self.forgive();
+        self.fetch(ctx, event)
+    }
+
+    /// What failed is asked for again the next time it is needed.
+    fn forgive(&mut self) {
+        let Self { loaded, asked, .. } = self;
+        loaded.retain(|path, r| r.is_ok() || !asked.remove(path));
+    }
 
     pub fn update(&mut self, msg: Msg, ctx: &mut Ctx, event: &str) -> Task<Msg> {
         let set = |ctx: &mut Ctx, key: &str, value: &str| {
@@ -263,13 +282,13 @@ impl Page {
             }
             Msg::Loaded(path, r) => {
                 // The ranking asked for a person answers with the page they stand on: that page it is.
-                if let (Ok(v), true) = (&r, path.contains("&person=")) && let Some(p) = v["page"].as_i64() {
-                    let page_path = path.replace(&format!("page={}", self.page), &format!("page={p}"));
-                    for path in [page_path.split("&person=").next().unwrap_or(&page_path).to_string(), page_path.clone()] {
+                if let Ok(v) = &r && let (Some(p), Some((of, rest))) = (v["page"].as_i64(), path.split_once("&page=")) && let Some((_, person)) = rest.split_once("&person=") {
+                    // Unless another list was asked for since.
+                    if self.list_path(ctx, event).as_ref() == Some(&path) { self.page = p }
+                    for path in [format!("{of}&page={p}"), format!("{of}&page={p}&person={person}")] {
                         self.asked.insert(path.clone());
                         self.loaded.insert(path, Ok(v.clone()));
                     }
-                    self.page = p;
                 }
                 if let (Ok(v), "wca/countries") = (&r, path.as_str()) {
                     self.countries = rows(v).iter().map(|c| (s(c, "iso2"), s(c, "name"), s(c, "continent"))).collect();
@@ -283,6 +302,7 @@ impl Page {
             }
             Msg::Open(o) => {
                 if o == Open::Regions { self.find.clear() }
+                self.forgive();
                 if !self.shown { self.open.clear() }
                 self.deeper = 1.0;
                 if let Open::Competition(_) = o { (self.results, self.rounds) = (None, None) }
@@ -290,9 +310,9 @@ impl Page {
                 self.shown = true;
             }
             Msg::Back => {
-                self.open.pop();
+                // Back from someone to a competition, its event is still the one chosen.
+                if let Some(Open::Competition(_)) = self.open.pop() { (self.results, self.rounds) = (None, None) }
                 self.deeper = -1.0;
-                (self.results, self.rounds) = (None, None);
             }
             Msg::Close => self.shown = false,
             Msg::Find(f) => self.find = f,
@@ -1114,5 +1134,36 @@ mod tests {
         assert_eq!(grouped(5), "5");
         assert_eq!(day_month("2026-12-07").0, "7");
         assert_eq!(wca_result("333", "single", 251), "2.51");
+    }
+
+    #[test]
+    fn a_late_or_failed_answer_leaves_the_page_as_it_is() {
+        let mut ctx = Ctx::new(qbix_core::store::Store::memory());
+        ctx.store.settings.server = "http://127.0.0.1:9".into();
+        ctx.store.user = Some(serde_json::from_value(serde_json::json!({ "id": "a", "username": "a", "wcaId": "2020TEST01" })).unwrap());
+        let mut p = Page::new();
+        let _ = p.update(Msg::Mine, &mut ctx, "333");
+        let asked = p.list_path(&ctx, "333").unwrap();
+        assert!(asked.ends_with("&page=1&person=2020TEST01"), "{asked}");
+        // Another tab, then the answer: its page is not the tab's.
+        let _ = p.update(Msg::Tab(Tab::Competitions), &mut ctx, "333");
+        let _ = p.update(Msg::Loaded(asked, Ok(serde_json::json!({ "page": 12, "rows": [] }))), &mut ctx, "333");
+        assert_eq!(p.page, 1);
+        assert!(p.loaded.contains_key("wca/rankings/333/single?region=world&page=12"));
+        // The countries did not come: they are asked for again as their list opens.
+        let _ = p.update(Msg::Loaded("wca/countries".into(), Err(ApiError::Status(502, String::new()))), &mut ctx, "333");
+        assert!(p.update(Msg::Find("f".into()), &mut ctx, "333").0.is_empty());
+        assert_eq!(p.update(Msg::Open(Open::Regions), &mut ctx, "333").0.len(), 1);
+    }
+
+    #[test]
+    fn a_competition_come_back_to_shows_the_event_chosen() {
+        let mut ctx = Ctx::new(qbix_core::store::Store::memory());
+        ctx.store.settings.server = "http://127.0.0.1:9".into();
+        let mut p = Page::new();
+        for m in [Msg::Open(Open::Competition(Seen::default())), Msg::Results("444".into()), Msg::Open(Open::Person(Seen::default())), Msg::Back] { let _ = p.update(m, &mut ctx, "333"); }
+        assert_eq!(p.results.as_deref(), Some("444"));
+        let _ = p.update(Msg::Back, &mut ctx, "333");
+        assert_eq!(p.results, None);
     }
 }

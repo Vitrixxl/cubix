@@ -3,7 +3,9 @@
 //! the calls away from its thread; these functions say what to send and fold the answers into the store.
 use crate::api::{Api, ApiError, Body};
 use crate::date::Stamp;
+use crate::rows::Word;
 use crate::store::{Op, Session, Solve, Store};
+use crate::time::to_hundredths;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -20,16 +22,18 @@ pub struct Push {
 pub fn next_push(store: &mut Store, single: bool) -> Option<Push> {
     let mut ids = vec![];
     let mut ops = vec![];
+    let mut first = vec![];
     let mut pending_sessions = HashSet::new();
     let mut pending_solves = HashSet::new();
     let mut orphans = vec![];
-    for op in store.outbox.iter().filter(|o| o.error.is_none()) {
+    for (i, op) in store.outbox.iter().enumerate().filter(|(_, o)| o.error.is_none()) {
         if ops.len() == if single { 1 } else { 100 } { break }
         let resolved = resolve(store, op, &pending_sessions, &pending_solves);
         match resolved {
             Resolved::Ready(method, path, body) => {
                 if op.kind == "session" { pending_sessions.insert(op.local); }
                 if op.kind == "solve" { pending_solves.insert(op.local); }
+                if !op.sent { first.push((i, (op.kind == "solve").then(|| body.clone()))) }
                 ids.push(op.id.clone());
                 ops.push(json!({ "id": op.id, "method": method, "path": path, "body": body, "createdAt": op.created_at }));
             }
@@ -37,6 +41,12 @@ pub fn next_push(store: &mut Store, single: bool) -> Option<Push> {
             Resolved::Later => {}
             Resolved::Never => orphans.push(op.id.clone()),
         }
+    }
+    // Sent again, an operation is the same to the letter, whatever became of its row: the server knows it by that.
+    for (i, body) in first {
+        let Some(op) = store.outbox.get_mut(i) else { continue };
+        op.sent = true;
+        if let Some(body) = body { op.body = body }
     }
     // Changes to a row neither here nor on the server: nothing to send.
     if !orphans.is_empty() { store.outbox.retain(|o| !orphans.contains(&o.id)) }
@@ -69,20 +79,22 @@ fn resolve(store: &Store, op: &Op, pending_sessions: &HashSet<i64>, pending_solv
             Err(r) => r,
         },
         "solve" => {
+            let session = match op.body["sessionId"].as_i64().map(session_id) {
+                Some(Ok(id)) => json!(id),
+                Some(Err(Resolved::Later)) => return Resolved::Later,
+                // Of no session, or of one that is gone: the solve goes up all the same.
+                _ => Value::Null,
+            };
             let mut body = op.body.clone();
-            if let Some(local) = store.get(op.local).and_then(|s| s.session_id) {
-                match session_id(local) {
-                    Ok(id) => body["sessionId"] = json!(id),
-                    Err(r) => return r,
-                }
-            }
+            body["sessionId"] = session;
             Resolved::Ready("POST", "solves".into(), body)
         }
         "penalty" | "comment" | "solution" => match solve_id(op.local) {
             Ok(id) => Resolved::Ready("PATCH", format!("solves/{id}"), op.body.clone()),
             Err(r) => r,
         },
-        "delete" => match solve_id(op.local) {
+        // Its row is gone: the server's id was put in the operation.
+        "delete" => match op.body.as_i64().map_or_else(|| solve_id(op.local), Ok) {
             Ok(id) => Resolved::Ready("DELETE", format!("solves/{id}"), Value::Null),
             Err(r) => r,
         },
@@ -113,7 +125,14 @@ pub fn pushed(store: &mut Store, result: PushResult) {
         let server = r.value.get("id").and_then(Value::as_i64);
         match op.kind.as_str() {
             "session" => if let (Some(s), Some(id)) = (store.sessions.find_mut(&op.local), server) { s.server_id = Some(id) },
-            "solve" => if let (Some(s), Some(id)) = (store.solves.find_mut(&op.local), server) { s.server_id = Some(id) },
+            "solve" => if let Some(id) = server {
+                if let Some(s) = store.solves.find_mut(&op.local) {
+                    s.server_id = Some(id);
+                } else if let Some(i) = store.outbox.iter().position(|o| o.kind == "delete" && o.local == op.local) && let Some(o) = store.outbox.get_mut(i) {
+                    // Deleted here while it went up: this is what to delete there.
+                    o.body = json!(id);
+                }
+            },
             _ => {}
         }
     }
@@ -127,7 +146,12 @@ pub fn retry(store: &mut Store) {
 
 /// The batch of one operation was refused: it is marked, and the others go on.
 pub fn refused(store: &mut Store, ids: &[String], message: String) {
-    if let [id] = ids && let Some(op) = store.outbox.find_mut(id) { op.error = Some(message) }
+    if let [id] = ids && let Some(op) = store.outbox.find_mut(id) {
+        (op.error, op.sent) = (Some(message), false);
+        let (solve, local) = (op.kind == "solve", op.local);
+        // Deleted here meanwhile, and never there: nothing is left to say of it.
+        if solve && store.get(local).is_none() { store.outbox.retain(|o| o.local != local) }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -182,21 +206,28 @@ fn read(body: &Body, push: Option<&Push>) -> Result<Answer, ApiError> {
 pub fn merge(store: &mut Store, page: Page) {
     if page.cursor < store.cursor { return }
     // Looked up once for the whole page: which rows wait to go up, and which of those here the page is about.
-    let waits: HashSet<(bool, i64)> = store.outbox.iter().filter(|o| o.kind != "learned").map(|o| (o.kind.starts_with("session"), o.local)).collect();
+    let mut waits: HashSet<(bool, i64)> = store.outbox.iter().filter(|o| o.kind != "learned").map(|o| (o.kind.starts_with("session"), o.local)).collect();
+    let edited: HashSet<i64> = store.outbox.iter().filter(|o| matches!(o.kind.as_str(), "penalty" | "comment" | "solution")).map(|o| o.local).collect();
+    let deleted: HashSet<i64> = store.outbox.iter().filter(|o| o.kind == "delete").filter_map(|o| o.body.as_i64()).collect();
     let mut changes = page.changes;
     // Sessions first: solves refer to them.
     changes.sort_by_key(|c| c.kind == "solves");
     let mut sessions: HashMap<i64, i64> = store.sessions.iter().filter_map(|s| Some((s.server_id?, s.id))).collect();
     let asked: HashSet<i64> = changes.iter().filter(|c| c.kind == "solves").map(|c| c.id).collect();
     let mut solves: HashMap<i64, (i64, Stamp)> = if asked.is_empty() { HashMap::new() } else { store.solves.iter().map(|s| (s.server_id.unwrap_or(s.id), (s.id, s.created_at))).filter(|s| asked.contains(&s.0)).collect() };
+    // The solves the server has no id for yet, by what tells one from another; looked up if it has some not here.
+    let mut waiting: Option<HashMap<Twin, (i64, Stamp)>> = None;
+    let (mut found, mut left) = (HashSet::new(), HashSet::new());
     for change in changes {
         match change.kind.as_str() {
             "sessions" => {
                 let local = sessions.get(&change.id).copied().unwrap_or(change.id);
                 if waits.contains(&(true, local)) { continue }
+                // What this version cannot read is not a deletion: what is here stays.
+                let Ok(row) = change.value.map(serde_json::from_value::<Session>).transpose() else { continue };
                 if let Some(i) = store.sessions.place(&local) { store.sessions.remove(i); }
                 sessions.remove(&change.id);
-                if let Some(mut s) = change.value.and_then(|v| serde_json::from_value::<Session>(v).ok()) {
+                if let Some(mut s) = row {
                     s.id = local;
                     s.server_id = Some(change.id);
                     sessions.insert(change.id, local);
@@ -205,10 +236,23 @@ pub fn merge(store: &mut Store, page: Page) {
                 }
             }
             "solves" => {
-                let here = solves.get(&change.id).copied();
+                let Ok(row) = change.value.map(serde_json::from_value::<Solve>).transpose() else { continue };
+                // Deleted here, which the server is about to be told.
+                if row.is_some() && deleted.contains(&change.id) { continue }
+                let mut here = solves.get(&change.id).copied();
+                // One that waits to go up is there already: a file imported on two devices, an answer that was lost.
+                if here.is_none() && let Some(s) = &row && let Some(mine) = waiting.get_or_insert_with(|| store.solves.iter().filter(|s| s.server_id.is_none()).map(|s| (twin(s), (s.id, s.created_at))).collect()).remove(&twin(s)) {
+                    found.insert(mine.0);
+                    if !edited.contains(&mine.0) { waits.remove(&(false, mine.0)); }
+                    if let Some(i) = store.place_of(mine.0, mine.1) && let Some(s) = store.solves.get_mut(i) {
+                        s.server_id = Some(change.id);
+                        left.extend(s.session_id);
+                    }
+                    here = Some(mine);
+                }
                 let local = here.map_or(change.id, |h| h.0);
                 let place = |store: &Store| here.and_then(|(id, at)| store.place_of(id, at));
-                match change.value.and_then(|v| serde_json::from_value::<Solve>(v).ok()) {
+                match row {
                     Some(mut s) => {
                         if waits.contains(&(false, local)) { continue }
                         s.id = local;
@@ -259,8 +303,19 @@ pub fn merge(store: &mut Store, page: Page) {
             _ => {}
         }
     }
+    if !found.is_empty() {
+        store.outbox.retain(|o| !(o.kind == "solve" && found.contains(&o.local)));
+        // They are in the server's sessions now: one that was only theirs, and is not there, goes.
+        for id in left {
+            if store.session_row(id).is_some_and(|s| s.server_id.is_none()) && store.solves_of(id).next().is_none() { store.delete_session(id) }
+        }
+    }
     store.cursor = page.cursor;
 }
+
+/// What makes two solves the same one, whatever their ids: the event, the moment and the time, as the server keeps it.
+type Twin = (i64, u64, Word, Word);
+fn twin(s: &Solve) -> Twin { (s.at(), to_hundredths(s.time_ms), s.puzzle_id, s.solve_mode) }
 
 #[cfg(test)]
 mod tests {
@@ -382,7 +437,283 @@ mod tests {
         assert_eq!(next_push(&mut s, false).unwrap().body["operations"][0]["path"], "sessions");
         // A change to a row that is nowhere leaves.
         s.outbox.clear();
-        s.outbox.push(crate::store::Op { id: "x".into(), kind: "delete".into(), local: -99, body: Value::Null, created_at: String::new(), error: None });
+        s.outbox.push(crate::store::Op { id: "x".into(), kind: "delete".into(), local: -99, body: Value::Null, created_at: String::new(), error: None, sent: false });
         assert!(next_push(&mut s, false).is_none() && s.outbox.is_empty());
+    }
+
+    /// What go-api does of a batch and of a pull: receipts by the operation's id, times to the hundredth, a row dated by
+    /// its operation, the changes in the order they were made.
+    #[derive(Default)]
+    struct Server {
+        rows: std::collections::BTreeMap<i64, (&'static str, Value)>,
+        changes: std::collections::BTreeMap<i64, (&'static str, i64)>,
+        receipts: HashMap<String, (Value, Value)>,
+        seq: i64,
+    }
+
+    impl Server {
+        fn changed(&mut self, kind: &'static str, id: i64) {
+            self.changes.retain(|_, c| *c != (kind, id));
+            self.seq += 1;
+            self.changes.insert(self.seq, (kind, id));
+        }
+
+        fn exchange(&mut self, after: i64, push: Option<&Push>) -> Answer {
+            let ops: Vec<Value> = push.map_or(vec![], |p| p.body["operations"].as_array().unwrap().clone());
+            let mut results = vec![];
+            for op in ops {
+                let id = op["id"].as_str().unwrap().to_string();
+                if let Some((was, value)) = self.receipts.get(&id) {
+                    assert_eq!(*was, op, "sent again as another");
+                    results.push(PushValue { id, value: value.clone() });
+                    continue;
+                }
+                let (path, body) = (op["path"].as_str().unwrap(), &op["body"]);
+                let row = path.split_once('/').map(|p| p.1.parse::<i64>().unwrap());
+                let value = match (op["method"].as_str().unwrap(), row) {
+                    ("POST", _) => {
+                        let (id, kind) = (self.seq + 1000, if path == "solves" { "solves" } else { "sessions" });
+                        let row = if kind == "solves" { json!({ "id": id, "session_id": body["sessionId"], "time_ms": body["timeMs"].as_u64().unwrap() / 10 * 10, "penalty": body["penalty"], "comment": body["comment"], "created_at": op["createdAt"] }) } else { json!({ "id": id, "mode": body["mode"], "name": body["name"], "created_at": op["createdAt"] }) };
+                        assert!(body["sessionId"].as_i64().is_none_or(|s| self.rows.contains_key(&s)), "a session it has");
+                        self.rows.insert(id, (kind, row));
+                        self.changed(kind, id);
+                        json!({ "id": id })
+                    }
+                    ("PATCH", Some(id)) => {
+                        if let Some(row) = self.rows.get_mut(&id) {
+                            for (k, v) in body.as_object().unwrap() { row.1[k] = v.clone() }
+                            self.changed("solves", id);
+                        }
+                        Value::Null
+                    }
+                    ("DELETE", Some(id)) => {
+                        if self.rows.remove(&id).is_some() { self.changed("solves", id) }
+                        Value::Null
+                    }
+                    _ => Value::Null,
+                };
+                self.receipts.insert(id.clone(), (op.clone(), value.clone()));
+                results.push(PushValue { id, value });
+            }
+            let changes = self.changes.range(after + 1..).map(|(_, (kind, id))| Change { kind: kind.to_string(), id: *id, value: self.rows.get(id).map(|r| r.1.clone()) }).collect();
+            Answer { pushed: push.map(|_| PushResult { results }), page: Some(Page { changes, cursor: self.seq, more: false }) }
+        }
+
+        fn solves(&self) -> Vec<Seen> {
+            let mut all: Vec<Seen> = self.rows.values().filter(|r| r.0 == "solves").map(|r| serde_json::from_value::<Solve>(r.1.clone()).unwrap()).map(|s| seen(&s)).collect();
+            all.sort();
+            all
+        }
+    }
+
+    /// A solve as anyone sees it, whatever its ids.
+    type Seen = (u64, i64, String, Option<String>);
+    fn seen(s: &Solve) -> Seen { (s.time_ms, s.at(), format!("{:?}", s.penalty), s.comment.clone()) }
+    fn all(s: &Store) -> Vec<Seen> {
+        let mut all: Vec<Seen> = s.solves.iter().map(seen).collect();
+        all.sort();
+        all
+    }
+    fn fold(s: &mut Store, a: Answer) {
+        if let Some(r) = a.pushed { pushed(s, r) }
+        if let Some(p) = a.page { merge(s, p) }
+    }
+    fn settle(s: &mut Store, server: &mut Server) {
+        while let Some(p) = next_push(s, false) {
+            let a = server.exchange(s.cursor, Some(&p));
+            fold(s, a);
+        }
+        let a = server.exchange(s.cursor, None);
+        fold(s, a);
+    }
+    fn me(id: &str) -> User { User { id: id.into(), username: id.into(), is_guest: false, created_at: String::new(), wca_id: None } }
+    fn timed(s: &mut Store, ms: u64) -> i64 {
+        let c = Context::default();
+        let session = s.session(&c);
+        s.add(Some(session), &c, NewSolve { time_ms: ms, at: Some(1_700_000_000_000 + ms as i64 * 100), ..Default::default() })
+    }
+
+    /// Two devices of an account that time, edit, delete and undo as it comes, whose answers are lost one time in four and
+    /// come while something else is done: both end with what the server has, no solve lost, none there twice.
+    #[test]
+    fn whatever_happens_nothing_is_lost_nor_doubled() {
+        use crate::time::Penalty;
+        for seed in 0..60 {
+            let (mut server, mut rng) = (Server::default(), crate::Rng::new(seed));
+            let mut devices = [Store::memory(), Store::memory()];
+            for d in &mut devices { d.sign_in(me("u"), "t".into()) }
+            let mut gone: [Option<Solve>; 2] = [None, None];
+            // What became of each solve, the devices that deleted it and how many times each took it back.
+            let mut there: HashMap<u64, (bool, HashSet<usize>, [usize; 2])> = HashMap::new();
+            let mut time = 5000;
+            let mut act = |d: &mut Store, w: usize, gone: &mut Option<Solve>, rng: &mut crate::Rng| {
+                let any = (!d.solves.is_empty()).then(|| d.solves.get(rng.below(d.solves.len())).unwrap().id);
+                match (rng.below(6), any) {
+                    (0, Some(id)) => {
+                        let s = d.remove(id).unwrap();
+                        let known = there.get_mut(&s.time_ms).unwrap();
+                        known.0 = false;
+                        known.1.insert(w);
+                        *gone = Some(s);
+                    }
+                    (1, _) => if let Some(s) = gone.take() {
+                        let known = there.get_mut(&s.time_ms).unwrap();
+                        known.0 = true;
+                        known.2[w] += 1;
+                        d.restore(s);
+                    },
+                    (2, Some(id)) => d.set_penalty(id, [Penalty::None, Penalty::Plus2, Penalty::Dnf][rng.below(3)]),
+                    (3, Some(id)) => d.set_comment(id, Some(format!("note {}", rng.below(99)))),
+                    _ => {
+                        time += 10;
+                        timed(d, time);
+                        there.insert(time, (true, HashSet::new(), [0; 2]));
+                    }
+                }
+            };
+            for _ in 0..120 {
+                let w = rng.below(2);
+                let d = &mut devices[w];
+                if rng.below(3) > 0 {
+                    act(d, w, &mut gone[w], &mut rng);
+                    continue;
+                }
+                let push = next_push(d, false);
+                let answer = server.exchange(d.cursor, push.as_ref());
+                if rng.below(2) == 0 { act(d, w, &mut gone[w], &mut rng) }
+                if rng.below(4) > 0 { fold(d, answer) }
+            }
+            for _ in 0..2 { for d in &mut devices { settle(d, &mut server) } }
+            assert_eq!(all(&devices[0]), server.solves(), "seed {seed}");
+            assert_eq!(all(&devices[1]), server.solves(), "seed {seed}");
+            assert!(devices.iter().all(|d| d.outbox.is_empty()), "seed {seed}");
+            for (time, (kept, by, back)) in there {
+                let n = server.solves().iter().filter(|s| s.0 == time).count();
+                // Deleted by both, one may not have known of the other's undoing; taken back by both at once, each brings its own.
+                if by.len() < 2 { assert_eq!(n, kept as usize, "seed {seed}, {time}") } else { assert!(n <= 1 + back[0].min(back[1]), "seed {seed}, {time}: {n}") }
+            }
+        }
+    }
+
+    #[test]
+    fn a_guests_solves_keep_their_dates_and_are_not_doubled() {
+        let mut server = Server::default();
+        let mut first = Store::memory();
+        for i in 0..150 { timed(&mut first, 9000 + i * 7); }
+        let was: Vec<(i64, u64)> = first.solves.iter().map(|s| (s.at(), s.time_ms / 10 * 10)).collect();
+        first.sign_in(me("u"), "t".into());
+        settle(&mut first, &mut server);
+        assert_eq!(first.solves.iter().map(|s| (s.at(), s.time_ms)).collect::<Vec<_>>(), was);
+        // Another device, that had the same ones and one more before it signed in: all comes down, then what is new goes up.
+        let mut other = Store::memory();
+        for i in 0..150 { timed(&mut other, 9000 + i * 7); }
+        other.sign_in(me("u"), "t".into());
+        let extra = timed(&mut other, 60_000);
+        other.set_comment(extra, Some("mine".into()));
+        let a = server.exchange(0, None);
+        fold(&mut other, a);
+        assert_eq!((other.solves.len(), other.outbox.iter().filter(|o| o.kind == "solve").count()), (151, 1));
+        settle(&mut other, &mut server);
+        settle(&mut first, &mut server);
+        assert_eq!((all(&first).len(), all(&first)), (151, all(&other)));
+    }
+
+    #[test]
+    fn what_an_account_left_comes_back_with_it() {
+        let (mut one, mut two) = (Server::default(), Server::default());
+        let mut s = Store::memory();
+        s.sign_in(me("one"), "t".into());
+        let (edited, deleted) = (timed(&mut s, 9000), timed(&mut s, 9100));
+        settle(&mut s, &mut one);
+        // Offline, or its session over: an edit, a deletion and a new solve that did not go up.
+        s.set_comment(edited, Some("kept".into()));
+        s.remove(deleted);
+        timed(&mut s, 9200);
+        s.recognition.push(crate::training::RecogSession { at: 5, ..Default::default() });
+        // Another account, straight away or after signing out: nothing of the first is its own.
+        s.sign_in(me("two"), "t2".into());
+        assert_eq!((s.solves.len(), s.outbox.len(), s.recognition.len(), s.cursor), (0, 0, 0, 0));
+        timed(&mut s, 7000);
+        settle(&mut s, &mut two);
+        s.sign_out();
+        assert!(s.solves.is_empty() && s.left.contains_key("one") && !s.left.contains_key("two"));
+        s.sign_in(me("one"), "t3".into());
+        let a = one.exchange(0, None);
+        fold(&mut s, a);
+        settle(&mut s, &mut one);
+        assert_eq!((all(&s), s.recognition.len(), s.left.len()), (one.solves(), 1, 0));
+        assert_eq!(all(&s).iter().map(|x| (x.0, x.3.as_deref())).collect::<Vec<_>>(), [(9000, Some("kept")), (9200, None)]);
+        assert_eq!(two.solves().len(), 1);
+        // An account deleted leaves nothing.
+        timed(&mut s, 9300);
+        s.forget();
+        assert!(s.left.is_empty() && s.solves.is_empty());
+    }
+
+    #[test]
+    fn a_row_it_cannot_read_is_not_a_deletion() {
+        let mut s = Store::memory();
+        s.sign_in(me("u"), "t".into());
+        let page = |cursor: i64, penalty: &str| serde_json::from_value::<Page>(json!({ "cursor": cursor, "changes": [{ "kind": "solves", "id": 7, "value": { "id": 7, "time_ms": 8000, "penalty": penalty, "created_at": "2026-11-22T10:00:00.000Z" } }] })).unwrap();
+        merge(&mut s, page(1, "none"));
+        merge(&mut s, page(2, "+4"));
+        assert_eq!((s.solves.len(), s.cursor), (1, 2));
+    }
+
+    #[test]
+    fn a_deleted_solve_does_not_show_again_meanwhile() {
+        let mut server = Server::default();
+        let (mut mine, mut other) = (Store::memory(), Store::memory());
+        for d in [&mut mine, &mut other] { d.sign_in(me("u"), "t".into()) }
+        let id = timed(&mut mine, 9000);
+        settle(&mut mine, &mut server);
+        settle(&mut other, &mut server);
+        let theirs = other.solves.last().unwrap().id;
+        other.set_comment(theirs, Some("edited".into()));
+        settle(&mut other, &mut server);
+        // The deletion waits; what comes down is older than it.
+        mine.remove(id);
+        let a = server.exchange(mine.cursor, None);
+        fold(&mut mine, a);
+        assert!(mine.solves.is_empty());
+        settle(&mut mine, &mut server);
+        settle(&mut other, &mut server);
+        assert!(server.solves().is_empty() && mine.solves.is_empty() && other.solves.is_empty());
+    }
+
+    #[test]
+    fn a_batch_sent_again_is_the_same_whatever_happened_since() {
+        let mut server = Server::default();
+        let mut s = Store::memory();
+        s.sign_in(me("u"), "t".into());
+        timed(&mut s, 9000);
+        settle(&mut s, &mut server);
+        let session = s.solves.last().unwrap().session_id.unwrap();
+        let id = timed(&mut s, 9100);
+        let push = next_push(&mut s, false);
+        server.exchange(s.cursor, push.as_ref());
+        // The answer was lost, then the solve was altered and its session deleted: the server refuses another body under an id it knows.
+        s.set_comment(id, Some("new".into()));
+        s.delete_session(session);
+        settle(&mut s, &mut server);
+        assert!(server.solves().is_empty() && s.solves.is_empty() && s.outbox.is_empty());
+    }
+
+    #[test]
+    fn a_refused_solve_deleted_meanwhile_leaves_nothing() {
+        let mut s = Store::memory();
+        s.sign_in(me("u"), "t".into());
+        let id = s.add(None, &Context::default(), NewSolve { time_ms: 9000, ..Default::default() });
+        let push = next_push(&mut s, true).unwrap();
+        s.remove(id);
+        assert_eq!(s.outbox.len(), 2);
+        refused(&mut s, &push.ids, "no".into());
+        assert!(s.outbox.is_empty());
+        // Refused while it was here, then deleted: as if it never went.
+        let id = s.add(None, &Context::default(), NewSolve { time_ms: 9000, ..Default::default() });
+        let push = next_push(&mut s, true).unwrap();
+        refused(&mut s, &push.ids, "no".into());
+        s.remove(id);
+        assert!(s.outbox.is_empty());
     }
 }

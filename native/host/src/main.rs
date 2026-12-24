@@ -5,6 +5,8 @@ fn main() {
         // SAFETY: set at the very start, before any other thread exists.
         unsafe { std::env::set_var("QBIX_DATA_DIR", std::path::Path::new(&home).join("Library/Application Support/qbix")) };
     }
+    // Two of them on the same data would each undo what the other keeps.
+    let Some(_alone) = qbix_ui::alone() else { return eprintln!("Qbix is already open.") };
     #[cfg(target_os = "linux")]
     quick_graphics();
     qbixhost::run(winit::event_loop::EventLoop::with_user_event().build().expect("an event loop"), || {});

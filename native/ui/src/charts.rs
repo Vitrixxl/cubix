@@ -259,7 +259,11 @@ impl Spread {
         sorted.sort_unstable_by(f64::total_cmp);
         Self { mean: sorted.iter().sum::<f64>() / sorted.len() as f64, sorted }
     }
-    pub fn median(&self) -> Option<f64> { self.sorted.get(self.sorted.len() / 2).copied() }
+    /// The middle time, or halfway between the two that are.
+    pub fn median(&self) -> Option<f64> {
+        let n = self.sorted.len();
+        Some((self.sorted.get(n.saturating_sub(1) / 2)? + self.sorted.get(n / 2)?) / 2.0)
+    }
     pub fn ends(&self) -> (Option<f64>, Option<f64>) { (self.sorted.first().copied(), self.sorted.last().copied()) }
 }
 
@@ -312,4 +316,13 @@ pub fn spread(ui: &mut Ui, Spread { sorted, mean }: &Spread, height: f32) {
     let under = r.top() + h + 6.0;
     for word in &shown.scale { word.draw(ui, pos2([r.left(), r.center().x, r.right()][word.0], under), [Align2::LEFT_TOP, Align2::CENTER_TOP, Align2::RIGHT_TOP][word.0]) }
     tell(ui, id, told);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_median_is_the_middle() {
+        let of = |v: &[f64]| super::Spread::of(&v.iter().map(|x| Some(*x)).collect::<Vec<_>>()).median();
+        assert_eq!((of(&[]), of(&[3.0]), of(&[4.0, 1.0]), of(&[9.0, 1.0, 2.0])), (None, Some(3.0), Some(2.5), Some(2.0)));
+    }
 }

@@ -80,6 +80,10 @@ impl Timer {
         }
     }
 
+    /// A solve started by something else than a press, a smart cube's first turn: whatever was held is let go of, and an
+    /// inspection gives its penalty. One past 17 seconds ends the attempt instead.
+    pub fn begin(&mut self, at: Instant) -> Option<Stop> { if self.phase == Phase::Running { None } else { self.start(at) } }
+
     /// Lets go of a hold without starting (the pointer left the stage, the window lost focus).
     pub fn cancel(&mut self) {
         if matches!(self.phase, Phase::Holding | Phase::Ready) { self.phase = self.rest() }
@@ -207,5 +211,20 @@ mod tests {
         t.press(t0);
         assert_eq!(t.tick(t0 + MS(17_001)), Some(Stop { ms: 0, penalty: Penalty::Dnf }));
         assert!(!t.needs_ticks());
+    }
+
+    #[test]
+    fn a_first_turn_starts_it_from_anywhere() {
+        let t0 = Instant::now();
+        // With the inspection on, begun or not.
+        let mut t = Timer::new(true);
+        assert_eq!(t.begin(t0), None);
+        assert_eq!(t.press(t0 + MS(5_000)), Some(Stop { ms: 5_000, penalty: Penalty::None }));
+        t.press(t0 + MS(10_000));
+        assert_eq!(t.begin(t0 + MS(26_000)), None);
+        assert_eq!(t.begin(t0 + MS(27_000)), None, "a solve that runs goes on");
+        assert_eq!(t.press(t0 + MS(36_000)), Some(Stop { ms: 10_000, penalty: Penalty::Plus2 }));
+        t.press(t0 + MS(40_000));
+        assert_eq!(t.begin(t0 + MS(58_000)), Some(Stop { ms: 0, penalty: Penalty::Dnf }));
     }
 }

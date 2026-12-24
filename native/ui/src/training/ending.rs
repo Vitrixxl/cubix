@@ -21,7 +21,7 @@ impl Page {
         let judged = self.known + self.missed;
         if judged > 0 { return Sum { figure: self.known.to_string(), of: tf("{0} found of {1}", &[&"", &judged]).trim().to_string(), said: String::new() } }
         if let Some(r) = training::recognition(tries) { return Sum { figure: fmt_time(Some(r.mean)), of: t("Mean"), said: format!("{} · {}", qbix_core::i18n::plural(r.count, "{0} try", "{0} tries"), tf("best {0}", &[&fmt_time(Some(r.best))])) } }
-        let n = if ctx.store.settings.module.as_ref().is_some_and(|m| m.minutes) { self.past.len() } else { self.done as usize };
+        let n = if ctx.store.settings.module.as_ref().is_some_and(|m| m.minutes) { self.made } else { self.done as usize };
         Sum { figure: n.to_string(), of: unit(n, "{0} try", "{0} tries"), said: String::new() }
     }
 
@@ -37,20 +37,20 @@ impl Page {
     /// The figures of tries, a column each: their times and how they go over the sessions, their groups, the cases to improve.
     fn parts_of<'a>(&'a self, ctx: &'a Ctx, tries: &'a [training::RecogTry], kept: bool) -> Vec<Part<'a>> {
         let Some(r) = training::recognition(tries).map(std::rc::Rc::new) else { return vec![] };
-        let changes = std::rc::Rc::new(if kept { Self::changes_of(ctx, tries) } else { vec![] });
+        let by = self.compared(ctx, tries, &r, kept);
         let mut parts: Vec<Part> = vec![];
         {
-            let (r, changes) = (r.clone(), changes.clone());
+            let (r, by) = (r.clone(), by.clone());
             parts.push(Box::new(move |ui| {
                 Self::times_of(ui, &r, kept);
-                if kept { Self::recog_curve(ui, &Self::sessions_of(ctx, &r), &changes) }
+                Self::recog_curve(ui, &by.sessions, &by.changes)
             }));
         }
         if !r.groups.is_empty() {
-            let (r, changes) = (r.clone(), changes.clone());
-            parts.push(Box::new(move |ui| Self::groups_list(ui, &r, &changes)));
+            let (r, by) = (r.clone(), by.clone());
+            parts.push(Box::new(move |ui| Self::groups_list(ui, &r, &by.changes)));
         }
-        if !r.slow.is_empty() { parts.push(Box::new(move |ui| Self::slow_list(ui, &r, &changes))) }
+        if !r.slow.is_empty() { parts.push(Box::new(move |ui| Self::slow_list(ui, &r, &by.changes))) }
         parts
     }
 

@@ -76,6 +76,8 @@ impl Play {
     /// The socket is up again, or down.
     fn connection(&mut self, up: bool, ctx: &Ctx) {
         self.lost = !up || self.sent.is_some();
+        // The scramble given last may be lost with it: it is given again if it is still awaited.
+        self.asked = 0;
         if up { self.join(ctx) }
     }
 
@@ -121,6 +123,8 @@ impl Play {
                 self.seat = m["players"].as_array().and_then(|p| p.iter().position(|x| x["id"].as_str() == Some(&me)));
                 self.state = Some(m);
                 self.error = None;
+                // Their solve is made, or they are gone: they are at rest, though an app may not say so.
+                if let (Some(seat), Some(m)) = (self.seat, &self.state) && (self.solves().last().is_none_or(|l| !l["results"][1 - seat.min(1)].is_null()) || m["present"][1 - seat.min(1)] == false) { self.other.clear() }
                 match (self.sent, self.current()) {
                     (Some((number, stop)), Some((now, false))) if number == now => if std::mem::take(&mut self.lost) { self.tell(number, stop, ctx) },
                     _ => self.sent = None,
@@ -199,6 +203,12 @@ impl Play {
         self.timer_phase(ctx);
     }
 
+    pub fn let_go(&mut self, ctx: &Ctx) {
+        if !matches!(self.timer.phase, Phase::Holding | Phase::Ready) { return }
+        self.timer.cancel();
+        self.timer_phase(ctx);
+    }
+
     pub fn penalty(&mut self, p: Penalty, ctx: &Ctx) {
         let Some(seat) = self.seat else { return };
         if let Some(last) = self.solves().last() {
@@ -215,7 +225,7 @@ impl Play {
     pub fn key(&mut self, event: &keyboard::Event, ctx: &Ctx) {
         match event {
             keyboard::Event::KeyPressed { repeat: false, key, .. } if self.timer.phase == Phase::Running || *key == Key::Named(Named::Space) => self.press(ctx),
-            keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. } => self.timer.cancel(),
+            keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), .. } => self.let_go(ctx),
             keyboard::Event::KeyReleased { key: Key::Named(Named::Space), .. } => self.release(ctx),
             _ => {}
         }
@@ -354,6 +364,12 @@ impl Page {
         Task::perform(spawn(move || api.get::<Value>(&format!("tournaments/{id}"))), move |r| Msg::Detail(id, r))
     }
 
+    /// The list read again, and the tournament opened.
+    pub fn refresh(&mut self, ctx: &Ctx) -> Task<Msg> {
+        let open = self.detail.as_ref().filter(|_| self.open).map(|d| d.0);
+        Task::batch([self.enter(ctx), open.map_or_else(Task::none, |id| self.reload_detail(ctx, id))])
+    }
+
     /// The socket is up again, or down.
     pub fn connection(&mut self, up: bool, ctx: &Ctx) { if let Some(p) = &mut self.play { p.connection(up, ctx) } }
 
@@ -436,6 +452,7 @@ impl Page {
     pub fn busy(&self) -> bool { self.play.as_ref().is_some_and(|p| p.timer.needs_ticks() || !p.timing() && !p.held.is_empty()) }
 
     pub fn running(&self) -> bool { self.play.as_ref().is_some_and(|p| p.timer.phase == Phase::Running) }
+    pub fn timing(&self) -> bool { self.play.as_ref().is_some_and(Play::timing) }
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         if let Some(p) = &self.play {
@@ -450,6 +467,7 @@ impl Page {
                 let (title, k) = swap::said(ui, "match-title", p.title());
                 tx1(ui, title, if ctx.phone { 24.0 } else { 28.0 }, 600, fade(ink(), k));
             }));
+            if self.running() { view.overlay = Some(crate::challenges::whole_pad(Msg::Press)) }
             return view;
         }
         let mut view = View::new(t("Tournaments"), move |ui: &mut Ui, out: &mut Vec<Msg>| {
@@ -490,7 +508,7 @@ impl Page {
             view.drawer = Some(Drawer { wide: false, open: self.open, key: id.to_string(), title, sub: None, back: None, close: Msg::Drawer(false), body: piece(move |ui, out| swap::fold(ui, ("tournament", id), shown(d), |ui| match d {
                 None => swap::waiting(ui, t("Loading…")),
                 Some(Err(e)) => failed(ui, "tournament-error", t("Tournament"), e, Msg::Open(id), out),
-                Some(Ok(v)) => self.detail_view(ui, v, out),
+                Some(Ok(v)) => self.detail_view(ui, v, ctx.store.user.as_ref().map_or("", |u| &u.id), out),
             })) });
         }
         view
@@ -527,7 +545,7 @@ impl Page {
         });
     }
 
-    fn detail_view(&self, ui: &mut Ui, v: &Value, out: &mut Vec<Msg>) {
+    fn detail_view(&self, ui: &mut Ui, v: &Value, me: &str, out: &mut Vec<Msg>) {
         let id = n(v, "id");
         let status = s(v, "status");
         let registered = v["registered"].as_bool() == Some(true);
@@ -540,7 +558,7 @@ impl Page {
             if !about.is_empty() { kit::body(ui, about); }
             if status == "open" {
                 if register(ui, ("register-here", id), registered, false, self.busy == Some(id)).width(W::Fill).show(ui).clicked() { out.push(Msg::Register(id, !registered)) }
-            } else if status == "running" && registered && kit::button(Look::Danger, None, t("Withdraw"), true).enabled(self.busy != Some(id)).show(ui).clicked() {
+            } else if status == "running" && still_in(v, me) && kit::button(Look::Danger, None, t("Withdraw"), true).enabled(self.busy != Some(id)).show(ui).clicked() {
                 out.push(Msg::Withdraw(id))
             }
             // The bracket: each round's matches in boxes, the winner in ink, a match being played ringed by the accent.
@@ -573,6 +591,12 @@ impl Page {
     }
 }
 
+/// Whether one is still in a tournament: registered, neither gone from it nor beaten.
+fn still_in(v: &Value, me: &str) -> bool {
+    let of = |k: &str| v[k].as_array().into_iter().flatten();
+    of("entrants").any(|e| e["id"] == me && e["withdrawn"] != true) && !of("matches").any(|m| matches!(m["status"].as_str(), Some("done" | "cancelled")) && [0, 1].iter().any(|i| m["players"][*i]["id"] == me) && m["winner"] != me)
+}
+
 /// What a match stands at: the sets won by each, or the solves where a single set decides.
 fn tally(m: &Value) -> [i64; 2] {
     let of = &m["score"][if n(m, "sets") > 1 { "sets" } else { "solves" }];
@@ -585,4 +609,42 @@ fn register(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, registered: boo
     let k = kit::glide(ui.ctx(), egui::Id::unique(("asked", &id)), 1.0, Some(if asked { 0.55 } else { 1.0 }), Spring::smooth);
     let names = [t("Register"), t(if small && kit::phone() { "Registered" } else { "Unregister" })];
     swap::button(ui, id, if registered { Look::Soft } else { Look::Primary }, names[registered as usize].clone(), &names, small).opacity(k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_beaten_or_gone_has_nothing_to_withdraw_from() {
+        let v = |withdrawn: bool, winner: Value| json!({ "entrants": [{ "id": "a", "withdrawn": withdrawn }, { "id": "b", "withdrawn": false }], "matches": [{ "status": "done", "players": [{ "id": "a" }, { "id": "b" }], "winner": winner }, { "status": "ready", "players": [{ "id": "a" }, null], "winner": null }] });
+        assert!(still_in(&v(false, json!("a")), "a") && !still_in(&v(false, json!("b")), "a") && !still_in(&v(true, json!("a")), "a") && !still_in(&v(false, json!("a")), "c"));
+    }
+
+    /// A scramble lost with the socket is given again once it is back.
+    #[test]
+    fn a_scramble_lost_is_given_again() {
+        let mut ctx = Ctx::new(qbix_core::store::Store::memory());
+        ctx.store.user = Some(serde_json::from_value(json!({ "id": "a", "username": "a" })).unwrap());
+        let mut p = Play::new(7, &ctx);
+        let state = json!({ "type": "state", "match": { "id": 7, "event": "333", "status": "ready", "players": [{ "id": "a" }, { "id": "b" }], "present": [true, true], "solves": [] } });
+        assert_eq!(p.live(&state, &ctx).map(|x| x.1), Some(1));
+        assert!(p.live(&state, &ctx).is_none(), "once is enough");
+        p.connection(false, &ctx);
+        p.connection(true, &ctx);
+        assert_eq!(p.live(&state, &ctx).map(|x| x.1), Some(1));
+    }
+
+    #[test]
+    fn a_player_whose_time_is_there_no_longer_solves() {
+        let mut ctx = Ctx::new(qbix_core::store::Store::memory());
+        ctx.store.user = Some(serde_json::from_value(json!({ "id": "a", "username": "a" })).unwrap());
+        let mut p = Play::new(7, &ctx);
+        let state = |theirs: Value| json!({ "type": "state", "match": { "id": 7, "status": "live", "players": [{ "id": "a" }, { "id": "b" }], "present": [true, true], "solves": [{ "number": 1, "results": [null, theirs] }] } });
+        p.live(&state(Value::Null), &ctx);
+        p.live(&json!({ "type": "timer", "match": 7, "seat": 1, "phase": "running" }), &ctx);
+        assert_eq!(p.other, "running");
+        p.live(&state(json!({ "ms": 9000, "penalty": "none" })), &ctx);
+        assert_eq!(p.other, "");
+    }
 }

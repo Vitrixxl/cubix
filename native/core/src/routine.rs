@@ -59,9 +59,10 @@ pub fn in_daily(store: &Store, module: &str) -> bool { store.settings.pref("dail
 /// A module's name.
 pub fn name(store: &Store, module: &str) -> String { MODULES.iter().find(|m| m.0 == module).map(|m| crate::i18n::t(m.1)).or_else(|| crate::modules::find(store, module).map(|m| m.title())).unwrap_or_default() }
 
-/// So much more of a module done today.
-pub fn add(store: &mut Store, module: &str, by: u32) {
-    *today_mut(store).modules.entry(module.into()).or_default() += by;
+/// So much more of a module done today, or less: a try deleted.
+pub fn add(store: &mut Store, module: &str, by: i32) {
+    let n = today_mut(store).modules.entry(module.into()).or_default();
+    *n = n.saturating_add_signed(by);
     settle(store);
 }
 
@@ -132,9 +133,9 @@ pub fn learn_set(store: &Store, puzzle: &str) -> Option<String> {
 
 /// The cases learned today, drawn once for the day: two unknown cases of one group of the `learn_set`.
 pub fn learn_cases(store: &mut Store, puzzle: &str) -> Vec<String> {
-    let kept = today(store).learn_cases;
-    if !kept.is_empty() { return kept }
-    let cat = catalog();
+    let (cat, d) = (catalog(), today(store));
+    // Those of another puzzle are drawn again, unless they were begun.
+    if d.learn_cases.first().and_then(|c| cat.case(c)).is_some_and(|c| d.learn > 0 || c.puzzle() == puzzle) { return d.learn_cases }
     let set = learn_set(store, puzzle);
     let Some(set) = set else { return vec![] };
     let cases: Vec<String> = cat.groups(&set).into_iter().map(|(_, cases)| cases.into_iter().filter(|c| !store.is_learned(&c.id)).take(2).map(|c| c.id.clone()).collect::<Vec<_>>()).find(|g| !g.is_empty()).unwrap_or_default();
@@ -153,19 +154,25 @@ pub fn learn_pool(store: &Store) -> Vec<String> {
     pool
 }
 
-/// A learning try done: at the last one the new cases are learned. Says whether the module just ended.
+/// A learning try done: at the last one the new cases are learned. Says whether the module is over.
 pub fn learn_tried(store: &mut Store) -> bool {
     let d = today_mut(store);
     d.learn += 1;
-    let (ended, cases) = (d.learn == LEARN_TRIES, d.learn_cases.clone());
-    if ended {
+    let (n, cases) = (d.learn, d.learn_cases.clone());
+    if n == LEARN_TRIES {
         for c in cases {
             let algs = store.learned.get(&c).cloned().unwrap_or_default();
             store.set_learned(&c, true, algs);
         }
     }
     settle(store);
-    ended
+    n >= LEARN_TRIES
+}
+
+/// A learning try deleted, given back; not once the cases are learned.
+pub fn learn_untried(store: &mut Store) {
+    let d = today_mut(store);
+    if d.learn < LEARN_TRIES { d.learn = d.learn.saturating_sub(1) }
 }
 
 /// The cases recognition shows: those of the sets chosen, else the learned ones, else the plan's first set, else the
@@ -238,11 +245,26 @@ mod tests {
         assert_eq!((&a.set, &a.group), (&b.set, &b.group));
         assert_eq!(learn_pool(&s), cases);
         for i in 1..=LEARN_TRIES { assert_eq!(learn_tried(&mut s), i == LEARN_TRIES) }
+        // Done again, it is over at once.
+        assert!(learn_tried(&mut s));
         assert_eq!(learn_pool(&s).len(), 6);
         assert!(s.is_learned(&cases[0]) && s.is_learned(&cases[1]));
         assert!(!recog_pool(&s, "333").is_empty());
         // Every number of moves the cross + 1 asks for can be drawn.
         let spec = crate::steps::spec("xcross").unwrap();
         for n in CROSS_MOVES { assert!(!crate::steps::scramble(spec, n, &mut crate::Rng::new(n as u64)).is_empty()) }
+    }
+
+    /// Another puzzle chosen: the day's cases are its own, unless they were begun.
+    #[test]
+    fn the_cases_learned_are_the_puzzle_s() {
+        let mut s = Store::memory();
+        let puzzle = |cases: &[String]| catalog().case(&cases[0]).unwrap().puzzle().to_string();
+        assert_eq!(puzzle(&learn_cases(&mut s, "333")), "333");
+        assert_eq!(puzzle(&learn_cases(&mut s, "222")), "222");
+        learn_tried(&mut s);
+        assert_eq!(puzzle(&learn_cases(&mut s, "333")), "222");
+        learn_untried(&mut s);
+        assert_eq!((today(&s).learn, puzzle(&learn_cases(&mut s, "333")).as_str()), (0, "333"));
     }
 }
