@@ -2,5 +2,5 @@ https://github.com/vercel/geist-font
 Commit: 10dc7658f13c38a474cde201bb09a4617267545b
 Unmodified static TTF files.
 
-Onest.woff2 (the landing page): https://github.com/google/fonts/tree/main/ofl/onest
+source/Onest.woff2 (the landing page, which gets Onest.woff2, cut from it by desktop/scripts/subset-fonts.ts): https://github.com/google/fonts/tree/main/ofl/onest
 The variable font (weights 400 to 700), its Latin subset as Google Fonts serves it, SIL Open Font License 1.1.

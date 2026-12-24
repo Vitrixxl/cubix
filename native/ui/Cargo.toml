@@ -13,8 +13,8 @@ serde_json.workspace = true
 tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
 futures-util = "0.3"
 bytemuck = { version = "1", features = ["derive"] }
-# The catalogue's pictures of the other puzzles' cases (PNG).
-image = { version = "0.25", default-features = false, features = ["png"] }
+# Draws the catalogue's pictures of the other puzzles' cases (pictures.rs).
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 btleplug = "0.11"
@@ -30,3 +30,7 @@ pollster = "0.4"
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 ndk-context = "0.1"
+
+[build-dependencies]
+# Reads them (build.rs).
+usvg = { version = "0.45", default-features = false }

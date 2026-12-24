@@ -135,7 +135,7 @@ pub struct Ctx {
     pub pull: bool,
     /// The app's socket, once connected (messages sent while it is down are dropped).
     pub live: Option<qbix_core::live::Sender>,
-    /// The socket is up.
+    /// The socket is up, and says what changes: the beat has nothing to ask.
     pub online: bool,
     pub ble: Option<crate::ble::Handle>,
     pub smart: Smart,
@@ -176,7 +176,7 @@ impl Ctx {
         stats.clone()
     }
 
-    pub fn api(&self) -> Api { Api::new(&self.store.settings.server, self.store.token.clone()) }
+    pub fn api(&self) -> Api { Api { live: self.live.clone(), ..Api::new(&self.store.settings.server, self.store.token.clone()) } }
 
     pub fn toast(&mut self, text: String) { self.toast = Some((text, None)) }
 

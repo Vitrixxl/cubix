@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the Android app (NativeActivity, and a class of Java for the file explorer): ./build.sh [x86_64|arm64|all] → target/qbix.apk, the site's APK,
-# which installs its own updates; ./build.sh play → target/qbix.aab, for the Play Store, which brings them instead.
+# which installs its own updates; all of them also give target/qbix-arm64.apk, half the weight, for the phones; ./build.sh play → target/qbix.aab, for the Play Store, which brings them instead.
 # The Rust toolchain with the Android targets and a JDK live in ~/.local/share/qbix-toolchain, apart from the system's.
 set -e
 cd "$(dirname "$0")/.."
@@ -61,20 +61,22 @@ z.close()" $out/proto.zip $out/lib $out/base.zip $out/dex/classes.dex
   echo "$tgt/qbix.aab ($(du -h $tgt/qbix.aab | cut -f1)), version $code"
   exit
 fi
-"$BT/aapt2" link -o $out/base.apk --manifest $out/AndroidManifest.xml --version-code $QBIX_BUILD -I "$JAR" $out/res.zip
-python3 -c "
-import os, sys, zipfile
-z = zipfile.ZipFile(sys.argv[1], 'a', zipfile.ZIP_DEFLATED)
-for root, _, files in os.walk(sys.argv[2]):
-    for f in files:
-        path = os.path.join(root, f)
-        z.write(path, os.path.relpath(path, os.path.dirname(sys.argv[2])))
-z.write(sys.argv[3], 'classes.dex')
-z.close()" $out/base.apk $out/lib $out/dex/classes.dex
-"$BT/zipalign" -f -p 4 $out/base.apk $out/aligned.apk
 key=$T/debug.keystore
 [ -f $key ] || keytool -genkeypair -keystore $key -storepass android -keypass android -alias qbix -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Qbix debug" >/dev/null 2>&1
-"$BT/apksigner" sign --ks $key --ks-pass pass:android --key-pass pass:android --out $tgt/qbix.apk $out/aligned.apk
+pack() { # file, abis…
+  apk=$tgt/$1; shift
+  "$BT/aapt2" link -o $out/base.apk --manifest $out/AndroidManifest.xml --version-code $QBIX_BUILD -I "$JAR" $out/res.zip
+  python3 -c "
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1], 'a', zipfile.ZIP_DEFLATED, compresslevel=9)
+for abi in sys.argv[4:]: z.write(f'{sys.argv[2]}/{abi}/lib$lib.so', f'lib/{abi}/lib$lib.so')
+z.write(sys.argv[3], 'classes.dex')
+z.close()" $out/base.apk $out/lib $out/dex/classes.dex "$@"
+  "$BT/zipalign" -f -p 4 $out/base.apk $out/aligned.apk
+  "$BT/apksigner" sign --ks $key --ks-pass pass:android --key-pass pass:android --out $apk $out/aligned.apk
+  echo "$apk ($(du -h $apk | cut -f1))"
+}
+pack qbix.apk $(ls $out/lib)
+[ $abis != all ] || pack qbix-arm64.apk arm64-v8a
 # What the installed app reads to know a newer build is served.
 echo "{\"build\": $QBIX_BUILD}" > $tgt/qbix.json
-echo "$tgt/qbix.apk ($(du -h $tgt/qbix.apk | cut -f1))"

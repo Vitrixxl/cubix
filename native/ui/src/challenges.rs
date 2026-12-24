@@ -182,10 +182,15 @@ impl Page {
         Some(mid.iter().sum::<f64>() / mid.len() as f64)
     }
 
+    /// The duels' lobby follows how many are there: asked for as it opens, and once the socket is up.
+    pub fn watch(&self, ctx: &Ctx) {
+        if let (Some(live), true, Tab::Duel, Duel::Lobby) = (&ctx.live, ctx.online, Self::tab(ctx), &self.duel) { live.send("duel", json!({ "type": "watch", "event": Self::event(ctx) })) }
+    }
+
     pub fn enter(&mut self, ctx: &Ctx) -> Task<Msg> {
         match Self::tab(ctx) {
             Tab::Duel => {
-                if let (Some(live), true, Duel::Lobby) = (&ctx.live, ctx.online, &self.duel) { live.send("duel", json!({ "type": "watch", "event": Self::event(ctx) })) }
+                self.watch(ctx);
                 Task::none()
             }
             Tab::Daily => self.load_daily(ctx, None, false),
@@ -240,10 +245,10 @@ impl Page {
     /// Whether the race waits for a solve of one's own: it has its scrambles, and the last one made has been counted.
     fn racing(&self) -> bool { matches!(&self.duel, Duel::Racing(r) if !r.scrambles.is_empty() && r.round() < 5 && self.sent.is_none_or(|s| s.0 != r.round())) }
 
-    /// The socket is up again, or down: an opponent is found and a race goes on only while it is up.
-    pub fn connection(&mut self, up: bool, ctx: &mut Ctx) -> Task<Msg> {
-        self.tournaments.connection(up, ctx);
-        if up { self.enter(ctx) } else { self.live(&json!({ "type": "closed" }), ctx) }
+    /// The socket is down: an opponent is found and a race goes on only while it is up.
+    pub fn down(&mut self, ctx: &mut Ctx) -> Task<Msg> {
+        self.tournaments.connection(false, ctx);
+        self.live(&json!({ "type": "closed" }), ctx)
     }
 
     fn follow(&mut self, ctx: &Ctx) {
