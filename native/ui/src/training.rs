@@ -1851,7 +1851,7 @@ impl Page {
         let mut list = vec![];
         if !alone && !Self::solution_shown(ctx) { list.push((Look::Soft, Some(icon::EYE), if self.revealed { t("Hide case") } else { t("Reveal case") }, Msg::Reveal)) }
         list.push((if self.goes_on() { Look::Primary } else { Look::Soft }, None, t(if self.goes_on() && self.last_one(ctx) { "Finish" } else { "Next case" }), Msg::Next));
-        self.stage(ui, ctx, out, picture, |ui| if told { Self::named(ui, ctx, c.title().to_string(), self.alg_told(ctx, c)) }, list);
+        self.stage(ui, ctx, out, picture, |ui| if told { Self::named(ui, ctx, c.said(), self.alg_told(ctx, c)) }, list);
     }
 
     /// A case told: its name, then its algorithm, large enough to be read while the cube is in the hands.
@@ -2162,7 +2162,7 @@ impl Page {
                             let pic = egui::Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 12.0), vec2(size, size));
                             diagram::draw_case(ui, pic, c);
                             // A learned case is marked as the algorithms mark it.
-                            kit::case_name(ui, &c.id, pos2(rect.center().x, pic.bottom() + 20.0), c.title(), w, ctx.store.is_learned(&c.id));
+                            kit::case_name(ui, &c.id, pos2(rect.center().x, pic.bottom() + 20.0), &c.said(), w, ctx.store.is_learned(&c.id));
                         }
                     });
                 });
@@ -2180,7 +2180,7 @@ impl Page {
         Self::list(ui, "by-case", |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             for (c, s) in rows {
-                kit::line(c.title().to_string()).lead(move |ui| { diagram::case(ui, c, 40.0); }).sub(s.map_or_else(|| t("Not trained yet"), |s| tf("{0} attempts · best {1}", &[&s.count, &fmt_time(s.best)]))).value(fmt_time(s.and_then(|s| s.mean))).show(ui);
+                kit::line(c.said()).lead(move |ui| { diagram::case(ui, c, 40.0); }).sub(s.map_or_else(|| t("Not trained yet"), |s| tf("{0} attempts · best {1}", &[&s.count, &fmt_time(s.best)]))).value(fmt_time(s.and_then(|s| s.mean))).show(ui);
             }
         });
     }
@@ -2728,7 +2728,7 @@ impl Page {
         kit::sec(ui, t("Cases to improve"), None, |ui| kit::rows(ui, |ui| for &(c, mean, n) in r.slow.iter().take(8) {
             let change = Self::change(changes.iter().filter(|x| x.0 == c.id).map(|x| x.1));
             let sub = change.map_or_else(|| tf("{0} s over the mean", &[&time(mean - r.mean)]), |c| c.0);
-            kit::line(c.title().to_string()).lead(move |ui| { diagram::case(ui, c, 44.0); }).sub(format!("{} · {sub}", qbix_core::i18n::plural(n, "{0} try", "{0} tries"))).right(move |ui| { tx1(ui, time(mean), 15.0, 600, ink()); }).show(ui);
+            kit::line(c.said()).lead(move |ui| { diagram::case(ui, c, 44.0); }).sub(format!("{} · {sub}", qbix_core::i18n::plural(n, "{0} try", "{0} tries"))).right(move |ui| { tx1(ui, time(mean), 15.0, 600, ink()); }).show(ui);
         }));
     }
 
@@ -2751,7 +2751,7 @@ impl Page {
         if d.learn + d.recog + d.tried == 0 { return }
         kit::rows(ui, |ui| {
             if d.learn > 0 {
-                let cases = d.learn_cases.iter().filter_map(|c| catalog().case(c)).map(|c| c.title().to_string()).collect::<Vec<_>>().join(", ");
+                let cases = d.learn_cases.iter().filter_map(|c| catalog().case(c)).map(Case::said).collect::<Vec<_>>().join(", ");
                 kit::line(t("Learn new cases")).sub(cases).value(if d.learn >= routine::LEARN_TRIES { t("Learned") } else { format!("{} / {}", d.learn, routine::LEARN_TRIES) }).show(ui);
             }
             if d.recog > 0 { kit::line(t("Recognition")).sub(qbix_core::i18n::plural(d.recog as usize, "{0} case", "{0} cases")).value(tf("mean {0}", &[&fmt_solve(d.recog_ms / d.recog as u64, Default::default())])).show(ui); }
@@ -2981,7 +2981,7 @@ impl Page {
         let hint = if !self.revealed { (!waits).then(|| (if smart { t("Solve it: the cube stops the time") } else { done }, false)) } else { Some((self.next_hint(ctx), true)) };
         let board = Board { digits, running: !self.revealed, key: egui::util::hash((self.asked, self.revealed, waits)), tries, just, change, share: 0.24, foot: room.bottom(), hint };
         self.board(ui, ctx, room, edge, board, ink, |ui| if self.revealed {
-            Self::named(ui, ctx, format!("{}{}", c.title(), c.detail().map_or_else(String::new, |d| format!(" · {d}"))), Self::alg_of(ctx, c));
+            Self::named(ui, ctx, format!("{}{}", c.said(), c.detail().map_or_else(String::new, |d| format!(" · {}", qbix_core::i18n::said(d)))), Self::alg_of(ctx, c));
         } else if waits {
             tx(ui, t("Set the case up on your cube"), 15.0, 500, ink3());
             tx(ui, self.scramble.clone(), 20.0, 600, ink());

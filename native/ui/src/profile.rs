@@ -982,7 +982,7 @@ impl Page {
                 let room = w - 66.0 - 62.0;
                 let bar = Rect::from_min_size(pos2(rect.left() + 66.0, rect.top() + 4.0), vec2(room * (0.4 + 0.6 * ((m - lo) / (hi - lo).max(1.0)) as f32), 48.0));
                 ui.painter().rect_filled(bar, 0.0, shade_of(k));
-                let name = crate::press::galley1(ui, c.title().to_string(), 16.0, 600, on_shade(k), bar.width() - 24.0);
+                let name = crate::press::galley1(ui, c.said(), 16.0, 600, on_shade(k), bar.width() - 24.0);
                 ui.painter().galley(pos2(bar.left() + 14.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
                 crate::press::label_at(ui.painter(), pos2(bar.right() + 10.0, bar.center().y), egui::Align2::LEFT_CENTER, fmt_time(Some(m)), 16.0, 600, if i == 0 { acc_ink() } else { ink3() });
             }

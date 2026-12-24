@@ -176,7 +176,7 @@ impl Page {
             let asks = timed && at < seconds;
             kit::place(ui, under, Align::Min, |ui| crate::swap::swap(ui, "preview-said", (&c.id, asks), None, |ui| {
                 if !asks {
-                    crate::press::label_at(ui.painter(), under.center(), egui::Align2::CENTER_CENTER, c.title(), 17.0, 600, if timed { acc_ink() } else { ink2() });
+                    crate::press::label_at(ui.painter(), under.center(), egui::Align2::CENTER_CENTER, c.said(), 17.0, 600, if timed { acc_ink() } else { ink2() });
                     return;
                 }
                 let w = under.width().min(stage.height()) * 0.8;
