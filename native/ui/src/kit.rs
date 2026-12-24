@@ -722,9 +722,14 @@ pub fn pills(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         for (r, chunk) in items.chunks(per).enumerate() {
             ui.horizontal(|ui| {
-                let each = (ui.available_width() - 6.0 * (chunk.len() - 1) as f32) / chunk.len() as f32;
+                let room = ui.available_width() - 6.0 * (chunk.len() - 1) as f32;
+                let each = room / chunk.len() as f32;
+                // Where the longest name has no room in its share, each takes what its own needs and shares what is left.
+                let needs: Vec<f32> = chunk.iter().map(|(name, _)| press::galley(ui, name.clone(), 14.0, 500, ink(), f32::INFINITY).size().x + 22.0).collect();
+                let spare = (room - needs.iter().sum::<f32>()) / chunk.len() as f32;
+                let alike = spare < 0.0 || needs.iter().all(|w| *w <= each);
                 for (j, (name, on)) in chunk.iter().enumerate() {
-                    if pill(name, *on).width(W::Fixed(each)).show(ui).clicked() { pressed = Some(r * per + j) }
+                    if pill(name, *on).width(W::Fixed(if alike { each } else { needs[j] + spare })).show(ui).clicked() { pressed = Some(r * per + j) }
                 }
             });
         }

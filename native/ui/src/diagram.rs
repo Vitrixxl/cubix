@@ -4,30 +4,26 @@ use crate::cube3d::{self, Mask, View3};
 use crate::spring::Spring;
 use egui::{Rect, Sense, Ui, vec2};
 use qbix_core::alg;
-use qbix_core::catalog::Case;
+use qbix_core::catalog::{Case, catalog};
 use qbix_core::cube::Cube;
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
-mod pictures {
-    include!(concat!(env!("OUT_DIR"), "/cases.rs"));
-}
-
-/// The catalogue's picture of a case of another puzzle ("/cases/sq1-shape-1.svg" → its PNG), decoded once.
+/// The catalogue's picture of a case of another puzzle ("/cases/sq1-shape-1.svg"), drawn once. A grid asks for dozens in one
+/// frame, each a few milliseconds of drawing: the cases after it in its set are drawn along with it, one a core.
 fn picture(ui: &Ui, c: &Case) -> Option<egui::TextureHandle> {
     thread_local! {
         static TEXTURES: std::cell::RefCell<HashMap<&'static str, Option<egui::TextureHandle>>> = std::cell::RefCell::new(HashMap::new());
     }
-    static BYTES: OnceLock<HashMap<&'static str, &'static [u8]>> = OnceLock::new();
-    let bytes = BYTES.get_or_init(|| pictures::CASES.iter().copied().collect());
-    let name = c.diagram.as_deref()?.rsplit('/').next()?.trim_end_matches(".svg").trim_end_matches(".png");
-    let (&key, &png) = bytes.get_key_value(name)?;
+    let name = |c: &'static Case| Some(c.diagram.as_deref()?.rsplit('/').next()?.trim_end_matches(".svg"));
+    let cases = &catalog().cases[catalog().place(&c.id)?..];
+    let wanted = name(&cases[0])?;
     TEXTURES.with_borrow_mut(|t| {
-        t.entry(key).or_insert_with(|| {
-            let rgba = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.to_rgba8();
-            let image = egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw());
-            Some(ui.ctx().load_texture(key, image, egui::TextureOptions::LINEAR))
-        }).clone()
+        if let Some(known) = t.get(wanted) { return known.clone() }
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let names: Vec<_> = cases.iter().take_while(|k| k.set == c.set).filter_map(name).filter(|n| !t.contains_key(n)).take(cores).collect();
+        let drawn: Vec<_> = std::thread::scope(|s| names.iter().map(|n| s.spawn(|| crate::pictures::picture(n))).collect::<Vec<_>>().into_iter().map(|w| w.join().ok().flatten()).collect());
+        t.extend(names.iter().zip(drawn).map(|(n, image)| (*n, image.map(|image| ui.ctx().load_texture(*n, image, egui::TextureOptions::LINEAR)))));
+        t[wanted].clone()
     })
 }
 

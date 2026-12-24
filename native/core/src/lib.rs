@@ -17,6 +17,7 @@ pub mod keep;
 pub mod live;
 pub mod methods;
 pub mod modules;
+pub mod pack;
 pub mod puzzles;
 pub mod routine;
 pub mod rows;

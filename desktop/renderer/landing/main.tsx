@@ -6,6 +6,8 @@ import { isLanguage, provide, setLanguage } from "../../../src/client/i18n";
 import { readRoute } from "../../../src/client/lib/route";
 import { onIntent, prefetchFile } from "../prefetch";
 
+declare const CUBIX_CURSORS: string;
+if (matchMedia("(any-pointer: fine)").matches) document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href: CUBIX_CURSORS }));
 // An installed web app opens the app itself.
 if (matchMedia("(display-mode: standalone)").matches) location.replace("/timer");
 else {

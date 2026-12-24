@@ -13,7 +13,7 @@ import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import sharp from "sharp";
 import catalog from "../../data/catalog.json";
-import { MIXES } from "../renderer/landing/mixes";
+import { MIXES, slice } from "../renderer/landing/mixes";
 import { buildLanding } from "../web";
 
 const root = resolve(import.meta.dir, "../.."), out = join(root, "desktop/assets/landing");
@@ -36,7 +36,10 @@ async function shot(mix: string, name: string, size: [number, number], scale: nu
   await writeFile(join(dir, "qbix.json"), JSON.stringify(data(mix)));
   const env = { ...process.env, QBIX_PROFILE: "release", QBIX_DATA_DIR: dir, QBIX_INTRO: "2", QBIX_SIZE: size.map((n) => n * scale).join("x"), QBIX_SCALE: String(scale), QBIX_SECTION: section };
   if (await Bun.spawn(["sh", join(root, "native/shot.sh"), png], { env, stdout: "ignore", stderr: "ignore" }).exited) throw new Error(`No capture of ${name}, ${mix}`);
-  await sharp(png).webp({ quality: 88, effort: 6 }).toFile(join(out, `${name}-${mix}.webp`));
+  // Whole, and the slice of it shown beside the others' (the first mix is always whole).
+  const avif = { quality: 60, effort: 6, chromaSubsampling: "4:4:4" } as const, i = MIXES.findIndex((m) => m.id === mix), { width, height } = await sharp(png).metadata(), { left, right } = slice(i, width);
+  await sharp(png).avif(avif).toFile(join(out, `${name}-${mix}.avif`));
+  if (i) await sharp(png).extract({ left, top: 0, width: right - left, height }).avif(avif).toFile(join(out, `${name}-${mix}-slice.avif`));
 }
 // Six at once: each is an app of its own, starting in a second or two.
 const jobs = MIXES.flatMap(({ id }) => [() => shot(id, "desk", [1440, 900], 1.5, "algs"), () => shot(id, "phone", [392, 844], 1.5, "timer")]);

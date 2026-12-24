@@ -47,7 +47,6 @@ pub const REST: [(Section, char, &str, &str); 5] = [
 /// The shell's motion, owned by the app.
 pub struct Motion {
     pub drawer: f32,
-    pub content: f32,
     pub enter: f32,
     pub toast: f32,
     /// A phone's menu of pages or sections, rising, and whether it is on its way up.
@@ -106,6 +105,9 @@ fn bars(ui: &Ui, phone: bool) -> (f32, f32) {
     ((safe.top() - whole.top()).max(0.0) + 12.0, (whole.bottom() - safe.bottom()).max(0.0) + 16.0)
 }
 
+/// Whether a wide window has little height (a phone lying down): the frame around the page keeps closer to its sides.
+fn low(window: Rect) -> bool { window.height() < 480.0 }
+
 /// Where things lie in the window: what is pressed at the bottom, then the page's floor over it.
 struct Lay {
     nav: Rect,
@@ -119,9 +121,11 @@ fn lay(window: Rect, phone: bool, bottom: f32, start: bool, row: bool) -> Lay {
     let side = if phone { 20.0 } else { 40.0 };
     let across = |top: f32, bottom: f32| Rect::from_min_max(pos2(window.left() + side, top), pos2(window.right() - side, bottom));
     if !phone {
-        let nav = across(window.bottom() - 62.0, window.bottom() - 18.0);
-        let start = start.then(|| across(nav.top() - 66.0, nav.top() - 12.0));
-        return Lay { nav, row: None, start, floor: start.map_or(nav.top() - 14.0, |s| s.top() - 16.0) };
+        let low = low(window);
+        let nav = across(window.bottom() - 44.0, window.bottom()).translate(vec2(0.0, if low { -10.0 } else { -18.0 }));
+        let gap = if low { 8.0 } else { 12.0 };
+        let start = start.then(|| across(nav.top() - gap - if low { 46.0 } else { 54.0 }, nav.top() - gap));
+        return Lay { nav, row: None, start, floor: start.map_or(nav.top() - if low { 8.0 } else { 14.0 }, |s| s.top() - if low { 10.0 } else { 16.0 }) };
     }
     let mut y = window.bottom() - bottom;
     let mut take = |h: f32, gap: f32| {
@@ -169,7 +173,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     if solo {
         stand.draw(ui.painter(), window, &block, 0.0, turn.fresh());
         block::set_start_room(ui, None);
-        let (top, bottom, sides) = if !phone { (30.0, 24.0, 40.0) } else if crate::ctx::android() { (40.0, 30.0, 20.0) } else { (12.0, 16.0, 20.0) };
+        let (top, bottom, sides) = if !phone { (if low(window) { 12.0 } else { 30.0 }, 24.0, 40.0) } else if crate::ctx::android() { (40.0, 30.0, 20.0) } else { (12.0, 16.0, 20.0) };
         let rect = Rect::from_min_max(window.min + vec2(sides, top), window.max - vec2(sides, bottom));
         show(ui, rect, out);
         pen.end(Part::Tabs);
@@ -226,10 +230,12 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         let l = lay(window, false, 0.0, block.start, false);
         stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh());
         block::set_start_room(ui, l.start);
-        let head = Rect::from_min_max(pos2(window.left() + 40.0, window.top() + 26.0), pos2(window.right() - 40.0, window.top() + 66.0));
+        let top = window.top() + if low(window) { 8.0 } else { 26.0 };
+        let head = Rect::from_min_max(pos2(window.left() + 40.0, top), pos2(window.right() - 40.0, top + 40.0));
         let said = words(ui, "", say.as_deref(), head.width(), 0.0, a);
         let under = said.first().map_or(0.0, |g| g.size().y + 4.0);
-        show(ui, Rect::from_min_max(pos2(window.left() + 40.0, window.top() + 80.0 + under), pos2(window.right() - 40.0, l.floor)), out);
+        let gap = if low(window) { 8.0 } else { 14.0 };
+        show(ui, Rect::from_min_max(pos2(window.left() + 40.0, head.bottom() + gap + under), pos2(window.right() - 40.0, l.floor)), out);
         pen.end(Part::Body);
         if changing { strip(ui, window, l.nav.top() - 14.0, tone) }
         pen.end(Part::Strip);
@@ -272,14 +278,15 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         on_controls(l.nav.center().y, changing.then_some(tone), || {
             let profile_tip = sync.as_ref().map_or_else(|| t("Profile"), |s| format!("{} · {}", t("Profile"), s.1));
             let all: Vec<(Section, char, String)> = MAIN.iter().map(|&(s, g, name)| (s, g, t(name))).chain(REST.iter().map(|&(s, g, name, _)| (s, g, if s == Section::Profile { profile_tip.clone() } else { t(name) }))).collect();
-            // Each with its name where the window is wide enough for all of them, else a row of icons.
+            // Each with its name where the window is wide enough for all of them, else a row of icons across it.
             let coffee = (icon::COFFEE, t("Buy me a coffee"));
             let named: Vec<f32> = all.iter().map(|x| x.2.split(" · ").next().unwrap_or_default().to_string()).map(|name| crate::press::galley(ui, name, 14.0, 600, ink(), f32::INFINITY).size().x + 21.0 + 8.0 + 24.0).collect();
             let whole = named.iter().sum::<f32>() + 50.0 <= l.nav.width();
-            let mut x = l.nav.left() - 12.0;
+            let icon = l.nav.width() / (named.len() + 1) as f32;
+            let mut x = l.nav.left() - if whole { 12.0 } else { 0.0 };
             let mut cells = vec![];
             for w in &named {
-                let w = if whole { *w } else { 50.0 };
+                let w = if whole { *w } else { icon };
                 cells.push(Rect::from_min_size(pos2(x, l.nav.top()), vec2(w, 44.0)));
                 x += w;
             }
@@ -287,8 +294,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             // What the app has to say stands between the sections and the coffee, or in their place where it is too long.
             let mut a = a;
             if let Some(n) = note.take() {
-                let free = Rect::from_min_max(pos2(x + 24.0, l.nav.top()), pos2(if whole { last - 12.0 } else { l.nav.right() }, l.nav.bottom()));
-                let fits = n.width(ui) <= free.width() - if whole { 0.0 } else { 50.0 };
+                let free = Rect::from_min_max(pos2(x + 24.0, l.nav.top()), pos2(last - 12.0, l.nav.bottom()));
+                let fits = whole && n.width(ui) <= free.width();
                 if !fits { a *= (1.0 - telling * 2.0).max(0.0) }
                 n.show(ui, if fits { free } else { l.nav }, telling, out);
             }
@@ -302,13 +309,13 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
                 let r = if label.as_deref() == Some(name.as_str()) { r } else { kit::hint(r, name) };
                 if r.clicked() { out.push(go(s)) }
             }
-            if kit::hint(nav_button(ui, Rect::from_min_size(pos2(last, l.nav.top()), vec2(50.0, 44.0)), coffee.0, 21.0, false, None, a), coffee.1).clicked() { crate::ctx::open_url(COFFEE); }
+            if kit::hint(nav_button(ui, Rect::from_min_size(pos2(last, l.nav.top()), vec2(if whole { 50.0 } else { icon }, 44.0)), coffee.0, 21.0, false, None, a), coffee.1).clicked() { crate::ctx::open_url(COFFEE); }
         });
     }
     pen.end(Part::Foot);
     pen.finish();
     if changing { set_tone(own) }
-    if let Some(d) = sheet { bottom_sheet(ui, window, d, motion.drawer, motion.content, out) }
+    if let Some(d) = sheet { bottom_sheet(ui, window, d, motion.drawer, out) }
     if phone && !solo && menu == Menu::Sections {
         // Closing, it says what it said: what was chosen in it has changed the page.
         let key = egui::Id::unique("sections-said");
@@ -328,7 +335,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             }
         });
     }
-    if let Some(d) = opened { drawer_dialog(ui, window, d, motion.drawer, motion.content, out) }
+    if let Some(d) = opened { drawer_dialog(ui, window, d, motion.drawer, out) }
     if let Some(o) = overlay { area(ui, window, window, |ui| o(ui, out)) }
 }
 
@@ -460,10 +467,20 @@ fn sections<M>(ui: &mut Ui, section: Section, user: String, signed_in: bool, syn
 /// Where a coffee is offered to the one making the app.
 const COFFEE: &str = "https://buymeacoffee.com/vitrixxl";
 
-fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: Option<M>, close: M, f: f32, out: &mut Vec<M>) {
+/// What a drawer shows, its title over it. Another pane of it comes in from the side, as another page does: from the right
+/// when it goes back to the one it opened from, from the left as it does.
+fn drawer_pane<M: Clone>(ui: &mut Ui, d: Drawer<'_, M>, out: &mut Vec<M>) {
+    let way = vec2(if d.back.is_some() { 1.0 } else { -1.0 }, 0.0);
+    crate::swap::swap(ui, "drawer-pane", d.key, Some(way), |ui| {
+        drawer_head(ui, d.title, d.sub, d.back, d.close, out);
+        (d.body)(ui, out);
+    });
+}
+
+fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: Option<M>, close: M, out: &mut Vec<M>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        let round = |g| press(Look::Soft, vec![Bit::Icon(g, 17.0, fade(ink2(), f))]).width(40.0).padding(0.0, 0.0);
+        let round = |g| press(Look::Soft, vec![Bit::Icon(g, 17.0, ink2())]).width(40.0).padding(0.0, 0.0);
         if let Some(b) = back
             && round(icon::BACK).show(ui).clicked()
         {
@@ -474,8 +491,8 @@ fn drawer_head<M: Clone>(ui: &mut Ui, title: String, sub: Option<String>, back: 
             |ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    kit::tx(ui, title, 20.0, 600, fade(ink(), f));
-                    if let Some(s) = sub { kit::tx(ui, s, 13.0, 500, fade(ink3(), f)); }
+                    kit::tx(ui, title, 20.0, 600, ink());
+                    if let Some(s) = sub { kit::tx(ui, s, 13.0, 500, ink3()); }
                 });
             },
             |ui| {
@@ -493,38 +510,33 @@ const FOOT: f32 = 24.0;
 
 /// A page's drawer on the desktop: a dialog over the page, its title and the way back at its top, what it shows under
 /// them; it comes in from 0.8 of its size, transparent, and leaves the same way, as every dialog does.
-fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, content: f32, out: &mut Vec<M>) {
+fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, out: &mut Vec<M>) {
     let m = open.clamp(0.0, 1.0);
     if m <= 0.002 { return }
-    let c = content.clamp(0.0, 1.0);
-    let f = c * c;
     if scrim(ui, window, 0.45 * m, egui::Id::unique("drawer")) { out.push(d.close.clone()) }
     let w = (if d.wide { DRAWER_WIDE } else { DRAWER }).min(window.width() - 64.0);
-    let h = (window.height() * 0.84).min(780.0);
-    let rect = Rect::from_center_size(window.center(), vec2(w, h));
+    let h = if low(window) { window.height() - 24.0 } else { (window.height() * 0.84).min(780.0) };
+    // As wide as the pane shown, which it follows; what it shows is laid out at once in the width it will have.
+    let whole = Rect::from_center_size(window.center(), vec2(w, h));
+    let rect = Rect::from_center_size(window.center(), vec2(crate::shelf::follow(ui, "drawer-width", w), h));
     float(ui, egui::Id::unique("drawer-layer"), rect, m, |ui| {
         // The pane's colour, under which its cards and lists were made to show.
         draw_surface(ui.painter(), &dialog_surface(), rect, 1.0);
         ui.interact(rect, egui::Id::unique("drawer-panel"), Sense::click());
-        let inner = rect.shrink2(vec2(24.0, 22.0));
+        let inner = whole.shrink2(vec2(24.0, if low(window) { 14.0 } else { 22.0 }));
         let ctx = ui.ctx().clone();
         kit::modal(&ctx, || {
             area(ui, inner, rect, |ui| {
                 ui.spacing_mut().item_spacing.y = 18.0;
-                drawer_head(ui, d.title, d.sub, d.back, d.close, f, out);
-                let below = ui.available_rect_before_wrap();
-                (d.body)(ui, out);
-                // A change of what it shows fades in under a veil of the dialog's colour.
-                if f < 1.0 { fill(ui.painter(), below, 0.0, fade(ground(), (1.0 - f) * 0.9)) }
+                drawer_pane(ui, d, out);
             })
         });
     });
 }
 
-fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, content: f32, out: &mut Vec<M>) {
+fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, out: &mut Vec<M>) {
     let o = open.clamp(0.0, 1.2);
     if o <= 0.002 { return }
-    let c = content.clamp(0.0, 1.0);
     // Across the whole screen and against its bottom: only its top corners show, its foot hangs under the screen.
     let top = window.top() + window.height() / 8.0 + FOOT + window.height() * 0.9 * (1.0 - o);
     let pane = Rect::from_min_max(pos2(window.left(), top), pos2(window.right(), window.bottom() + FOOT));
@@ -541,8 +553,7 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
         afloat(ui, inner, Rect::from_min_max(pos2(pane.left(), inner.top() - 2.0), pos2(pane.right(), inner.bottom() + 2.0)), |ui| {
             ui.spacing_mut().item_spacing.y = 16.0;
             grab(ui);
-            drawer_head(ui, d.title, d.sub, d.back, d.close, c, out);
-            (d.body)(ui, out);
+            drawer_pane(ui, d, out);
         })
     });
 }
@@ -703,7 +714,7 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
     let id = spot("menu");
     if ui.interact(window, id.with("outside"), Sense::click()).clicked() { out.push(close) }
     let size = grown(ui, id, vec2(240.0, 200.0));
-    let top = window.top() + top;
+    let top = window.top() + top - if low(window) { 20.0 } else { 0.0 };
     let rect = Rect::from_min_size(pos2(window.right() - right - size.x, top), vec2(size.x, size.y.min(window.bottom() - 16.0 - top)));
     let used = menu_pane(ui, id, rect, m, 200.0, |ui| content(ui, out));
     grow(ui, id, used);
