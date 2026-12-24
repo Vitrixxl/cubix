@@ -170,3 +170,20 @@ fn put(ui: &mut Ui, s: &str, size: f32, weight: u16, colour: Color, g: Arc<Galle
     paint(ui.painter(), at, g, colour);
     response
 }
+
+/// The picture that keeps every letter drawn doubles once it is full: a frame that takes four times as long as another and
+/// sends it whole to the card, most often as a page arrives. Nearly full, it is made to double now, by a letter as tall
+/// as what is left of it. Past half its width it stays as it is: the next size would take 64 MB, for what few reach.
+pub fn room(ctx: &egui::Context) {
+    let scale = ctx.pixels_per_point();
+    ctx.fonts_mut(|f| {
+        let [w, h] = f.font_image_resolution();
+        let left = h as f32 - f.font_atlas_fill_ratio() * w.max(h) as f32;
+        if left > 100.0 + h as f32 / 20.0 || h >= w / 2 { return }
+        let mut tall = left.max(16.0);
+        while f.font_image_resolution()[1] == h && tall < h as f32 {
+            f.layout_no_wrap("|".into(), egui::FontId::new(tall / scale, crate::theme::text(400)), egui::Color32::PLACEHOLDER);
+            tall *= 1.25;
+        }
+    });
+}

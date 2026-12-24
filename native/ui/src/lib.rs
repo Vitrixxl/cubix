@@ -378,8 +378,11 @@ impl App {
 
     /// egui's own look, which follows the theme.
     fn look(&self, ctx: &egui::Context) {
+        let fine = kit::fine(ctx);
         ctx.all_styles_mut(|style| {
             style.visuals = if theme::is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
+            // Where a quarter of a pixel is too small to be seen, a letter is drawn once, not at four places in its pixel.
+            style.visuals.text_options.subpixel_binning = !fine;
             style.visuals.panel_fill = theme::ground().into();
             style.visuals.selection.bg_fill = theme::fade(theme::acc(), 0.3).into();
             style.visuals.text_cursor.stroke = egui::Stroke::new(2.0, theme::acc());
@@ -469,6 +472,8 @@ impl App {
         }));
         self.drain();
         if self.moving { return ui.ctx().request_repaint() }
+        // Nothing moves and no time runs: what would make a page's arrival stumble is done now.
+        if self.beat().is_none_or(|b| b >= Duration::from_secs(1)) { words::room(ui.ctx()) }
         // At rest, a frame only when something is due: the time that counts, the end of what the app had to say.
         let gone = qbix_core::clock::now() - now;
         for due in [self.beat(), self.toast_until.map(|u| u - now)].into_iter().flatten() { ui.ctx().request_repaint_after(due.saturating_sub(gone)) }

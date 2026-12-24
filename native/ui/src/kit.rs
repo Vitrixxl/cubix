@@ -452,6 +452,9 @@ fn places(ui: &Ui, s: &str, size: f32, even: f32) -> (f32, Vec<f32>) {
     (x + size * 0.045, out)
 }
 
+/// Whether the screen's pixels are too small for the eye to find one: a phone's, a 4K monitor's.
+pub fn fine(ctx: &egui::Context) -> bool { ctx.pixels_per_point() >= 2.0 }
+
 /// Makes the pictures of the digits of these sizes, one a frame, while the page stands: a time then runs without one to make.
 pub fn digits_ready(ui: &Ui, sizes: [f32; 2]) {
     const ALL: &str = "0123456789.:";

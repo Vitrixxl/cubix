@@ -1249,9 +1249,11 @@ impl Page {
         let rect = Rect::from_min_size(rest + (run - rest) * f, s);
         // Held, the time turns red; ready, green; it warns as the inspection ends.
         let warned = counted.is_some_and(|left| left <= 3);
-        // On the move, the time is the largest it gets, made smaller: only one that stands has pictures of its size.
-        let from = if f > 0.0 { l.big * GROWN } else { size };
-        if f == 0.0 && !running { kit::digits_ready(ui, [l.big * GROWN, l.big]) }
+        // On the move, the time is the largest it gets, made smaller: only one that stands has pictures of its size. Not where
+        // the pixels are too small to tell: these digits are most of what the picture of all letters holds, once is enough.
+        let (most, fine) = (l.big * GROWN, kit::fine(ui.ctx()));
+        let from = if f > 0.0 || fine { most } else { size };
+        if f == 0.0 && !running { kit::digits_ready(ui, [most, if fine { most } else { l.big }]) }
         kit::digits_from(ui, pos2(rect.left(), rect.center().y), &digits, from, size * pop / from, even, || fade(mix(mix(if warned { warn() } else { ink() }, bad(), self.hold.value), ok(), self.ready.value), shown));
         rect
     }

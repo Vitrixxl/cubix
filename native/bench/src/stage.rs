@@ -124,7 +124,7 @@ impl Stage {
         let dt = 1.0 / self.o.fps;
         qbix_core::clock::advance(Duration::from_secs_f32(dt));
         self.now += dt as f64;
-        let mut raw = egui::RawInput { time: Some(self.now), predicted_dt: dt, focused: true, max_texture_side: Some(8192), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.o.size)), events: std::mem::take(&mut self.events), ..Default::default() };
+        let mut raw = egui::RawInput { time: Some(self.now), predicted_dt: dt, focused: true, max_texture_side: Some(4096), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.o.size)), events: std::mem::take(&mut self.events), ..Default::default() };
         raw.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.o.scale);
         let before = allocated();
         let begun = Instant::now();
