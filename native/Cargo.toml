@@ -25,7 +25,8 @@ incremental = true
 [profile.dev.package."*"]
 opt-level = 2
 
-# android-activity kept here (vendor/android-activity, 0.6.1) for one change: the process ends when Android destroys the
-# activity, which winit never lets its native thread do (vendor/android-activity/src/native_activity/glue.rs).
+# android-activity kept here (vendor/android-activity, 0.6.1) for two changes: the process ends when Android destroys the
+# activity, which winit never lets its native thread do (vendor/android-activity/src/native_activity/glue.rs); and it says
+# how long ago a touch or a key was made (`event_age`, in the mod.rs beside it), which times a solve.
 [patch.crates-io]
 android-activity = { path = "vendor/android-activity" }

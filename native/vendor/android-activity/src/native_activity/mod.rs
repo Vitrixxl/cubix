@@ -549,6 +549,24 @@ impl From<Arc<InputReceiver>> for InputIteratorInner<'_> {
     }
 }
 
+thread_local! {
+    /// Qbix: when the input event being handled was made, in nanoseconds of the system's monotonic clock.
+    static EVENT_TIME: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Qbix: how long ago the input event being handled was made, on the thread that handles it. winit, which hands the
+/// events on, does not say it, and a press times a solve.
+pub fn event_age() -> Option<std::time::Duration> {
+    let made = EVENT_TIME.get()?;
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: it only writes to `now`, which lives through the call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } != 0 {
+        return None;
+    }
+    let now = i64::from(now.tv_sec) * 1_000_000_000 + i64::from(now.tv_nsec);
+    u64::try_from(now - made).ok().map(std::time::Duration::from_nanos)
+}
+
 pub(crate) struct InputIteratorInner<'a> {
     // Held to maintain exclusive access to buffered input events
     receiver: Arc<InputReceiver>,
@@ -585,9 +603,18 @@ impl InputIteratorInner<'_> {
                     _ => todo!("NDK added a new type"),
                 };
 
+                // Qbix: when the event was made, for `event_age`.
+                let made = match &event {
+                    input::InputEvent::MotionEvent(e) => Some(e.event_time()),
+                    input::InputEvent::KeyEvent(e) => Some(e.event_time()),
+                    _ => None,
+                };
+                EVENT_TIME.set(made);
+
                 // `finish_event` needs to be called for each event otherwise
                 // the app would likely get an ANR
                 let result = std::panic::catch_unwind(AssertUnwindSafe(|| callback(&event)));
+                EVENT_TIME.set(None);
 
                 let ndk_event = match event {
                     input::InputEvent::MotionEvent(e) => {
