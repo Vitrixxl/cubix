@@ -1,6 +1,7 @@
 //! The training's figures (src/client/lib/trainingPicks.ts): each case's attempts, its pace, when it is due again
 //! (spaced repetition), and the learned cases slower than their set's usual.
-use crate::store::Store;
+use crate::rows::{Rows, Word};
+use crate::store::{Solve, Store};
 use crate::time::{best, last_average, mean};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -34,7 +35,7 @@ pub fn due(attempts: &[(Option<f64>, i64)]) -> i64 {
             match time {
                 Some(t) if t <= pace * 1.2 => {
                     let day = crate::date::day(at);
-                    let start = day_start(day + REVIEW_DAYS[box_.min(REVIEW_DAYS.len() - 1)]);
+                    let start = crate::date::day_start(day + REVIEW_DAYS[box_.min(REVIEW_DAYS.len() - 1)]);
                     box_ += 1;
                     due = start;
                 }
@@ -52,26 +53,55 @@ pub fn due(attempts: &[(Option<f64>, i64)]) -> i64 {
     if due == i64::MIN { 0 } else { due }
 }
 
-/// The local midnight starting a day (days since the common era, as `date::day`).
-fn day_start(day: i64) -> i64 {
-    use chrono::{Local, NaiveDate, TimeZone};
-    let d = NaiveDate::from_num_days_from_ce_opt(day as i32).unwrap_or_default();
-    Local.from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap()).earliest().map_or(0, |t| t.timestamp_millis())
+/// Every trained case's figures, from the training solves (standard mode). Kept from one time to the next, only the cases
+/// tried since are worked out again.
+#[derive(Clone, Default)]
+pub struct Stats {
+    of: HashMap<String, CaseStats>,
+    /// The solves they are the figures of.
+    solves: Rows<Solve>,
 }
 
-/// Every trained case's figures, from the training solves (standard mode).
-pub fn stats(store: &Store) -> HashMap<String, CaseStats> {
-    let mut by: HashMap<String, Vec<(Option<f64>, i64)>> = HashMap::new();
-    for s in store.solves.iter().filter(|s| s.solve_mode == "standard") {
-        if let Some(c) = &s.case_id { by.entry(c.clone()).or_default().push((s.value(), s.at())) }
+impl std::ops::Deref for Stats {
+    type Target = HashMap<String, CaseStats>;
+    fn deref(&self) -> &Self::Target { &self.of }
+}
+
+impl Stats {
+    pub fn fresh(&self, store: &Store) -> bool { self.solves.version() == store.solves.version() }
+
+    pub fn refresh(&mut self, store: &Store) {
+        if self.fresh(store) { return }
+        let (now, before) = store.solves.changes(&self.solves);
+        let mut cases: Vec<Word> = now.into_iter().chain(before).filter_map(|s| s.case_id).collect();
+        cases.sort_unstable();
+        cases.dedup();
+        if cases.len() > 40 { self.of = stats(store) } else {
+            for c in cases { match stats_on(store, &c) { Some(s) => { self.of.insert(c.to_string(), s); } None => { self.of.remove(&*c); } } }
+        }
+        self.solves = store.solves.clone();
     }
-    by.into_iter()
-        .map(|(id, attempts)| {
-            let values: Vec<Option<f64>> = attempts.iter().map(|a| a.0).collect();
-            let s = CaseStats { count: values.len(), best: best(&values), mean: mean(&values), ao5: last_average(&values, 5), ao12: last_average(&values, 12), last: values.last().copied().flatten(), last_at: attempts.last().map(|a| a.1), due: due(&attempts) };
-            (id, s)
-        })
-        .collect()
+}
+
+fn figures(attempts: &[(Option<f64>, i64)]) -> CaseStats {
+    let values: Vec<Option<f64>> = attempts.iter().map(|a| a.0).collect();
+    CaseStats { count: values.len(), best: best(&values), mean: mean(&values), ao5: last_average(&values, 5), ao12: last_average(&values, 12), last: values.last().copied().flatten(), last_at: attempts.last().map(|a| a.1), due: due(attempts) }
+}
+
+/// A case's figures, None before its first try.
+pub fn stats_on(store: &Store, case: &str) -> Option<CaseStats> {
+    let attempts: Vec<(Option<f64>, i64)> = store.solves_on(case).map(|s| (s.value(), s.at())).collect();
+    (!attempts.is_empty()).then(|| figures(&attempts))
+}
+
+/// Every trained case's figures.
+pub fn stats(store: &Store) -> HashMap<String, CaseStats> {
+    let mut by: HashMap<Word, Vec<(Option<f64>, i64)>> = HashMap::new();
+    let standard = Word::new("standard");
+    for s in store.solves.iter().filter(|s| s.solve_mode == standard) {
+        if let Some(c) = s.case_id { by.entry(c).or_default().push((s.value(), s.at())) }
+    }
+    by.into_iter().map(|(id, attempts)| (id.to_string(), figures(&attempts))).collect()
 }
 
 /// The learned cases due for review now, in catalogue order.
@@ -115,13 +145,20 @@ pub struct RecogSession {
     pub tries: Vec<RecogTry>,
 }
 
+impl crate::rows::Row for RecogSession {
+    type Id = i64;
+    type Digest = ();
+    fn id(&self) -> i64 { self.at }
+    fn digest(_: &[Self]) {}
+}
+
 /// How many of a case's last tries say how fast it usually goes.
 const USUAL: usize = 5;
 
 /// Each case's last tries over `sessions`, the newest first.
-fn recent(sessions: &[RecogSession]) -> HashMap<&str, Vec<&RecogTry>> {
+fn recent<'a>(sessions: impl DoubleEndedIterator<Item = &'a RecogSession>) -> HashMap<&'a str, Vec<&'a RecogTry>> {
     let mut by: HashMap<&str, Vec<&RecogTry>> = HashMap::new();
-    for x in sessions.iter().rev().flat_map(|s| s.tries.iter().rev()) {
+    for x in sessions.rev().flat_map(|s| s.tries.iter().rev()) {
         let kept = by.entry(&x.0).or_default();
         if kept.len() < USUAL { kept.push(x) }
     }
@@ -129,7 +166,7 @@ fn recent(sessions: &[RecogSession]) -> HashMap<&str, Vec<&RecogTry>> {
 }
 
 /// How a puzzle's cases go now: each one's last tries.
-pub fn recog_now(sessions: &[RecogSession], puzzle: &str) -> Vec<RecogTry> {
+pub fn recog_now<'a>(sessions: impl DoubleEndedIterator<Item = &'a RecogSession>, puzzle: &str) -> Vec<RecogTry> {
     let mut by: Vec<_> = recent(sessions).into_iter().filter(|(id, _)| crate::catalog::catalog().case(id).is_some_and(|c| c.puzzle() == puzzle)).collect();
     by.sort_unstable_by_key(|k| k.0);
     by.into_iter().flat_map(|(_, tries)| tries.into_iter().cloned()).collect()
@@ -137,8 +174,8 @@ pub fn recog_now(sessions: &[RecogSession], puzzle: &str) -> Vec<RecogTry> {
 
 /// The mean of each of the last sessions over the cases kept by `of`, oldest first; those with less than three of
 /// them say too little and are left out.
-pub fn recog_curve(sessions: &[RecogSession], of: impl Fn(&crate::catalog::Case) -> bool) -> Vec<Option<f64>> {
-    let mut out: Vec<Option<f64>> = sessions.iter().rev().filter_map(|s| {
+pub fn recog_curve<'a>(sessions: impl DoubleEndedIterator<Item = &'a RecogSession>, of: impl Fn(&crate::catalog::Case) -> bool) -> Vec<Option<f64>> {
+    let mut out: Vec<Option<f64>> = sessions.rev().filter_map(|s| {
         let times: Vec<Option<f64>> = s.tries.iter().filter(|x| crate::catalog::catalog().case(&x.0).is_some_and(&of)).map(|x| Some(x.1 as f64)).collect();
         (times.len() >= 3).then(|| mean(&times))
     }).take(30).collect();
@@ -148,7 +185,7 @@ pub fn recog_curve(sessions: &[RecogSession], of: impl Fn(&crate::catalog::Case)
 
 /// What each try gained (negative) or lost (ms) against how fast its case usually went before: the cases met for the
 /// first time say nothing.
-pub fn recog_changes<'a>(before: &[RecogSession], tries: &'a [RecogTry]) -> Vec<(&'a str, f64)> {
+pub fn recog_changes<'a, 'b>(before: impl DoubleEndedIterator<Item = &'b RecogSession>, tries: &'a [RecogTry]) -> Vec<(&'a str, f64)> {
     let usual = recent(before);
     tries.iter().filter_map(|x| usual.get(x.0.as_str()).map(|v| (x.0.as_str(), x.1 as f64 - v.iter().map(|k| k.1 as f64).sum::<f64>() / v.len() as f64))).collect()
 }
@@ -217,6 +254,26 @@ mod tests {
         assert_eq!(super::due(&[(Some(2000.0), t0), (None, one + 5)]), one + 5);
     }
 
+    /// Kept from try to try, the figures are those worked out from nothing.
+    #[test]
+    fn figures_follow_the_tries() {
+        use crate::store::{NewSolve, Store};
+        use crate::time::Penalty;
+        let (mut store, mut kept, mut rng) = (Store::memory(), super::Stats::default(), crate::Rng::new(11));
+        let c = crate::puzzles::Context::new("333", "standard", "case");
+        for i in 0..900i64 {
+            let case = format!("PLL {}", rng.below(60));
+            let id = store.add(None, &c, NewSolve { time_ms: 900 + rng.below(3000) as u64, penalty: if rng.below(9) == 0 { Penalty::Dnf } else { Penalty::None }, case_id: (i % 7 > 0).then_some(case), at: Some(1_700_000_000_000 + i * 9_000_000), ..Default::default() });
+            match rng.below(12) { 0 => { store.remove(id - rng.below(20) as i64 * -1); } 1 => store.set_penalty(id, Penalty::Plus2), _ => {} }
+            if i % 3 == 0 {
+                kept.refresh(&store);
+                let all = super::stats(&store);
+                assert_eq!(kept.len(), all.len());
+                for (id, s) in &all { assert_eq!(format!("{s:?}"), format!("{:?}", kept[id])) }
+            }
+        }
+    }
+
     #[test]
     fn lists_the_learned_cases_due_in_catalogue_order() {
         let mut store = crate::store::Store::memory();
@@ -236,12 +293,12 @@ mod tests {
         // Seven old tries of a case: only its last five say how fast it goes.
         let past = [session(&[("PLL T", 90_000), ("PLL T", 90_000)]), session(&[("PLL T", 4000), ("PLL T", 4000), ("PLL T", 4000)]), session(&[("PLL T", 4000), ("PLL T", 4000), ("OLL 21", 1000)])];
         let now = session(&[("PLL T", 3000), ("OLL 21", 1500), ("OLL 22", 9000)]);
-        assert_eq!(recog_changes(&past, &now.tries), [("PLL T", -1000.0), ("OLL 21", 500.0)]);
-        assert_eq!(recog_now(&past, "333").len(), 6);
-        assert!(recog_now(&past, "222").is_empty());
+        assert_eq!(recog_changes(past.iter(), &now.tries), [("PLL T", -1000.0), ("OLL 21", 500.0)]);
+        assert_eq!(recog_now(past.iter(), "333").len(), 6);
+        assert!(recog_now(past.iter(), "222").is_empty());
         // The first has too few tries; the last too few of the set asked for.
-        assert_eq!(recog_curve(&past, |c| c.stage == "PLL"), [Some(4000.0)]);
-        assert_eq!(recog_curve(&past, |_| true), [Some(4000.0), Some(3000.0)]);
+        assert_eq!(recog_curve(past.iter(), |c| c.stage == "PLL"), [Some(4000.0)]);
+        assert_eq!(recog_curve(past.iter(), |_| true), [Some(4000.0), Some(3000.0)]);
     }
 
     #[test]

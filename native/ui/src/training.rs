@@ -22,7 +22,6 @@ use qbix_core::time::{Penalty, fmt_solve, fmt_time};
 use qbix_core::timer::{Phase, Stop, Timer};
 use qbix_core::training::{self, CaseStats};
 use qbix_core::{routine, steps, t, tf};
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 mod evolution;
@@ -182,8 +181,7 @@ pub struct Page {
     ready: Spring,
     swap: Spring,
     now: Instant,
-    stats: HashMap<String, CaseStats>,
-    stats_revision: u64,
+    stats: std::sync::Arc<training::Stats>,
     /// The daily module running.
     module: Option<&'static str>,
     /// The training just ended: its figures show.
@@ -281,8 +279,7 @@ impl Page {
             ready: Spring::quick(0.0),
             swap: Spring::smooth(1.0),
             now: qbix_core::clock::now(),
-            stats: HashMap::new(),
-            stats_revision: u64::MAX,
+            stats: Default::default(),
             module: None,
             recap: false,
             zen: false,
@@ -378,12 +375,7 @@ impl Page {
         Context::new("333", "standard", &if s.moves.is_empty() { s.id.to_string() } else { format!("{}-{n}", s.id) })
     }
 
-    pub fn refresh_stats(&mut self, ctx: &Ctx) {
-        if self.stats_revision != ctx.store.revision {
-            self.stats = training::stats(&ctx.store);
-            self.stats_revision = ctx.store.revision;
-        }
-    }
+    pub fn refresh_stats(&mut self, ctx: &Ctx) { self.stats = ctx.stats() }
 
     /// The page shown: its stats read again, a case or a step ready.
     pub fn enter(&mut self, ctx: &mut Ctx) -> Task<Msg> {
@@ -2188,7 +2180,7 @@ impl Page {
     fn module_figures(&self, ui: &mut Ui, ctx: &Ctx, m: &Module, wide: bool) {
         let recognised = m.kind == "recognition";
         // The solves as they are now: one deleted is out, a penalty counts.
-        let solved: Vec<training::RecogTry> = self.solves.iter().filter_map(|id| ctx.store.get(*id)).filter_map(|s| Some((s.case_id.clone().unwrap_or_default(), s.value()? as u64, false))).collect();
+        let solved: Vec<training::RecogTry> = self.solves.iter().filter_map(|id| ctx.store.get(*id)).filter_map(|s| Some((s.case_id.map_or_else(String::new, |c| c.to_string()), s.value()? as u64, false))).collect();
         let tries = if recognised { &self.tries } else { &solved };
         if self.known + self.missed > 0 { kit::stats(ui, vec![(t("Tries"), (self.known + self.missed).to_string()), (t("Found"), self.known.to_string()), (t("Missed"), self.missed.to_string())]) }
         if tries.is_empty() && self.known + self.missed == 0 { kit::stats(ui, vec![(t("Tries"), if m.minutes { self.past.len() } else { self.done as usize }.to_string())]) }
@@ -2431,9 +2423,11 @@ impl Page {
         if !kept { return if !r.groups.is_empty() { Self::recog_lists(ui, &r, &[], wide) } }
         // This session is the last one kept.
         let all = &ctx.store.recognition;
-        let changes = training::recog_changes(all.split_last().map_or(&[], |x| x.1), tries);
+        let mut before = all.iter();
+        before.next_back();
+        let changes = training::recog_changes(before, tries);
         // The sessions beside this one, over the sets it was on.
-        Self::recog_curve(ui, &training::recog_curve(all, |c| r.groups.iter().any(|g| g.0 == c.set)), &changes);
+        Self::recog_curve(ui, &training::recog_curve(all.iter(), |c| r.groups.iter().any(|g| g.0 == c.set)), &changes);
         Self::recog_lists(ui, &r, &changes, wide);
     }
 
@@ -2441,13 +2435,13 @@ impl Page {
     /// to improve by their last tries.
     fn recog_progress(&self, ui: &mut Ui, ctx: &Ctx) {
         let puzzle = Self::puzzle(ctx);
-        let Some(r) = training::recognition(&training::recog_now(&ctx.store.recognition, &puzzle)) else {
+        let Some(r) = training::recognition(&training::recog_now(ctx.store.recognition.iter(), &puzzle)) else {
             return kit::middle(ui, "recog-progress", |ui| kit::empty(ui, t("No attempt yet"), t("Each case's figures show here once trained.")));
         };
         kit::scroll(ui, "recog-progress", |ui| {
             egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, |ui| {
                 kit::stats(ui, vec![(t("Mean"), fmt_time(Some(r.mean))), (t("Median"), fmt_time(Some(r.median))), (t("Best"), fmt_time(Some(r.best)))]);
-                Self::recog_curve(ui, &training::recog_curve(&ctx.store.recognition, |c| c.puzzle() == puzzle), &[]);
+                Self::recog_curve(ui, &training::recog_curve(ctx.store.recognition.iter(), |c| c.puzzle() == puzzle), &[]);
                 Self::recog_lists(ui, &r, &[], false);
             }));
         });
@@ -2464,7 +2458,7 @@ impl Page {
         let change = Self::change(changes.iter().map(|x| x.1));
         if means.len() < 2 && change.is_none() { return }
         let mut aside = |ui: &mut Ui| if let Some((text, better)) = &change { tx1(ui, text.clone(), 13.0, 600, if *better { ok() } else { bad() }); };
-        kit::sec(ui, t("Progress"), Some(&mut aside), |ui| if means.len() > 1 { crate::charts::trend(ui, means, means, true, 120.0) });
+        kit::sec(ui, t("Progress"), Some(&mut aside), |ui| if means.len() > 1 { crate::charts::trend(ui, &crate::charts::Trend::of(means, means), true, 120.0) });
     }
 
     /// Recognition's groups from the fastest to the slowest, and the cases slower than the mean, side by side when
