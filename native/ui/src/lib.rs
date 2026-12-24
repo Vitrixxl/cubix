@@ -214,6 +214,8 @@ impl App {
         theme::apply_settings(&store.settings);
         let language = if store.settings.language.is_empty() { qbix_core::i18n::system_language().to_string() } else { store.settings.language.clone() };
         qbix_core::i18n::set_language(&language);
+        // Its translations are read while the window opens, not by the first text drawn.
+        std::thread::spawn(|| qbix_core::t(""));
         let ctx = Ctx::new(store);
         let (timer, task) = timer::Page::new(&ctx);
         let training = training::Page::new(&ctx);
