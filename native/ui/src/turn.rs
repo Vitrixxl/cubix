@@ -52,11 +52,16 @@ impl Drawing {
 thread_local! {
     /// The page being drawn was not there the frame before (`arrives`).
     static ARRIVES: Cell<bool> = const { Cell::new(false) };
+    /// How far from its place the page being drawn is shown (`away`).
+    static AWAY: Cell<Vec2> = const { Cell::new(Vec2::ZERO) };
 }
 
 /// Whether what is drawn belongs to a page seen for the first time: its buttons are already as they are, whatever the
 /// page before had in their places.
 pub fn arrives() -> bool { ARRIVES.get() }
+
+/// How far from where it is drawn a page is shown while it slides in: a page heavy to draw begins with what is seen of it.
+pub fn away() -> Vec2 { AWAY.get() }
 
 pub struct Turn {
     last: RefCell<Drawing>,
@@ -121,6 +126,7 @@ impl Turn {
             }
             (from, list.next_idx().0)
         });
+        AWAY.set(come);
         Frame { turn: self, ctx, layer, window, from, body, ends: [from; PARTS], at: 0, e, come, tone: 1.0 }
     }
 }
@@ -182,6 +188,7 @@ impl Frame<'_> {
         // A frame thrown away to be laid out again was not seen.
         if !self.ctx.will_discard() { self.turn.fresh.set(false) }
         ARRIVES.set(false);
+        AWAY.set(Vec2::ZERO);
     }
 }
 

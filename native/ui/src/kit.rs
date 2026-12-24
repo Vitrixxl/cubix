@@ -308,6 +308,26 @@ pub fn glide(ctx: &egui::Context, id: egui::Id, from: f32, target: Option<f32>, 
     v
 }
 
+/// What a place says as it changes: what it was goes, then what it is comes. What to write there now, and how much of it
+/// shows. It changes when `key` does; `now` alone (a count) is written at once, as is what was not there the frame before,
+/// or another language.
+pub fn changed<K: PartialEq + Clone + Send + Sync + 'static, T: Clone + Send + Sync + 'static>(ctx: &egui::Context, id: egui::Id, key: K, now: T) -> (T, f32) {
+    let (dt, frame, fresh, tongue) = (ctx.input(|i| i.stable_dt), ctx.cumulative_frame_nr(), crate::turn::arrives(), qbix_core::i18n::language());
+    let (said, k, moving) = ctx.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(id, || (key.clone(), now.clone(), crate::spring::Spring::quick(1.0), frame, tongue));
+        if fresh || frame > s.3 + 1 || s.4 != tongue { *s = (key.clone(), now.clone(), crate::spring::Spring::quick(1.0), frame, tongue) }
+        if s.0 == key { s.1 = now.clone() }
+        s.2.to(if s.0 == key { 1.0 } else { 0.0 });
+        // A frame laid out twice is one moment.
+        if frame > s.3 { s.2.step(dt); }
+        s.3 = frame;
+        if s.0 != key && s.2.value < 0.03 { (s.0, s.1) = (key, now) }
+        (s.1.clone(), s.2.value.clamp(0.0, 1.0), !s.2.settled() || s.2.target == 0.0)
+    });
+    if moving { ctx.request_repaint() }
+    (said, k)
+}
+
 /// Confetti thrown up from `from`, `t` seconds after, in the accent and the app's hues: they fly, slow, fall
 /// fluttering and fade. `scale` shrinks the throw on a small screen.
 pub fn confetti(ctx: &egui::Context, from: Rect, t: f32, scale: f32) {
@@ -593,6 +613,7 @@ fn area<R>(ui: &mut Ui, id: &str, past: f32, scroll: egui::ScrollArea, add: impl
         let glide = if cfg!(target_os = "macos") || still { 0.0 } else { coast(ui, id) };
         let mut scroll = scroll.id_salt(id);
         if still { scroll = scroll.scroll_source(egui::scroll_area::ScrollSource::NONE) }
+        if let Some(y) = ui.data_mut(|d| d.remove_temp::<f32>(key)) { scroll = scroll.vertical_scroll_offset(y) }
         // It stops at the end of what it holds, as at its top: pushed further, the scroll would come back to it on
         // the next frame, a jolt at every glide that reaches the bottom.
         if glide != 0.0
@@ -609,6 +630,15 @@ fn area<R>(ui: &mut Ui, id: &str, past: f32, scroll: egui::ScrollArea, add: impl
         ui.data_mut(|d| d.insert_temp(key, (o.id, o.content_size.y - o.inner_rect.height())));
         o.inner
     }).inner
+}
+
+/// The scroll `id` is `y` down what it holds the next time it is drawn, whatever it was gliding to.
+pub fn scroll_to(ctx: &egui::Context, id: &str, y: f32) {
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(id).with("scroll-id"), y);
+        d.remove::<(f32, f64, bool, bool)>(egui::Id::unique(id).with("coast"));
+    });
+    ctx.request_repaint();
 }
 
 /// A touchpad's momentum: the speed of its last strokes, kept once the fingers leave, fading by friction. The fingers
@@ -803,6 +833,11 @@ pub fn on_colour<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// what is under it.
 pub fn share(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, name: impl Into<String>, count: String, ratio: f32, pad: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if phone() { 44.0 } else { 40.0 }), Sense::hover());
+    share_at(ui, rect, id, name, count, ratio, [pad, pad])
+}
+
+/// The band `share` draws, in `rect`: what it says is `pads` from its two ends.
+pub fn share_at(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug, name: impl Into<String>, count: String, ratio: f32, pads: [f32; 2]) {
     let k = glide(ui.ctx(), egui::Id::unique(("share", id)), ratio, Some(ratio), crate::spring::Spring::smooth).clamp(0.0, 1.0);
     if !ui.is_rect_visible(rect) { return }
     let at = rect.left() + rect.width() * k;
@@ -811,8 +846,8 @@ pub fn share(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, name: impl
         let p = ui.painter().with_clip_rect(part.intersect(ui.clip_rect()));
         p.rect_filled(part, 0.0, shade_of(TONES[tone]));
         on_tone(tone, || {
-            press::label_at(&p, egui::pos2(rect.left() + pad, rect.center().y), egui::Align2::LEFT_CENTER, &name, 16.0, 600, ink());
-            press::label_at(&p, egui::pos2(rect.right() - pad, rect.center().y), egui::Align2::RIGHT_CENTER, &count, 15.0, 600, ink());
+            press::label_at(&p, egui::pos2(rect.left() + pads[0], rect.center().y), egui::Align2::LEFT_CENTER, &name, 16.0, 600, ink());
+            press::label_at(&p, egui::pos2(rect.right() - pads[1], rect.center().y), egui::Align2::RIGHT_CENTER, &count, 15.0, 600, ink());
         });
     }
 }
