@@ -33,7 +33,7 @@ describe("the landing page", () => {
     expect(html).not.toContain('href="/timer');
     expect(html).not.toContain("/api/mobile/apk");
     // The native apps, downloaded from the site itself (native/package.sh at each deployment).
-    expect(html).toContain('href="/download/qbix.apk"');
+    expect(html).toContain('href="/download/qbix-arm64.apk"');
     expect(html).toContain("cubix/native/install.sh");
     expect(html).not.toContain("smartCube");
   });

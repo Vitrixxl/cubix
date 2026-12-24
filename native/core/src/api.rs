@@ -55,6 +55,14 @@ pub fn latest_build(server: &str) -> Option<u64> {
     response.body_mut().read_json::<Value>().ok()?.get("build")?.as_u64()
 }
 
+/// Where the Android app is downloaded: a phone's own build, or the one for every processor (twice the weight) from a server without it.
+pub fn apk(server: &str) -> String {
+    let file = |name: &str| format!("{}/download/{name}", server.trim_end_matches('/'));
+    let own = file("qbix-arm64.apk");
+    let served = cfg!(target_arch = "aarch64") && agent().head(&own).config().timeout_global(Some(Duration::from_secs(15))).build().call().is_ok_and(|r| r.status().is_success());
+    if served { own } else { file("qbix.apk") }
+}
+
 impl Api {
     pub fn new(server: &str, token: Option<String>) -> Self { Self { base: server.trim_end_matches('/').to_string() + "/api", token, live: None } }
 

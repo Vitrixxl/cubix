@@ -22,6 +22,7 @@ mod icon;
 mod kit;
 mod page;
 mod picker;
+mod pictures;
 mod profile;
 mod press;
 mod shell;
@@ -691,8 +692,8 @@ impl App {
             }
             Message::Toast(ToastAction::Update) | Message::Settings(settings::Msg::Update) => {
                 self.ctx.toast(qbix_core::t("Downloading the update…"));
-                let url = format!("{}/download/qbix.apk", self.ctx.store.settings.server.trim_end_matches('/'));
-                Task::perform(ctx::spawn(move || ctx::install(&url)), Message::Installed)
+                let server = self.ctx.store.settings.server.clone();
+                Task::perform(ctx::spawn(move || ctx::install(&qbix_core::api::apk(&server))), Message::Installed)
             }
             Message::Installed(ok) => {
                 if !ok { self.ctx.toast(qbix_core::t("The update could not be installed")) }

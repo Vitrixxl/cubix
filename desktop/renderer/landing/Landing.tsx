@@ -24,8 +24,12 @@ import { language, locale, preferred, said, setLanguage, tr } from "../../../src
 import { localePath } from "../../../src/client/lib/route";
 
 const COFFEE = "https://buymeacoffee.com/vitrixxl";
-/** The native apps (native/package.sh), built into the site's download/ at each deployment. */
-const DOWNLOADS = { android: "/download/qbix.apk" };
+/** The Android app (native/package.sh), built into the site's download/ at each deployment: a phone's, half the weight, unless the device says it has another processor. */
+function useApk() {
+  const [apk, setApk] = useState("/download/qbix-arm64.apk");
+  useEffect(() => { if (/Android|CrOS/.test(navigator.userAgent) && /x86/.test(navigator.userAgent + navigator.platform)) setApk("/download/qbix.apk"); }, []);
+  return apk;
+}
 /** The desktop app is built where it runs: one line clones the code and runs native/install.sh. */
 const LINUX = "git clone --depth 1 https://github.com/Vitrixxl/cubix && cubix/native/install.sh";
 /** The study « Répéter ou mélanger » (in French), copied into the site by desktop/web.ts, and the survey behind it. */
@@ -78,7 +82,7 @@ function Action({ href, download, main, icon: Icon, children }: { href: string; 
 /** The two ways to get the app, wherever the page offers it. */
 const Get = () => (
   <div className="flex flex-wrap gap-3 max-sm:flex-col">
-    <Action main download href={DOWNLOADS.android} icon={Smartphone}>{tr("Download for Android")}</Action>
+    <Action main download href={useApk()} icon={Smartphone}>{tr("Download for Android")}</Action>
     <Action href="#linux" icon={Monitor}>{tr("Install on Linux")}</Action>
   </div>
 );
@@ -407,6 +411,7 @@ export function Landing() {
     void document.startViewTransition(change).finished.finally(() => root.classList.remove("wearing"));
   };
   useMoves();
+  const apk = useApk();
   useEffect(() => {
     if (!worn) return;
     const day = matchMedia("(prefers-color-scheme: light)");
@@ -539,7 +544,7 @@ export function Landing() {
             <div className="grid gap-x-20 md:grid-cols-2">
               <Thing id="android" title={tr("Android")}>
                 <p>{tr("Open the file on your phone and allow installing from your browser when Android asks.")}</p>
-                <div><Action main download href={DOWNLOADS.android} icon={Download}>{tr("Download for Android")}</Action></div>
+                <div><Action main download href={apk} icon={Download}>{tr("Download for Android")}</Action></div>
               </Thing>
               <Thing id="linux" title={tr("Linux")}>
                 <p>{tr("Qbix is built on your computer: this line fetches its code, builds it (Rust is needed) and adds Qbix to your applications.")}</p>

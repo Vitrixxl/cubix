@@ -17,7 +17,8 @@ on wgpu, drawn by the app itself, no web view. It talks to the same Go API as th
   as a menu at its right on a phone), the pages (Timer, Training, Algs, Challenges, Social, Profile, Settings, Guides,
   Smart cubes), their shared pieces (`kit.rs`: sections, lines under hairlines, stats, cards, two columns), the look
   (`theme.rs`: a flat neutral ground by night or by day, one accent out of seven, Hanken Grotesk; no gradient, no
-  glow), the 3D cube and the case diagrams, the Bluetooth radio (btleplug, desktop only).
+  glow), the 3D cube and the case diagrams (the other puzzles', `assets/cases`, embedded by `build.rs` as shapes, a hundredth of
+  their pixels' weight), the icons (Lucide's font cut to those of `icon.rs`, `bun desktop/scripts/cut-icons.ts`), the Bluetooth radio (btleplug, desktop only).
 - `bench/`: the workshop's tool, in nothing that ships (below).
 - `host/`: the app in a window of its own (winit, egui-winit, egui-wgpu), on the desktop and as Android's
   NativeActivity; the desktop binary is `qbix`.
@@ -58,7 +59,7 @@ can play a slow line. Point a copy of a `qbix.json` at its port.
 ## Android
 
 ```sh
-./android/build.sh            # x86_64 and arm64 → target/qbix.apk
+./android/build.sh            # x86_64 and arm64 → target/qbix.apk, and target/qbix-arm64.apk for the phones
 ./android/build.sh arm64      # a phone only
 adb install -r target/qbix.apk
 ./android/build.sh play       # → target/qbix.aab, for the Play Store
@@ -66,6 +67,7 @@ adb install -r target/qbix.apk
 
 A NativeActivity, no Java. The script uses a Rust toolchain with the Android targets and a JDK kept in
 `~/.local/share/qbix-toolchain` (apart from the system's), the SDK and NDK of `~/Android/Sdk`, and signs with a debug key.
-The site's APK installs its own updates; the Play build has neither the build number nor the permission to install, so
+The site offers a phone the arm64 APK, half the weight; `qbix.apk` runs on any processor, and the apps installed before the
+other existed update to it. The site's APK installs its own updates; the Play build has neither the build number nor the permission to install, so
 Play brings them. It is signed with the upload key `upload.keystore` of that folder (its password in `upload.pass`),
 made on the first run: keep a copy of both, Play knows the app's uploads by it.
