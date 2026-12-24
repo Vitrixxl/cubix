@@ -10,6 +10,7 @@ use crate::{
     live::{Client, Outbox, message},
     practice, stats,
     value::{Value, hundredths, json},
+    ws::Message,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -94,9 +95,10 @@ impl Race {
         }
     }
 
-    fn broadcast(&self, value: &Value) {
-        for seat in 0..2 {
-            self.send(seat, value.clone());
+    fn broadcast(&self, value: Value) {
+        let told = message("duel", value);
+        for tx in self.seats.iter().filter_map(|seat| seat.tx.as_ref()) {
+            let _ = tx.send(told.clone());
         }
     }
 
@@ -221,7 +223,7 @@ impl Inner {
             self.seats.insert(player.id.clone(), (id.clone(), seat));
             race.send(seat, json!({"type": "match", "race": id, "seat": seat, "host": seat == 0, "event": race.event, "players": players}));
         }
-        race.broadcast(&race.state());
+        race.broadcast(race.state());
         self.races.insert(id, race);
     }
 
@@ -230,16 +232,22 @@ impl Inner {
     fn status(&mut self) {
         let mut searching = HashSet::new();
         for queue in self.queue.values() {
+            let told = message("duel", json!({"type": "queue", "searching": queue.len() - 1}));
             for w in queue {
-                let _ = w.tx.send(message("duel", json!({"type": "queue", "searching": queue.len() - 1})));
+                let _ = w.tx.send(told.clone());
                 searching.insert(&w.id);
             }
         }
+        // Written once for all the lobbies of an event.
+        let mut told: HashMap<String, Message> = HashMap::new();
         for (id, w) in &mut self.watchers {
             let count = self.queue.get(&w.event).map_or(0, Vec::len);
             if !searching.contains(id) && w.last != Some(count) {
                 w.last = Some(count);
-                let _ = w.tx.send(message("duel", json!({"type": "waiting", "event": w.event, "searching": count})));
+                if !told.contains_key(&w.event) {
+                    told.insert(w.event.clone(), message("duel", json!({"type": "waiting", "event": w.event, "searching": count})));
+                }
+                let _ = w.tx.send(told[&w.event].clone());
             }
         }
     }
@@ -296,12 +304,18 @@ impl Arena {
         race.seats[seat].tx = None;
         race.seats[seat].rematch = false;
         race.send(1 - seat, json!({"type": "left"}));
-        race.broadcast(&race.state());
+        race.broadcast(race.state());
         if race.seats.iter().all(|s| s.tx.is_none()) {
             inner.races.remove(&race_id);
         }
         drop(inner);
         self.keep(game);
+    }
+
+    /// The server stops: the games over whose players are still there, which are kept once one leaves, are kept now.
+    pub fn stop(&self) {
+        let games: Vec<_> = self.inner().races.values_mut().map(Race::record).collect();
+        games.into_iter().for_each(|game| self.keep(game));
     }
 
     fn keep(&self, game: Option<activity::Game>) {
@@ -363,7 +377,7 @@ impl Race {
             "chat" => {
                 let text = body["text"].text().trim();
                 if (1..=300).contains(&text.chars().count()) {
-                    self.broadcast(&json!({"type": "chat", "seat": seat, "text": text}));
+                    self.broadcast(json!({"type": "chat", "seat": seat, "text": text}));
                 }
                 return None;
             }
@@ -381,13 +395,13 @@ impl Race {
                         s.rematch = false;
                         s.results = Results::default();
                     }
-                    self.broadcast(&self.state());
+                    self.broadcast(self.state());
                     return game;
                 }
             }
             _ => return None,
         }
-        self.broadcast(&self.state());
+        self.broadcast(self.state());
         None
     }
 }
@@ -431,7 +445,7 @@ pub fn received(client: &Client, body: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AppState, ws::Message};
+    use crate::AppState;
     use tokio::sync::mpsc::{self, UnboundedReceiver};
 
     fn waiting(level: Option<f64>, waited: u64) -> Waiting {
@@ -567,5 +581,31 @@ mod tests {
         assert!(left[0]["type"] == "left" && left[1]["present"] == json!([false, true]));
         drop(b);
         assert!(state.duel.inner().races.is_empty());
+    }
+
+    /// A game over is kept when the server stops with both players still there, and once only.
+    #[tokio::test]
+    async fn a_stop_keeps_the_games_over() {
+        let dir = crate::db::tests::TempDir::new();
+        let state = AppState::test_with(&dir, |_| {});
+        let [(a, _), (b, _)] = [(); 2].map(|()| Client::new(state));
+        for client in [&a, &b] {
+            received(client, &json!({"type": "queue", "event": "333"}));
+        }
+        received(&a, &json!({"type": "scrambles", "list": ["a", "b", "c", "d", "e"]}));
+        let kept = async || {
+            state.duel.stop();
+            state.traffic.log.flush().await;
+            state.db.read(|db| crate::db::cell(db, "SELECT count(*) FROM duel_games", [])).await.unwrap()
+        };
+        for round in 0..5 {
+            assert_eq!(kept().await, 0);
+            for client in [&a, &b] {
+                received(client, &json!({"type": "solve", "round": round, "ms": 9000, "penalty": "none"}));
+            }
+        }
+        assert_eq!(kept().await, 1);
+        drop(a);
+        assert_eq!(kept().await, 1);
     }
 }

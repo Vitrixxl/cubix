@@ -55,6 +55,7 @@ use std::{
     env, fs,
     io::{self, IoSlice},
     net::IpAddr,
+    os::fd::AsRawFd as _,
     path::{Path, PathBuf},
     pin::Pin,
     process::ExitCode,
@@ -276,6 +277,10 @@ async fn serve(host: &str, port: &str, path: PathBuf) -> Result<(), String> {
     for port in [port].into_iter().chain(extra.split(',').filter(|port| !port.is_empty())) {
         let address = format!("{host}:{port}");
         let listener = TcpListener::bind(&address).await.map_err(|error| format!("listen {address}: {error}"))?;
+        // A restart brings every app's socket back at once; past the 128 connections the library lets wait, one tries again
+        // a second or two later.
+        // SAFETY: a socket held here, listening already: only the length of its queue changes.
+        unsafe { libc::listen(listener.as_raw_fd(), 4096) };
         println!("Cubix API: http://{} (db: {})", listener.local_addr().map_or(address, |address| address.to_string()), path.display());
         tokio::spawn(listen(state, listener));
     }
@@ -287,6 +292,7 @@ async fn serve(host: &str, port: &str, path: PathBuf) -> Result<(), String> {
         () = orphaned() => eprintln!("Parent process gone; stopping."),
     }
     // Requests already answered reach the log before the process exits.
+    state.duel.stop();
     state.traffic.log.flush().await;
     Ok(())
 }

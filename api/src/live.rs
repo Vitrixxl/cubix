@@ -26,7 +26,7 @@ use crate::{
     web, ws,
     ws::{Closed, Message, Ws},
 };
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use hyper::{
     HeaderMap, StatusCode, Uri,
     header::{self, HeaderValue},
@@ -43,7 +43,7 @@ use tokio::{
         Notify, Semaphore,
         mpsc::{self, UnboundedReceiver, UnboundedSender},
     },
-    time::{Instant, interval_at, sleep, timeout},
+    time::{Instant, interval_at, sleep_until, timeout},
 };
 
 /// What goes out to a socket, in the order it was sent: senders never wait for the peer.
@@ -52,7 +52,7 @@ pub type Outbox = UnboundedSender<Message>;
 /// A message of `channel`.
 pub fn message(channel: &'static str, mut value: Value) -> Message {
     value.set("channel", channel);
-    Message::Text(value.to_bytes())
+    Message::Text(value.to_bytes().into())
 }
 
 /// The sockets of each account, woken when its practice data changes. Wake-ups coalesce: a burst of changes makes at most
@@ -97,6 +97,9 @@ static PING: LazyLock<Duration> = LazyLock::new(|| {
 const SMALL: usize = 16384;
 /// Offers and answers carry a whole session description: a few kilobytes, rarely more than 16.
 const COACHING: usize = 65536;
+
+/// How many messages may wait for a socket: at a race's or a match's pace, minutes of them.
+const LATE: usize = 1000;
 
 /// Caps on open sockets. Apps without an account (duels and matches need none) may hold half of them, so a flood of those
 /// from many addresses leaves room for accounts; a household or a club behind one address still opens a few tabs each.
@@ -268,14 +271,16 @@ struct Socket {
     _anonymous: Option<Place<'static>>,
 }
 
-/// Writes a message; a peer that does not read it in time is gone.
-async fn send(ws: &mut Ws, message: &Message) -> std::result::Result<(), Close> {
-    let sent = match message {
-        Message::Text(text) => ws.text(text).await,
-        Message::Binary(bytes) => ws.binary(bytes).await,
-        _ => true,
-    };
-    if sent { Ok(()) } else { Err(GONE) }
+/// Writes messages in one go; a peer that does not read them in time is gone.
+async fn send(ws: &mut Ws, messages: &[u8]) -> std::result::Result<(), Close> {
+    if ws.write(messages).await { Ok(()) } else { Err(GONE) }
+}
+
+/// A message as it is written.
+fn framed(message: &Message) -> Vec<u8> {
+    let mut frames = Vec::new();
+    message.put(&mut frames);
+    frames
 }
 
 /// The socket's next message, pings answered; else the socket ends.
@@ -315,7 +320,7 @@ impl Socket {
             return Err(LIMITED);
         }
         let ready = self.auth(&body).await?;
-        send(ws, &message("live", ready)).await?;
+        send(ws, &framed(&message("live", ready))).await?;
         let member = self.client.user.is_some();
         // Sync and coaching, the large messages, are an account's only: others keep the small limit, so only an account's
         // large frames are ever buffered and decoded.
@@ -328,11 +333,19 @@ impl Socket {
         let (mut duel_rate, mut match_rate) = (Bucket::new(30.), Bucket::new(30.));
         let wake = self.client.wake.clone();
         let mut ping = interval_at(Instant::now() + *PING, *PING);
-        let idle = sleep(3 * *PING);
+        let idle = sleep_until(ws.heard + 3 * *PING);
         tokio::pin!(idle);
         loop {
             let received = tokio::select! {
-                () = &mut idle => return Err((1001, "Idle")),
+                () = &mut idle => {
+                    // Heard of since: a pong, or a part of a long upload on a poor line.
+                    let until = ws.heard + 3 * *PING;
+                    if until <= Instant::now() {
+                        return Err((1001, "Idle"));
+                    }
+                    idle.as_mut().reset(until);
+                    continue;
+                }
                 _ = ping.tick() => {
                     if !ws.ping().await {
                         return Err(GONE);
@@ -344,16 +357,24 @@ impl Socket {
                     continue;
                 }
                 Some(message) = outgoing.recv() => {
-                    send(ws, &message).await?;
+                    // What waits behind it goes out in the same write.
+                    let mut frames = framed(&message);
+                    while frames.len() < SMALL && let Ok(next) = outgoing.try_recv() {
+                        next.put(&mut frames);
+                    }
+                    send(ws, &frames).await?;
+                    // It reads slower than it is written to: it opens again, and reads where everything stands.
+                    if outgoing.len() > LATE {
+                        return Err(GONE);
+                    }
                     continue;
                 }
                 received = receive(ws) => received?,
             };
-            idle.as_mut().reset(Instant::now() + 3 * *PING);
             let data = match received {
                 Message::Text(text) => text,
                 // A call too long for its text, gzipped.
-                Message::Binary(bytes) if self.calls => unzip(&bytes, ws.limit).ok_or(INVALID)?,
+                Message::Binary(bytes) if self.calls => unzip(&bytes, ws.limit).ok_or(INVALID)?.into(),
                 Message::Binary(_) => return Err(INVALID),
                 Message::Ping(payload) => {
                     if !ws.pong(&payload).await {
@@ -460,7 +481,7 @@ impl Socket {
         if !calls {
             page.set("after", after);
         }
-        send(ws, &message("sync", page)).await
+        send(ws, &framed(&message("sync", page))).await
     }
 
     /// An upload or a pull, answered under its `requestId`.
@@ -479,7 +500,7 @@ impl Socket {
         if self.client.user.is_none() {
             answer.set("status", 403);
             answer.set("error", "Sign in to synchronize.");
-            return send(ws, &message("sync", answer)).await;
+            return send(ws, &framed(&message("sync", answer))).await;
         }
         let (token, body) = (self.client.token.clone(), body.clone());
         let result = state.db.call(move |db| {
@@ -510,7 +531,7 @@ impl Socket {
                 answer.set("error", error.message.as_ref());
             }
         }
-        send(ws, &message("sync", answer)).await?;
+        send(ws, &framed(&message("sync", answer))).await?;
         if expired { Err(EXPIRED) } else { Ok(()) }
     }
 
@@ -522,7 +543,7 @@ impl Socket {
         let tx = self.client.tx.clone();
         let reply = move |mut head: Value, body: &[u8]| {
             head.set("id", id);
-            let _ = tx.send(Message::Binary([&head.to_bytes(), &b"\n"[..], body].concat()));
+            let _ = tx.send(Message::Binary([&head.to_bytes(), &b"\n"[..], body].concat().into()));
         };
         let (method, path) = (call["method"].text(), call["path"].text());
         // What only reads, and the sync, whose uploads may be sent twice: lost with the socket, they are made again.
@@ -592,7 +613,7 @@ async fn offered_build() -> Option<Value> {
 /// What a gzipped message holds, at most `limit` bytes of it.
 fn unzip(data: &[u8], limit: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    GzDecoder::new(data).take(limit as u64 + 1).read_to_end(&mut out).ok()?;
+    MultiGzDecoder::new(data).take(limit as u64 + 1).read_to_end(&mut out).ok()?;
     (out.len() <= limit).then_some(out)
 }
 
@@ -627,5 +648,8 @@ mod tests {
         let zipped = crate::http::gzip(&[b'a'; 1000]);
         assert_eq!(unzip(&zipped, 1000).unwrap().len(), 1000);
         assert!(unzip(&zipped, 999).is_none() && unzip(b"plain", 1000).is_none());
+        // Written in several parts, it is whole; anything else behind it is refused.
+        assert_eq!(unzip(&zipped.repeat(2), 2000).unwrap().len(), 2000);
+        assert!(unzip(&zipped.repeat(2), 1999).is_none() && unzip(&[&zipped[..], b"tail"].concat(), 2000).is_none());
     }
 }

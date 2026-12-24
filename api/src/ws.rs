@@ -6,12 +6,16 @@ use crate::http::{Req, Res, empty, plain, text};
 use base64ct::{Base64, Encoding as _};
 use hyper::{
     StatusCode,
+    body::Bytes,
     header::{self, HeaderName, HeaderValue},
     upgrade::{OnUpgrade, Upgraded},
 };
 use hyper_util::rt::TokioIo;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
+    time::Instant,
+};
 
 /// Answers a handshake; then the connection becomes a socket (`Ws::open`).
 pub fn upgrade(req: &mut Req) -> Result<(Res, OnUpgrade), Res> {
@@ -31,7 +35,9 @@ pub fn upgrade(req: &mut Req) -> Result<(Res, OnUpgrade), Res> {
     if req.method() != "GET" {
         return Err(refuse(StatusCode::METHOD_NOT_ALLOWED));
     }
-    if !names(header::SEC_WEBSOCKET_VERSION, "13") || !Base64::decode_vec(key).is_ok_and(|key| key.len() == 16) {
+    // Sixteen bytes in base64; some clients leave stray bits in the last character, which a strict decoder refuses.
+    let nonce = key.strip_suffix("==").is_some_and(|key| key.len() == 22 && key.bytes().all(|c| c.is_ascii_alphanumeric() || b"+/".contains(&c)));
+    if !names(header::SEC_WEBSOCKET_VERSION, "13") || !nonce {
         return Err(refuse(StatusCode::BAD_REQUEST));
     }
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes());
@@ -43,26 +49,56 @@ pub fn upgrade(req: &mut Req) -> Result<(Res, OnUpgrade), Res> {
     Ok((res, upgrade))
 }
 
+/// Adds a whole message as a frame.
+fn put(out: &mut Vec<u8>, kind: u8, payload: &[u8]) {
+    out.reserve(payload.len() + 10);
+    out.push(0x80 | kind);
+    match payload.len() {
+        n @ 0..=125 => out.push(n as u8),
+        n @ 126..=65535 => {
+            out.push(126);
+            out.extend_from_slice(&(n as u16).to_be_bytes());
+        }
+        n => {
+            out.push(127);
+            out.extend_from_slice(&(n as u64).to_be_bytes());
+        }
+    }
+    out.extend_from_slice(payload);
+}
+
 const TEXT: u8 = 1;
 const BINARY: u8 = 2;
 const CLOSE: u8 = 8;
 const PING: u8 = 9;
 const PONG: u8 = 10;
 
+/// A message; sent to many, its bytes are shared.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
-    Text(Vec<u8>),
-    Binary(Vec<u8>),
+    Text(Bytes),
+    Binary(Bytes),
     /// To answer with `pong`.
     Ping(Vec<u8>),
     Pong,
+}
+
+impl Message {
+    /// Adds it to what `Ws::write` sends.
+    pub fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Message::Text(text) => put(out, TEXT, text),
+            Message::Binary(bytes) => put(out, BINARY, bytes),
+            Message::Ping(_) | Message::Pong => {}
+        }
+    }
 }
 
 /// Why a socket has no more messages: the close frame to answer with, none when the connection is gone.
 #[derive(Debug, PartialEq)]
 pub struct Closed(pub Option<(u16, String)>);
 
-/// A peer that does not read a message within that time is gone.
+/// A peer that does not read what it is sent within that time is gone.
 const SEND: Duration = Duration::from_secs(15);
 
 pub struct Ws<S = TokioIo<Upgraded>> {
@@ -73,6 +109,8 @@ pub struct Ws<S = TokioIo<Upgraded>> {
     message: Option<(u8, Vec<u8>)>,
     /// The largest message taken.
     pub limit: usize,
+    /// When something last came: a part of a long message says the peer is there as well as a pong.
+    pub heard: Instant,
 }
 
 impl Ws {
@@ -83,7 +121,7 @@ impl Ws {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Ws<S> {
     fn new(io: S, limit: usize) -> Self {
-        Self { io, buffer: Vec::new(), message: None, limit }
+        Self { io, buffer: Vec::new(), message: None, limit, heard: Instant::now() }
     }
 
     /// The next message. Dropped before it is ready, it loses nothing: what was read stays in the buffer.
@@ -104,6 +142,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Ws<S> {
             if self.io.read_buf(&mut self.buffer).await.unwrap_or(0) == 0 {
                 return Err(Closed(None));
             }
+            self.heard = Instant::now();
         }
     }
 
@@ -190,41 +229,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Ws<S> {
             _ => self.message = Some((kind, payload)),
         }
         Ok(Ok(if last {
-            self.message.take().map(|(kind, bytes)| if kind == TEXT { Message::Text(bytes) } else { Message::Binary(bytes) })
+            self.message.take().map(|(kind, bytes)| if kind == TEXT { Message::Text(bytes.into()) } else { Message::Binary(bytes.into()) })
         } else {
             None
         }))
     }
 
-    /// Writes a frame; false once the peer is gone or does not read.
+    /// Writes frames; false once the peer is gone or does not read.
+    pub async fn write(&mut self, frames: &[u8]) -> bool {
+        matches!(tokio::time::timeout(SEND, self.io.write_all(frames)).await, Ok(Ok(())))
+    }
+
     async fn send(&mut self, kind: u8, payload: &[u8]) -> bool {
-        let mut frame = Vec::with_capacity(payload.len() + 10);
-        frame.push(0x80 | kind);
-        match payload.len() {
-            n @ 0..=125 => frame.push(n as u8),
-            n @ 126..=65535 => {
-                frame.push(126);
-                frame.extend_from_slice(&(n as u16).to_be_bytes());
-            }
-            n => {
-                frame.push(127);
-                frame.extend_from_slice(&(n as u64).to_be_bytes());
-            }
-        }
-        frame.extend_from_slice(payload);
-        let write = async {
-            self.io.write_all(&frame).await?;
-            self.io.flush().await
-        };
-        matches!(tokio::time::timeout(SEND, write).await, Ok(Ok(())))
+        let mut frame = Vec::new();
+        put(&mut frame, kind, payload);
+        self.write(&frame).await
     }
 
     pub async fn text(&mut self, text: &[u8]) -> bool {
         self.send(TEXT, text).await
-    }
-
-    pub async fn binary(&mut self, bytes: &[u8]) -> bool {
-        self.send(BINARY, bytes).await
     }
 
     pub async fn ping(&mut self) -> bool {
@@ -235,10 +258,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Ws<S> {
         self.send(PONG, payload).await
     }
 
-    /// The last frame: why the socket closes.
+    /// The last frame: why the socket closes. Then the connection ends gently (`Line` in main.rs): cut with messages of the
+    /// peer's still unread, it would be reset, and that reason lost.
     pub async fn close(&mut self, code: u16, reason: &str) {
         let payload = if code == 1005 { Vec::new() } else { [&code.to_be_bytes(), reason.as_bytes()].concat() };
         self.send(CLOSE, &payload).await;
+        let _ = self.io.shutdown().await;
     }
 }
 
@@ -273,8 +298,8 @@ mod tests {
         let bytes = [frame(0x01, b"one "), frame(0x89, b"hey"), frame(0x00, b"two "), frame(0x80, b"three"), frame(0x82, &long), frame(0x8A, b"")].concat();
         let (mut ws, _client) = socket(&bytes, 5000).await;
         assert_eq!(ws.next().await, Ok(Message::Ping(b"hey".to_vec())));
-        assert_eq!(ws.next().await, Ok(Message::Text(b"one two three".to_vec())));
-        assert_eq!(ws.next().await, Ok(Message::Binary(long)));
+        assert_eq!(ws.next().await, Ok(Message::Text(b"one two three"[..].into())));
+        assert_eq!(ws.next().await, Ok(Message::Binary(long.into())));
         assert_eq!(ws.next().await, Ok(Message::Pong));
         // A frame in pieces: a `next` given up in between loses nothing.
         let (mut ws, mut client) = socket(b"", 100).await;
@@ -282,7 +307,7 @@ mod tests {
             assert!(tokio::time::timeout(Duration::from_millis(1), ws.next()).await.is_err());
             client.write_all(&[c]).await.unwrap();
         }
-        assert_eq!(ws.next().await, Ok(Message::Text(b"bit by bit".to_vec())));
+        assert_eq!(ws.next().await, Ok(Message::Text(b"bit by bit"[..].into())));
         drop(client);
         assert_eq!(ws.next().await, Err(Closed(None)));
     }
@@ -312,6 +337,15 @@ mod tests {
             };
             assert_eq!(closed, code, "{bytes:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_part_of_a_message_says_the_peer_is_there() {
+        let (mut ws, mut client) = socket(b"", 100).await;
+        let start = ws.heard;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        client.write_all(&frame(0x81, b"a part")[..4]).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(5), ws.next()).await.is_err() && ws.heard > start);
     }
 
     #[tokio::test]
