@@ -11,7 +11,7 @@ use crate::task::Task;
 use crate::theme::*;
 use egui::{Ui, vec2};
 use qbix_core::api::ApiError;
-use qbix_core::store::User;
+use qbix_core::store::{Store, User};
 use qbix_core::{account, i18n, t, tf};
 
 #[derive(Debug, Clone)]
@@ -35,6 +35,9 @@ pub enum Msg {
     /// The file explorer opened, to pick a file to import; then what was picked.
     Pick,
     Picked(Option<(String, Vec<u8>)>),
+    /// What a file to import holds, once read; where the export was written.
+    Read(Result<qbix_core::import::Import, String>),
+    Exported(Result<String, String>),
 }
 
 pub struct Page {
@@ -68,7 +71,7 @@ impl Page {
                 ctx.changed();
             }
             Msg::Update => {}
-            Msg::Server(s) => self.server = Some(s),
+            Msg::Server(s) => (self.server, self.error) = (Some(s), None),
             Msg::SaveServer => {
                 if let Some(s) = self.server.take() {
                     let s = s.trim().trim_end_matches('/').to_string();
@@ -84,7 +87,7 @@ impl Page {
                     }
                 }
             }
-            Msg::Username(s) => self.username = Some(s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(24).collect()),
+            Msg::Username(s) => (self.username, self.error) = (Some(s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(24).collect()), None),
             Msg::SaveUsername => {
                 if let Some(name) = self.username.clone().filter(|n| n.len() >= 3) {
                     let api = ctx.api();
@@ -129,41 +132,48 @@ impl Page {
                 Err(e) => self.error = Some(e.message()),
             },
             Msg::Pick => return Task::perform(crate::ctx::spawn(crate::ctx::pick_file), Msg::Picked),
-            Msg::Picked(Some((_, bytes))) => self.import_text(&String::from_utf8_lossy(&bytes), ctx),
+            Msg::Picked(Some((_, bytes))) => return Self::import(ctx, move || Ok(bytes)),
             Msg::Picked(None) => {}
-            Msg::Export(kind) => match export(ctx, kind) {
-                Ok(path) => ctx.toast(tf("Saved in {0}", &[&path])),
-                Err(e) => ctx.toast(e),
-            },
-        }
-        Task::none()
-    }
-
-    /// Reads another timer's export (or Qbix's) and adds its solves.
-    pub fn import_file(&mut self, path: &str, ctx: &mut Ctx) {
-        match std::fs::read(path) {
-            Ok(b) => self.import_text(&String::from_utf8_lossy(&b), ctx),
-            Err(e) => ctx.toast(e.to_string()),
-        }
-    }
-
-    fn import_text(&mut self, text: &str, ctx: &mut Ctx) {
-        let fallback = ctx.store.settings.context.event_id();
-        match qbix_core::import::read(text, &fallback) {
-            Ok(import) => {
+            Msg::Read(Ok(import)) => {
                 let added = qbix_core::import::apply(&mut ctx.store, &import);
                 ctx.changed();
                 let skipped: usize = import.skipped.values().sum();
                 ctx.toast(if skipped > 0 { tf("{0}: {1} solves imported, {2} left out", &[&import.app, &added, &skipped]) } else { tf("{0}: {1} solves imported", &[&import.app, &added]) });
             }
-            Err(e) => ctx.toast(e),
+            // Thousands of solves take a while to write: a thread does it, from a copy.
+            Msg::Export(kind) => {
+                let (store, name) = (ctx.store.clone(), ctx.username());
+                return Task::perform(spawn(move || export(&store, &name, kind)), Msg::Exported);
+            }
+            Msg::Exported(Ok(path)) => ctx.toast(tf("Saved in {0}", &[&path])),
+            Msg::Exported(Err(e)) | Msg::Read(Err(e)) => ctx.toast(e),
         }
+        Task::none()
+    }
+
+    /// Escape, or a phone's back: the question asked is left.
+    pub fn escape(&mut self) {
+        self.confirming = false;
+        self.confirm.to(0.0);
+    }
+
+    /// Reads another timer's export (or Qbix's), away from the interface; its solves are added once it is read.
+    pub fn import_file(&self, path: std::path::PathBuf, ctx: &Ctx) -> Task<Msg> { Self::import(ctx, move || std::fs::read(path).map_err(|e| e.to_string())) }
+
+    fn import(ctx: &Ctx, bytes: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static) -> Task<Msg> {
+        let fallback = ctx.store.settings.context.event_id();
+        Task::perform(spawn(move || qbix_core::import::read(&String::from_utf8_lossy(&bytes()?), &fallback)), Msg::Read)
     }
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let mut view = View::new(t("Settings"), move |ui: &mut Ui, out: &mut Vec<Msg>| {
-            // Two equal columns on the desktop, the second in its pane; one after the other on a phone.
-            kit::split(ui, ctx.phone, "settings", 0.0, out, |ui, out| self.left(ui, ctx, out), |ui, out| self.right(ui, ctx, out));
+            // Two columns on the desktop, about as tall as each other; one after the other on a phone.
+            let column = |parts: [fn(&Self, &mut Ui, &Ctx, &mut Vec<Msg>); 2]| move |ui: &mut Ui, out: &mut Vec<Msg>| {
+                ui.spacing_mut().item_spacing.y = if ctx.phone { 32.0 } else { 28.0 };
+                for part in parts { part(self, ui, ctx, out) }
+            };
+            let [first, second] = if ctx.phone { [[Self::looks as _, Self::account as _], [Self::data as _, Self::about as _]] } else { [[Self::looks as _, Self::data as _], [Self::account as _, Self::about as _]] };
+            kit::split(ui, ctx.phone, "settings", 0.0, out, column(first), column(second));
         });
         if self.confirm.value > 0.002 {
             let m = self.confirm.value;
@@ -184,9 +194,8 @@ impl Page {
         view
     }
 
-    fn left(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+    fn looks(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let s = &ctx.store.settings;
-        ui.spacing_mut().item_spacing.y = 32.0;
         let mode = s.pref("theme.mode").unwrap_or("system");
         let pair = s.pref("theme.pair").unwrap_or("");
         kit::sec(ui, t("Appearance"), None, |ui| {
@@ -195,13 +204,18 @@ impl Page {
                     let items: Vec<(String, bool)> = i18n::LANGUAGES.iter().map(|(id, name)| (name.to_string(), i18n::language() == *id)).collect();
                     if let Some(i) = kit::pills(ui, &items) { out.push(Msg::Language(i18n::LANGUAGES[i].0.to_string())) }
                 });
-                kit::line(t("Mode")).right(|ui| {
+                let mut modes = |ui: &mut Ui, fill: bool| {
                     let items: Vec<(String, bool)> = crate::theme::MODES.iter().map(|(id, name)| (t(name), mode == *id)).collect();
-                    if let Some(i) = kit::segments(ui, &items) { out.push(Msg::Mode(crate::theme::MODES[i].0)) }
-                }).show(ui);
+                    if let Some(i) = kit::segments_of(ui, &items, fill) { out.push(Msg::Mode(crate::theme::MODES[i].0)) }
+                };
+                // Beside its name where there is room for both, under it on a phone.
+                if ctx.phone { stacked(ui, t("Mode"), None, |ui| modes(ui, true)) } else { kit::line(t("Mode")).right(|ui| modes(ui, false)).show(ui); }
                 stacked(ui, t("Colours"), None, |ui| mixes(ui, pair, out));
             });
         });
+    }
+
+    fn account(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         kit::sec(ui, t("Account"), None, |ui| {
             kit::rows(ui, |ui| {
                 if ctx.store.signed_in() {
@@ -216,8 +230,8 @@ impl Page {
                     self.server_line(ui, ctx, out);
                 }
             });
+            if let Some(e) = &self.error { tx(ui, e.clone(), 13.0, 500, bad()); }
         });
-        if let Some(e) = &self.error { tx(ui, e.clone(), 13.0, 500, bad()); }
     }
 
     fn server_line(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
@@ -225,8 +239,7 @@ impl Page {
         stacked(ui, t("Server"), Some(t("Where your account lives")), |ui| field_row(ui, "https://", server, t("Use"), self.server.is_some(), Msg::Server, Msg::SaveServer, out));
     }
 
-    fn right(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        ui.spacing_mut().item_spacing.y = 32.0;
+    fn data(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         kit::sec(ui, t("Data"), None, |ui| {
             kit::rows(ui, |ui| {
                 kit::line(t("Export all solves")).sub(qbix_core::i18n::plural(ctx.store.solves.len(), "{0} solve", "{0} solves")).right(|ui| {
@@ -240,6 +253,9 @@ impl Page {
                 });
             });
         });
+    }
+
+    fn about(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         kit::sec(ui, t("About"), None, |ui| {
             kit::rows(ui, |ui| {
                 kit::line(t("Licences")).sub("Onest (OFL) · Lucide (ISC)").show(ui);
@@ -259,15 +275,16 @@ impl Page {
 /// The mixes, each a page in small: its ground, the colour that stands on it, a pair of the first two layers as a case
 /// draws it; the one in use framed, its name on its colour.
 fn mixes(ui: &mut Ui, pair: &str, out: &mut Vec<Msg>) {
-    let per = if kit::phone() { 3 } else { 6 };
     let gap = 10.0;
+    // As many a row as leave each room for its name, their rows all full.
+    let per = [6, 4].into_iter().find(|&n| (ui.available_width() + gap) / n as f32 - gap >= 92.0).unwrap_or(3);
     let w = (ui.available_width() - gap * (per - 1) as f32) / per as f32;
     ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
     for (row, chunk) in crate::theme::PAIRS.chunks(per).enumerate() {
         ui.horizontal(|ui| for (i, (id, name, _, _)) in chunk.iter().enumerate() {
             let on = pair == *id || (row + i == 0 && !crate::theme::PAIRS.iter().any(|p| p.0 == pair));
             let (ground, colour) = crate::theme::pair(id);
-            let (rect, r) = ui.allocate_exact_size(egui::vec2(w, w * 0.94), egui::Sense::click());
+            let (rect, r) = ui.allocate_exact_size(egui::vec2(w, w * if kit::phone() { 0.94 } else { 0.88 }), egui::Sense::click());
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t(name)));
             let (_, down) = crate::press::springs(ui, r.id, false, r.is_pointer_button_down_on());
             let k = kit::glide(ui.ctx(), r.id.with("on"), on as u8 as f32, Some(on as u8 as f32), crate::spring::Spring::smooth).clamp(0.0, 1.0);
@@ -318,15 +335,15 @@ fn field_row(ui: &mut Ui, placeholder: &str, value: String, button: String, read
 }
 
 /// Writes every solve to the Downloads folder (the data folder where there is none).
-fn export(ctx: &Ctx, kind: &str) -> Result<String, String> {
+fn export(store: &Store, name: &str, kind: &str) -> Result<String, String> {
     let dir = std::env::var_os("XDG_DOWNLOAD_DIR").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("Downloads"))).filter(|d| d.is_dir()).unwrap_or_else(qbix_core::store::default_dir);
     let day = qbix_core::date::iso(qbix_core::store::now_ms() as i64)[..10].to_string();
-    let path = dir.join(format!("qbix-{}-{day}.{kind}", ctx.username().to_lowercase()));
+    let path = dir.join(format!("qbix-{}-{day}.{kind}", name.to_lowercase()));
     let text = if kind == "json" {
-        serde_json::to_string_pretty(&serde_json::json!({ "app": "Qbix", "sessions": ctx.store.sessions, "solves": ctx.store.solves })).map_err(|e| e.to_string())?
+        serde_json::to_string_pretty(&serde_json::json!({ "app": "Qbix", "sessions": store.sessions, "solves": store.solves })).map_err(|e| e.to_string())?
     } else {
         let mut out = String::from("date,puzzle,mode,scramble_type,time_ms,penalty,time,scramble,comment\n");
-        for s in &ctx.store.solves {
+        for s in &store.solves {
             let q = |v: &str| format!("\"{}\"", v.replace('"', "\"\""));
             out.push_str(&format!("{},{},{},{},{},{},{},{},{}\n", s.created_at, s.puzzle_id, s.solve_mode, s.scramble_type, s.time_ms, serde_json::to_value(s.penalty).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(), qbix_core::time::fmt_solve(s.time_ms, s.penalty), q(s.scramble.as_deref().unwrap_or("")), q(s.comment.as_deref().unwrap_or(""))));
         }

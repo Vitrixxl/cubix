@@ -602,5 +602,11 @@
  "Candy": "Bonbon",
  "Moss": "Moos",
  "Ink": "Tinte",
- "Your {0} record": "Dein Rekord im {0}"
+ "Your {0} record": "Dein Rekord im {0}",
+ "[A, B] is A, B, then A and B undone: A B A' B'. [A: B] is A, B, then A undone: A B A'.": "[A, B] heißt A, B, dann A und B zurück: A B A' B'. [A: B] heißt A, B, dann A zurück: A B A'.",
+ "(x, y) turns the top layer by x and the bottom layer by y, in twelfths of a turn (one small wedge); positive is clockwise, negative counter-clockwise.": "(x, y) dreht die obere Ebene um x und die untere um y, in Zwölfteldrehungen (ein kleiner Keil); positiv im Uhrzeigersinn, negativ dagegen.",
+ "/ turns the right half of the puzzle a half turn. It only works when both layers line up along the slice.": "/ dreht die rechte Hälfte des Puzzles um eine halbe Drehung. Das geht nur, wenn beide Ebenen am Schnitt ausgerichtet sind.",
+ "R++ and R-- turn everything but the left part two fifths of a turn (D++ and D-- the same for everything but the top); U and U' turn the top face a fifth of a turn. Each scramble line ends with a U.": "R++ und R-- drehen alles außer dem linken Teil um zwei Fünftel (D++ und D-- ebenso, alles außer der Oberseite); U und U' drehen die Oberseite um ein Fünftel. Jede Zeile des Scrambles endet mit U.",
+ "UR, DR, DL and UL put the pin of that corner up; U, R, D, L two pins on a side; ALL every pin. The number then turns those dials by that many hours, + clockwise, - counter-clockwise.": "UR, DR, DL und UL drücken den Stift dieser Ecke hoch; U, R, D und L zwei Stifte einer Seite; ALL alle. Die Zahl dreht diese Uhren dann um so viele Stunden, + im Uhrzeigersinn, - dagegen.",
+ "y2 turns the clock over to work on its back; the moves after it are read on that side.": "y2 dreht die Clock um, für die Rückseite; die folgenden Züge liest man auf dieser Seite."
 }

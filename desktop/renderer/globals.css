@@ -8,8 +8,8 @@
 
 /* The web app's face: Bricolage Grotesque, one variable font (weights 200 to 800). */
 @font-face { font-family: "Bricolage Grotesque"; src: url("../assets/fonts/BricolageGrotesque.woff2") format("woff2"); font-weight: 200 800; font-stretch: 75% 100%; font-display: swap; }
-/* The landing page's face, the native app's: Onest, one variable font. */
-@font-face { font-family: Onest; src: url("../assets/fonts/Onest.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
+/* The landing page's face, the native app's: Onest, one variable font (weights 400 to 600). */
+@font-face { font-family: Onest; src: url("../assets/fonts/Onest.woff2") format("woff2"); font-weight: 400 600; font-display: swap; }
 @font-face { font-family: Geist; src: url("../assets/fonts/Geist-Regular.woff2"); font-weight: 400; font-display: swap; }
 @font-face { font-family: Geist; src: url("../assets/fonts/Geist-Medium.woff2"); font-weight: 500; font-display: swap; }
 @font-face { font-family: Geist; src: url("../assets/fonts/Geist-SemiBold.woff2"); font-weight: 600; font-display: swap; }

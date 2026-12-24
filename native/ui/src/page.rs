@@ -25,7 +25,7 @@ pub struct Drawer<'a, M> {
     pub wide: bool,
     /// Whether it is open: the shell keeps drawing a closing drawer until it is gone.
     pub open: bool,
-    /// What it shows: a change cross-fades the content.
+    /// What it shows: another pane of it slides in.
     pub key: String,
     pub title: String,
     pub sub: Option<String>,

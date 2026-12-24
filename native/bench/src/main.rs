@@ -6,7 +6,7 @@ mod gpu;
 mod stage;
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::cell::Cell;
 
 const HELP: &str = r#"qbix-bench [options] "step; step; …"     (or the steps on standard input, one a line)
 
@@ -27,13 +27,15 @@ Steps
   settle              frames until the app asks for none (its motions over, its threads back)
   wait 0.5            that many seconds of the clock
   net 2               up to that many real seconds for the network, until nothing comes any more
-  tap TEXT            presses the text shown ("tap Training"); "tap 2:TEXT" the second one from the top
+  tap TEXT            presses the text shown ("tap Training"), or what the interface's language says for it;
+                      "tap 2:TEXT" the second one from the top
   tap @TRASH          presses an icon, by its name in ui/src/icon.rs
   tap 120,300         presses a place
   down X | up         a press begun, let go; X as for tap
   move X | gone       the pointer goes there, leaves the window
   drag X Y 0.25       pressed at X, let go at Y after that many seconds (flung if it is short)
   wheel 300,400 -240  a touchpad's strokes there, that many points in all
+  seek 300,400 TEXT   what is there scrolled until the text is shown
   key space           a key pressed and let go: space escape enter up down left right back backspace, or a letter
   hold space | free space
   type TEXT           typed in the field that has the focus
@@ -42,6 +44,7 @@ Steps
   film NAME 0.05      from here, a picture every 0.05 s…
   cut                 …until here → NAME.png, a sheet of them, and how much changed at each frame
   texts               the texts shown: place, size, and what is wrong with them (cut, out of the window, one over another)
+  check NAME          those of them with something wrong alone, and, if there are any, the window → NAME.png
   find TEXT           whether it is shown, and where (ends the run with an error if it is not)
   time NAME           from here, each frame is timed…
   end                 …until here: the interface, the triangles, the GPU, what was allocated
@@ -49,14 +52,15 @@ Steps
   idle 3              seconds with nothing done: how many frames the app asks for (none, if it is at rest)
 "#;
 
-/// Counts what is allocated, for the frames timed.
+/// Counts what is allocated, for the frames timed: how many times and how many bytes, each thread its own. One count for
+/// all of them would have those that read the store wait for each other, four times as long as in the app.
 struct Counting;
-pub static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
-pub static ALLOCATED: AtomicU64 = AtomicU64::new(0);
+thread_local! { static COUNTED: Cell<(u64, u64)> = const { Cell::new((0, 0)) }; }
+pub fn allocated() -> (u64, u64) { COUNTED.get() }
+fn count(bytes: usize) { let _ = COUNTED.try_with(|c| c.set((c.get().0 + 1, c.get().1 + bytes as u64))); }
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Relaxed);
-        ALLOCATED.fetch_add(l.size() as u64, Relaxed);
+        count(l.size());
         // SAFETY: the system's allocator, with what it was asked.
         unsafe { System.alloc(l) }
     }
@@ -65,8 +69,7 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Relaxed);
-        ALLOCATED.fetch_add(n as u64, Relaxed);
+        count(n);
         // SAFETY: as above.
         unsafe { System.realloc(p, l, n) }
     }
@@ -140,7 +143,9 @@ fn main() {
         let (k, v) = p.split_once('=').unwrap_or((&p, ""));
         store["settings"]["prefs"][k] = v.into();
     }
-    std::fs::write(folder.join("qbix.json"), store.to_string()).expect("the app's file");
+    // As the app writes it, its fields in their order: that is how it is read fast.
+    let store: qbix_core::store::Store = serde_json::from_value(store).expect("a store");
+    std::fs::write(folder.join("qbix.json"), serde_json::to_vec(&store).expect("a store")).expect("the app's file");
     // SAFETY: before any other thread starts.
     unsafe {
         std::env::set_var("QBIX_DATA_DIR", &folder);

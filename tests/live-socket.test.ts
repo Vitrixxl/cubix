@@ -113,3 +113,72 @@ test("the server's pings keep a quiet app connected past the idle limit, and dro
   expect(rawClosed).toBeGreaterThan(2500);
   expect(rawClosed).toBeLessThan(6000);
 }, 15000);
+
+test("the native app makes its requests on the socket, and is told of changes rather than sent them", async () => {
+  const { path } = openDb(), origin = `http://127.0.0.1:${startApi(path).server.port}`;
+  const me = await createApiClient(origin, { getToken: () => null }).devLogin("native_app");
+  const ws = new WebSocket(origin.replace("http:", "ws:") + "/api/live");
+  ws.binaryType = "arraybuffer";
+  cleanups.push(() => ws.close());
+  const texts: any[] = [], answers = new Map<number, { head: any; body: Uint8Array<ArrayBuffer> }>();
+  ws.onmessage = ({ data }) => {
+    if (typeof data === "string") return void texts.push(JSON.parse(data));
+    const bytes = new Uint8Array(data as ArrayBuffer), end = bytes.indexOf(10), head = JSON.parse(new TextDecoder().decode(bytes.subarray(0, end)));
+    answers.set(head.id, { head, body: bytes.slice(end + 1) });
+  };
+  await new Promise(r => (ws.onopen = r));
+  ws.send(JSON.stringify({ channel: "live", type: "auth", token: me.token, after: 0, calls: 1 }));
+  await until(() => texts.length > 0);
+  expect(texts[0]).toEqual({ channel: "live", type: "ready", calls: 1, cursor: 0 });
+  let last = 0;
+  const call = async (method: string, path: string, more: object = {}, zipped = false) => {
+    const id = ++last, text = JSON.stringify({ channel: "api", id, method, path, ...more });
+    ws.send(zipped ? Bun.gzipSync(text) : text);
+    await until(() => answers.has(id));
+    const { head, body } = answers.get(id)!;
+    return { head, body, json: () => JSON.parse(new TextDecoder().decode(head.as === "gzip" ? Bun.gunzipSync(body) : body)) };
+  };
+
+  // The API's own answer, sent once: asked again with its mark, it is only said to be the same.
+  const mine = await call("GET", "social/me");
+  expect(mine.head.status).toBe(200);
+  expect(mine.json()).toEqual(await json(origin, "social/me", me.token));
+  const again = await call("GET", "social/me", { etag: mine.head.etag });
+  expect(again.head.status).toBe(304);
+  expect(again.body.length).toBe(0);
+  // Refused as over HTTP; what changes something but the sync goes over HTTP.
+  expect((await call("GET", "no-such-thing")).head.status).toBe(404);
+  expect((await call("DELETE", "solves/1")).head.status).toBe(405);
+  expect((await call("POST", "social/friends", { body: { username: "x" } })).head.status).toBe(405);
+
+  // An upload, gzipped, answered with a packed page; sent again, its receipt answers.
+  const operation = { id: crypto.randomUUID(), method: "POST", path: "solves", createdAt: "2026-10-10T08:00:00.000Z", body: { timeMs: 9870, puzzle: "333", scramble: "R U R' U'" } };
+  for (let i = 0; i < 2; i++) {
+    const sent = await call("POST", "sync?after=0&packed=1", { body: { operations: [operation] } }, true);
+    expect(sent.head).toMatchObject({ status: 200, as: "pack" });
+    expect(sent.head.etag).toBeUndefined();
+  }
+  expect(await json(origin, "sync?after=0", me.token)).toMatchObject({ changes: [{ kind: "solves", value: { time_ms: 9870 } }], more: false });
+  // Another device's solve: its cursor alone, not its row.
+  await json(origin, "solves", me.token, { timeMs: 12340 });
+  const { cursor } = await json(origin, "sync?after=0", me.token);
+  await until(() => texts.some(m => m.cursor === cursor));
+  expect(texts.slice(1).every(m => m.channel === "sync" && m.type === "news" && Object.keys(m).length === 3)).toBe(true);
+}, 20000);
+
+test("a device whose first message says it holds nothing is not sent the account's history at its next solve", async () => {
+  const { path } = openDb(), origin = `http://127.0.0.1:${startApi(path).server.port}`;
+  const me = await createApiClient(origin, { getToken: () => null }).devLogin("first_native");
+  for (let i = 0; i < 5; i++) await json(origin, "solves", me.token, { timeMs: 10000 + i * 10 });
+  const ws = new WebSocket(origin.replace("http:", "ws:") + "/api/live");
+  cleanups.push(() => ws.close());
+  const heard: any[] = [];
+  ws.onmessage = e => heard.push(JSON.parse(String(e.data)));
+  await new Promise(r => (ws.onopen = r));
+  ws.send(JSON.stringify({ channel: "live", type: "auth", token: me.token, after: 0 }));
+  await until(() => heard.length > 0);
+  await json(origin, "solves", me.token, { timeMs: 12340 });
+  await until(() => heard.length > 1);
+  expect(heard[1]).toMatchObject({ type: "changes", after: heard[0].cursor, more: false });
+  expect(heard[1].changes.map((c: any) => c.value.time_ms)).toEqual([12340]);
+}, 20000);

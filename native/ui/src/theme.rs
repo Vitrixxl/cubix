@@ -330,7 +330,7 @@ pub fn display(w: u16) -> egui::FontFamily { text(w.clamp(500, 600)) }
 
 pub fn icons() -> egui::FontFamily { egui::FontFamily::Name("icons".into()) }
 
-/// The app's faces: Onest at four weights, Lucide's icons.
+/// The app's faces: Onest at four weights, Lucide's icons (those of icon.rs alone).
 pub fn fonts() -> egui::FontDefinitions {
     use std::sync::Arc;
     let mut defs = egui::FontDefinitions::empty();
@@ -386,5 +386,20 @@ mod tests {
             }
             for c in crate::cube3d::CASE { assert!(contrast(c, pair(id).0) >= 3.5, "{id}: a sticker is lost") }
         }
+    }
+
+    /// The icon font is cut to the icons of icon.rs: one added there is cut in too (desktop/scripts/cut-icons.ts).
+    #[test]
+    fn every_icon_has_its_drawing() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let mut lost = Vec::new();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for code in include_str!("icon.rs").split("\\u{").skip(1).filter_map(|rest| rest.split('}').next()) {
+                let icon = char::from_u32(u32::from_str_radix(code, 16).unwrap()).unwrap();
+                if !ui.ctx().fonts_mut(|f| f.has_glyph(&egui::FontId::new(20.0, icons()), icon)) { lost.push(code) }
+            }
+        });
+        assert!(lost.is_empty(), "run desktop/scripts/cut-icons.ts: no {lost:?}");
     }
 }

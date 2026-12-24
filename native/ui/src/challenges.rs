@@ -105,7 +105,7 @@ pub struct Page {
     pub wca: crate::wca::Page,
     pub tournaments: tournaments::Page,
     /// The records shown over a phone's duel card while there is no duel yet.
-    bests: crate::ctx::Memo<qbix_core::puzzles::Context, [Option<f64>; 3]>,
+    bests: crate::ctx::Ahead<qbix_core::puzzles::Context, [Option<f64>; 3]>,
 }
 
 /// The WCA's id of the event chosen (Blindfolded's 333bf for the 3×3's blindfolded mode).
@@ -162,10 +162,15 @@ impl Page {
         Some(mid.iter().sum::<f64>() / mid.len() as f64)
     }
 
+    /// The duels' lobby follows how many are there: asked for as it opens, and once the socket is up.
+    pub fn watch(&self, ctx: &Ctx) {
+        if let (Some(live), Tab::Duel, Duel::Lobby) = (&ctx.live, Self::tab(ctx), &self.duel) { live.send("duel", json!({ "type": "watch", "event": Self::event(ctx) })) }
+    }
+
     pub fn enter(&mut self, ctx: &Ctx) -> Task<Msg> {
         match Self::tab(ctx) {
             Tab::Duel => {
-                if let (Some(live), Duel::Lobby) = (&ctx.live, &self.duel) { live.send("duel", json!({ "type": "watch", "event": Self::event(ctx) })) }
+                self.watch(ctx);
                 Task::none()
             }
             Tab::Daily => self.load_daily(ctx, None, false),
@@ -576,7 +581,7 @@ impl Page {
                 self.my_side(ui, ctx, edge);
                 let over = Rect::from_min_max(room.min, pos2(room.right(), edge - 10.0));
                 // Without a duel yet, the event's records say what one comes with.
-                let bests = |ui: &mut Ui| crate::profile::records(ui, &c, *self.bests.get(ctx, c.clone(), || crate::profile::bests(ctx, &c)));
+                let bests = |ui: &mut Ui| crate::profile::records(ui, &c, self.bests.get(ctx, c.clone(), { let c = c.clone(); move |s| crate::profile::bests(s, &c) }).map_or([None; 3], |b| *b));
                 if phone {
                     kit::place(ui, over, Align::Min, |ui| kit::scroll(ui, "duels", |ui| {
                         ui.spacing_mut().item_spacing.y = 22.0;

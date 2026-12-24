@@ -51,7 +51,9 @@ func isOneOf(s string, list []string) bool {
 type wsOutbox struct {
 	mu    sync.Mutex
 	queue []string
-	wake  chan struct{}
+	// Calls' answers (live.go), binary messages.
+	answers [][]byte
+	wake    chan struct{}
 }
 
 func newWsOutbox() *wsOutbox {
@@ -59,8 +61,16 @@ func newWsOutbox() *wsOutbox {
 }
 
 func (o *wsOutbox) send(message string) {
+	o.add(func() { o.queue = append(o.queue, message) })
+}
+
+func (o *wsOutbox) answer(message []byte) {
+	o.add(func() { o.answers = append(o.answers, message) })
+}
+
+func (o *wsOutbox) add(put func()) {
 	o.mu.Lock()
-	o.queue = append(o.queue, message)
+	put()
 	o.mu.Unlock()
 	select {
 	case o.wake <- struct{}{}:
@@ -72,12 +82,20 @@ func (o *wsOutbox) send(message string) {
 // seconds.
 func (o *wsOutbox) flush(conn *websocket.Conn) bool {
 	o.mu.Lock()
-	queue := o.queue
-	o.queue = nil
+	queue, answers := o.queue, o.answers
+	o.queue, o.answers = nil, nil
 	o.mu.Unlock()
-	for _, message := range queue {
+	write := func(kind int, message []byte) bool {
 		_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-		if conn.WriteMessage(websocket.TextMessage, []byte(message)) != nil {
+		return conn.WriteMessage(kind, message) == nil
+	}
+	for _, message := range queue {
+		if !write(websocket.TextMessage, []byte(message)) {
+			return false
+		}
+	}
+	for _, message := range answers {
+		if !write(websocket.BinaryMessage, message) {
 			return false
 		}
 	}
@@ -238,7 +256,7 @@ type duelInner struct {
 	queue map[string][]*duelWaiting
 	// The lobbies open, by socket.
 	watchers map[string]*duelWatcher
-	races map[string]*duelRace
+	races    map[string]*duelRace
 	// Race and seat of each player in a race.
 	seats map[string]duelSeatRef
 }

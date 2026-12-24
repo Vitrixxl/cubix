@@ -18,7 +18,6 @@ use std::rc::Rc;
 use qbix_core::catalog::{Case, catalog};
 use qbix_core::methods::{self, Method, Step};
 use qbix_core::time::fmt_time;
-use qbix_core::training::CaseStats;
 use qbix_core::{t, tf};
 
 #[derive(Debug, Clone)]
@@ -87,8 +86,6 @@ pub struct Page {
     context_open: bool,
     /// How many of each step's cases are learned, for the puzzle and its method shown.
     learned: Memo<(String, String), Vec<(usize, usize)>>,
-    /// Each case's tries, for its pace.
-    stats: Memo<(), std::collections::HashMap<String, CaseStats>>,
     shelf: std::cell::RefCell<Shelf>,
 }
 
@@ -356,7 +353,7 @@ fn again(ui: &Ui, seen: &[egui::epaint::ClippedShape], by: egui::Vec2, clip: Rec
 impl Page {
     pub fn new() -> Self {
         let shelf = Shelf { plan: None, pass: Pass::Still, m: Spring::smooth(0.0), left: vec![], whole: false, drawn: 0, ready: true, places: Default::default(), frame: 0 };
-        Self { case: None, shown: Spring::dialog(0.0), open: false, player: None, alg: String::new(), goal: None, back: None, next: None, play_next: false, speed: 1.0, opened: Default::default(), menu: Spring::dialog(0.0), menu_open: false, query: String::new(), selected: vec![], context: None, context_m: Spring::dialog(0.0), context_open: false, learned: Default::default(), stats: Default::default(), shelf: shelf.into() }
+        Self { case: None, shown: Spring::dialog(0.0), open: false, player: None, alg: String::new(), goal: None, back: None, next: None, play_next: false, speed: 1.0, opened: Default::default(), menu: Spring::dialog(0.0), menu_open: false, query: String::new(), selected: vec![], context: None, context_m: Spring::dialog(0.0), context_open: false, learned: Default::default(), shelf: shelf.into() }
     }
 
     fn puzzle(ctx: &Ctx) -> String { ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string() }
@@ -1175,7 +1172,7 @@ impl Page {
 
     /// How long the case takes, large, beside what the others of its set do; nothing until it was trained.
     fn pace_view(&self, ui: &mut Ui, ctx: &Ctx, c: &Case) {
-        let stats = self.stats.get(ctx, (), || qbix_core::training::stats(&ctx.store));
+        let stats = ctx.stats();
         let Some(mine) = stats.get(&c.id).and_then(|s| s.mean) else { return };
         let others: Vec<f64> = catalog().cases_of_set(&c.set).filter_map(|x| stats.get(&x.id)?.mean).collect();
         let size = 76.0;

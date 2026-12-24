@@ -2,7 +2,7 @@
  * The store-free half of the visual primitives: class names, figures, bars, headings and the viewport hooks. The app
  * reaches them through ui.tsx; the administration (admin/*), which has no store, imports them from here.
  */
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isPhone } from "../../src/client/lib/viewport";
 import { TONE_TEXT, type Tone } from "../../src/client/lib/tone";
 import { ChevronLeft, Ellipsis, Play, Search, Star, X, type LucideIcon } from "lucide-react";
@@ -17,16 +17,16 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { EVENTS, eventInfo } from "../../src/shared/puzzles";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { LANGUAGES, language, onLanguage, setLanguage, tr, type Language } from "../../src/client/i18n";
+import { LANGUAGES, setLanguage, tr, type Language } from "../../src/client/i18n";
+import { useLanguage } from "./language";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-/** The language in use: a component reading it is drawn again when it changes. */
-export const useLanguage = () => useSyncExternalStore(onLanguage, language, language);
-/** The languages, each under its own name: the choice is kept on this device. */
-export function LanguagePicker({ className }: { className?: string }) {
+export { useLanguage };
+/** The languages, each under its own name: the choice is kept on this device. `defaultOpen`, its list is shown at once. */
+export function LanguagePicker({ className, defaultOpen }: { className?: string; defaultOpen?: boolean }) {
   const current = useLanguage(),
     items = LANGUAGES.map((l) => ({ value: l.id, label: l.name }));
   return (
-    <Select items={items} value={current} onValueChange={(v) => void setLanguage(v as Language)}>
+    <Select items={items} value={current} defaultOpen={defaultOpen} onValueChange={(v) => void setLanguage(v as Language)}>
       <SelectTrigger aria-label={tr("Language")} data-action="language" className={className}>
         <SelectValue />
       </SelectTrigger>
