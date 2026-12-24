@@ -601,7 +601,11 @@ impl Page {
                 self.follow(ctx);
             }
             Msg::Choose(id, alg) => {
-                ctx.store.set_learned(&id, true, vec![alg]);
+                // The others it was learned with stay, after it.
+                let mut algs = ctx.store.learned.get(&id).cloned().unwrap_or_default();
+                algs.retain(|a| *a != alg);
+                algs.insert(0, alg);
+                ctx.store.set_learned(&id, true, algs);
                 ctx.changed();
                 self.follow(ctx);
             }
@@ -1421,6 +1425,19 @@ fn written_job(alg: &str, at: Option<(usize, usize)>, hover: Option<usize>, size
 
 #[cfg(test)]
 mod tests {
+    /// One made the main one takes the first place, and what the case was learned with stays.
+    #[test]
+    fn the_main_algorithm_comes_before_the_others() {
+        let mut ctx = super::Ctx::new(qbix_core::store::Store::memory());
+        let mut page = super::Page::new();
+        let algs = |a: &[&str]| a.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        ctx.store.set_learned("PLL T", true, algs(&["R", "U", "F"]));
+        for (main, all) in [("F", ["F", "R", "U"]), ("F", ["F", "R", "U"]), ("U", ["U", "F", "R"])] {
+            let _ = page.update(super::Msg::Choose("PLL T".into(), main.into()), &mut ctx);
+            assert_eq!(ctx.store.learned.get("PLL T"), Some(&algs(&all)));
+        }
+    }
+
     #[test]
     fn written_moves_are_counted_past_their_brackets() {
         let parts = super::written_parts("(U) [R U R' U'] y2 r'2");

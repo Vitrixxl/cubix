@@ -223,7 +223,7 @@ impl Page {
                     let ready = self.username.as_ref().is_some_and(|n| n.len() >= 3);
                     stacked(ui, t("Username"), None, |ui| field_row(ui, &t("Username"), name, t("Change"), ready, Msg::Username, Msg::SaveUsername, out));
                     self.server_line(ui, ctx, out);
-                    kit::line(t("Sign out")).sub(t("Your data stays on this device.")).right(|ui| if kit::button(Look::Soft, Some(icon::LOG_OUT), t("Sign out"), true).show(ui).clicked() { out.push(Msg::SignOut) }).show(ui);
+                    kit::line(t("Sign out")).sub(t("Your data stays in your account.")).right(|ui| if kit::button(Look::Soft, Some(icon::LOG_OUT), t("Sign out"), true).show(ui).clicked() { out.push(Msg::SignOut) }).show(ui);
                     kit::line(t("Delete account")).sub(t("Removes your synced data, for good, on every device.")).right(|ui| if kit::button(Look::Danger, None, t("Delete"), true).show(ui).clicked() { out.push(Msg::AskDelete(true)) }).show(ui);
                 } else {
                     kit::line(t("Not signed in")).sub(t("Your solves stay on this device. Sign in from the profile to keep them everywhere.")).show(ui);

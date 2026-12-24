@@ -186,6 +186,8 @@ struct Told {
 
 /// How long a record's confetti falls, in seconds.
 const PARTY: f32 = 2.4;
+/// The most cubes of a Multi-Blind attempt, as the server takes them (src/client/lib/wca.ts).
+const CUBES: usize = 40;
 /// How much larger the time is while it runs.
 const GROWN: f32 = 1.14;
 
@@ -276,7 +278,7 @@ impl Page {
     fn next_scramble(&mut self, ctx: &Ctx) -> Task<Msg> {
         self.asked += 1;
         let (asked, c, seed) = (self.asked, Self::context(ctx).clone(), self.seed ^ qbix_core::store::now_ms().rotate_left(23) ^ self.asked);
-        let count: usize = if c.solve_mode == "multi-blind" { self.cubes.parse().unwrap_or(2).clamp(2, 60) } else { 1 };
+        let count: usize = if c.solve_mode == "multi-blind" { self.cubes.parse().unwrap_or(2).clamp(2, CUBES) } else { 1 };
         Task::perform(crate::ctx::spawn(move || {
             let one = |s: u64| qbix_core::scramble::practice(&c, s).unwrap_or_else(|| qbix_core::scramble(&qbix_core::scramble::competition_event(&c), s));
             if count == 1 { one(seed) } else { (0..count as u64).map(|i| one(seed.wrapping_add(i * 7919))).collect::<Vec<_>>().join("\n") }
@@ -583,7 +585,7 @@ impl Page {
             }
             Msg::Cubes(s) => {
                 self.cubes = s.chars().filter(char::is_ascii_digit).take(2).collect();
-                if self.timer.phase != Phase::Running && self.cubes.parse::<usize>().is_ok_and(|n| (2..=60).contains(&n)) { task = self.next_scramble(ctx) }
+                if self.timer.phase != Phase::Running && self.cubes.parse::<usize>().is_ok_and(|n| (2..=CUBES).contains(&n)) { task = self.next_scramble(ctx) }
             }
             Msg::Solved(s) => self.solved = s.chars().filter(char::is_ascii_digit).take(2).collect(),
             Msg::SaveMulti => {
