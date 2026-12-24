@@ -1741,6 +1741,13 @@ fn beside<R>(ui: &mut Ui, label: String, f: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// A solve in a list, a card: its number, its time (with a mark when it has a comment), the average of five ending there.
 fn solve_row(ui: &mut Ui, i: usize, s: &Solve, colour: Color, ao5: Option<f64>, commented: bool, number: f32) -> bool {
+    // Out of sight, it only keeps its place.
+    let size = vec2(ui.available_width(), 44.0);
+    if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, size)) {
+        ui.allocate_exact_size(size, Sense::hover());
+        ui.add_space(6.0);
+        return false;
+    }
     let mut bits = vec![Bit::Paint(vec2(number, 16.0), Box::new({
         let n = format!("{}", i + 1);
         move |p: &egui::Painter, r: Rect| { crate::press::label_at(p, r.left_center(), Align2::LEFT_CENTER, n, 13.0, 400, ink3()); }

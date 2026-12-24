@@ -138,6 +138,7 @@ impl<'a> Line<'a> {
             return false;
         }
         if words_s.y > 0.0 { ui.data_mut(|d| d.insert_temp(kind, row_h)); }
+        let (row_h, mut tall) = (if words_s.y > 0.0 { row_h } else { kept }, 0.0f32);
         ui.add_space(pad);
         let (rect, _) = ui.allocate_exact_size(vec2(card.width(), row_h), Sense::hover());
         let rect = rect.shrink2(vec2(14.0, 0.0));
@@ -146,6 +147,7 @@ impl<'a> Line<'a> {
         if let Some(lead) = self.lead {
             let (_, used) = place(ui, Rect::from_min_size(egui::pos2(x, cy - lead_s.y / 2.0), vec2(width, lead_s.y.max(1.0))), Align::Min, |ui| ui.horizontal(lead));
             remembered(ui, keys[0], Some(used));
+            tall = tall.max(used.y);
             x += lead_s.x + 12.0;
         }
         let right_x = if has_right { rect.right() - right_s.x } else { rect.right() + 12.0 };
@@ -164,6 +166,7 @@ impl<'a> Line<'a> {
                 })
             });
             remembered(ui, keys[2], Some(used));
+            tall = tall.max(used.y);
         }
         let words = (right_x - 12.0 - x).max(40.0);
         let (_, used) = place(ui, Rect::from_min_size(egui::pos2(x, cy - words_s.y / 2.0), vec2(words, words_s.y.max(1.0))), Align::Min, |ui| {
@@ -172,6 +175,8 @@ impl<'a> Line<'a> {
             if let Some(s) = self.sub { tx(ui, s, 13.0, 400, ink3()); }
         });
         remembered(ui, keys[1], Some(vec2(words, used.y)));
+        // The first of its kind tells the ones after it how tall they are: those out of sight are not laid out even once.
+        if kept <= 0.0 { ui.data_mut(|d| d.insert_temp(kind, tall.max(used.y))); }
         // After the whole row, whichever of its parts was drawn last.
         ui.advance_cursor_after_rect(rect);
         ui.add_space(pad);
