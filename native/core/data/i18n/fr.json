@@ -604,5 +604,11 @@
  "Candy": "Bonbon",
  "Moss": "Mousse",
  "Ink": "Encre",
- "Your {0} record": "Ton record en {0}"
+ "Your {0} record": "Ton record en {0}",
+ "[A, B] is A, B, then A and B undone: A B A' B'. [A: B] is A, B, then A undone: A B A'.": "[A, B] veut dire A, B, puis A et B défaits : A B A' B'. [A: B] veut dire A, B, puis A défait : A B A'.",
+ "(x, y) turns the top layer by x and the bottom layer by y, in twelfths of a turn (one small wedge); positive is clockwise, negative counter-clockwise.": "(x, y) tourne la couche du haut de x et celle du bas de y, en douzièmes de tour (un petit coin) ; positif dans le sens horaire, négatif dans l’autre.",
+ "/ turns the right half of the puzzle a half turn. It only works when both layers line up along the slice.": "/ tourne la moitié droite du puzzle d’un demi-tour. Ça ne marche que si les deux couches sont alignées sur la tranche.",
+ "R++ and R-- turn everything but the left part two fifths of a turn (D++ and D-- the same for everything but the top); U and U' turn the top face a fifth of a turn. Each scramble line ends with a U.": "R++ et R-- tournent tout sauf la partie gauche de deux cinquièmes de tour (D++ et D-- de même, tout sauf le haut) ; U et U' tournent la face du dessus d’un cinquième. Chaque ligne du mélange finit par un U.",
+ "UR, DR, DL and UL put the pin of that corner up; U, R, D, L two pins on a side; ALL every pin. The number then turns those dials by that many hours, + clockwise, - counter-clockwise.": "UR, DR, DL et UL lèvent la broche de ce coin ; U, R, D et L les deux broches d’un côté ; ALL toutes. Le nombre tourne ensuite ces cadrans d’autant d’heures, + dans le sens horaire, - dans l’autre.",
+ "y2 turns the clock over to work on its back; the moves after it are read on that side.": "y2 retourne l’horloge pour travailler au dos ; les mouvements qui suivent se lisent de ce côté."
 }

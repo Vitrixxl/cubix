@@ -1399,7 +1399,7 @@ impl Page {
                 } else { 0.0 },
             };
             // On the desktop what is told stands beside the time.
-            return if phone { foot + self.foot(ctx) + 40.0 + self.digits(ctx) * 0.74 + 30.0 + words } else { foot + self.foot(ctx) + 26.0 + self.digits(ctx) * 0.74 + 30.0 + if self.acts(ctx) == Kind::Steps { words } else { 0.0 } };
+            return if phone { foot + self.foot(ctx) + 40.0 + self.digits(ctx) * 0.74 + 30.0 + words } else { foot + self.foot(ctx) + 26.0 + self.digits(ctx) * 0.74 + 30.0 + if self.acts(ctx) == Kind::Steps { words } else if Self::narrow(ctx) && self.acts(ctx) != Kind::Average { 60.0 } else { 0.0 } };
         }
         match (self.acts(ctx), module) {
             (Kind::Blind, _) => foot + 56.0 + 22.0 + if !self.revealed { 0.0 } else if Self::low(ctx) { 88.0 } else { 196.0 },
@@ -1427,11 +1427,17 @@ impl Page {
     /// A window lower than a page is made for, a phone on its side: smaller digits, one row to press, no options to change.
     fn low(ctx: &Ctx) -> bool { !ctx.phone && ctx.height < 520.0 }
 
+    /// A window where the buttons under a time reach beneath the words beside it, a tablet upright: the words end above them.
+    fn narrow(ctx: &Ctx) -> bool { !ctx.phone && !Self::low(ctx) && ctx.width < 1000.0 }
+
     /// How large a try's time is written.
     fn digits(&self, ctx: &Ctx) -> f32 {
         let alone = self.acts(ctx) == Kind::Average;
         if Self::low(ctx) { return if alone { 96.0 } else { 64.0 } }
-        if ctx.phone { if alone { (ctx.height * 0.176).clamp(92.0, 152.0) } else { (ctx.height * 0.115).clamp(64.0, 100.0) } } else if alone { (ctx.height * 0.26).clamp(130.0, 260.0) } else { (ctx.height * 0.19).clamp(110.0, 190.0) }
+        if ctx.phone { if alone { (ctx.height * 0.176).clamp(92.0, 152.0) } else { (ctx.height * 0.115).clamp(64.0, 100.0) } } else {
+            // What is told stands beside them: a window higher than wide, a tablet, keeps it its room.
+            if alone { (ctx.height * 0.26).clamp(130.0, 260.0) } else { (ctx.height * 0.19).clamp(110.0, 190.0) }.min(ctx.width * 0.16)
+        }
     }
 
     /// The setup, a question at a time: how the puzzle is solved, what to learn in that method, how long a day. Its
@@ -1571,7 +1577,8 @@ impl Page {
     }
 
     /// How high the number of cases due stands over the controls.
-    fn review_rest(ctx: &Ctx) -> f32 { (ctx.height * 0.17).clamp(90.0, 150.0) + 76.0 }
+    fn review_rest(ctx: &Ctx) -> f32 { if Self::low(ctx) { 72.0 } else { Self::review_size(ctx) + 76.0 } }
+    fn review_size(ctx: &Ctx) -> f32 { if Self::low(ctx) { return 64.0 } (ctx.height * 0.17).clamp(90.0, 150.0) }
 
     /// Review: the cases due today; started, each one as in Cases.
     fn review_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
@@ -1583,14 +1590,16 @@ impl Page {
         let said = if n == 0 { t("Every learned case is fresh. Come back tomorrow.") } else { qbix_core::i18n::plural(n, "case to review today", "cases to review today") };
         {
             let edge = ui.available_rect_before_wrap().bottom() - Self::review_rest(ctx);
-            let size = Self::review_rest(ctx) - 76.0;
+            let (size, low) = (Self::review_size(ctx), Self::low(ctx));
             // Over its button, wherever that is.
             let x = if ctx.phone { ui.max_rect().left() } else { ui.max_rect().center().x - ui.max_rect().width().min(600.0) / 2.0 };
-            let y = edge + 24.0 + size * 0.37;
+            let y = edge + if low { 12.0 } else { 24.0 } + size * 0.37;
             kit::digits(ui, pos2(x, y), &n.to_string(), size, false, ink);
             block::over(edge + 40.0, || {
                 let g = crate::press::galley(ui, said, 17.0, 500, ink3(), ui.max_rect().width());
-                ui.painter().galley(pos2(x, y + size * 0.37 + 14.0), g, egui::Color32::WHITE);
+                // Under the figure, or beside it where the window is low.
+                let at = if low { pos2(x + kit::digits_width(ui, &n.to_string(), size, false) + 20.0, y + size * 0.37 + 4.0 - g.size().y) } else { pos2(x, y + size * 0.37 + 14.0) };
+                ui.painter().galley(at, g, egui::Color32::WHITE);
             });
         }
         // What they are made of keeps over the colour.
@@ -1615,9 +1624,10 @@ impl Page {
             let top = by_set.iter().map(|x| x.1).max().unwrap_or(1) as f32;
             kit::column(ui, 6.0, |ui| for (set, n) in by_set {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), egui::Sense::hover());
-                let bar = Rect::from_min_size(rect.min, vec2((rect.width() - 44.0) * (0.34 + 0.66 * n as f32 / top), rect.height()));
+                // As long as its share, and as its name at least.
+                let name = crate::press::galley1(ui, t(&set), 16.0, 600, on_shade(SHADES[2]), rect.width() - 72.0);
+                let bar = Rect::from_min_size(rect.min, vec2(((rect.width() - 44.0) * (0.34 + 0.66 * n as f32 / top)).max(name.size().x + 28.0), rect.height()));
                 ui.painter().rect_filled(bar, 0.0, shade_of(SHADES[2]));
-                let name = crate::press::galley1(ui, t(&set), 16.0, 600, on_shade(SHADES[2]), bar.width() - 24.0);
                 ui.painter().galley(pos2(bar.left() + 14.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
                 crate::press::label_at(ui.painter(), pos2(bar.right() + 10.0, bar.center().y), egui::Align2::LEFT_CENTER, n, 16.0, 600, ink3());
             });
@@ -1721,7 +1731,7 @@ impl Page {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             tx(ui, name, 18.0, 600, ink3());
-            tx(ui, alg, if ctx.phone || Self::low(ctx) { 22.0 } else if ui.available_width() < 620.0 { 28.0 } else { 36.0 }, 600, ink());
+            tx(ui, alg, if ctx.phone || Self::low(ctx) || ui.available_width() < 420.0 { 22.0 } else if ui.available_width() < 620.0 { 28.0 } else { 36.0 }, 600, ink());
         });
     }
 
@@ -1828,8 +1838,11 @@ impl Page {
     /// Whether the try just made was the last one asked: what comes next is the end.
     fn last_one(&self, ctx: &Ctx) -> bool { self.ended || self.reached(ctx) }
 
+    /// Whether it is pressed with a finger, a tablet as wide as a desktop's window too: what to press is said so.
+    fn touched(ctx: &Ctx) -> bool { ctx.phone || crate::ctx::android() }
+
     fn next_hint(&self, ctx: &Ctx) -> String {
-        t(match (self.last_one(ctx), ctx.phone) {
+        t(match (self.last_one(ctx), Self::touched(ctx)) {
             (false, true) => "Tap for the next one",
             (false, false) => "Press Space for the next one",
             (true, true) => "Tap to finish",
@@ -1842,9 +1855,9 @@ impl Page {
             _ if self.goes_on() => self.next_hint(ctx),
             Phase::Holding => t("Keep holding…"),
             Phase::Ready => t("Release to start"),
-            Phase::Running if ctx.phone => t("Tap to stop"),
+            Phase::Running if Self::touched(ctx) => t("Tap to stop"),
             Phase::Running => t("Any key to stop"),
-            _ if ctx.phone => t("Hold, then release to start"),
+            _ if Self::touched(ctx) => t("Hold, then release to start"),
             _ => t("Hold Space, release to start"),
         }
     }
@@ -2698,7 +2711,10 @@ impl Page {
         let size = full.min(100.0 * room.width() / kit::digits_width(ui, &b.digits, 100.0, b.running).max(1.0));
         let y = edge + 26.0 + full * 0.37;
         swap(ui, "digits", b.key, edge, cut, |ui| kit::digits(ui, pos2(room.left(), y), &b.digits, size, b.running, colour));
-        let aside = Self::aside(ctx, room, full);
+        // The words after a try keep off a time longer than most; while it runs nothing moves, they only leave it the room.
+        let (aside, end) = (Self::aside(ctx, room, full), room.left() + kit::digits_width(ui, &b.digits, size, b.running) + 24.0);
+        let hidden = !ctx.phone && b.running && end > aside;
+        let aside = if b.running { aside } else { aside.max(end) };
         let steps = Self::steps_room(ctx, room, b.share, aside, edge, room.bottom()).filter(|_| !b.tries.is_empty());
         let words = if ctx.phone { Rect::from_min_max(pos2(room.left(), y + full * 0.37 + 12.0), pos2(room.right(), b.foot - 12.0)) } else { Rect::from_min_max(pos2(aside, edge + 24.0), pos2(steps.map_or(room.right(), |r| r.left() - 40.0), room.bottom())) };
         // On a phone they come from behind the buttons as the colour rises.
@@ -2717,7 +2733,7 @@ impl Page {
             }).1.y
         }));
         // What to press is read whatever is under it: a time runs without its colour.
-        let Some((text, strong)) = b.hint.filter(|_| used < 1.0 || !Self::low(ctx)) else { return };
+        let Some((text, strong)) = b.hint.filter(|_| !hidden && (used < 1.0 || !Self::low(ctx))) else { return };
         let at = words.min + vec2(0.0, if used > 1.0 { used + 8.0 } else { 0.0 });
         swap(ui, "hint", (&text, (at.y - edge).round() as i32), edge, cut, |ui| block::split(&ui.painter().with_clip_rect(clip), |p| {
             let g = crate::press::galley(ui, text.clone(), 15.0, if strong { 600 } else { 500 }, if strong { acc_ink() } else { ink3() }, words.width());
@@ -2790,7 +2806,7 @@ impl Page {
         let shown = Self::shown(ctx);
         // With a smart cube, the case is first set up on it: its time runs once it stands there, until it is solved.
         let smart = seconds == 0 && ctx.smart.cube.is_some();
-        let done = if ctx.phone { t("Tap once it is solved") } else { t("Space once it is solved") };
+        let done = if Self::touched(ctx) { t("Tap once it is solved") } else { t("Space once it is solved") };
         self.live_options(ui, ctx, c, false, out);
         let ui = &mut Self::under(ui, "stage");
         // The whole window under them is what is pressed: done, then the next case.

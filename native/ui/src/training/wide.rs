@@ -80,10 +80,11 @@ fn bars(ui: &mut Ui, ids: &[String]) {
     let h = (ui.available_height() / by_set.len().max(1) as f32 - 6.0).clamp(44.0, 64.0);
     kit::column(ui, 6.0, |ui| for (i, (set, n)) in by_set.into_iter().enumerate() {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
-        let bar = Rect::from_min_size(rect.min, vec2((rect.width() - 56.0) * (0.3 + 0.7 * n as f32 / top), h));
         let shade = SHADES[i.min(2)];
+        // As long as its share, and as its name at least.
+        let name = crate::press::galley1(ui, set, 17.0, 600, on_shade(shade), rect.width() - 88.0);
+        let bar = Rect::from_min_size(rect.min, vec2(((rect.width() - 56.0) * (0.3 + 0.7 * n as f32 / top)).max(name.size().x + 32.0), h));
         ui.painter().rect_filled(bar, 0.0, shade_of(shade));
-        let name = crate::press::galley1(ui, set, 17.0, 600, on_shade(shade), bar.width() - 28.0);
         ui.painter().galley(pos2(bar.left() + 16.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
         crate::press::label_at(ui.painter(), pos2(bar.right() + 12.0, bar.center().y), egui::Align2::LEFT_CENTER, n, 20.0, 600, ink2());
     });
