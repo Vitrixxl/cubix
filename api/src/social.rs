@@ -550,6 +550,11 @@ pub fn route(db: &Connection, state: &AppState, method: &str, parts: &[&str], qu
                 return fail(409, "You are already in this group.");
             }
             exec(db, "UPDATE group_members SET role='member',joined_at=? WHERE group_id=? AND user_id=?", params![now(), id, uid])?;
+            // What the group wrote before they came is there to read, but nothing they missed.
+            let read = "INSERT INTO social_reads(conversation_id,user_id,message_id)
+                SELECT c.id,?2,coalesce((SELECT max(id) FROM social_messages m WHERE m.conversation_id=c.id),0) FROM social_conversations c WHERE c.group_id=?1
+                ON CONFLICT(conversation_id,user_id) DO UPDATE SET message_id=excluded.message_id";
+            exec(db, read, params![id, uid])?;
             changed(db, state, id, true)?;
             notify(db, state, &[uid], "groups", json!({}));
             group(db, id, uid)
@@ -636,6 +641,19 @@ mod tests {
         let crate::ws::Message::Text(text) = heard.try_recv().unwrap() else { panic!("not a text") };
         let event = crate::value::parse(&text).unwrap();
         assert!(event["type"] == "group" && event["me"]["groups"][0]["members"] == 2, "{event}");
+    }
+
+    /// Who joins a group reads what was written before, and has missed none of it.
+    #[test]
+    fn a_new_member_has_nothing_unread() {
+        let club = Club::new();
+        club.ask("a", "POST", "conversations/1/messages", json!({"body": "Hello"}));
+        club.db.execute("INSERT INTO group_members(group_id,user_id,role,joined_at) VALUES(1,'i','invited',1)", []).unwrap();
+        club.ask("i", "POST", "groups/1/join", json!({}));
+        let left = |user| club.ask(user, "GET", "me", json!({}))["unread"].as_i64().unwrap();
+        assert_eq!((left("i"), left("b")), (0, 1));
+        club.ask("a", "POST", "conversations/1/messages", json!({"body": "Welcome"}));
+        assert_eq!((left("i"), left("b")), (1, 2));
     }
 
     /// Unread messages are the others', after the last one read, in every conversation; reading again writes nothing.

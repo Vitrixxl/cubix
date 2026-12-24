@@ -697,19 +697,22 @@ fn set_availability(db: &Connection, uid: &str, body: &Value) -> Result<Value> {
     }
     openings.sort_by_key(|opening| (opening.0, opening.1));
     let mut changes = Vec::new();
-    for o in body["overrides"].items().iter().take(1000) {
+    for o in body["overrides"].items().iter().take(10_000) {
         let (Some(day), Some((start, end)), Some(open)) = (date(&o["date"]), minutes_of_day(o), o["open"].as_bool()) else { return Err(ApiError::validation()) };
         let day = day.to_string();
         let change = json!({"date": day, "start": start, "end": end, "open": open});
         changes.push((day, start, change));
     }
     changes.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    // The apps send the days gone by too: past what is kept, the oldest go.
+    changes.drain(..changes.len().saturating_sub(1000));
     let mut off = Vec::new();
-    for day in list("daysOff", 400)? {
+    for day in list("daysOff", 10_000)? {
         off.push(date(day).ok_or_else(ApiError::validation)?.to_string());
     }
     off.sort_unstable();
     off.dedup();
+    off.drain(..off.len().saturating_sub(400));
     let openings = Value::list(openings.into_iter().map(|opening| opening.2)).to_string();
     let changes = Value::list(changes.into_iter().map(|change| change.2)).to_string();
     let sql = "UPDATE coaches SET timezone=?,session_minutes=?,windows=?,days_off=?,overrides=? WHERE user_id=?";
@@ -1579,6 +1582,11 @@ mod tests {
             body[key] = bad;
             assert_eq!(status(set_availability(&db, "c", &body)), 422, "{key}");
         }
+        // Years of days gone by, which the apps send too: the latest are kept.
+        let mut body = body.clone();
+        body["daysOff"] = Value::list((0..500).map(|i| Value::from(format!("20{:02}-{:02}-{:02}", 10 + i / 336, i / 28 % 12 + 1, i % 28 + 1))));
+        let kept = set_availability(&db, "c", &body).unwrap();
+        assert_eq!((kept["daysOff"].items().len(), kept["daysOff"][399].text()), (400, "2011-06-24"));
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! status, the duration, the client IP, a truncated user agent and the account id are kept:
 //! never headers, tokens, query strings or bodies.
 use crate::{
-    accounts::{DAY_MS, now},
+    accounts::{DAY_MS, count, now},
     db::{Db, add_column, cell, exec},
     error::Result,
     traffic::key,
@@ -40,6 +40,8 @@ const SEEN_EVERY_MS: i64 = 60_000;
 const PRUNE_ROWS: usize = 10_000;
 const BATCH: usize = 2000;
 const QUEUE: usize = 20_000;
+/// The most addresses whose visits are counted in a day.
+const IPS_A_DAY: i64 = 50_000;
 
 /// Every kind a request can be classified as, the important ones first.
 pub const KINDS: [&str; 14] = [
@@ -494,7 +496,17 @@ fn write(db: &Connection, batch: Batch) -> Result<Vec<Value>> {
             ON CONFLICT(day,ip) DO UPDATE SET requests=requests+excluded.requests,errors=errors+excluded.errors,
             server_errors=server_errors+excluded.server_errors,limited=limited+excluded.limited,
             first_at=min(first_at,excluded.first_at),last_at=max(last_at,excluded.last_at)")?;
+        // One host has billions of IPv6 addresses: past so many in a day, no other gets a row of its own.
+        let mut room = HashMap::new();
         for ((day, ip), t) in &batch.traffic {
+            if !room.contains_key(day) {
+                room.insert(day, IPS_A_DAY - count(&tx, "SELECT count(*) n FROM traffic_daily WHERE day=?", [day])?);
+            }
+            let room = room.entry(day).or_insert(0);
+            if *room <= 0 && count(&tx, "SELECT count(*) n FROM traffic_daily WHERE day=? AND ip=?", [day, ip])? == 0 {
+                continue;
+            }
+            *room -= 1;
             traffic.execute(params![
                 day,
                 ip,

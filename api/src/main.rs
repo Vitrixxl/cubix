@@ -495,7 +495,9 @@ async fn route(state: &'static AppState, req: Req) -> Res {
     if res.status() == StatusCode::SWITCHING_PROTOCOLS {
         return res;
     }
-    set(&mut res, header::CACHE_CONTROL, "no-store");
+    // Another picture has another name: one already fetched is never asked for again.
+    let picture = res.status() == StatusCode::OK && matches!(segments[..], ["api", "avatars", _]);
+    set(&mut res, header::CACHE_CONTROL, if picture { "public, max-age=31536000, immutable" } else { "no-store" });
     if open {
         set(&mut res, header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
         set(&mut res, header::ACCESS_CONTROL_EXPOSE_HEADERS, "*");
