@@ -626,8 +626,8 @@ static PHONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 pub fn phone() -> bool { PHONE.load(std::sync::atomic::Ordering::Relaxed) }
 pub fn set_phone(on: bool) { PHONE.store(on, std::sync::atomic::Ordering::Relaxed) }
 
-/// Whether a finger presses, however wide the window is: a tablet, a computer whose screen was touched.
-pub fn touched(ui: &Ui) -> bool { phone() || crate::ctx::android() || cfg!(target_os = "ios") || ui.input(|i| i.has_touch_screen()) }
+/// Whether a finger presses, however wide the window is: a phone, a tablet, a computer whose screen was touched.
+pub fn touched(ui: &Ui) -> bool { crate::ctx::android() || cfg!(target_os = "ios") || ui.input(|i| i.has_touch_screen()) }
 /// What says how to time a solve, by what presses: a finger, or a key.
 pub fn pad_hint(ui: &Ui, phase: Phase) -> String {
     t(match (phase, touched(ui)) {

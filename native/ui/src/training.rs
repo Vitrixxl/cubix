@@ -2058,7 +2058,7 @@ impl Page {
     }
 
     /// After a try, a press brings the next case instead of starting a time: what the pad says and lights.
-    fn goes_on(&self) -> bool { self.timer.phase == Phase::Stopped && self.revealed }
+    pub fn goes_on(&self) -> bool { self.timer.phase == Phase::Stopped && self.revealed }
 
     /// Whether the try just made was the last one asked: what comes next is the end.
     fn last_one(&self, ctx: &Ctx) -> bool { self.ended || self.reached(ctx) }

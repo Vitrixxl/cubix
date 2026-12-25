@@ -1000,10 +1000,12 @@ impl Page {
         // Under two lines of scramble on a phone, one on the desktop: the steps need not make room when it comes.
         let used = used.y.max(top + if phone { 60.0 } else { 39.0 });
         let steps = Rect::from_min_max(pos2(room.left(), room.top() + used + 26.0), pos2(room.right(), edge));
-        // A tap on a step, too short to be a hold, opens its solve: the one it began on, the steps sinking with the colour.
+        // A tap on a step, too short to be a hold, opens its solve, as a click does: the one it began on, the steps sinking
+        // with the colour.
         let (tapped, touched) = (egui::Id::unique("step-tapped"), self.steps(ui, ctx, steps));
-        if began { ui.data_mut(|d| { d.insert_temp(tapped, touched); }) }
-        if ended && self.timer.phase == Phase::Holding && self.timer.inspection_elapsed(self.now).is_none() && let Some(id) = ui.data(|d| d.get_temp::<Option<i64>>(tapped)).flatten() { out.push(Msg::Drawer(Some(Pane::Solve(id)))) }
+        let still = matches!(self.timer.phase, Phase::Idle | Phase::Stopped);
+        if began { ui.data_mut(|d| { d.insert_temp(tapped, touched.filter(|_| still)); }) }
+        if ended && (still || self.timer.phase == Phase::Holding && self.timer.inspection_elapsed(self.now).is_none()) && let Some(id) = ui.data(|d| d.get_temp::<Option<i64>>(tapped)).flatten() { out.push(Msg::Drawer(Some(Pane::Solve(id)))) }
         // The verdict and the averages lie on the colour, and come and go with it.
         let (by, k) = (block::edge() - edge, self.aside.value.clamp(0.0, 1.0));
         if k > 0.01 && self.risen.get() > 0.02 && self.timer.phase != Phase::Running {

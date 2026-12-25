@@ -520,6 +520,11 @@ impl App {
         self.before.draw(ui.ctx());
         // The page may have asked its colour elsewhere: it goes there.
         self.moving |= self.stand.restless();
+        // A mouse or a touchpad never starts a time, wherever it presses: a key, a finger or a cube does. It still stops one.
+        if !events.iter().any(|e| matches!(e, egui::Event::Touch { .. })) && !ui.input(|i| i.any_touches()) {
+            let goes = self.running() || self.section == Section::Training && self.training.goes_on();
+            out.retain(|m| !m.releases() && (goes || !m.presses()));
+        }
         // What a press did counts from the press, the rest from when it was let go.
         let button = |down: bool| events.iter().rposition(|e| matches!(e, egui::Event::PointerButton { pressed, .. } if *pressed == down)).map(when);
         let (pressed, released) = (button(true), button(false));
@@ -548,6 +553,16 @@ impl App {
             Section::Timer => self.timer.running() || self.timer.busy(),
             Section::Training => self.training.running() || self.training.busy(),
             Section::Challenges => self.challenges.timing() || self.challenges.tournaments.timing(),
+            _ => false,
+        }
+    }
+
+    /// Whether a time counts on the page shown: a press stops it.
+    fn running(&self) -> bool {
+        match self.section {
+            Section::Timer => self.timer.running(),
+            Section::Training => self.training.running(),
+            Section::Challenges => self.challenges.running(),
             _ => false,
         }
     }
@@ -1300,6 +1315,12 @@ impl Message {
         use challenges::Msg::Tournaments;
         matches!(self, Message::Timer(timer::Msg::Press) | Message::Training(training::Msg::Press) | Message::Challenges(challenges::Msg::Press | Tournaments(tournaments::Msg::Press)))
     }
+
+    /// Whether it is one let go of: the time held for starts there.
+    fn releases(&self) -> bool {
+        use challenges::Msg::Tournaments;
+        matches!(self, Message::Timer(timer::Msg::Release) | Message::Training(training::Msg::Release) | Message::Challenges(challenges::Msg::Release | Tournaments(tournaments::Msg::Release)))
+    }
 }
 
 fn palette_field() -> egui::Id { egui::Id::unique("palette-field") }
@@ -1363,9 +1384,16 @@ mod tests {
 
         fn press(&mut self, key: Key) { self.key(key, Modifiers::NONE) }
 
-        fn touch(&mut self, pressed: bool) {
+        fn click(&mut self, pressed: bool) {
             let pos = pos2(self.size.x / 2.0, self.size.y * 0.5);
             self.frame([Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }])
+        }
+
+        /// A finger, which the window tells as a mouse too.
+        fn touch(&mut self, pressed: bool) {
+            let pos = pos2(self.size.x / 2.0, self.size.y * 0.5);
+            let phase = if pressed { egui::TouchPhase::Start } else { egui::TouchPhase::End };
+            self.frame([Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase, pos, force: None }, Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }])
         }
     }
 
@@ -1381,6 +1409,47 @@ mod tests {
             std::thread::sleep(Duration::from_millis(400));
             w.key(key, modifiers);
             assert!(!w.app.timer.running() && w.app.palette.is_none() && w.egui.memory(|m| m.focused()).is_none(), "after {key:?}");
+        }
+    }
+
+    /// The timer, its inspection, the day's challenge and a training, each on its page: a mouse starts none of them, nor
+    /// lets go of a key held; a finger starts them all, and the mouse stops what runs.
+    #[test]
+    fn a_mouse_never_starts_a_time() {
+        let space = |pressed| Event::Key { key: Key::Space, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        for (section, inspection) in [(Section::Timer, false), (Section::Timer, true), (Section::Challenges, false), (Section::Training, false)] {
+            let mut w = Window::new(section, WIDE);
+            w.app.ctx.store.settings.inspection = inspection;
+            if section == Section::Challenges { w.app.ctx.store.settings.set_pref("challenges.tab", "daily") }
+            if section == Section::Training { let _ = w.app.update(Message::Training(training::Msg::Start(Some("ready:pll-sprint".into())))); }
+            // Its scramble comes from a thread.
+            for _ in 0..60 { w.frame([]) }
+            for _ in 0..3 { for pressed in [true, false] { w.click(pressed); assert!(!w.app.timing(), "{inspection}: a click, down {pressed}") } }
+            // The same place hears a finger.
+            w.touch(true);
+            assert!(w.app.timing(), "a finger, on page {}", section as usize);
+            if inspection { continue }
+            w.frame([Event::PointerGone]);
+            for _ in 0..3 { w.frame([]) }
+            assert!(!w.app.timing());
+            w.touch(false);
+            w.frame([space(true)]);
+            assert!(w.app.timing() && !w.app.running(), "a key held, on page {}", section as usize);
+            for pressed in [true, false] { w.click(pressed); assert!(!w.app.running(), "a click let go of the key") }
+            // Long enough for a page that waits for it.
+            std::thread::sleep(Duration::from_millis(400));
+            w.frame([space(false)]);
+            assert!(w.app.running(), "the key starts it");
+            std::thread::sleep(Duration::from_millis(400));
+            w.click(true);
+            assert!(!w.app.running(), "a click stops it");
+            w.click(false);
+            assert!(!w.app.timing());
+            if section == Section::Training { continue }
+            w.touch(true);
+            std::thread::sleep(Duration::from_millis(400));
+            w.touch(false);
+            assert!(w.app.running(), "a finger starts it");
         }
     }
 
