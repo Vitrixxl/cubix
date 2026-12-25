@@ -2,10 +2,9 @@
  * The landing page's pictures (desktop/assets/landing), all taken headless: the native app on example data, on a computer
  * and on a phone, in each of its mixes of colours; then the social image, the top of the landing page itself.
  *
- *   (cd native && cargo build --release -p qbix-host --bin qbix) && bun desktop/scripts/landing-shots.ts
+ *   (cd native && cargo build --profile quick -p qbix-bench) && bun desktop/scripts/landing-shots.ts
  *
- * It needs what native/shot.sh does (cage, wlr-randr, grim). CHROMIUM: a browser of the system, when Playwright has not
- * downloaded its own.
+ * CHROMIUM: a browser of the system, when Playwright has not downloaded its own.
  */
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -34,8 +33,10 @@ const data = (mix: string) => ({
 async function shot(mix: string, name: string, size: [number, number], scale: number, section: string) {
   const dir = await mkdtemp(join(work, "data-")), png = join(work, `${name}-${mix}.png`);
   await writeFile(join(dir, "qbix.json"), JSON.stringify(data(mix)));
-  const env = { ...process.env, QBIX_PROFILE: "release", QBIX_DATA_DIR: dir, QBIX_INTRO: "2", QBIX_SIZE: size.map((n) => n * scale).join("x"), QBIX_SCALE: String(scale), QBIX_SECTION: section };
-  if (await Bun.spawn(["sh", join(root, "native/shot.sh"), png], { env, stdout: "ignore", stderr: "ignore" }).exited) throw new Error(`No capture of ${name}, ${mix}`);
+  // `--mouse`: without the room Android's bars would have. The same scramble in every mix, which takes a moment to come:
+  // the page shows a slice of each side by side.
+  const bench = [join(root, "native/target/quick/qbix-bench"), "--data", dir, "--size", size.join("x"), "--scale", String(scale), "--mouse", "--env", `QBIX_SECTION=${section}`, "--env", "QBIX_SEED=1", "--out", work, `settle; net 2; settle; shot ${name}-${mix}`];
+  if (await Bun.spawn(bench, { stdout: "ignore", stderr: "inherit" }).exited) throw new Error(`No capture of ${name}, ${mix}`);
   // Whole, and the slice of it shown beside the others' (the first mix is always whole).
   const avif = { quality: 60, effort: 6, chromaSubsampling: "4:4:4" } as const, i = MIXES.findIndex((m) => m.id === mix), { width, height } = await sharp(png).metadata(), { left, right } = slice(i, width);
   await sharp(png).avif(avif).toFile(join(out, `${name}-${mix}.avif`));
