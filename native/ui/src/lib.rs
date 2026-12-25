@@ -520,9 +520,10 @@ impl App {
         self.before.draw(ui.ctx());
         // The page may have asked its colour elsewhere: it goes there.
         self.moving |= self.stand.restless();
-        // A mouse or a touchpad never starts a time, wherever it presses: a key, a finger or a cube does. It still stops one.
+        // A mouse or a touchpad never starts a time nor stops one, wherever it presses: a key, a finger or a cube does. After
+        // a try, it goes on to the next case.
         if !events.iter().any(|e| matches!(e, egui::Event::Touch { .. })) && !ui.input(|i| i.any_touches()) {
-            let goes = self.running() || self.section == Section::Training && self.training.goes_on();
+            let goes = self.section == Section::Training && self.training.goes_on();
             out.retain(|m| !m.releases() && (goes || !m.presses()));
         }
         // What a press did counts from the press, the rest from when it was let go.
@@ -553,16 +554,6 @@ impl App {
             Section::Timer => self.timer.running() || self.timer.busy(),
             Section::Training => self.training.running() || self.training.busy(),
             Section::Challenges => self.challenges.timing() || self.challenges.tournaments.timing(),
-            _ => false,
-        }
-    }
-
-    /// Whether a time counts on the page shown: a press stops it.
-    fn running(&self) -> bool {
-        match self.section {
-            Section::Timer => self.timer.running(),
-            Section::Training => self.training.running(),
-            Section::Challenges => self.challenges.running(),
             _ => false,
         }
     }
@@ -1384,6 +1375,15 @@ mod tests {
 
         fn press(&mut self, key: Key) { self.key(key, Modifiers::NONE) }
 
+        /// Whether a time counts on the page shown.
+        fn running(&self) -> bool {
+            match self.app.section {
+                Section::Timer => self.app.timer.running(),
+                Section::Training => self.app.training.running(),
+                _ => self.app.challenges.running(),
+            }
+        }
+
         fn click(&mut self, pressed: bool) {
             let pos = pos2(self.size.x / 2.0, self.size.y * 0.5);
             self.frame([Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }])
@@ -1413,9 +1413,9 @@ mod tests {
     }
 
     /// The timer, its inspection, the day's challenge and a training, each on its page: a mouse starts none of them, nor
-    /// lets go of a key held; a finger starts them all, and the mouse stops what runs.
+    /// lets go of a key held, nor stops what runs; a finger and a key do.
     #[test]
-    fn a_mouse_never_starts_a_time() {
+    fn a_mouse_never_starts_nor_stops_a_time() {
         let space = |pressed| Event::Key { key: Key::Space, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
         for (section, inspection) in [(Section::Timer, false), (Section::Timer, true), (Section::Challenges, false), (Section::Training, false)] {
             let mut w = Window::new(section, WIDE);
@@ -1434,22 +1434,24 @@ mod tests {
             assert!(!w.app.timing());
             w.touch(false);
             w.frame([space(true)]);
-            assert!(w.app.timing() && !w.app.running(), "a key held, on page {}", section as usize);
-            for pressed in [true, false] { w.click(pressed); assert!(!w.app.running(), "a click let go of the key") }
+            assert!(w.app.timing() && !w.running(), "a key held, on page {}", section as usize);
+            for pressed in [true, false] { w.click(pressed); assert!(!w.running(), "a click let go of the key") }
             // Long enough for a page that waits for it.
             std::thread::sleep(Duration::from_millis(400));
             w.frame([space(false)]);
-            assert!(w.app.running(), "the key starts it");
+            assert!(w.running(), "the key starts it");
             std::thread::sleep(Duration::from_millis(400));
-            w.click(true);
-            assert!(!w.app.running(), "a click stops it");
-            w.click(false);
-            assert!(!w.app.timing());
+            for _ in 0..2 { for pressed in [true, false] { w.click(pressed); assert!(w.running(), "a click, down {pressed}, stopped it") } }
+            w.press(Key::Enter);
+            assert!(!w.app.timing(), "a key stops it");
             if section == Section::Training { continue }
             w.touch(true);
             std::thread::sleep(Duration::from_millis(400));
             w.touch(false);
-            assert!(w.app.running(), "a finger starts it");
+            assert!(w.running(), "a finger starts it");
+            std::thread::sleep(Duration::from_millis(400));
+            w.touch(true);
+            assert!(!w.running(), "a finger stops it");
         }
     }
 
