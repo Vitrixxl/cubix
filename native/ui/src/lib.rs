@@ -11,8 +11,8 @@ mod challenges;
 mod charts;
 mod ctx;
 #[cfg(target_os = "android")]
-pub use ctx::set_activity;
-pub use ctx::as_android;
+pub use ctx::{read_system, set_activity};
+pub use ctx::{as_android, set_bars};
 mod cube3d;
 mod devices;
 mod diagram;
@@ -210,8 +210,9 @@ pub struct App {
 /// The system's dark mode as a platform without it in the window reports it (Android): 0 not said, 1 light, 2 dark.
 static SYSTEM_DARK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// Tells the app the system's mode, from a platform that watches it itself (Android's configuration).
-pub fn system_dark(dark: bool) { SYSTEM_DARK.store(if dark { 2 } else { 1 }, Ordering::Relaxed) }
+/// Tells the app the system's mode, from a platform that watches it itself (Android's activity).
+#[cfg(target_os = "android")]
+fn system_dark(dark: bool) { SYSTEM_DARK.store(if dark { 2 } else { 1 }, Ordering::Relaxed) }
 
 impl Default for App {
     fn default() -> Self { Self::new() }

@@ -97,12 +97,28 @@ fn afloat<R>(ui: &mut Ui, rect: Rect, clip: Rect, f: impl FnOnce(&mut Ui) -> R) 
 }
 
 /// The room the system's bars take at the top and the bottom of a phone (the status bar, the gesture line), where
-/// nothing is pressed: Android's, the iPhone's as it says (its notch, its home line), a phone-sized window's margins.
-fn bars(ui: &Ui, phone: bool) -> (f32, f32) {
-    if !phone { return (0.0, 0.0) }
-    if crate::ctx::android() { return (40.0, 18.0) }
+/// nothing is pressed: Android's (its buttons, or the line of its gestures), the iPhone's as it says (its notch, its home
+/// line), a phone-sized window's margins.
+fn bars(ui: &Ui) -> (f32, f32) {
+    if crate::ctx::android() {
+        let [_, top, _, foot] = crate::ctx::bars(ui.ctx());
+        return ((top + 8.0).max(40.0), if foot > 0.0 { foot + 8.0 } else { 18.0 })
+    }
     let (whole, safe) = (ui.ctx().viewport_rect(), ui.ctx().content_rect());
     ((safe.top() - whole.top()).max(0.0) + 12.0, (whole.bottom() - safe.bottom()).max(0.0) + 16.0)
+}
+
+/// A wide window but for what Android's bars cover of it, on any of its sides: what is pressed keeps its margins from the
+/// buttons, and clears the rest.
+fn clear(ui: &Ui, window: Rect) -> Rect {
+    let [left, top, right, foot] = crate::ctx::bars(ui.ctx());
+    let past = |bar: f32, margin: f32| (bar + 4.0 - margin).max(0.0);
+    Rect::from_min_max(window.min + vec2(past(left, 40.0), past(top, if low(window) { 8.0 } else { 26.0 })), window.max - vec2(past(right, 40.0), foot))
+}
+
+thread_local! {
+    /// Whether a phone's sheet stands over the window's foot, in the frame drawn.
+    static SHEET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether a wide window has little height (a phone lying down): the frame around the page keeps closer to its sides.
@@ -156,6 +172,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     // The whole window, under the notch and the home line too; what is placed in it keeps clear of them.
     let window = ui.ctx().viewport_rect();
     fill(ui.painter(), window, 0.0, ground());
+    SHEET.set(false);
     let View { title, lead, tabs, tools, body, drawer, overlay, more: about, solo, say, block, .. } = view;
     let e = motion.enter.clamp(0.0, 1.0);
     let mut pen = turn.frame(ui, window, e);
@@ -177,8 +194,9 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     if solo {
         stand.draw(ui.painter(), window, &block, 0.0, turn.fresh());
         block::set_start_room(ui, None);
-        let (top, bottom, sides) = if !phone { (if low(window) { 12.0 } else { 30.0 }, 24.0, 40.0) } else if crate::ctx::android() { (40.0, 30.0, 20.0) } else { (12.0, 16.0, 20.0) };
-        let rect = Rect::from_min_max(window.min + vec2(sides, top), window.max - vec2(sides, bottom));
+        let (top, bottom, sides) = if !phone { (if low(window) { 12.0 } else { 30.0 }, 24.0, 40.0) } else if crate::ctx::android() { (bars(ui).0, bars(ui).1 + 12.0, 20.0) } else { (12.0, 16.0, 20.0) };
+        let room = if phone { window } else { clear(ui, window) };
+        let rect = Rect::from_min_max(room.min + vec2(sides, top), room.max - vec2(sides, bottom));
         show(ui, rect, out);
         pen.end(Part::Tabs);
         // A training on its own has no navigation: at the end of its top line, what was there covered by the ground.
@@ -189,7 +207,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             area(ui, r, window, |ui| n.show(ui, r, telling, out));
         }
     } else if phone {
-        let (top, bottom) = bars(ui, true);
+        let (top, bottom) = bars(ui);
         let l = lay(window, true, bottom, block.start, !tools.is_empty() || !tabs.is_empty());
         stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh());
         block::set_start_room(ui, l.start);
@@ -233,11 +251,12 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         sheet = drawer;
     } else {
         // What a page opens over itself comes as a dialog: the page keeps all its room.
-        let l = lay(window, false, 0.0, block.start, false);
+        let clear = clear(ui, window);
+        let l = lay(clear, false, 0.0, block.start, false);
         stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh());
         block::set_start_room(ui, l.start);
-        let top = window.top() + if low(window) { 8.0 } else { 26.0 };
-        let head = Rect::from_min_max(pos2(window.left() + 40.0, top), pos2(window.right() - 40.0, top + 40.0));
+        let top = clear.top() + if low(window) { 8.0 } else { 26.0 };
+        let head = Rect::from_min_max(pos2(clear.left() + 40.0, top), pos2(clear.right() - 40.0, top + 40.0));
         let said = words(ui, "", say.as_deref(), head.width(), 0.0, told);
         let under = said.first().map_or(0.0, |g| g.size().y + 4.0);
         let gap = if low(window) { 8.0 } else { 14.0 };
@@ -245,7 +264,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         // the next one.
         let row = Rect::from_min_size(pos2(head.left(), head.bottom() + gap + under), vec2(head.width(), 40.0));
         let row = (!tabs.is_empty() && window.width() < 900.0 && window.height() > window.width()).then_some(row);
-        show(ui, Rect::from_min_max(pos2(window.left() + 40.0, row.map_or(head.bottom() + under, |r| r.bottom()) + gap), pos2(window.right() - 40.0, l.floor)), out);
+        show(ui, Rect::from_min_max(pos2(head.left(), row.map_or(head.bottom() + under, |r| r.bottom()) + gap), pos2(head.right(), l.floor)), out);
         pen.end(Part::Body);
         if changing { strip(ui, window, l.nav.top() - 14.0, tone) }
         pen.end(Part::Strip);
@@ -370,6 +389,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     }
     if let Some(d) = opened { drawer_dialog(ui, window, d, motion.drawer, out) }
     if let Some(o) = overlay { area(ui, window, window, |ui| o(ui, out)) }
+    // The system's icons are read on what is under them: the page, its colour, or the sheet over them.
+    crate::ctx::system_icons(block::over(window.top() + 12.0, is_dark), if SHEET.get() { is_dark() } else { block::over(window.bottom() - 12.0, is_dark) });
 }
 
 /// What is under the controls from `top` down, while its colour changes: `tone` of the page's.
@@ -572,6 +593,7 @@ fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f3
 fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, out: &mut Vec<M>) {
     let o = open.clamp(0.0, 1.2);
     if o <= 0.002 { return }
+    if o > 0.5 { SHEET.set(true) }
     // Across the whole screen and against its bottom: only its top corners show, its foot hangs under the screen.
     let top = window.top() + window.height() / 8.0 + FOOT + window.height() * 0.9 * (1.0 - o);
     let pane = Rect::from_min_max(pos2(window.left(), top), pos2(window.right(), window.bottom() + FOOT));
@@ -581,7 +603,7 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
     fill(ui.painter(), window, 0.0, fade(Color::BLACK, 0.45 * o.min(1.0) * (1.0 - by / pane.height()).max(0.0)));
     let pane = pane.translate(vec2(0.0, by));
     draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
-    let inner = Rect::from_min_max(pane.min + vec2(20.0, 12.0), pane.max - vec2(20.0, 28.0 + 2.0 * FOOT));
+    let inner = Rect::from_min_max(pane.min + vec2(20.0, 12.0), pane.max - vec2(20.0, (bars(ui).1 + 10.0).max(28.0) + 2.0 * FOOT));
     let ctx = ui.ctx().clone();
     kit::modal(&ctx, || {
         // As wide as the pane: a band in it reaches its sides.
@@ -719,7 +741,8 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
     if phone {
         let id = spot("menu");
         let veil = ui.interact(window, id.with("scrim"), Sense::click()).clicked();
-        let foot = if crate::ctx::android() { 30.0 } else { 16.0 } + FOOT;
+        if m > 0.5 { SHEET.set(true) }
+        let foot = if crate::ctx::android() { bars(ui).1 + 12.0 } else { 16.0 } + FOOT;
         // Measured first: it rises from under the screen, whole, and leaves the same way.
         let (measured, most) = (grown(ui, id, Vec2::INFINITY).y, window.height() * 0.875 + FOOT);
         let h = measured.min(most);
@@ -752,7 +775,7 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
     let id = spot("menu");
     if ui.interact(window, id.with("outside"), Sense::click()).clicked() { out.push(close) }
     let size = grown(ui, id, vec2(240.0, 200.0));
-    let top = window.top() + top - if low(window) { 20.0 } else { 0.0 };
+    let top = clear(ui, window).top() + top - if low(window) { 20.0 } else { 0.0 };
     let rect = Rect::from_min_size(pos2(window.right() - right - size.x, top), vec2(size.x, size.y.min(window.bottom() - 16.0 - top)));
     let used = menu_pane(ui, id, rect, m, 200.0, |ui| content(ui, out));
     grow(ui, id, used);

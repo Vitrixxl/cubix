@@ -278,7 +278,9 @@ impl Page {
     /// Draws the next scramble away from the interface's thread (the 3×3's tables take a moment the first time).
     fn next_scramble(&mut self, ctx: &Ctx) -> Task<Msg> {
         self.asked += 1;
-        let (asked, c, seed) = (self.asked, Self::context(ctx).clone(), self.seed ^ qbix_core::store::now_ms().rotate_left(23) ^ self.asked);
+        // `QBIX_SEED`: the same ones each time, for the captures.
+        let seed = std::env::var("QBIX_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| self.seed ^ qbix_core::store::now_ms().rotate_left(23)) ^ self.asked;
+        let (asked, c) = (self.asked, Self::context(ctx).clone());
         let count: usize = if c.solve_mode == "multi-blind" { self.cubes.parse().unwrap_or(2).clamp(2, CUBES) } else { 1 };
         Task::perform(crate::ctx::spawn(move || {
             let one = |s: u64| qbix_core::scramble::practice(&c, s).unwrap_or_else(|| qbix_core::scramble(&qbix_core::scramble::competition_event(&c), s));

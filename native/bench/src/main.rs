@@ -16,6 +16,7 @@ Options
   --scale 1           pixels to a point of what is written
   --android           touched, not pointed at, and laid out as on Android (the default under 720 of width)
   --mouse             pointed at, whatever the size
+  --bars 0,24,0,48    what Android's bars cover: left, top, right, bottom (its three buttons are 48 high)
   --fps 60            frames to a second of the clock
   --data DIR          the app's folder (default: an empty one, made for the run); a copy of it is used
   --out DIR           where pictures go (default: .)
@@ -100,7 +101,7 @@ fn pair(s: &str) -> Option<egui::Vec2> {
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut size, mut scale, mut fps, mut out, mut data, mut lang) = (egui::vec2(1440.0, 900.0), 1.0, 60.0, ".".to_string(), None, "en".to_string());
-    let (mut android, mut mouse, mut intro, mut prefs, mut script) = (false, false, false, vec![], String::new());
+    let (mut android, mut mouse, mut intro, mut bars, mut prefs, mut script) = (false, false, false, None, vec![], String::new());
     while let Some(a) = args.next() {
         let mut next = || args.next().unwrap_or_else(|| fail(&format!("{a}: a value is missing")));
         match a.as_str() {
@@ -112,6 +113,10 @@ fn main() {
             "--lang" => lang = next(),
             "--android" => android = true,
             "--mouse" => mouse = true,
+            "--bars" => match next().split(',').map(|s| s.parse::<f32>().ok()).collect::<Option<Vec<_>>>().and_then(|v| <[f32; 4]>::try_from(v).ok()) {
+                Some(v) => bars = Some(v),
+                None => fail("--bars 0,24,0,48"),
+            },
             "--intro" => intro = true,
             "--pref" => prefs.push(next()),
             "--env" => {
@@ -127,6 +132,7 @@ fn main() {
     if script.trim().is_empty() && std::io::IsTerminal::is_terminal(&std::io::stdin()) { return print!("{HELP}") }
     let touch = (android || size.x < 720.0) && !mouse;
     if touch { qbix_ui::as_android() }
+    if let Some(bars) = bars { qbix_ui::set_bars(bars.map(|b| (b * scale) as u32)) }
     // A folder of its own: the app writes in it, never in the one it was given.
     let folder = std::env::temp_dir().join(format!("qbix-bench-{}", std::process::id()));
     if std::env::var_os("QBIX_BENCH_FOLDER").is_none_or(|f| f != folder) {

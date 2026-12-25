@@ -194,6 +194,18 @@ pub fn android() -> bool { cfg!(target_os = "android") || AS_ANDROID.load(std::s
 /// Draws the app as on Android, wherever it runs (the bench's films of a phone).
 pub fn as_android() { AS_ANDROID.store(true, std::sync::atomic::Ordering::Relaxed) }
 
+/// What the system's bars cover of each side of the window (left, top, right, bottom), in pixels.
+static BARS: [std::sync::atomic::AtomicU32; 4] = [const { std::sync::atomic::AtomicU32::new(0) }; 4];
+
+/// Says what the system's bars cover of the window: its buttons, its status bar, the notch.
+pub fn set_bars(sides: [u32; 4]) { for (bar, side) in BARS.iter().zip(sides) { bar.store(side, std::sync::atomic::Ordering::Relaxed) } }
+
+/// What they cover of each side of the window (left, top, right, bottom), in points: nothing but on Android.
+pub fn bars(ctx: &egui::Context) -> [f32; 4] {
+    let scale = ctx.pixels_per_point();
+    std::array::from_fn(|i| BARS[i].load(std::sync::atomic::Ordering::Relaxed) as f32 / scale)
+}
+
 /// Runs a blocking call (the network, a long computation) away from the interface.
 pub fn spawn<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> crate::task::Work<T> { Box::new(work) }
 
@@ -266,6 +278,49 @@ static ACTIVITY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 
 #[cfg(target_os = "android")]
 pub fn set_activity(activity: usize) { ACTIVITY.store(activity, std::sync::atomic::Ordering::Relaxed) }
+
+/// Calls QbixActivity; nothing when it cannot be.
+#[cfg(target_os = "android")]
+fn activity<T>(call: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> jni::errors::Result<T>) -> Option<T> {
+    // SAFETY: the VM is the process's own; the activity's reference is the host's, alive as long as the process.
+    let vm = unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let activity = unsafe { jni::objects::JObject::from_raw(ACTIVITY.load(std::sync::atomic::Ordering::Relaxed) as jni::sys::jobject) };
+    if activity.is_null() { return None }
+    // What Java gives is let go of at once: this thread never goes back to it, which would.
+    let done = env.with_local_frame(8, |env| call(env, &activity));
+    // An exception left pending would end the process at the next call into the VM.
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    done.inspect_err(|e| eprintln!("activity: {e}")).ok()
+}
+
+/// Asks the activity what winit does not tell of the system: what its bars cover (`bars`), its dark mode.
+#[cfg(target_os = "android")]
+pub fn read_system() {
+    let told = activity(|env, activity| {
+        let told = jni::objects::JIntArray::from(env.call_method(activity, "system", "()[I", &[])?.l()?);
+        let mut all = [0; 5];
+        env.get_int_array_region(&told, 0, &mut all)?;
+        Ok(all)
+    });
+    let Some([sides @ .., night]) = told else { return };
+    set_bars(sides.map(|s| s.max(0) as u32));
+    crate::system_dark(night == 1);
+}
+
+/// Tells the system whether what its icons lie on is dark, at the top of the window and at its foot, once it changes.
+pub fn system_icons(_top: bool, _foot: bool) {
+    #[cfg(target_os = "android")]
+    {
+        static SAID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+        let now = 4 | _top as u8 | (_foot as u8) << 1;
+        if SAID.swap(now, std::sync::atomic::Ordering::Relaxed) == now { return }
+        activity(|env, activity| env.call_method(activity, "icons", "(ZZ)V", &[(!_top).into(), (!_foot).into()]).map(|_| ()));
+    }
+}
 
 /// A file picked in the system's file explorer: QbixActivity opens it, then is asked for the file until it has one.
 #[cfg(target_os = "android")]

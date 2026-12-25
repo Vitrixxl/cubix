@@ -44,8 +44,8 @@ struct Host {
     textures: egui::TexturesDelta,
     /// The last frame painted never got to the screen.
     missed: Arc<AtomicBool>,
-    /// Tells the app of the system's dark mode, where winit does not.
-    dark: Box<dyn Fn()>,
+    /// Tells the app what winit does not of the system: its dark mode, what its bars cover of the window.
+    system: Box<dyn Fn()>,
     /// `QBIX_INPUT`: the pointer's moves and presses played into the app, for the captures (shot.sh's compositor has
     /// no pointer). "1.0 move 150,190; 1.1 down 150,190; 1.6 up 700,500; 2.5 right 300,250; 3 wheel 300,250; 4 space
     /// 0,0; 4.5 unspace 0,0": seconds after start.
@@ -162,7 +162,7 @@ impl ApplicationHandler<Wake> for Host {
         // The letters' texture may grow as wide as the largest digits of a large screen need: full, it is made again.
         if let (Some((_, state)), Some(side)) = (&mut self.window, self.painter.max_texture_side()) { state.set_max_texture_side(side.min(4096)) }
         (self.shown, self.still) = (true, None);
-        (self.dark)();
+        (self.system)();
         window.request_redraw();
     }
 
@@ -184,13 +184,14 @@ impl ApplicationHandler<Wake> for Host {
                 // A window put away on Windows has no size.
                 self.shown = size.width > 0 && size.height > 0;
                 if let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) { self.painter.on_window_resized(ROOT, w, h) }
+                (self.system)();
                 self.ask_now();
             }
             WindowEvent::Occluded(hidden) => {
                 self.shown = !hidden;
                 self.ask_now();
             }
-            WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Focused(true) => (self.dark)(),
+            WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Focused(true) => (self.system)(),
             _ => {}
         }
         // Only the pointer and the keys leave the window as it is on the screen: the rest paints it again.
@@ -223,8 +224,8 @@ fn made() -> Instant {
     Instant::now()
 }
 
-/// The app's life, `dark` telling it of the system's dark mode where winit does not.
-pub fn run(event_loop: EventLoop<Wake>, dark: impl Fn() + 'static) {
+/// The app's life, `system` telling it what winit does not of the system (`Host`).
+pub fn run(event_loop: EventLoop<Wake>, system: impl Fn() + 'static) {
     // What the app opens on is read while the GPU gets ready.
     qbix_ui::begin();
     let egui = egui::Context::default();
@@ -250,7 +251,7 @@ pub fn run(event_loop: EventLoop<Wake>, dark: impl Fn() + 'static) {
     });
     let painter = pollster::block_on(egui_wgpu::winit::Painter::new(egui.clone(), config, false, Default::default()));
     let now = Instant::now();
-    let mut host = Host { app: qbix_ui::App::new(), egui, painter, window: None, repaint_at: None, shown: true, came: vec![], still: None, asked: false, paced: now, textures: Default::default(), missed, dark: Box::new(dark), script: script(), started: now };
+    let mut host = Host { app: qbix_ui::App::new(), egui, painter, window: None, repaint_at: None, shown: true, came: vec![], still: None, asked: false, paced: now, textures: Default::default(), missed, system: Box::new(system), script: script(), started: now };
     event_loop.run_app(&mut host).expect("the event loop runs");
     host.textures.clear();
 }
@@ -275,9 +276,8 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         // SAFETY: set once, before any other thread starts.
         unsafe { std::env::set_var("QBIX_DATA_DIR", dir) };
     }
-    // The system's dark mode: asked again when the settings change (winit tells it as the scale's) and on coming back.
-    let night = app.clone();
-    let dark = move || qbix_ui::system_dark(night.config().ui_mode_night() == winit::platform::android::activity::ndk::configuration::UiModeNight::Yes);
-    dark();
-    run(EventLoop::with_user_event().with_android_app(app).build().expect("an event loop"), dark);
+    // The system's dark mode and its bars: asked again when the settings change (winit tells it as the scale's), when the
+    // window does and on coming back.
+    qbix_ui::read_system();
+    run(EventLoop::with_user_event().with_android_app(app).build().expect("an event loop"), qbix_ui::read_system);
 }
