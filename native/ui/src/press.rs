@@ -192,7 +192,6 @@ pub struct Press {
     enabled: bool,
     width: W,
     height: Option<f32>,
-    radius: f32,
     padding: Vec2,
     spacing: f32,
     opacity: f32,
@@ -200,7 +199,7 @@ pub struct Press {
 }
 
 /// A button of `look` showing `bits`, 40 tall, 16 of room at its sides.
-pub fn press(look: Look, bits: Vec<Bit>) -> Press { Press { look, bits, enabled: true, width: W::Shrink, height: Some(40.0), radius: 10.0, padding: vec2(16.0, 0.0), spacing: 7.0, opacity: 1.0, id: None } }
+pub fn press(look: Look, bits: Vec<Bit>) -> Press { Press { look, bits, enabled: true, width: W::Shrink, height: Some(40.0), padding: vec2(16.0, 0.0), spacing: 7.0, opacity: 1.0, id: None } }
 
 impl Press {
     pub fn width(mut self, w: impl Into<W>) -> Self {
@@ -210,10 +209,6 @@ impl Press {
     /// A fixed height; `None` lets the content and the padding decide.
     pub fn height(mut self, h: impl Into<Option<f32>>) -> Self {
         self.height = h.into();
-        self
-    }
-    pub fn radius(mut self, r: f32) -> Self {
-        self.radius = r;
         self
     }
     /// The room around the content: across, then down.
@@ -244,11 +239,16 @@ impl Press {
         self
     }
 
+    /// The room around the content of a button `w` by `h`: what begins at its side keeps clear of its round end, as much
+    /// as a narrow one lets it.
+    fn padded(&self, w: f32, h: f32) -> Vec2 { vec2(if self.padding.x > 0.0 { self.padding.x.max(crate::shape::round(h) * 0.62 * (w / 220.0).powi(2).min(1.0)) } else { 0.0 }, self.padding.y) }
+
     /// Lays the button out where the `ui` places the next widget.
     pub fn show(self, ui: &mut Ui) -> Response {
+        let padding = self.padded(match self.width { W::Fixed(w) => w, W::Fill => ui.available_width(), W::Shrink => f32::INFINITY }, self.height.unwrap_or(60.0));
         let wrap = match self.width {
-            W::Fixed(w) => w - 2.0 * self.padding.x,
-            W::Fill => ui.available_width() - 2.0 * self.padding.x,
+            W::Fixed(w) => w - 2.0 * padding.x,
+            W::Fill => ui.available_width() - 2.0 * padding.x,
             W::Shrink => f32::INFINITY,
         };
         let layout = RowLayout::new(ui, self.bits, self.spacing, wrap.max(10.0));
@@ -256,20 +256,21 @@ impl Press {
         let w = match self.width {
             W::Fixed(w) => w,
             W::Fill => ui.available_width(),
-            W::Shrink => need.x + 2.0 * self.padding.x,
+            W::Shrink => need.x + 2.0 * padding.x,
         };
-        let h = self.height.unwrap_or(need.y + 2.0 * self.padding.y);
+        let h = self.height.unwrap_or(need.y + 2.0 * padding.y);
         let (rect, response) = ui.allocate_exact_size(vec2(w, h), if self.enabled { Sense::click() } else { Sense::hover() });
-        paint(ui, self.id.unwrap_or(response.id), self.look, self.enabled, self.radius, self.opacity, rect, &response, layout, self.padding);
+        paint(ui, self.id.unwrap_or(response.id), self.look, self.enabled, self.opacity, rect, &response, layout, padding);
         if self.enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
     }
 
     /// Draws the button at `rect`, and answers presses there.
     pub fn show_at(self, ui: &mut Ui, rect: Rect) -> Response {
-        let layout = RowLayout::new(ui, self.bits, self.spacing, (rect.width() - 2.0 * self.padding.x).max(10.0));
+        let padding = self.padded(rect.width(), rect.height().min(rect.width()));
+        let layout = RowLayout::new(ui, self.bits, self.spacing, (rect.width() - 2.0 * padding.x).max(10.0));
         let response = ui.interact(rect, self.id.unwrap_or_else(|| ui.next_auto_id()), if self.enabled { Sense::click() } else { Sense::hover() });
         ui.skip_ahead_auto_ids(1);
-        paint(ui, response.id, self.look, self.enabled, self.radius, self.opacity, rect, &response, layout, self.padding);
+        paint(ui, response.id, self.look, self.enabled, self.opacity, rect, &response, layout, padding);
         response
     }
 }
@@ -286,7 +287,7 @@ fn fills(look: Look) -> (Color, Color, Color) {
         Look::Nav { on: false } => (fade(ink(), 0.0), fade(ink(), 0.05), fade(ink(), 0.08)),
         Look::Nav { on: true } => (fade(ink(), 0.14), fade(ink(), 0.16), fade(ink(), 0.18)),
         Look::Chip { on: false } => (track(), mix(track(), ink(), 0.07), mix(track(), ink(), 0.12)),
-        Look::Chip { on: true } => (acc_tint2(), acc_tint2(), acc_tint2()),
+        Look::Chip { on: true } => (acc(), acc_hi(), acc_lo()),
         Look::Danger => (bad_soft(), bad_soft2(), bad_soft2()),
         Look::Outline => (mix(sunken(), shade(), 0.25), sunken(), track()),
         Look::Alarm => (mix(bad(), Color::BLACK, 0.2), mix(bad(), Color::BLACK, 0.1), mix(bad(), Color::BLACK, 0.3)),
@@ -339,7 +340,7 @@ pub fn worn(ui: &Ui, id: egui::Id, look: Look, fill: Color, inks: Inks) -> (Colo
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, r: f32, opacity: f32, rect: Rect, response: &Response, layout: RowLayout, padding: Vec2) {
+fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, opacity: f32, rect: Rect, response: &Response, layout: RowLayout, padding: Vec2) {
     if !ui.is_rect_visible(rect) { return }
     // No hover on a phone: a finger leaves its pointer where it lifted, lighting what is there.
     let hover = enabled && response.hovered() && !crate::ctx::android() && !ui.input(|i| i.any_touches());
@@ -348,8 +349,7 @@ fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, r: f32, opacity: f32,
     // Pressed, the button sinks: 3% smaller around its centre.
     let s = 1.0 - 0.03 * p;
     let scaled = Rect::from_center_size(rect.center(), rect.size() * s);
-    // Round, soft to the eye: every button rounds 1.4 times what it asks (small ones a little less).
-    let corner = ((if r == 10.0 && rect.height() <= 34.0 { 8.0 } else { r }) * 1.4).min(rect.height() / 2.0) * s;
+    let corner = crate::shape::round(rect.height().min(rect.width())) * s;
     let strength = if enabled { 1.0 } else { 0.45 } * opacity;
     let (rest, over, pressed) = fills(look);
     // As it is under the pointer: chosen there, it goes from the one to the other too.

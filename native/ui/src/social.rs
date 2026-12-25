@@ -379,6 +379,8 @@ impl Page {
             let name = view.title.clone();
             view.lead = Some(piece(move |ui: &mut Ui, out: &mut Vec<Msg>| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                // The arrow itself on the page's margin.
+                ui.add_space(-11.0);
                 if press(Look::Ghost, vec![Bit::Icon(icon::BACK, 18.0, ink3())]).width(W::Fixed(40.0)).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::Close) }
                 tx1(ui, name, 24.0, 600, ink());
             }));
@@ -608,7 +610,7 @@ impl Page {
                         Self::person(ui, &friends[i], None, |ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             let side = if ctx.phone { 44.0 } else { 36.0 };
-                            let b = |ui: &mut Ui, g| press(Look::Ghost, vec![Bit::Icon(g, 17.0, ink3())]).width(W::Fixed(side)).height(side).radius(9.0).padding(0.0, 0.0).enabled(!self.asked.contains(&ids[i])).show(ui).clicked();
+                            let b = |ui: &mut Ui, g| press(Look::Ghost, vec![Bit::Icon(g, 17.0, ink3())]).width(W::Fixed(side)).height(side).padding(0.0, 0.0).enabled(!self.asked.contains(&ids[i])).show(ui).clicked();
                             if b(ui, icon::CHAT) { pressed = Some(Msg::Chat(ids[i].clone())) }
                             if b(ui, icon::CLOSE) { pressed = Some(Msg::Unfriend(ids[i].clone())) }
                         });
@@ -881,7 +883,7 @@ pub fn bubble(ui: &mut Ui, key: u64, mine: bool, wide: f32, head: Option<String>
     let size = vec2(w.max(body.size().x) + 24.0, over + body.size().y + 16.0);
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y), egui::Sense::hover());
     let rect = Rect::from_min_size(pos2(if mine { line.right() - size.x } else { line.left() }, line.top()), size);
-    ui.painter().rect_filled(rect, 14.0, if mine { mix(acc(), bad_soft2(), k) } else { track() });
+    ui.painter().rect_filled(rect, 20.0, if mine { mix(acc(), bad_soft2(), k) } else { track() });
     let at = rect.min + vec2(12.0, 8.0);
     if let Some(head) = head { ui.painter().galley(at, head, egui::Color32::WHITE); }
     ui.painter().galley(at + vec2(0.0, over), body, egui::Color32::WHITE);

@@ -3,7 +3,7 @@
 //! or the finger.
 use crate::spring::Spring;
 use crate::theme::*;
-use egui::epaint::{CornerRadius, PathShape, PathStroke};
+use egui::epaint::{PathShape, PathStroke};
 use egui::{Align2, FontId, Id, Pos2, Rect, Sense, Ui, pos2, vec2};
 use std::sync::{Arc, Mutex};
 
@@ -235,9 +235,9 @@ pub fn heat(ui: &mut Ui, days: &std::collections::HashMap<i64, usize>, today: i6
             let n = days.get(&day).copied().unwrap_or(0);
             let colour = if n == 0 { track() } else { mix(track(), acc(), 0.3 + 0.7 * (n as f32 / most).sqrt()) };
             let rect = cell(w, d);
-            ui.painter().rect_filled(rect, CornerRadius::same(2), colour);
+            ui.painter().rect_filled(rect, crate::surface::radius(high.min(wide) * 0.34), colour);
             if picked == Some(day) {
-                ui.painter().rect_stroke(rect.expand(1.0), CornerRadius::same(3), egui::Stroke::new(1.5, ink()), egui::StrokeKind::Outside);
+                ui.painter().rect_stroke(rect.expand(1.0), crate::surface::radius(high.min(wide) * 0.34 + 1.0), egui::Stroke::new(1.5, ink()), egui::StrokeKind::Outside);
                 told = Some((rect, n, day));
             }
         }
@@ -310,7 +310,7 @@ pub fn spread(ui: &mut Ui, Spread { sorted, mean }: &Spread, height: f32) {
         let on = crate::kit::glide(ui.ctx(), id.with(i), 0.0, Some((read == Some(i)) as u8 as f32), Spring::quick).clamp(0.0, 1.0);
         let colour = if count(i) == 0 && *share <= 0.01 { track() } else { fade(acc(), *tint) };
         let bar = Rect::from_min_size(pos2(r.left() + i as f32 * (wide + 3.0), r.top() + h - tall), vec2(wide, tall));
-        ui.painter().rect_filled(bar, CornerRadius::same(3), mix(colour, ink(), on));
+        crate::surface::fill(ui.painter(), bar, wide / 2.0, mix(colour, ink(), on));
         if read == Some(i) { told = Some((bar, format!("{} – {} · {}", fmt(edge(i)), fmt(edge(i + 1)), qbix_core::i18n::plural(count(i), "{0} solve", "{0} solves")))) }
     }
     let under = r.top() + h + 6.0;

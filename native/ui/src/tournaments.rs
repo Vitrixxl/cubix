@@ -463,6 +463,8 @@ impl Page {
             view.lead = Some(piece(move |ui: &mut Ui, out: &mut Vec<Msg>| {
                 ui.multiply_opacity(p.chrome());
                 ui.spacing_mut().item_spacing.x = 6.0;
+                // The arrow itself on the page's margin.
+                ui.add_space(-11.0);
                 if press(Look::Ghost, vec![Bit::Icon(icon::BACK, 18.0, ink3())]).width(W::Fixed(40.0)).padding(0.0, 0.0).show(ui).clicked() && !p.timing() { out.push(Msg::CloseMatch) }
                 let (title, k) = swap::said(ui, "match-title", p.title());
                 tx1(ui, title, if ctx.phone { 24.0 } else { 28.0 }, 600, fade(ink(), k));

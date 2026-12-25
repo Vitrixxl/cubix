@@ -188,12 +188,11 @@ impl Said {
     fn tall(self) -> f32 { 24.0 + 18.0 * (self.rows - 1) as f32 + if self.named { 18.0 } else { 0.0 } }
 }
 
-/// A group's name over its cases, `pads` from the two ends of its band.
+/// A group's name over its cases.
 struct Band {
     name: String,
     cases: Vec<&'static Case>,
     rect: Rect,
-    pads: [f32; 2],
 }
 
 /// A line of a grid: the columns of each of its groups, how many rows they take, and what is said under their cases.
@@ -258,10 +257,9 @@ impl Plan {
                     }
                     tiles.push(Tile { case, name, rect: Rect::from_min_size(at, vec2(w, tall)), said: line.said, room: (2.0 * step - next - 12.0).clamp(w - 4.0, w + 40.0) });
                 }
-                // Its band as wide as its cases, to the window's sides at the two ends of the line.
-                let (first, last) = (i == 0, i + 1 == line.cols.len());
-                let ends = (if first { 0.0 } else { column(from) })..=(if last { room.x } else { column(from + cols) - GAP });
-                if bands_h > 0.0 { bands.push(Band { name: g.name, cases: g.cases, rect: Rect::from_x_y_ranges(ends, y..=y + bands_h - UNDER), pads: [if first { side } else { 14.0 }, if last { side } else { 14.0 }] }) }
+                // Its band as wide as its cases, to the page's margin at the end of the line.
+                let ends = column(from)..=(if i + 1 == line.cols.len() { room.x - side } else { column(from + cols) - NEXT });
+                if bands_h > 0.0 { bands.push(Band { name: g.name, cases: g.cases, rect: Rect::from_x_y_ranges(ends, y..=y + bands_h - UNDER) }) }
                 from += cols;
             }
             y += bands_h + Self::rows_h(line.rows, w, line.said);
@@ -294,7 +292,7 @@ impl Plan {
             let taken = cols.iter().sum();
             if taken > per { return None }
             let step = Self::step(taken, per, room);
-            let Some(i) = (0..cols.len()).find(|&i| line[i].wide + 28.0 + GAP > cols[i] as f32 * step) else { return Some(cols) };
+            let Some(i) = (0..cols.len()).find(|&i| line[i].wide + 40.0 + NEXT > cols[i] as f32 * step) else { return Some(cols) };
             cols[i] += 1;
         }
     }
@@ -725,7 +723,7 @@ impl Page {
                     "case-foot",
                     14.0,
                     out,
-                    |ui, out| if kit::button(Look::Primary, None, t("Train this case"), false).width(W::Fill).height(54.0).radius(12.0).show(ui).clicked() { out.push(Msg::Train(vec![c.id.clone()])) },
+                    |ui, out| if kit::button(Look::Primary, None, t("Train this case"), false).width(W::Fill).height(54.0).show(ui).clicked() { out.push(Msg::Train(vec![c.id.clone()])) },
                     |ui, out| {
                         // The cube on the ground; what is one's own of the case (its time, its algorithm) on the page's
                         // colour, then what else there is to know of it.
@@ -764,7 +762,7 @@ impl Page {
     fn context_view(ui: &mut Ui, ctx: &Ctx, ids: &[String], out: &mut Vec<Msg>) {
         let n = ids.len();
         let learned = ids.iter().filter(|id| ctx.store.is_learned(id)).count();
-        let item = |ui: &mut Ui, g: char, name: String, colour: Color| press(Look::Tab { on: false }, vec![Bit::Icon(g, 15.0, colour), Bit::Text(name, 14.0, 500, ink()), Bit::Fill]).width(W::Fill).height(36.0).radius(8.0).padding(10.0, 0.0).spacing(10.0).show(ui).clicked();
+        let item = |ui: &mut Ui, g: char, name: String, colour: Color| press(Look::Tab { on: false }, vec![Bit::Icon(g, 15.0, colour), Bit::Text(name, 14.0, 500, ink()), Bit::Fill]).width(W::Fill).height(36.0).padding(10.0, 0.0).spacing(10.0).show(ui).clicked();
         if n > 1 {
             egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 6, bottom: 6 }).show(ui, |ui| kit::label(ui, qbix_core::i18n::plural(n, "{0} case", "{0} cases")));
         }
@@ -796,7 +794,7 @@ impl Page {
                         kit::column(ui, 2.0, |ui| {
                             for p in qbix_core::puzzles::puzzles().iter().filter(|p| p.relay.is_empty() && !methods::of(&p.id).is_empty()) {
                                 let on = p.id == puzzle;
-                                if press(Look::Tab { on }, vec![Bit::Text(t(&p.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill]).width(W::Fixed(lw)).height(36.0).radius(8.0).padding(10.0, 0.0).show(ui).clicked() { out.push(Msg::Puzzle(p.id.clone())) }
+                                if press(Look::Tab { on }, vec![Bit::Text(t(&p.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill]).width(W::Fixed(lw)).height(36.0).padding(10.0, 0.0).show(ui).clicked() { out.push(Msg::Puzzle(p.id.clone())) }
                             }
                         });
                     });
@@ -808,7 +806,7 @@ impl Page {
                             for m in methods::of(puzzle) {
                                 let on = current.as_deref() == Some(&m.id);
                                 let lines = Bit::Lines(vec![(t(&m.name), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), (t(&m.level), 12.0, 400, ink3())], 1.0);
-                                if press(Look::Tab { on }, vec![lines, Bit::Fill]).width(W::Fixed(rw)).height(48.0).radius(8.0).padding(10.0, 0.0).show(ui).clicked() { out.push(Msg::Method(m.id.clone())) }
+                                if press(Look::Tab { on }, vec![lines, Bit::Fill]).width(W::Fixed(rw)).height(48.0).padding(10.0, 0.0).show(ui).clicked() { out.push(Msg::Method(m.id.clone())) }
                             }
                         });
                     });
@@ -822,7 +820,7 @@ impl Page {
         let c = tile.case;
         if live {
             let on = self.selected.contains(&c.id) || (self.open && self.case.as_deref() == Some(c.id.as_str()));
-            let response = press(if on { Look::Chip { on } } else { Look::Tab { on } }, vec![]).radius(12.0).padding(0.0, 0.0).id(("case", c.id.as_str())).show_at(ui, rect);
+            let response = press(if on { Look::Tonal } else { Look::Tab { on } }, vec![]).padding(0.0, 0.0).id(("case", c.id.as_str())).show_at(ui, rect);
             // Ctrl adds it to the cases chosen or takes it out; a right press opens their menu (its own, outside them).
             let command = ui.input(|i| i.modifiers.command);
             if response.clicked() { out.push(if command { Msg::Toggle(c.id.clone()) } else { Msg::Case(c.id.clone()) }) }
@@ -860,7 +858,7 @@ impl Page {
             if !rect.y_range().intersects(view.y_range()) || far(rect) > 0.0 { continue }
             // As full as it is learned.
             let known = b.cases.iter().filter(|c| ctx.store.is_learned(&c.id)).count();
-            kit::share_at(ui, rect, (&plan.ask.set, &b.name), b.name.clone(), tf("{0} of {1}", &[&known, &b.cases.len()]), known as f32 / b.cases.len().max(1) as f32, b.pads);
+            kit::share_at(ui, rect, (&plan.ask.set, &b.name), b.name.clone(), tf("{0} of {1}", &[&known, &b.cases.len()]), known as f32 / b.cases.len().max(1) as f32, 20.0);
         }
         let mut seen: Vec<(f32, &Tile, Rect)> = plan.tiles.iter().map(|t| (t, place(t.rect))).filter(|(_, r)| r.y_range().intersects(view.y_range())).map(|(t, r)| (far(r), t, r)).collect();
         let all = seen.len();
@@ -1079,7 +1077,7 @@ impl Page {
                 let w = ui.available_width() - 8.0 - width_of(ui, t("Train"), 16.0) - 44.0;
                 let mut query = self.query.clone();
                 if ui.allocate_ui(vec2(w, 46.0), |ui| kit::field(ui, &t("Search"), &mut query)).inner.changed() { out.push(Msg::Query(query)) }
-                if press(Look::Primary, vec![Bit::Text(t("Train"), 16.0, 600, on_acc())]).height(46.0).padding(22.0, 0.0).radius(12.0).show(ui).clicked() { out.push(Msg::Train(train_ids())) }
+                if press(Look::Primary, vec![Bit::Text(t("Train"), 16.0, 600, on_acc())]).height(46.0).padding(22.0, 0.0).show(ui).clicked() { out.push(Msg::Train(train_ids())) }
             });
         });
     }
@@ -1207,8 +1205,8 @@ impl Page {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(Align::Center)), |ui| self.player_view(ui, c, (tall - 60.0).clamp(160.0, 300.0), tall, out));
             },
             |ui, out| {
-                if kit::button(Look::Primary, None, t("Train this case"), false).height(36.0).radius(9.0).show(ui).clicked() { out.push(Msg::Train(vec![c.id.clone()])) }
-                if kit::button(Look::Outline, None, t("Close"), false).height(36.0).radius(9.0).show(ui).clicked() { out.push(Msg::Close) }
+                if kit::button(Look::Primary, None, t("Train this case"), false).height(36.0).show(ui).clicked() { out.push(Msg::Train(vec![c.id.clone()])) }
+                if kit::button(Look::Outline, None, t("Close"), false).height(36.0).show(ui).clicked() { out.push(Msg::Close) }
             },
         );
     }
@@ -1232,7 +1230,7 @@ impl Page {
         }
         kit::centre_row(ui, "player", 4.0, |ui| {
             let side = kit::tool_size();
-            let b = |ui: &mut Ui, g, m: Msg, out: &mut Vec<Msg>| if press(Look::Ghost, vec![Bit::Icon(g, if kit::phone() { 20.0 } else { 17.0 }, ink3())]).width(W::Fixed(side)).height(side).radius(9.0).padding(0.0, 0.0).show(ui).clicked() { out.push(m) };
+            let b = |ui: &mut Ui, g, m: Msg, out: &mut Vec<Msg>| if press(Look::Ghost, vec![Bit::Icon(g, if kit::phone() { 20.0 } else { 17.0 }, ink3())]).width(W::Fixed(side)).height(side).padding(0.0, 0.0).show(ui).clicked() { out.push(m) };
             b(ui, icon::RESET, Msg::Restart, out);
             b(ui, icon::PREVIOUS, Msg::Back, out);
             // As wide whatever they say: nothing beside them moves.

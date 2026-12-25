@@ -287,29 +287,30 @@ fn mixes(ui: &mut Ui, pair: &str, out: &mut Vec<Msg>) {
     let per = [6, 4].into_iter().find(|&n| (ui.available_width() + gap) / n as f32 - gap >= 92.0).unwrap_or(3);
     let w = (ui.available_width() - gap * (per - 1) as f32) / per as f32;
     ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-    for (row, chunk) in crate::theme::PAIRS.chunks(per).enumerate() {
-        ui.horizontal(|ui| for (i, (id, name, _, _)) in chunk.iter().enumerate() {
-            let on = pair == *id || (row + i == 0 && !crate::theme::PAIRS.iter().any(|p| p.0 == pair));
-            let (ground, colour) = crate::theme::pair(id);
+    for chunk in crate::theme::MIXES.chunks(per) {
+        ui.horizontal(|ui| for one in chunk {
+            let on = crate::theme::mix_of(pair).id == one.id;
+            let Duo { ground, colour, on: written, .. } = one.duo(is_dark());
             let (rect, r) = ui.allocate_exact_size(egui::vec2(w, w * if kit::phone() { 0.94 } else { 0.88 }), egui::Sense::click());
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t(name)));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t(one.name)));
             let (_, down) = crate::press::springs(ui, r.id, false, r.is_pointer_button_down_on());
             let k = kit::glide(ui.ctx(), r.id.with("on"), on as u8 as f32, Some(on as u8 as f32), crate::spring::Spring::smooth).clamp(0.0, 1.0);
             let at = rect.shrink(3.0 + 2.0 * k + 1.5 * down);
             let p = ui.painter();
-            if k > 0.01 { p.rect_stroke(rect.shrink(1.0), 17, egui::Stroke::new(2.5, crate::theme::fade(ink(), k)), egui::StrokeKind::Inside); }
-            p.rect_filled(at, 13, ground);
+            let r_at = crate::shape::round(at.width().min(at.height())) * 0.8;
+            if k > 0.01 { p.rect_stroke(rect.shrink(1.0), crate::surface::radius(r_at + 4.0), egui::Stroke::new(2.5, crate::theme::fade(ink(), k)), egui::StrokeKind::Inside); }
+            p.rect_filled(at, crate::surface::radius(r_at), ground);
             // Its colour rises when it is chosen.
             let edge = at.bottom() - at.height() * (0.36 + 0.1 * k);
-            p.with_clip_rect(egui::Rect::from_min_max(egui::pos2(at.left(), edge), at.max).intersect(ui.clip_rect())).rect_filled(at, 13, colour);
+            p.rect_filled(egui::Rect::from_min_max(egui::pos2(at.left(), edge), at.max), crate::shape::corners(at.width() * 0.13, r_at), colour);
             let tile = (edge - at.top()) * 0.3;
             for (n, c) in [crate::cube3d::CASE[1], crate::cube3d::CASE[2], crate::cube3d::CASE[4]].into_iter().enumerate() {
                 let centre = egui::pos2(at.center().x + (n as f32 - 1.0) * (tile + 3.0), (at.top() + edge) / 2.0);
                 p.rect_filled(egui::Rect::from_center_size(centre, egui::vec2(tile, tile)), tile * 0.24, c);
             }
-            let words = crate::press::galley1(ui, t(name), 13.0, 600, ground, at.width() - 8.0);
+            let words = crate::press::galley1(ui, t(one.name), 13.0, 600, written, at.width() - 8.0);
             ui.painter().galley(egui::pos2(at.center().x - words.size().x / 2.0, (edge + at.bottom()) / 2.0 - words.size().y / 2.0), words, egui::Color32::WHITE);
-            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::Pair(id)) }
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::Pair(one.id)) }
         });
     }
 }

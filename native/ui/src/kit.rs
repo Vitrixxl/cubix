@@ -46,12 +46,15 @@ pub fn row<R>(ui: &mut Ui, spacing: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// A pill of colour around a short text.
 pub fn chip(ui: &mut Ui, s: impl AsRef<str>, fg: Color, bg: Color) -> Response {
-    Frame::new().fill(bg.into()).corner_radius(6).inner_margin(Margin::symmetric(7, 2)).show(ui, |ui| tx1(ui, s, 12.5, 700, fg)).response
+    Frame::new().fill(bg.into()).corner_radius(11).inner_margin(Margin::symmetric(9, 2)).show(ui, |ui| tx1(ui, s, 12.5, 700, fg)).response
 }
+
+/// How round a card is, whatever it holds.
+pub const CARD: u8 = 32;
 
 /// A card: the one kind of box, for what a page is about (the case being trained, today's scramble).
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new().fill(sunken().into()).corner_radius(16).inner_margin(18).show(ui, |ui| {
+    Frame::new().fill(sunken().into()).corner_radius(CARD).inner_margin(20).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui)
     }).inner
@@ -117,7 +120,9 @@ impl<'a> Line<'a> {
         // A line is at least 50 tall: one line of text gets more room around it than two.
         let pad = if self.sub.is_some() || self.lead.is_some() { 10.0 } else { 15.0 };
         let card = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 0.0));
-        let width = card.width() - 28.0;
+        // Words keep clear of its round ends; a face or a button fits in them.
+        let ends = [self.lead.is_some(), self.right.is_some() && !self.on].map(|round| if round { 12.0 } else { 18.0 });
+        let width = card.width() - ends[0] - ends[1];
         let top = card.top();
         let id = ui.next_auto_id();
         let ground = ui.painter().add(egui::Shape::Noop);
@@ -145,7 +150,7 @@ impl<'a> Line<'a> {
         let (row_h, mut tall) = (if words_s.y > 0.0 { row_h } else { kept }, 0.0f32);
         ui.add_space(pad);
         let (rect, _) = ui.allocate_exact_size(vec2(card.width(), row_h), Sense::hover());
-        let rect = rect.shrink2(vec2(14.0, 0.0));
+        let rect = Rect::from_min_max(rect.min + vec2(ends[0], 0.0), rect.max - vec2(ends[1], 0.0));
         let cy = rect.center().y;
         let mut x = rect.left();
         if let Some(lead) = self.lead {
@@ -193,7 +198,7 @@ impl<'a> Line<'a> {
         });
         // Under the content, drawn in the place kept for it.
         let fill = mix(sunken(), mix(track(), line2(), p), h.max(p) * 0.6);
-        ui.painter().set(ground, egui::epaint::RectShape::filled(card, 14, fill));
+        ui.painter().set(ground, egui::epaint::RectShape::filled(card, crate::surface::radius(crate::shape::round(card.height()).min(28.0)), fill));
         pressed
     }
 }
@@ -214,27 +219,21 @@ pub fn icon_label(ui: &mut Ui, g: char, size: f32, colour: Color) -> Response {
     response
 }
 
-/// Numbers three across, each large under its label, a hairline over them.
-pub fn stats(ui: &mut Ui, list: Vec<(String, String)>) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 10.0;
-        for three in list.chunks(3) {
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
-            ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, line2()));
-            let w = rect.width() / 3.0;
-            for (i, (label, value)) in three.iter().enumerate() {
-                let at = rect.min + vec2(w * i as f32, 10.0);
-                let a = words::laid(ui.ctx(), label, 13.0, 500, Fit::Single(w - 8.0));
-                // A long value is written smaller rather than cut.
-                let wide = press::width(ui, value, 25.0, 600);
-                let b = words::laid(ui.ctx(), value, 25.0 * ((w - 10.0) / wide.max(1.0)).min(1.0), 600, Fit::Line);
-                let y = at.y + a.size().y + 1.0;
-                words::paint(ui.painter(), at, a, ink3());
-                words::paint(ui.painter(), egui::pos2(at.x, y), b, ink());
-            }
-        }
+/// Figures in pebbles `tall`, `per` across; the last line's as wide as they come.
+pub fn figures(ui: &mut Ui, list: &[(String, String)], per: usize, tall: f32) {
+    let gap = if phone() { 6.0 } else { 8.0 };
+    column(ui, gap, |ui| for line in list.chunks(per) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+        let w = (rect.width() - gap * (line.len() - 1) as f32) / line.len() as f32;
+        let at = |i: usize| Rect::from_min_size(rect.min + vec2((w + gap) * i as f32, 0.0), vec2(w, tall));
+        // All of a line as large as the longest lets it.
+        let size = line.iter().map(|x| figure_size(ui, at(0), &x.1)).fold(f32::INFINITY, f32::min);
+        for (i, (name, value)) in line.iter().enumerate() { figure_of(ui, at(i), name, value, size, 1.0) }
     });
 }
+
+/// Numbers three across, each in its pebble.
+pub fn stats(ui: &mut Ui, list: Vec<(String, String)>) { figures(ui, &list, 3, 68.0) }
 
 /// The room around what scrolls in a second column, which lies on the ground as the first: its bar's at the right.
 pub const PANE: Margin = Margin { top: 10, right: 10, bottom: 24, left: 0 };
@@ -422,7 +421,7 @@ pub fn field_of(ui: &mut Ui, placeholder: &str, value: &mut String, size: f32, m
     // egui lays out what is in a field by itself; what is being typed is nobody's to keep.
     if !focused { crate::letters::used(value, size, 400) }
     let k = glide(ui.ctx(), id.with("focus"), 0.0, Some(focused as u8 as f32), crate::spring::Spring::quick).clamp(0.0, 1.0);
-    Frame::new().fill(sunken().into()).corner_radius(14).stroke(Stroke::new(1.0 + 0.5 * k, mix(crate::theme::line(), acc(), k))).inner_margin(margin).show(ui, |ui| {
+    Frame::new().fill(sunken().into()).corner_radius((size * 0.65 + margin.topf()).min(30.0)).stroke(Stroke::new(1.0 + 0.5 * k, mix(crate::theme::line(), acc(), k))).inner_margin(margin).show(ui, |ui| {
         let r = ui.add(egui::TextEdit::singleline(value).id(id).font(egui::FontId::new(size, text(400))).text_color(ink().into()).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
         // What it is for, in the colour it is given: egui would wash its own out.
         if value.is_empty() { press::label_at(ui.painter(), r.rect.left_center(), egui::Align2::LEFT_CENTER, placeholder, size, 400, if lies_on_block() { ink2() } else { ink3() }); }
@@ -579,7 +578,7 @@ pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<
         r
     }).collect();
     let painter = ui.painter();
-    painter.rect_filled(track_rect, 15.0, track());
+    crate::shape::pebble(painter, track_rect, track());
     let id = ui.make_persistent_id(("segments", items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>()));
     if let Some(chosen) = items.iter().position(|i| i.1) {
         // Where the thumb is, from the track's left: a spring each for its place and width, set at once when the
@@ -600,7 +599,7 @@ pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<
         });
         if moving { ui.ctx().request_repaint() }
         let thumb = Rect::from_min_size(egui::pos2(inner.left() + at, inner.top()), vec2(wide, h));
-        let corner = (8.0_f32 * 1.4).min(h / 2.0);
+        let corner = h / 2.0;
         painter.add(egui::epaint::Shadow { offset: [0, 1], blur: 2, spread: 0, color: fade(shade(), 0.2).into() }.as_shape(thumb, crate::surface::radius(corner)));
         crate::surface::fill(painter, thumb, corner, raised());
     }
@@ -648,6 +647,28 @@ pub fn tool_size() -> f32 { if phone() { 44.0 } else if crate::ctx::android() { 
 pub fn rule(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, crate::theme::line());
+}
+
+/// Whether a figure's pebble is a large one, and the room at its sides.
+fn figure_pad(r: Rect) -> (bool, f32) { if r.height() >= 84.0 && r.width() >= 170.0 { (true, 16.0 + r.height() * 0.14) } else { (false, 10.0) } }
+
+/// How large a figure is written in the pebble `r`: smaller where a long one would not hold.
+fn figure_size(ui: &Ui, r: Rect, value: &str) -> f32 {
+    let (large, pad) = figure_pad(r);
+    let size = (r.height() * if large { 0.36 } else { 0.33 }).clamp(17.0, 46.0);
+    size * ((r.width() - 2.0 * pad) / press::width(ui, value, size, 600).max(1.0)).min(1.0)
+}
+
+/// A figure in a pebble, its name over it: in the middle of a small one, from the left of a large one.
+pub fn figure(ui: &Ui, r: Rect, name: &str, value: &str, seen: f32) { figure_of(ui, r, name, value, figure_size(ui, r, value), seen) }
+
+fn figure_of(ui: &Ui, r: Rect, name: &str, value: &str, size: f32, seen: f32) {
+    crate::shape::pebble(ui.painter(), r, track());
+    let (large, pad) = figure_pad(r);
+    let small = (size * 0.4).clamp(12.5, 17.0);
+    let (x, side) = if large { (r.left() + pad, egui::Align2::LEFT_CENTER) } else { (r.center().x, egui::Align2::CENTER_CENTER) };
+    press::label_at(ui.painter(), egui::pos2(x, r.center().y - size * 0.56), side, name, small, 500, ink3());
+    press::label_at(ui.painter(), egui::pos2(x, r.center().y + small * 0.62), side, value, size, 600, fade(ink(), seen));
 }
 
 /// A horizontal bar filled to `ratio`.
@@ -793,7 +814,7 @@ fn coast(ui: &mut Ui, id: &str) -> f32 {
 pub fn pills(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> {
     let mut pressed = None;
     let h = if touched(ui) { 38.0 } else { 32.0 };
-    let pill = |name: &str, on: bool| press(Look::Chip { on }, vec![Bit::Text(name.into(), 14.0, 500, if on { ink() } else { ink3() })]).height(h).radius(8.0).padding(11.0, 0.0);
+    let pill = |name: &str, on: bool| press(Look::Chip { on }, vec![Bit::Text(name.into(), 14.0, 500, on_chosen(on, ink3()))]).height(h).padding(11.0, 0.0);
     if !phone() {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -833,7 +854,7 @@ pub fn pills(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> {
 
 /// A key on the keyboard.
 pub fn kbd(ui: &mut Ui, k: impl AsRef<str>) -> Response {
-    Frame::new().fill(raised().into()).corner_radius(7).stroke(Stroke::new(1.0, line2())).inner_margin(Margin::symmetric(9, 4)).shadow(egui::epaint::Shadow { offset: [0, 1], blur: 2, spread: 0, color: fade(shade(), if is_dark() { 0.45 } else { 0.10 }).into() }).show(ui, |ui| tx1(ui, k, 12.5, 600, ink())).response
+    Frame::new().fill(raised().into()).corner_radius(14).stroke(Stroke::new(1.0, line2())).inner_margin(Margin::symmetric(9, 4)).shadow(egui::epaint::Shadow { offset: [0, 1], blur: 2, spread: 0, color: fade(shade(), if is_dark() { 0.45 } else { 0.10 }).into() }).show(ui, |ui| tx1(ui, k, 12.5, 600, ink())).response
 }
 
 /// A tooltip in the app's style, on what `response` covers: shown once the pointer rests on it, until it leaves or
@@ -910,9 +931,14 @@ pub fn bar_room() -> i8 { if phone() { 0 } else { 10 } }
 pub fn margin() -> f32 { if phone() { 20.0 } else { 40.0 } }
 
 /// A page's scroll as wide as what holds it: what is in it keeps the page's margins (`inset`), its bands reach the sides.
+/// What goes on under its end goes out softly where nothing of the page's colour is there to hide it.
 pub fn wide_scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let room = rest(ui).expand2(vec2(margin(), 0.0));
-    place(ui, room, Align::Min, |ui| area(ui, id, 0.0, egui::ScrollArea::vertical().auto_shrink([false, false]), add)).0
+    place(ui, room, Align::Min, |ui| {
+        let (r, end) = area(ui, id, 0.0, egui::ScrollArea::vertical().auto_shrink([false, false]), |ui| (add(ui), ui.min_rect().bottom()));
+        if !crate::block::covers(room.bottom() + 20.0) { crate::shape::dim(ui.painter(), room, end, ground()) }
+        r
+    }).0
 }
 
 /// What keeps the page's margins in a `wide_scroll`.
@@ -923,21 +949,41 @@ pub fn inset<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     }).inner
 }
 
-/// A band of the page's colour across a `wide_scroll`, or of one of its shades (`TONES[tone]`), what it holds kept from
-/// the sides and drawn as lying on it.
+/// A pebble of the page's colour across a `wide_scroll`, or of one of its shades (`TONES[tone]`), what it holds drawn as
+/// lying on it.
 pub fn band<R>(ui: &mut Ui, tone: usize, pad: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let ground = ui.painter().add(egui::Shape::Noop);
-    let inner = Frame::new().inner_margin(Margin::symmetric(margin() as i8, pad as i8)).show(ui, |ui| {
+    let inner = Frame::new().outer_margin(Margin::symmetric(margin() as i8, 0)).inner_margin(Margin::symmetric(if phone() { 20 } else { 24 }, pad as i8 + 4)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         on_tone(tone, || add(ui))
     });
-    ui.painter().set(ground, egui::epaint::RectShape::filled(inner.response.rect, 0, shade_of(TONES[tone])));
+    let rect = inner.response.rect.shrink2(vec2(margin(), 0.0));
+    ui.painter().set(ground, egui::epaint::RectShape::filled(rect, CARD, shade_of(TONES[tone])));
+    inner.inner
+}
+
+/// The page's colour across a `wide_scroll`, from side to side, round at its corners: what stands over it may melt in it.
+pub fn shore<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let ground = ui.painter().add(egui::Shape::Noop);
+    let inner = Frame::new().inner_margin(Margin::symmetric(margin() as i8, if phone() { 24 } else { 32 })).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        on_tone(0, || add(ui))
+    });
+    let (rect, seen) = (inner.response.rect, ui.clip_rect());
+    ui.painter().set(ground, egui::epaint::RectShape::filled(rect, crate::surface::radius(if phone() { 36.0 } else { 56.0 }), shade_of(1.0)));
+    // Going on under the controls, it is one with their colour: nothing shows between the two, whose corners are filled.
+    let past = (rect.bottom() - seen.bottom()).clamp(0.0, 60.0);
+    if past > 0.0 && rect.top() < seen.bottom() {
+        let foot = Rect::from_min_max(egui::pos2(rect.left(), seen.bottom() - 1.0), egui::pos2(rect.right(), seen.bottom() + past));
+        crate::block::painter(ui).rect_filled(foot, 0.0, shade_of(1.0));
+        crate::shape::dim(ui.painter(), seen, rect.bottom(), shade_of(1.0));
+    }
     inner.inner
 }
 
 /// A block of the page's colour among a page's columns, what it holds drawn as lying on it.
 pub fn on_colour<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new().fill(shade_of(1.0).into()).corner_radius(16).inner_margin(20).show(ui, |ui| {
+    Frame::new().fill(shade_of(1.0).into()).corner_radius(CARD).inner_margin(24).show(ui, |ui| {
         ui.set_width(ui.available_width());
         on_tone(0, || add(ui))
     }).inner
@@ -947,21 +993,24 @@ pub fn on_colour<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// what is under it.
 pub fn share(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, name: impl Into<String>, count: String, ratio: f32, pad: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if phone() { 44.0 } else { 40.0 }), Sense::hover());
-    share_at(ui, rect, id, name, count, ratio, [pad, pad])
+    share_at(ui, rect, id, name, count, ratio, pad)
 }
 
-/// The band `share` draws, in `rect`: what it says is `pads` from its two ends.
-pub fn share_at(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug, name: impl Into<String>, count: String, ratio: f32, pads: [f32; 2]) {
+/// The band `share` draws, in `rect`: what it says is `pad` from its two ends.
+pub fn share_at(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug, name: impl Into<String>, count: String, ratio: f32, pad: f32) {
     let k = glide(ui.ctx(), egui::Id::unique(("share", id)), ratio, Some(ratio), crate::spring::Spring::smooth).clamp(0.0, 1.0);
     if !ui.is_rect_visible(rect) { return }
-    let at = rect.left() + rect.width() * k;
+    // Round at its end, however little there is of it.
+    let at = if k > 0.001 { rect.left() + (rect.width() * k).max(rect.height()) } else { rect.left() };
     let name = name.into();
-    for (part, tone) in [(Rect::from_min_max(rect.min, egui::pos2(at, rect.bottom())), 0), (Rect::from_min_max(egui::pos2(at, rect.top()), rect.max), 3)] {
+    let full = Rect::from_min_max(rect.min, egui::pos2(at, rect.bottom()));
+    crate::shape::pebble(ui.painter(), rect, shade_of(TONES[3]));
+    if k > 0.001 { crate::shape::pebble(ui.painter(), full, shade_of(TONES[0])) }
+    for (part, tone) in [(full, 0), (Rect::from_min_max(egui::pos2(at, rect.top()), rect.max), 3)] {
         let p = ui.painter().with_clip_rect(part.intersect(ui.clip_rect()));
-        p.rect_filled(part, 0.0, shade_of(TONES[tone]));
         on_tone(tone, || {
-            press::label_at(&p, egui::pos2(rect.left() + pads[0], rect.center().y), egui::Align2::LEFT_CENTER, &name, 16.0, 600, ink());
-            press::label_at(&p, egui::pos2(rect.right() - pads[1], rect.center().y), egui::Align2::RIGHT_CENTER, &count, 15.0, 600, ink());
+            press::label_at(&p, egui::pos2(rect.left() + pad, rect.center().y), egui::Align2::LEFT_CENTER, &name, 16.0, 600, ink());
+            press::label_at(&p, egui::pos2(rect.right() - pad, rect.center().y), egui::Align2::RIGHT_CENTER, &count, 15.0, 600, ink());
         });
     }
 }
@@ -1056,7 +1105,7 @@ pub fn pad_card(ui: &mut Ui, id: &str, margin: Margin, add: impl FnOnce(&mut Ui)
     let key = egui::Id::unique(id).with("rect");
     let last: Option<Rect> = ui.data(|d| d.get_temp(key));
     let presses = last.map_or((false, false), |r| hold(ui, r, id));
-    let r = Frame::new().fill(sunken().into()).corner_radius(16).inner_margin(margin).show(ui, |ui| {
+    let r = Frame::new().fill(sunken().into()).corner_radius(CARD).inner_margin(margin).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.vertical_centered(add);
     });
@@ -1089,16 +1138,16 @@ pub fn centre_row<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, sp
 pub fn pick(ui: &mut Ui, label: impl Into<String>, value: impl Into<String>) -> bool {
     let label = label.into();
     let bits = vec![Bit::Text(label.clone(), 14.0, 500, ink2()), Bit::Fill, Bit::Text(value.into(), 14.0, 500, ink()), Bit::Icon(icon::CHEVRON_RIGHT, 16.0, ink3())];
-    press(Look::Soft, bits).width(W::Fill).height(if phone() { 44.0 } else { 40.0 }).padding(14.0, 0.0).radius(12.0).id(("pick", label)).show(ui).clicked()
+    press(Look::Soft, bits).width(W::Fill).height(if phone() { 44.0 } else { 40.0 }).padding(14.0, 0.0).id(("pick", label)).show(ui).clicked()
 }
 
 /// A choice that is on or off by its own look, not by a switch beside it: chosen, it is tinted with the accent and
 /// edged with it, its title in full ink; not chosen, it is only outlined. True when pressed.
 pub fn option(ui: &mut Ui, title: impl Into<String>, sub: impl Into<String>, on: bool) -> bool {
     let (title, sub) = (title.into(), sub.into());
-    let mut lines = vec![(title.clone(), 15.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() })];
+    let mut lines = vec![(title.clone(), 15.0, if on { 600 } else { 500 }, on_chosen(on, ink2()))];
     if !sub.is_empty() { lines.push((sub, 13.0, 400, if on { acc_mute() } else { ink3() })) }
-    press(Look::Chip { on }, vec![Bit::Lines(lines, 2.0), Bit::Fill]).width(W::Fill).height(None).padding(14.0, 12.0).radius(10.0).id(("option", title)).show(ui).clicked()
+    press(Look::Chip { on }, vec![Bit::Lines(lines, 2.0), Bit::Fill]).width(W::Fill).height(None).padding(14.0, 12.0).id(("option", title)).show(ui).clicked()
 }
 
 /// Cards side by side, as many a row as fit at `min` wide each, `gap` apart; each drawn by `cell(i, ui)`.
@@ -1123,7 +1172,7 @@ pub fn grid(ui: &mut Ui, n: usize, min: f32, gap: f32, mut cell: impl FnMut(usiz
 
 /// A card: what it holds on the sunken ground, edged with a hairline.
 pub fn panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new().fill(sunken().into()).corner_radius(14).inner_margin(14).show(ui, |ui| {
+    Frame::new().fill(sunken().into()).corner_radius(28).inner_margin(18).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui)
     }).inner
@@ -1134,7 +1183,7 @@ pub fn panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 pub fn card_button(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, on: bool, add: impl FnOnce(&mut Ui)) -> bool {
     let id = ui.make_persistent_id(id);
     let ground = ui.painter().add(egui::Shape::Noop);
-    let rect = Frame::new().inner_margin(14).show(ui, |ui| {
+    let rect = Frame::new().inner_margin(Margin::symmetric(if ui.available_width() < 210.0 { 14 } else { 18 }, 18)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui)
     }).response.rect;
@@ -1142,7 +1191,7 @@ pub fn card_button(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, on: 
     let (h, p) = crate::press::springs(ui, id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
     let fill = if on { acc_tint2() } else { mix(sunken(), mix(track(), crate::theme::line2(), p), h.max(p)) };
     let (fill, _) = press::worn(ui, id, Look::Chip { on }, fill, [Color::TRANSPARENT; 3]);
-    ui.painter().set(ground, egui::epaint::RectShape::filled(rect, 14, fill));
+    ui.painter().set(ground, egui::epaint::RectShape::filled(rect, crate::surface::radius(crate::shape::round(rect.height()).min(30.0)), fill));
     response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 

@@ -32,6 +32,7 @@ mod shell;
 mod social;
 mod spring;
 mod settings;
+mod shape;
 mod surface;
 mod swap;
 mod task;
@@ -1209,7 +1210,7 @@ impl App {
                     |ui, out| {
                         ui.spacing_mut().item_spacing.y = 12.0;
                         let mut q = query.clone();
-                        let r = egui::Frame::new().fill(theme::sunken().into()).corner_radius(12).stroke(egui::Stroke::new(1.5, theme::acc())).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+                        let r = egui::Frame::new().fill(theme::sunken().into()).corner_radius(24).stroke(egui::Stroke::new(1.5, theme::acc())).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 10.0;
                                 kit::icon_label(ui, icon::SEARCH, 17.0, theme::ink3());
@@ -1229,7 +1230,7 @@ impl App {
                             for (i, (g, name, what, run)) in found.iter().cloned().enumerate() {
                                 let on = i == at;
                                 let bits = vec![press::Bit::Icon(g, 16.0, if on { theme::acc_ink() } else { theme::ink3() }), press::Bit::Text(name, 15.0, 600, theme::ink()), press::Bit::Fill, press::Bit::Text(what, 13.0, 400, theme::ink3())];
-                                let row = press::press(press::Look::Tab { on }, bits).width(press::W::Fill).height(42.0).radius(10.0).padding(12.0, 0.0).spacing(12.0).id(("palette", i)).show(ui);
+                                let row = press::press(press::Look::Tab { on }, bits).width(press::W::Fill).height(42.0).padding(12.0, 0.0).spacing(12.0).id(("palette", i)).show(ui);
                                 // Brought in sight as it is chosen: asked at every frame, it would keep the window drawing.
                                 if on && ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_insert_with(egui::Id::unique("palette-at"), || 0), at) != at) { row.scroll_to_me(None) }
                                 if row.clicked() { out.push(Message::Run(run)) }

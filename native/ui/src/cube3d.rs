@@ -399,7 +399,7 @@ pub fn top_shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask) -> V
     // Seen from above, a case shows its last layer alone: each sticker's piece is where it sits.
     let tone = |face_colour: u8, pos: [i32; 3]| colour(scheme, shows(mask, Piece { last: true, corner: pos[0].abs() >= m && pos[2].abs() >= m, ..Default::default() }, face_colour), face_colour);
     // By day the stickers lie on the cube's body: yellow and white would be lost on the pale ground.
-    if !crate::theme::is_dark() { shapes.push(Shape::rect_filled(Rect::from_center_size(rect.center(), egui::Vec2::splat(cell * n as f32 + 2.0 * strip + 3.0 * gap)), cell * 0.3, body())) }
+    if !crate::theme::is_dark() { shapes.push(Shape::rect_filled(Rect::from_center_size(rect.center(), egui::Vec2::splat(cell * n as f32 + 2.0 * strip + 3.0 * gap)), cell * 0.5, body())) }
     let mut sticker = |x: f32, y: f32, w: f32, h: f32, c: Color| {
         let r = (w.min(h) * 0.22).min(5.0);
         shapes.push(Shape::rect_filled(Rect::from_min_size(Point::new(x + gap / 2.0, y + gap / 2.0), egui::vec2(w - gap, h - gap)), r, c));

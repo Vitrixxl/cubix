@@ -8,6 +8,7 @@ use crate::page::{Drawer, View, piece};
 use crate::picker;
 use crate::press::{Bit, Look, W, press};
 use crate::shell;
+use crate::shape::Row;
 use crate::spring::Spring;
 use crate::swap::{Closing, fold, swap};
 use crate::task::Task;
@@ -478,9 +479,12 @@ impl Page {
     fn climbed(ui: &mut Ui, ctx: &Ctx, climb: &[Climbed], at: usize) {
         let (id, last) = (egui::Id::unique("record-step"), climb.len() - 1);
         let n = climb.len();
-        let high = if ctx.phone { (ctx.height * 0.3).clamp(180.0, 290.0) } else { 300.0 };
+        // A phone keeps room under them for the figures, whole.
+        let high = if ctx.phone { (ctx.height * 0.24).clamp(150.0, 290.0) } else { 300.0 };
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), high), egui::Sense::click());
-        let wide = rect.width() / n as f32;
+        // From the page's margin to the window's side, where the last one stands.
+        let places = Row::new(rect.left() + kit::margin(), rect.right(), n);
+        let of = |i: usize| { let (a, b) = places.at(i as f32); (a + b) / 2.0 };
         // The lowest has room for its two lines.
         let low = (62.0 / (high - 34.0)).max(0.3);
         let tall_of = |i: f32| (high - 34.0) * (low + (1.0 - low) * i / last as f32);
@@ -488,17 +492,24 @@ impl Page {
         for (i, (v, month, _)) in climb.iter().enumerate() {
             let k = 0.26 + 0.74 * (i as f32 / last as f32).powf(1.25);
             let tall = tall_of(i as f32);
-            let step = Rect::from_min_max(pos2((rect.left() + wide * i as f32).round(), rect.bottom() - tall), pos2((rect.left() + wide * (i + 1) as f32).round(), rect.bottom() + 1.0));
-            p.rect_filled(step, 0.0, shade_of(k));
-            crate::press::label_at(p, pos2(step.center().x, step.top() + 12.0), egui::Align2::CENTER_TOP, fmt_time(Some(*v)), (wide * 0.24).clamp(13.0, 20.0), 600, on_shade(k));
-            crate::press::label_at(p, pos2(step.center().x, step.top() + 36.0), egui::Align2::CENTER_TOP, month, 13.0, 500, fade(on_shade(k), 0.75));
+            let step = places.bar(p, i as f32, rect.bottom() - tall, rect.bottom(), shade_of(k));
+            let y = Row::head(step);
+            crate::press::label_at(p, pos2(step.center().x, y - 4.0), egui::Align2::CENTER_CENTER, fmt_time(Some(*v)), (places.wide() * 0.24).clamp(13.0, 22.0), 600, on_shade(k));
+            crate::press::label_at(p, pos2(step.center().x, y + 16.0), egui::Align2::CENTER_CENTER, month, 13.0, 500, fade(on_shade(k), 0.8));
+        }
+        // Going on under the controls, the last one fills their round corner.
+        let (seen, end) = (ui.clip_rect().bottom(), places.at(last as f32));
+        if rect.bottom() >= seen && rect.bottom() - tall_of(last as f32) < seen {
+            crate::block::painter(ui).rect_filled(egui::Rect::from_min_max(pos2(end.0, seen - 1.0), pos2(end.1, seen + 60.0)), 0.0, shade_of(1.0));
         }
         // Whose record is told: a ball on its step.
         let x = kit::glide(ui.ctx(), id.with("x"), at as f32, Some(at as f32), |v| Spring::with(v, 300.0, 0.7));
         let y = rect.bottom() - tall_of(x);
         let hop = (std::f32::consts::PI * (x - x.floor())).sin() * 12.0;
-        p.circle_filled(pos2(rect.left() + wide * (x + 0.5), y - 15.0 - hop), 9.0, ink());
-        if r.clicked() && let Some(q) = r.interact_pointer_pos() { ui.data_mut(|d| { d.insert_temp(id, (((q.x - rect.left()) / wide) as usize).min(last)); }) }
+        let (a, b) = (of(x as usize), of((x as usize + 1).min(last)));
+        p.circle_filled(pos2(a + (b - a) * x.fract(), y - 15.0 - hop), 9.0, ink());
+        let near = |q: egui::Pos2| (0..n).min_by(|&i, &j| (of(i) - q.x).abs().total_cmp(&(of(j) - q.x).abs()));
+        if r.clicked() && let Some(i) = r.interact_pointer_pos().and_then(near) { ui.data_mut(|d| { d.insert_temp(id, i); }) }
         r.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
 
@@ -642,7 +653,7 @@ impl Page {
                     ui.add_space(12.0);
                     level(ui);
                 }
-                ui.add_space(32.0);
+                ui.add_space(if ctx.phone { 20.0 } else { 32.0 });
                 fold(ui, "account", signed_in, |ui| if !signed_in {
                     // A desktop's buttons stay the size of what they say, not the window's. In a block of its own: the section's is already as
                     // wide as its line, and egui never makes one narrower than what it holds.
@@ -656,30 +667,19 @@ impl Page {
             });
             Self::record_steps(ui, ctx, c, climb);
             // The last step goes on into what else is one's own: the averages, the days in a row.
-            kit::band(ui, 0, 18.0, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let averages = |ui: &mut Ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for (label, v) in [("Ao5", ao5), ("Ao12", ao12)] {
-                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if ctx.phone { 58.0 } else { 92.0 }), egui::Sense::hover());
-                        crate::press::label_at(ui.painter(), rect.left_center(), egui::Align2::LEFT_CENTER, label, if ctx.phone { 17.0 } else { 20.0 }, 500, ink3());
-                        crate::press::label_at(ui.painter(), rect.right_center(), egui::Align2::RIGHT_CENTER, fmt_time(v), if ctx.phone { 36.0 } else { 56.0 }, 600, ink());
-                        ui.painter().hline(rect.x_range(), rect.bottom(), egui::Stroke::new(1.0, line2()));
-                    }
-                };
-                let days = |ui: &mut Ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    streak(ui, ctx, *streak_days);
-                    ui.add_space(16.0);
-                    routine(ui, ctx);
-                };
+            kit::shore(ui, |ui| {
+                let days_of = |n: u32| qbix_core::i18n::plural(n as usize, "{0} day", "{0} days");
+                let averages = [("Ao5".to_string(), fmt_time(ao5)), ("Ao12".to_string(), fmt_time(ao12))];
+                let days = [(t("Streak"), days_of(streak_days.0)), (t("Best streak"), days_of(streak_days.1)), (t("Solves"), crate::wca::grouped(ctx.store.solves.len() as i64))];
                 if ctx.phone {
-                    averages(ui);
-                    ui.add_space(24.0);
-                    days(ui);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    kit::figures(ui, &averages, 2, 84.0);
+                    kit::figures(ui, &days, 3, 68.0);
                 } else {
-                    halves(ui, averages, |ui| { ui.add_space(14.0); days(ui) });
+                    kit::figures(ui, &[&averages[..], &days].concat(), 5, 128.0);
                 }
+                ui.add_space(20.0);
+                routine(ui, ctx);
             });
             ui.add_space(34.0);
             kit::inset(ui, |ui| Self::months(ui, ctx, year));
@@ -758,7 +758,7 @@ impl Page {
                 let head = |ui: &mut Ui, label: String, first: &'static str, second: &'static str, out: &mut Vec<Msg>| {
                     let on = asked == first || asked == second;
                     let glyph = if asked == second { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN };
-                    if press(Look::Ghost, vec![Bit::Text(label, 12.0, 600, if on { ink() } else { ink3() }), Bit::Icon(glyph, 12.0, if on { ink() } else { Color::TRANSPARENT })]).height(if wide { 30.0 } else { 40.0 }).padding(8.0, 0.0).radius(8.0).spacing(4.0).show(ui).clicked() { out.push(Msg::Sort(if asked == first { second } else { first })) }
+                    if press(Look::Ghost, vec![Bit::Text(label, 12.0, 600, if on { ink() } else { ink3() }), Bit::Icon(glyph, 12.0, if on { ink() } else { Color::TRANSPARENT })]).height(if wide { 30.0 } else { 40.0 }).padding(8.0, 0.0).spacing(4.0).show(ui).clicked() { out.push(Msg::Sort(if asked == first { second } else { first })) }
                 };
                 let width = |ui: &Ui, s: &str| crate::press::galley(ui, s.to_string(), 12.0, 600, ink(), f32::INFINITY).size().x;
                 match i {
@@ -791,7 +791,7 @@ impl Page {
                 let rect = rect.translate(vec2(0.0, closing.shift(row)));
                 let seen = closing.seen(row);
                 let fill = if on { raised() } else { fade(mix(track(), line2(), p), h.max(p) * 0.7) };
-                ui.painter().rect_filled(rect, 0.0, fill);
+                crate::shape::pebble(ui.painter(), rect.shrink2(vec2(6.0, 0.0)), fill);
                 let inner = rect.shrink2(vec2(8.0, 0.0));
                 let total: f32 = portions.iter().sum();
                 let mut x = inner.left();
@@ -823,14 +823,14 @@ impl Page {
                     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(actions).layout(egui::Layout::right_to_left(Align::Center)));
                     row.multiply_opacity(h);
                     row.spacing_mut().item_spacing.x = 4.0;
-                    if press(Look::Ghost, vec![Bit::Icon(icon::TRASH, 15.0, bad())]).width(W::Fixed(28.0)).height(28.0).radius(8.0).padding(0.0, 0.0).id(("delete", s.id)).show(&mut row).clicked() {
+                    if press(Look::Ghost, vec![Bit::Icon(icon::TRASH, 15.0, bad())]).width(W::Fixed(28.0)).height(28.0).padding(0.0, 0.0).id(("delete", s.id)).show(&mut row).clicked() {
                         closing.doom(s.id);
                         out.push(Msg::Delete(s.id));
                         acted = true;
                     }
                     for (label, pen) in [("DNF", qbix_core::time::Penalty::Dnf), ("+2", qbix_core::time::Penalty::Plus2)] {
                         let set = s.penalty == pen;
-                        if press(if set { Look::Tonal } else { Look::Soft }, vec![Bit::Text(label.into(), 12.0, 600, if set { acc_ink() } else { ink2() })]).height(28.0).radius(8.0).padding(10.0, 0.0).id((label, s.id)).show(&mut row).clicked() {
+                        if press(if set { Look::Tonal } else { Look::Soft }, vec![Bit::Text(label.into(), 12.0, 600, if set { acc_ink() } else { ink2() })]).height(28.0).padding(10.0, 0.0).id((label, s.id)).show(&mut row).clicked() {
                             out.push(Msg::Penalty(s.id, pen));
                             acted = true;
                         }
@@ -844,7 +844,7 @@ impl Page {
         let count = if n > SHOWN { tf("{0} of {1}", &[&SHOWN, &n]) } else { n.to_string() };
         // The solves' table: a card of its own, its rows reaching its edges.
         let table = |ui: &mut Ui, out: &mut Vec<Msg>, scroll: bool| {
-            egui::Frame::new().fill(sunken().into()).corner_radius(16).show(ui, |ui| {
+            egui::Frame::new().fill(sunken().into()).corner_radius(kit::CARD).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 0.0;
                 egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 4 }).show(ui, |ui| {
@@ -981,9 +981,9 @@ impl Page {
                 let k = if i == 0 { 1.0 } else { SHADES[2] };
                 let room = w - 66.0 - 62.0;
                 let bar = Rect::from_min_size(pos2(rect.left() + 66.0, rect.top() + 4.0), vec2(room * (0.4 + 0.6 * ((m - lo) / (hi - lo).max(1.0)) as f32), 48.0));
-                ui.painter().rect_filled(bar, 0.0, shade_of(k));
-                let name = crate::press::galley1(ui, c.said(), 16.0, 600, on_shade(k), bar.width() - 24.0);
-                ui.painter().galley(pos2(bar.left() + 14.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
+                crate::shape::pebble(ui.painter(), bar, shade_of(k));
+                let name = crate::press::galley1(ui, c.said(), 16.0, 600, on_shade(k), bar.width() - 36.0);
+                ui.painter().galley(pos2(bar.left() + 20.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
                 crate::press::label_at(ui.painter(), pos2(bar.right() + 10.0, bar.center().y), egui::Align2::LEFT_CENTER, fmt_time(Some(m)), 16.0, 600, if i == 0 { acc_ink() } else { ink3() });
             }
         };
@@ -992,11 +992,9 @@ impl Page {
             let (label, learned, tried, ratio, _) = &sets[i];
             ui.spacing_mut().item_spacing.y = 6.0;
             // The two figures alone beside a long name.
-            let pad = if ctx.phone { kit::margin() } else { 16.0 };
-            let long = crate::press::width(ui, label, 16.0, 600) + crate::press::width(ui, &learned[0], 15.0, 600) + 16.0 > ui.available_width() - 2.0 * pad;
-            kit::share(ui, ("set", label), label.clone(), learned[long as usize].clone(), *ratio, pad);
-            let said = |ui: &mut Ui| kit::small(ui, tried.clone());
-            if ctx.phone { kit::inset(ui, said); } else { said(ui); }
+            let long = crate::press::width(ui, label, 16.0, 600) + crate::press::width(ui, &learned[0], 15.0, 600) + 16.0 > ui.available_width() - 40.0;
+            kit::share(ui, ("set", label), label.clone(), learned[long as usize].clone(), *ratio, 20.0);
+            kit::small(ui, tried.clone());
             ui.add_space(8.0);
         };
         let figures = |ui: &mut Ui| kit::stats(ui, vec![(t("Tries"), tries.to_string()), (t("Cases trained"), trained.to_string()), (t("Due"), due.to_string())]);
@@ -1006,8 +1004,10 @@ impl Page {
                 kit::band(ui, 0, 18.0, |ui| kit::sec(ui, t("Training numbers"), None, figures));
                 kit::inset(ui, |ui| kit::sec(ui, t("Slowest cases"), None, slowest));
                 ui.vertical(|ui| {
-                    kit::inset(ui, |ui| kit::label(ui, t("Cases learned")));
-                    for i in 0..sets.len() { set(ui, i) }
+                    kit::inset(ui, |ui| {
+                        kit::label(ui, t("Cases learned"));
+                        for i in 0..sets.len() { set(ui, i) }
+                    });
                 });
             });
         }
@@ -1271,12 +1271,6 @@ fn routine(ui: &mut Ui, ctx: &Ctx) {
     let days_of = |n: u32| qbix_core::i18n::plural(n as usize, "{0} day", "{0} days");
     let modules = chosen(&ctx.store);
     kit::sec(ui, t("Daily training"), None, |ui| kit::stats(ui, vec![(t("Current"), days_of(current)), (t("Longest"), days_of(longest)), (t("Today"), format!("{} / {}", modules.iter().filter(|m| done(&ctx.store, m)).count(), modules.len()))]));
-}
-
-/// The days practised in a row, now and at best, and every solve counted.
-pub fn streak(ui: &mut Ui, ctx: &Ctx, (current, longest): (u32, u32)) {
-    let days_of = |n: u32| qbix_core::i18n::plural(n as usize, "{0} day", "{0} days");
-    kit::sec(ui, t("Streak"), None, |ui| kit::stats(ui, vec![(t("Current"), days_of(current)), (t("Longest"), days_of(longest)), (t("Solves"), ctx.store.solves.len().to_string())]));
 }
 
 fn award_detail(ui: &mut Ui, a: &Award) {

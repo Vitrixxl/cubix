@@ -3,7 +3,6 @@
 //! the next, and as the timer is held, its edge moves.
 use crate::spring::Spring;
 use crate::theme::*;
-use egui::epaint::{PathShape, PathStroke};
 use egui::{Painter, Rect, pos2, vec2};
 use std::cell::Cell;
 
@@ -12,8 +11,8 @@ use std::cell::Cell;
 pub struct Block {
     /// How high it stands over the page's controls; none, and they lie on the ground.
     pub height: Option<f32>,
-    /// How much lower its edge starts, at the left, than it ends.
-    pub tilt: f32,
+    /// How much higher its left side stands, and the share of the window that side has.
+    pub hill: (f32, f32),
     /// How much of the colour it has (`theme::shade_of`).
     pub tone: f32,
     /// It follows a hold or a count: the share of its height it has now, from the window's bottom, taken at once.
@@ -24,7 +23,7 @@ pub struct Block {
 
 /// Under the controls alone.
 impl Default for Block {
-    fn default() -> Self { Self { height: Some(0.0), tilt: 0.0, tone: 1.0, live: None, start: false } }
+    fn default() -> Self { Self { height: Some(0.0), hill: (0.0, 0.5), tone: 1.0, live: None, start: false } }
 }
 
 impl Block {
@@ -33,7 +32,14 @@ impl Block {
     pub fn tall(height: f32) -> Self { Self { height: Some(height), ..Self::default() } }
 }
 
-/// It as it stands, on its way to the page's: how high its edge is over the window's bottom, its tilt, its tone.
+/// How round its two top corners are, its edge at `edge`: less where it is low, and none once it fills the window.
+pub fn corner(window: Rect, edge: f32) -> f32 {
+    let r: f32 = if window.width() < 700.0 { 36.0 } else { 56.0 };
+    r.min((window.bottom() - edge) * 0.46).min((edge - window.top()) * 0.6).max(0.0)
+}
+
+/// It as it stands, on its way to the page's: how high its edge is over the window's bottom, its left side's over
+/// it, its tone.
 pub struct Standing {
     at: Cell<[Spring; 3]>,
 }
@@ -60,24 +66,19 @@ impl Standing {
         let mut at = self.at.get();
         // Out of the window when there is none, its edge just under it.
         let tall = block.height.map_or(-4.0, |h| foot + h);
-        let aims = [block.live.map_or(tall, |share| tall * share - 4.0 * (1.0 - share).max(0.0)), block.tilt, if block.height.is_some() { block.tone } else { at[2].target }];
+        let aims = [block.live.map_or(tall, |share| tall * share - 4.0 * (1.0 - share).max(0.0)), block.hill.0, if block.height.is_some() { block.tone } else { at[2].target }];
         for (i, (s, aim)) in at.iter_mut().zip(aims).enumerate() {
             if fresh || (block.live.is_some() && i == 0) { s.set(aim) } else { s.to(aim) }
         }
         self.at.set(at);
-        let [top, tilt, tone] = at.map(|s| s.value);
+        let [top, hill, tone] = at.map(|s| s.value);
         set_tone(tone.clamp(0.0, 1.0));
         let edge = window.bottom() - top;
         EDGE.set(edge);
         if top <= -4.0 + 0.5 { return }
-        let c = shade_of(tone);
-        if tilt.abs() < 0.3 {
-            // Past the window's sides: a page sliding in or out shows no seam at its edge.
-            painter.rect_filled(Rect::from_min_max(pos2(window.left() - 2.0, edge), window.max + vec2(2.0, 2.0)), 0.0, c);
-            return;
-        }
-        let points = vec![pos2(window.left() - 2.0, edge + tilt), pos2(window.right() + 2.0, edge), window.right_bottom() + vec2(2.0, 2.0), window.left_bottom() + vec2(-2.0, 2.0)];
-        painter.add(PathShape { points, closed: true, fill: c.into(), stroke: PathStroke::NONE });
+        let (c, r) = (shade_of(tone), corner(window, edge));
+        painter.rect_filled(Rect::from_min_max(pos2(window.left(), edge), window.max + vec2(0.0, 2.0)), crate::shape::corners(r, 0.0), c);
+        if hill > 0.5 { crate::shape::hill(painter, Rect::from_min_max(pos2(window.left(), edge - hill), pos2(window.left() + window.width() * block.hill.1, edge)), c) }
     }
 }
 

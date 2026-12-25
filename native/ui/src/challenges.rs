@@ -655,11 +655,11 @@ impl Page {
         view.tabs = self.tabs(tab);
         let event = Self::event(ctx);
         match (tab, &self.duel) {
-            // The lobby: one's own side, on a slope that leans one way then the other while an opponent is looked for.
+            // The lobby: one's own side, the other's in the hollow it leaves; the one gives way to the other, then the
+            // other to the one, while an opponent is looked for.
             (Tab::Duel, Duel::Lobby | Duel::Searching { .. }) => {
                 view.title = t("Duel");
-                let tilt = if let Duel::Searching { since, .. } = &self.duel { ((self.now - *since).as_secs_f32() * 1.9).cos() * 34.0 } else { 34.0 };
-                view.block = Block { start: true, tilt: if ctx.phone || Self::low(ctx) { tilt } else { tilt * 2.6 }, ..Block::tall(Self::side(ctx)) };
+                view.block = if Self::low(ctx) { Block { start: true, ..Block::tall(Self::side(ctx)) } } else { Block { start: true, hill: (Self::side(ctx) - Self::shore(ctx), self.border(ctx)), ..Block::tall(Self::shore(ctx)) } };
             }
             // A duel being played has its score in its own two halves.
             (Tab::Duel, Duel::Racing(r)) => {
@@ -719,7 +719,7 @@ impl Page {
                                         ui.spacing_mut().item_spacing.y = 2.0;
                                         for e in half {
                                             let on = e.id == event;
-                                            if press(Look::Tab { on }, vec![Bit::Text(t(&e.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill]).width(W::Fixed(w)).height(36.0).radius(8.0).padding(10.0, 0.0).show(ui).clicked() { out.push(Msg::Event(e.id.clone())) }
+                                            if press(Look::Tab { on }, vec![Bit::Text(t(&e.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill]).width(W::Fixed(w)).height(36.0).padding(10.0, 0.0).show(ui).clicked() { out.push(Msg::Event(e.id.clone())) }
                                         }
                                     });
                                 });
@@ -748,10 +748,10 @@ impl Page {
         let records = Self::records(ctx);
         let (w, l) = (records.iter().filter(|r| r.result == "win").count(), records.iter().filter(|r| r.result == "loss").count());
         let phone = ctx.phone;
-        // What a duel is, or how the search goes; on a phone its button lies on the page's colour.
+        // Who is there, or how the search goes; on a phone its button lies on the page's colour.
         let find = |ui: &mut Ui, out: &mut Vec<Msg>| {
             let (look, name, m) = if search.is_some() { (Look::Soft, t("Cancel"), Msg::Leave) } else { (Look::Primary, t("Find an opponent"), Msg::FaceOff) };
-            let b = swap::button(ui, "find", look, name, &[], false).width(if phone { W::Fill } else { W::Fixed(340.0) }).height(ui.available_height().min(54.0)).radius(12.0);
+            let b = swap::button(ui, "find", look, name, &[], false).width(if phone { W::Fill } else { W::Fixed(340.0) }).height(ui.available_height().min(54.0));
             if b.show(ui).clicked() { out.push(m) }
         };
         let card = |ui: &mut Ui| swap::fold(ui, "lobby", search.is_some(), |ui| {
@@ -762,9 +762,8 @@ impl Page {
                 tx(ui, t("Looking for an opponent…"), 20.0, 600, ink());
                 kit::small(ui, format!("{}:{:02} · {}", gone / 60, gone % 60, qbix_core::i18n::plural(searching as usize, "{0} other cuber searching", "{0} other cubers searching")));
             } else {
-                tx(ui, t("A live match against a cuber of your level. Both of you get the same 5 scrambles. The best Ao5 wins."), if phone { 16.0 } else { 18.0 }, 500, ink2());
                 let (now, k) = swap::said(ui, "lobby-count", if !ctx.online { t("Connecting…") } else if self.lobby_count > 0 { qbix_core::i18n::plural(self.lobby_count as usize, "{0} cuber searching", "{0} cubers searching") } else { t("Finds an opponent in a few seconds") });
-                tx(ui, now, 13.0, 400, fade(ink3(), k));
+                tx(ui, now, if phone { 16.0 } else { 18.0 }, 500, fade(ink2(), k));
             }
         });
         let past = |ui: &mut Ui| {
@@ -790,11 +789,19 @@ impl Page {
         let c = qbix_core::puzzles::event(&Self::event(ctx)).map_or_else(|| ctx.store.settings.context.clone(), |e| qbix_core::puzzles::Context::new(&e.puzzle, &e.solve_mode, "normal"));
         let room = kit::rest(ui);
         let edge = room.bottom() - Self::side(ctx);
-        if !Self::low(ctx) { self.my_side(ui, ctx, edge) }
-        // Clear of the slope, which rises to the right.
-        let over = Rect::from_min_max(room.min, pos2(room.right(), edge - if phone { 8.0 } else { 10.0 }));
+        // Whoever the other will be has the room the duels played leave.
+        let alone = records.is_empty() && (!phone || edge - room.top() > 290.0);
+        let mut there = Rect::NOTHING;
+        if !Self::low(ctx) {
+            Self::my_side(ui, ctx, edge);
+            there = self.other_side(ui, ctx, room.bottom(), alone);
+            let size = if phone { there.height().min(there.width() * 1.5) * 0.62 } else if alone { there.height() * 0.46 } else { (Self::side(ctx) - Self::shore(ctx)) * 0.72 };
+            let at = if phone || alone { there.center() } else { pos2(there.right() - 90.0, room.bottom() - Self::shore(ctx) - 24.0 - (Self::side(ctx) - Self::shore(ctx)) / 2.0) };
+            crate::press::label_at(&block::painter(ui), at, egui::Align2::CENTER_CENTER, "?", size.min(300.0), 700, shade_of(1.0));
+        }
+        let over = Rect::from_min_max(room.min, pos2(room.right(), edge - if !phone { 24.0 } else if alone { 116.0 } else { 12.0 }));
         // Without a duel yet, the event's records say what one comes with, where they fit whole.
-        let bests = |ui: &mut Ui| if over.bottom() - ui.cursor().top() > 74.0 { crate::profile::records(ui, &c, self.bests.get(ctx, c.clone(), { let c = c.clone(); move |s| crate::profile::bests(s, &c) }).map_or([None; 3], |b| *b)) };
+        let bests = |ui: &mut Ui| if over.bottom() - ui.cursor().top() > 98.0 { crate::profile::records(ui, &c, self.bests.get(ctx, c.clone(), { let c = c.clone(); move |s| crate::profile::bests(s, &c) }).map_or([None; 3], |b| *b)) };
         if phone {
             kit::place(ui, over, Align::Min, |ui| kit::scroll(ui, "duels", |ui| {
                 ui.spacing_mut().item_spacing.y = 22.0;
@@ -802,12 +809,15 @@ impl Page {
                 if records.is_empty() { bests(ui) } else { past(ui) }
             }));
         } else {
-            // What a duel is, then what one comes with; the duels played beside them.
-            kit::place(ui, over, Align::Min, |ui| kit::split(ui, false, "duel", (room.width() * 0.42).min(560.0), out, |ui, _| {
+            // Who is there, then what one comes with; the duels played on the other's side.
+            let beside = if Self::low(ctx) { room.right() - 440.0 } else { there.left() + 32.0 };
+            kit::place(ui, Rect::from_min_max(over.min, pos2(beside - 72.0, over.bottom())), Align::Min, |ui| {
                 ui.spacing_mut().item_spacing.y = 32.0;
+                ui.add_space(4.0);
                 kit::column(ui, 0.0, card);
                 ui.allocate_ui(vec2(ui.available_width().min(560.0), 0.0), bests);
-            }, |ui, _| past(ui)));
+            });
+            if !records.is_empty() { on_tone(if Self::low(ctx) { 3 } else { 2 }, || kit::place(ui, Rect::from_min_max(pos2(beside, over.top() + 14.0), over.max), Align::Min, |ui| kit::scroll(ui, "duels", past))); }
         }
         block::start(ui, |ui| {
             let row = ui.max_rect();
@@ -907,21 +917,50 @@ impl Page {
     /// How high one's side of a duel stands over the controls.
     fn side(ctx: &Ctx) -> f32 { if Self::low(ctx) { 40.0 } else { Self::level_size(ctx) * 0.74 + if ctx.phone { 116.0 } else { 160.0 } } }
 
-    /// How large one's level is written there.
-    fn level_size(ctx: &Ctx) -> f32 { if ctx.phone { (ctx.height * 0.125).clamp(70.0, 110.0) } else { (ctx.height * 0.2).clamp(72.0, 190.0) } }
+    /// How high the colour stands past one's side, where the other's comes down.
+    fn shore(ctx: &Ctx) -> f32 { Self::side(ctx) * 0.36 }
+
+    /// How far across the window one's side goes: to and fro while an opponent is looked for.
+    fn border(&self, ctx: &Ctx) -> f32 {
+        let by = if let Duel::Searching { since, .. } = &self.duel { ((self.now - *since).as_secs_f32() * 1.9).sin() * 0.03 } else { 0.0 };
+        by + if ctx.phone { 0.72 } else { 0.5 }
+    }
+
+    /// How large one's level is written there: whole on one's side.
+    fn level_size(ctx: &Ctx) -> f32 {
+        let (size, side) = if ctx.phone { ((ctx.height * 0.125).clamp(70.0, 110.0), ctx.width * 0.69 - 32.0) } else { ((ctx.height * 0.2).clamp(72.0, 190.0), ctx.width * 0.47 - 80.0) };
+        let wide: f32 = fmt_time(Self::level(ctx)).chars().map(|c| if c.is_ascii_digit() { 0.54 } else { 0.26 }).sum();
+        size.min(side / wide)
+    }
+
+    /// The other's side of the lobby, whoever that will be: what one's own leaves of the window, against its right. On the
+    /// desktop it goes up to the top, narrower over one's own. Answers the room in it.
+    fn other_side(&self, ui: &Ui, ctx: &Ctx, floor: f32, up: bool) -> Rect {
+        let window = ui.ctx().viewport_rect();
+        let gap = if ctx.phone { 12.0 } else { 24.0 };
+        let (low, high) = (floor - Self::shore(ctx) - gap, floor - Self::side(ctx) - gap);
+        let (p, r, c) = (block::painter(ui), crate::shape::soft(), shade_of(TONES[2]));
+        let from = window.left() + window.width() * self.border(ctx) + gap;
+        let top = if ctx.phone { if up { high - 96.0 } else { high + gap } } else { high };
+        let body = Rect::from_min_max(pos2(from, top), pos2(window.right(), low));
+        crate::shape::pebble_of(&p, body, r, c);
+        if ctx.phone { return body }
+        // Its way up, narrower: hollow where it widens.
+        let up = Rect::from_min_max(pos2(from + (window.right() - from) * 0.31, window.top()), pos2(window.right(), top + r + 1.0));
+        p.rect_filled(up, egui::CornerRadius { sw: 0, se: 0, ne: 0, nw: r as u8 }, c);
+        crate::shape::fillet(&p, pos2(up.left(), top), r, vec2(-1.0, -1.0), c);
+        Rect::from_min_max(up.min, body.max)
+    }
 
     /// One's own side in the lobby: one's level, large.
-    fn my_side(&self, ui: &Ui, ctx: &Ctx, edge: f32) {
-        let size = Self::level_size(ctx);
-        let (x, level) = (ui.max_rect().left(), Self::level(ctx));
-        let at = |y: f32, s: String, z: f32, w: u16, strong: bool| block::over(y + z, || { crate::press::label_at(ui.painter(), pos2(x, y), egui::Align2::LEFT_TOP, s, z, w, if strong { ink() } else { ink3() }); });
-        // The slope is steeper on the desktop.
-        let edge = if ctx.phone { edge } else { edge + 52.0 };
-        // Whoever the other will be, on the ground across the slope, where what is over it leaves room.
-        if edge - ui.max_rect().top() > 290.0 { crate::press::label_at(ui.painter(), pos2(ui.max_rect().right(), edge - 2.0), egui::Align2::RIGHT_BOTTOM, "?", size * 1.25, 600, shade_of(SHADES[1])); }
-        at(edge + 40.0, t("You"), 18.0, 600, true);
-        kit::digits(ui, pos2(x, edge + 74.0 + size * 0.37), &fmt_time(level), size, false, ink);
-        at(edge + 82.0 + size * 0.74, if level.is_some() { t("your level") } else { t("Five solves make your level.") }, 16.0, 500, false);
+    fn my_side(ui: &Ui, ctx: &Ctx, edge: f32) {
+        let (x, level, size) = (ui.max_rect().left(), Self::level(ctx), Self::level_size(ctx));
+        on_block_if(true, || {
+            let at = |y: f32, s: String, z: f32, w: u16, c: Color| { crate::press::label_at(ui.painter(), pos2(x, y), egui::Align2::LEFT_TOP, s, z, w, c); };
+            at(edge + 26.0, t("You"), 18.0, 600, ink());
+            kit::digits_on(ui, pos2(x, edge + 62.0 + size * 0.37), &fmt_time(level), size, ink());
+            at(edge + 72.0 + size * 0.74, if level.is_some() { t("your level") } else { t("Five solves make your level.") }, 16.0, 500, ink3());
+        });
     }
 
     /// The day's own time, as large as the timer's.
@@ -1138,7 +1177,7 @@ pub fn pad_presses<M>(pressed: (bool, bool), fixed: Vec<M>, press: M, release: M
 /// How a race ended, in the stage's place: the verdict, the two results, a word more, what to do next.
 pub fn ending(ui: &mut Ui, id: &str, verdict: String, colour: Color, results: String, more: String, buttons: impl FnOnce(&mut Ui)) {
     let tall = ui.available_height();
-    egui::Frame::new().fill(sunken().into()).corner_radius(16).inner_margin(16).show(ui, |ui| {
+    egui::Frame::new().fill(sunken().into()).corner_radius(kit::CARD).inner_margin(16).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let (room, _) = ui.allocate_exact_size(vec2(ui.available_width(), (tall - 32.0).max(120.0)), egui::Sense::hover());
         kit::place(ui, room, Align::Min, |ui| kit::middle(ui, id, |ui| {
@@ -1156,23 +1195,21 @@ pub fn ending(ui: &mut Ui, id: &str, verdict: String, colour: Color, results: St
 /// which gains ground as one leads. `small` where the stage needs the room.
 pub fn score(ui: &mut Ui, id: &str, sides: [(String, String, usize, Vec<(String, bool)>); 2], small: bool) {
     let phone = kit::phone();
-    // A phone's reaches the sides of the window.
-    let bleed = if phone { kit::margin() } else { 0.0 };
     let (big, line, top) = if small { (68.0, 21.0, 45.0) } else if phone { (116.0, 27.0, 58.0) } else { (150.0, 27.0, 58.0) };
     let (under, text) = if small { (10.0, 16.0) } else { (24.0, 20.0) };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), top + big * 0.74 + under + 5.0 * line + 14.0), egui::Sense::hover());
-    let rect = Rect::from_min_max(pos2(ui.max_rect().left() - bleed, rect.top()), pos2(ui.max_rect().left() + rect.width() + bleed, rect.bottom()));
     let lead = sides[0].2 as f32 - sides[1].2 as f32;
     let share = (0.5 + 0.06 * lead).clamp(0.32, 0.68);
     let share = kit::glide(ui.ctx(), egui::Id::unique((id, "score-share")), share, Some(share), Spring::smooth);
     let at = rect.left() + rect.width() * share;
-    let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect().expand2(vec2(bleed, 0.0))));
+    let gap = if phone { 4.0 } else { 6.0 };
+    let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     for (i, (name, state, won, times)) in sides.into_iter().enumerate() {
-        let side = if i == 0 { Rect::from_min_max(rect.min, pos2(at, rect.bottom())) } else { Rect::from_min_max(pos2(at, rect.top()), rect.max) };
+        let side = if i == 0 { Rect::from_min_max(rect.min, pos2(at - gap, rect.bottom())) } else { Rect::from_min_max(pos2(at + gap, rect.top()), rect.max) };
         let draw = || {
-            p.rect_filled(side, 0.0, if i == 0 { shade_of(1.0) } else if phone { ground() } else { sunken() });
-            let x = side.left() + 20.0;
-            let g = crate::press::galley1(ui, name, 17.0, 600, ink(), side.width() - 30.0);
+            crate::shape::pebble(&p, side, shade_of(TONES[i * 2]));
+            let x = side.left() + if phone { 24.0 } else { 34.0 };
+            let g = crate::press::galley1(ui, name, 17.0, 600, ink(), side.width() - 48.0);
             p.galley(pos2(x, side.top() + if small { 11.0 } else { 18.0 }), g, egui::Color32::WHITE);
             let (won, k) = swap::said(ui, (id, "score", i), won.to_string());
             crate::press::label_at(&p, pos2(x - big * 0.03, side.top() + top - 6.0 + big * 0.37), egui::Align2::LEFT_CENTER, won, big, 600, fade(ink(), k));
@@ -1185,7 +1222,7 @@ pub fn score(ui: &mut Ui, id: &str, sides: [(String, String, usize, Vec<(String,
                 crate::press::label_at(&p, pos2(x, side.top() + top + big * 0.74 + under + line * k as f32), egui::Align2::LEFT_TOP, time, text, 600, fade(mix(fade(ink3(), 0.75), ink(), strong), seen));
             }
         };
-        if i == 0 { on_tone(0, draw) } else { draw() }
+        on_tone(i * 2, draw)
     }
 }
 
@@ -1214,13 +1251,16 @@ fn field_steps(ui: &Ui, b: Option<&Board>, mine: Option<f64>, room: f32, a: f32)
     if steps.is_empty() || there <= 0.0 { return }
     let n = steps.len();
     let at = mine.map(|m| (((m - ends.0) / ends.1.max(1.0)).floor().max(0.0) as usize).min(n - 1));
-    let window = ui.max_rect().expand2(vec2(kit::margin(), 0.0));
-    let (p, floor, wide) = (block::painter(ui), block::edge(), window.width() / n as f32);
+    // Pebbles floating over the colour, from margin to margin.
+    let window = ui.max_rect();
+    let gap = if window.width() / n as f32 > 40.0 { 10.0 } else { 4.0 };
+    let (p, floor, wide) = (block::painter(ui), block::edge(), (window.width() + gap) / n as f32);
     for (i, s) in steps.iter().enumerate() {
-        let tall = 3.0 * there + (room - 24.0).max(0.0) * s.value.max(0.0);
-        let r = Rect::from_min_max(pos2((window.left() + wide * i as f32).round(), floor - tall), pos2((window.left() + wide * (i as f32 + 1.0)).round(), floor + 1.0));
+        let foot = floor - crate::shape::lift() * 0.6;
+        let tall = 4.0 * there + (room - 24.0 - crate::shape::lift()).max(0.0) * s.value.max(0.0);
+        let r = Rect::from_min_max(pos2(window.left() + wide * i as f32, foot - tall), pos2(window.left() + wide * (i as f32 + 1.0) - gap, foot));
         let own = kit::glide(ui.ctx(), id.with(i), 0.0, Some((at == Some(i)) as u8 as f32), Spring::smooth).clamp(0.0, 1.0);
-        p.rect_filled(r, 0.0, fade(mix(shade_of(if i % 2 == 0 { 0.3 } else { 0.24 }), shade_of(1.0), own), a));
+        crate::surface::fill(&p, r, (r.width() / 2.0).min(28.0), fade(mix(shade_of(0.3), shade_of(1.0), own), a));
     }
     // From how much to how much, at the two ends.
     for (x, side, v, i) in [(window.left() + 10.0, egui::Align2::LEFT_BOTTOM, ends.0, 0), (window.right() - 10.0, egui::Align2::RIGHT_BOTTOM, ends.0 + ends.1 * n as f64, n - 1)] {

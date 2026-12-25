@@ -98,7 +98,7 @@ impl Page {
     fn button(ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let (label, k) = said(ui, "search-button", t(if ctx.smart.scanning { "Searching…" } else { "Search for cubes" }));
         let bits = vec![Bit::Icon(icon::BLUETOOTH, 17.0, on_acc()), Bit::Text(label, 15.0, 600, fade(on_acc(), k))];
-        let b = press(Look::Primary, bits).spacing(8.0).radius(14.0).id("search-cubes");
+        let b = press(Look::Primary, bits).spacing(8.0).id("search-cubes");
         let b = if ctx.phone { b.width(W::Fill).height(54.0) } else { b.width(if beside(ctx) { W::Fill } else { W::Fixed(260.0) }).height(44.0) };
         if b.show(ui).clicked() { out.push(Msg::Scan) }
     }

@@ -425,7 +425,7 @@ impl Page {
                 (icon::GLOBE, self.region_name(&Self::region(ctx)))
             };
             let bits = vec![Bit::Icon(glyph, 16.0, ink3()), Bit::Text(name, 14.0, 600, ink()), Bit::Fill, Bit::Icon(icon::CHEVRON_DOWN, 15.0, ink3())];
-            let mut b = press(Look::Soft, bits).height(if phone { 44.0 } else { 40.0 }).radius(12.0).padding(14.0, 0.0).spacing(8.0).id("wca-region");
+            let mut b = press(Look::Soft, bits).height(if phone { 44.0 } else { 40.0 }).padding(14.0, 0.0).spacing(8.0).id("wca-region");
             b = b.width(width.map_or(W::Shrink, W::Fixed));
             if b.show(ui).clicked() { out.push(Msg::Open(Open::Regions)) }
         };
@@ -437,7 +437,7 @@ impl Page {
         };
         let mine = ctx.store.user.as_ref().and_then(|u| u.wca_id.clone());
         let me_button = |ui: &mut Ui, out: &mut Vec<Msg>| {
-            if mine.is_some() && kit::hint(press(if self.person.is_some() { Look::Tonal } else { Look::Soft }, vec![Bit::Icon(icon::USER, 16.0, if self.person.is_some() { acc_ink() } else { ink2() })]).width(W::Fixed(40.0)).height(40.0).radius(12.0).padding(0.0, 0.0).id("wca-me").show(ui), t("Where I stand")).clicked() {
+            if mine.is_some() && kit::hint(press(if self.person.is_some() { Look::Tonal } else { Look::Soft }, vec![Bit::Icon(icon::USER, 16.0, if self.person.is_some() { acc_ink() } else { ink2() })]).width(W::Fixed(40.0)).height(40.0).padding(0.0, 0.0).id("wca-me").show(ui), t("Where I stand")).clicked() {
                 out.push(Msg::Mine)
             }
         };
@@ -553,7 +553,7 @@ impl Page {
                 let cell = Rect::from_min_size(pos2(rect.left() + first + each * i as f32 - 8.0, rect.top() + 6.0), vec2(each - 4.0, rect.height() - 12.0));
                 let response = ui.interact(cell, ui.make_persistent_id(("record", &ev, i)), Sense::click());
                 let (h, p) = crate::press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
-                ui.painter().rect_filled(cell, 8.0, fade(mix(track(), line2(), p), h.max(p) * 0.7));
+                crate::shape::pebble(ui.painter(), cell, fade(mix(track(), line2(), p), h.max(p) * 0.7));
                 // The two times of an event on one line, whatever their holders take.
                 let top = cell.center().y - (tall + 2.0) / 2.0;
                 ui.painter().galley(pos2(cell.left() + 8.0, top), value.clone(), egui::Color32::WHITE);
@@ -577,7 +577,7 @@ impl Page {
             let p = ui.painter();
             // Its first day, as a calendar's leaf.
             let leaf = Rect::from_min_size(pos2(rect.left() + 14.0, rect.center().y - 23.0), vec2(46.0, 46.0));
-            p.rect_filled(leaf, 10.0, track());
+            crate::shape::pebble(&p, leaf, track());
             let (day, month) = day_month(&s(c, "start"));
             label_at(p, pos2(leaf.center().x, leaf.top() + 13.0), Align2::CENTER_CENTER, month.to_uppercase(), 10.0, 600, acc_ink());
             label_at(p, pos2(leaf.center().x, leaf.top() + 30.0), Align2::CENTER_CENTER, day, 17.0, 600, ink());
@@ -635,7 +635,7 @@ impl Page {
             let mut bits = vec![];
             if badge { bits.push(code_bit(code.to_string())) }
             bits.extend([Bit::Text(name, 15.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill, Bit::Icon(icon::CHECK, 15.0, if on { acc_ink() } else { Color::TRANSPARENT })]);
-            press(Look::Tab { on }, bits).width(W::Fill).height(44.0).radius(10.0).padding(12.0, 0.0).spacing(12.0).id(("region", code.to_string())).show(ui).clicked()
+            press(Look::Tab { on }, bits).width(W::Fill).height(44.0).padding(12.0, 0.0).spacing(12.0).id(("region", code.to_string())).show(ui).clicked()
         };
         kit::scroll(ui, "wca-regions", |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -908,7 +908,7 @@ fn personal(ui: &mut Ui, phone: bool, v: &Value) {
 
 /// A list of its own: a card, its rows reaching its edges, a hairline between them.
 fn table(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    egui::Frame::new().fill(sunken().into()).corner_radius(16).show(ui, |ui| {
+    egui::Frame::new().fill(sunken().into()).corner_radius(kit::CARD).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         add(ui);
@@ -1013,7 +1013,7 @@ fn rank_mark(p: &egui::Painter, at: egui::Pos2, rank: i64) {
 fn code_at(p: &egui::Painter, at: egui::Pos2, code: &str) -> Rect {
     if code.len() != 2 { return Rect::from_min_size(at, vec2(0.0, 0.0)) }
     let rect = Rect::from_min_size(pos2(at.x, at.y - 9.0), vec2(26.0, 18.0));
-    p.rect_filled(rect, 5.0, track());
+    crate::shape::pebble(p, rect, track());
     label_at(p, rect.center(), Align2::CENTER_CENTER, code, 10.0, 600, ink2());
     rect
 }
@@ -1031,7 +1031,7 @@ fn pager(ui: &mut Ui, page: i64, pages: i64, total: Option<String>, out: &mut Ve
     let (w, h) = if kit::phone() { (48.0, 44.0) } else { (40.0, 40.0) };
     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let arrow = |g| press(Look::Soft, vec![Bit::Icon(g, 16.0, ink2())]).width(W::Fixed(w)).height(h).radius(12.0).padding(0.0, 0.0);
+        let arrow = |g| press(Look::Soft, vec![Bit::Icon(g, 16.0, ink2())]).width(W::Fixed(w)).height(h).padding(0.0, 0.0);
         if arrow(icon::CHEVRON_RIGHT).enabled(page < pages).id("wca-next").show(ui).clicked() { out.push(Msg::Page(page + 1)) }
         if arrow(icon::CHEVRON_LEFT).enabled(page > 1).id("wca-previous").show(ui).clicked() { out.push(Msg::Page(page - 1)) }
         ui.add_space(8.0);

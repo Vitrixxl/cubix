@@ -16,8 +16,8 @@ on wgpu, drawn by the app itself, no web view. It talks to the same API as the w
   button for the rest, down the left of the desktop; a section's pages as a segmented control on the title's line, or
   as a menu at its right on a phone), the pages (Timer, Training, Algs, Challenges, Social, Profile, Settings, Guides,
   Smart cubes), their shared pieces (`kit.rs`: sections, lines under hairlines, stats, cards, two columns), the look
-  (`theme.rs`: a flat neutral ground by night or by day, one accent out of seven, Hanken Grotesk; no gradient, no
-  glow), the 3D cube and the case diagrams (the other puzzles', `assets/cases`, embedded by `build.rs` as shapes, a hundredth of
+  (`theme.rs`: a ground and one colour, out of seventeen mixes, by night or by day; `shape.rs`: everything is a pebble,
+  and what belongs together melts into one shape; `block.rs`: the colour the page stands on; Onest, no glow), the 3D cube and the case diagrams (the other puzzles', `assets/cases`, embedded by `build.rs` as shapes, a hundredth of
   their pixels' weight), the icons (Lucide's font cut to those of `icon.rs`, `bun desktop/scripts/cut-icons.ts`), the Bluetooth radio (btleplug, desktop only).
 - `bench/`: the workshop's tool, in nothing that ships (below).
 - `host/`: the app in a window of its own (winit, egui-winit, egui-wgpu), on the desktop and as Android's

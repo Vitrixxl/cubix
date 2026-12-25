@@ -12,7 +12,7 @@ pub fn button(ui: &mut Ui, label: String, open: bool, a: f32) -> bool {
     // On a phone it sits under the thumb and its menu rises: a filled chip, its chevron pointing up.
     let phone = phone();
     let bits = vec![Bit::Text(label, if phone { 14.0 } else { 16.0 }, 600, fade(ink(), a)), Bit::Icon(if open != phone { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 15.0, fade(ink3(), a))];
-    press(tool_look(), bits).height(tool_size()).radius(10.0).padding(if phone { 16.0 } else { 8.0 }, 0.0).spacing(6.0).opacity(a).show(ui).clicked()
+    press(tool_look(), bits).height(tool_size()).padding(if phone { 16.0 } else { 8.0 }, 0.0).spacing(6.0).opacity(a).show(ui).clicked()
 }
 
 /// The menu, `width` wide (all the room given when `None`); the context chosen, if one was.
@@ -33,7 +33,7 @@ pub fn menu(ui: &mut Ui, current: &Context, width: Option<f32>) -> Option<Contex
                     let mut bits = vec![Bit::Text(t(&p.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill];
                     // Its fill tells it already: a name too long for both has the room of the mark.
                     if crate::press::width(col, &t(&p.label), 14.0, 600) + 43.0 <= col.available_width() { bits.push(Bit::Icon(icon::CHECK, 15.0, if on { ink() } else { fade(ink(), 0.0) })) }
-                    if press(Look::Tab { on }, bits).width(W::Fill).height(36.0).radius(8.0).padding(10.0, 0.0).show(col).clicked() {
+                    if press(Look::Tab { on }, bits).width(W::Fill).height(36.0).padding(10.0, 0.0).show(col).clicked() {
                         let mut next = current.clone();
                         next.puzzle = p.id.clone();
                         if !puzzles::modes_of(&p.id).contains(&next.solve_mode.as_str()) { next.solve_mode = "standard".into() }

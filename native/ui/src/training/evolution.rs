@@ -60,7 +60,7 @@ impl Page {
             crate::press::label_at(&p, r.right_top(), egui::Align2::RIGHT_TOP, said, 14.0, 500, fade(ink3(), a));
             r.min.y += 28.0;
         }
-        let n = (r.width() / if told { 84.0 } else { 64.0 }).floor().clamp(4.0, 12.0) as usize;
+        let n = (r.width() / if told { 88.0 } else { 72.0 }).floor().clamp(4.0, 12.0) as usize;
         let from = tries.len().saturating_sub(n);
         let (lo, hi) = tries[from..].iter().filter_map(|x| x.1).fold((f64::MAX, 0.0f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
         // How they compare: a fifth between the fastest and the slowest fills the room, less keeps them close.
@@ -73,7 +73,9 @@ impl Page {
             let share = value.map_or(1.0, |v| 0.4 + 0.6 * ((v - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0) as f32);
             let tall = (r.height() * share).max(44.0) * g;
             let right = r.right() - wide * age as f32;
-            let step = Rect::from_min_max(pos2((right - wide).round(), r.bottom() - tall), pos2(right.round(), r.bottom() + if told { 0.0 } else { 1.0 }));
+            // Over the colour's edge, not on it.
+            let foot = r.bottom() - if told { 0.0 } else { 12.0 };
+            let step = Rect::from_min_max(pos2(right - wide + 8.0, (r.bottom() - tall).min(foot - 44.0)), pos2(right, foot));
             // From what they stand on to the full colour, the older the fainter.
             let k = age as f32 / n as f32;
             let (fill, ink) = match (told, age) {
@@ -82,11 +84,11 @@ impl Page {
                 (false, 0) => (shade_of(1.0), on_shade(1.0)),
                 (false, _) => (shade_of(0.52 - 0.34 * k), on_shade(0.52 - 0.34 * k)),
             };
-            p.rect_filled(step, 0.0, fade(fill, a));
+            crate::surface::fill(&p, step, step.width() / 2.0, fade(fill, a));
             let by = since(&tries[..=i]).map(|(now, was)| change(now, was).0.replace(" s", ""));
             let time = value.map_or_else(|| "DNF".into(), |v| fmt_time(Some(v)));
-            crate::press::label_at(&p, pos2(step.center().x, step.top() + 8.0), egui::Align2::CENTER_TOP, time, (wide * 0.2).clamp(13.0, 17.0), 600, fade(ink, a * g));
-            if let Some(by) = by { crate::press::label_at(&p, pos2(step.center().x, step.top() + 27.0), egui::Align2::CENTER_TOP, by, 12.0, 500, fade(ink, 0.8 * a * g)); }
+            crate::press::label_at(&p, pos2(step.center().x, step.top() + 13.0), egui::Align2::CENTER_TOP, time, (wide * 0.2).clamp(13.0, 17.0), 600, fade(ink, a * g));
+            if let Some(by) = by { crate::press::label_at(&p, pos2(step.center().x, step.top() + 31.0), egui::Align2::CENTER_TOP, by, 12.0, 500, fade(ink, 0.8 * a * g)); }
         }
     }
 }

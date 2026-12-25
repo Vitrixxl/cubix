@@ -1488,9 +1488,9 @@ impl Page {
             ui.horizontal(|ui| {
                 ui.multiply_opacity(a);
                 ui.spacing_mut().item_spacing.x = 12.0;
-                if press(Look::Soft, vec![Bit::Icon(icon::CLOSE, 20.0, ink())]).width(W::Fixed(44.0)).height(44.0).radius(22.0).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::Stop) }
+                if press(Look::Soft, vec![Bit::Icon(icon::CLOSE, 20.0, ink())]).width(W::Fixed(44.0)).height(44.0).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::Stop) }
                 let back = !self.past.is_empty();
-                let r = press(Look::Soft, vec![Bit::Icon(icon::BACK, 18.0, if back { ink() } else { ink3() })]).width(W::Fixed(44.0)).height(44.0).radius(22.0).padding(0.0, 0.0).enabled(back).show(ui);
+                let r = press(Look::Soft, vec![Bit::Icon(icon::BACK, 18.0, if back { ink() } else { ink3() })]).width(W::Fixed(44.0)).height(44.0).padding(0.0, 0.0).enabled(back).show(ui);
                 if kit::hint(r, t("Back to the one before")).clicked() { out.push(Msg::Back) }
                 let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::hover());
                 let count = crate::press::galley(ui, count, 13.0, 500, ink3(), f32::INFINITY);
@@ -1544,8 +1544,7 @@ impl Page {
                 view.title = if left == 0 { t("Done for today") } else if left == chosen.len() { t("Today's training") } else { qbix_core::i18n::plural(left, "Last step", "{0} steps left") };
                 let (streak, _) = routine::streak(store);
                 view.say = Some(if streak > 0 { qbix_core::i18n::plural(streak as usize, "{0} day in a row", "{0} days in a row") } else { t("A new streak starts today") });
-                // The page is the list: its last band goes on under the controls.
-                view.block = Block { tone: TONES[self.tones(ctx, &chosen).last().copied().flatten().unwrap_or(3)], ..Block::default() };
+                view.block = Block::default();
             }
         }
         if !setting_up && !editing { view.tabs = vec![(t("Daily"), Msg::Kind(Kind::Daily), kind == Kind::Daily), (t("Modules"), Msg::Kind(Kind::Modules), kind == Kind::Modules), (t("Cases"), Msg::Kind(Kind::Cases), kind == Kind::Cases), (t("Steps"), Msg::Kind(Kind::Steps), kind == Kind::Steps), (t("Recognition"), Msg::Kind(Kind::Recognition), kind == Kind::Recognition), (if due > 0 { format!("{} · {due}", t("Review")) } else { t("Review") }, Msg::Kind(Kind::Review), kind == Kind::Review), (t("Blind"), Msg::Kind(Kind::Blind), kind == Kind::Blind)] }
@@ -1558,14 +1557,14 @@ impl Page {
         if !setting_up && kind == Kind::Daily {
             let open = self.open && self.pane == Pane::Daily;
             view.tools.push(piece(move |ui, out| {
-                let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::SETTINGS, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).radius(10.0).padding(0.0, 0.0).opacity(a).show(ui);
+                let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::SETTINGS, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).padding(0.0, 0.0).opacity(a).show(ui);
                 if kit::hint(r, t("Settings")).clicked() { out.push(Msg::Drawer(Some(Pane::Daily))) }
             }));
         }
         if !setting_up && !editing && matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review) {
             let open = self.open && self.pane == Pane::ByCase;
             view.tools.push(piece(move |ui, out| {
-                let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::CHART, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).radius(10.0).padding(0.0, 0.0).opacity(a).show(ui);
+                let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::CHART, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).padding(0.0, 0.0).opacity(a).show(ui);
                 if kit::hint(r, t(if acts == Kind::Recognition { "Progress" } else { "By case" })).clicked() { out.push(Msg::Drawer(Some(Pane::ByCase))) }
             }));
         }
@@ -1583,7 +1582,7 @@ impl Page {
                         let w = if phone { ui.available_width() } else { 200.0 };
                         for p in qbix_core::puzzles::puzzles().iter().filter(|p| p.relay.is_empty() && catalog().sets_of(&p.id).next().is_some()) {
                             let on = p.id == puzzle;
-                            if press(Look::Tab { on }, vec![Bit::Text(t(&p.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill]).width(W::Fixed(w)).height(36.0).radius(8.0).padding(10.0, 0.0).show(ui).clicked() { out.push(Msg::Puzzle(p.id.clone())) }
+                            if press(Look::Tab { on }, vec![Bit::Text(t(&p.label), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill]).width(W::Fixed(w)).height(36.0).padding(10.0, 0.0).show(ui).clicked() { out.push(Msg::Puzzle(p.id.clone())) }
                         }
                     });
                 })
@@ -1595,7 +1594,7 @@ impl Page {
     /// A deeper page's title, after what goes back from it.
     fn lead(ui: &mut Ui, title: String, back: Option<Msg>, out: &mut Vec<Msg>) {
         ui.spacing_mut().item_spacing.x = 12.0;
-        if let Some(m) = back && press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 18.0, ink())]).width(W::Fixed(40.0)).height(40.0).radius(12.0).padding(0.0, 0.0).id("lead-back").show(ui).clicked() { out.push(m) }
+        if let Some(m) = back && press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 18.0, ink())]).width(W::Fixed(40.0)).height(40.0).padding(0.0, 0.0).id("lead-back").show(ui).clicked() { out.push(m) }
         tx1(ui, title, 24.0, 600, ink());
     }
 
@@ -1702,7 +1701,7 @@ impl Page {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), egui::Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                if let Some(m) = ask.back && press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 18.0, ink())]).width(W::Fixed(40.0)).height(40.0).radius(12.0).padding(0.0, 0.0).id("setup-back").show(ui).clicked() { out.push(m) }
+                if let Some(m) = ask.back && press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 18.0, ink())]).width(W::Fixed(40.0)).height(40.0).padding(0.0, 0.0).id("setup-back").show(ui).clicked() { out.push(m) }
                 kit::label(ui, ask.step);
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| if kit::button(Look::Soft, None, ask.leave.0, true).height(40.0).show(ui).clicked() { out.push(ask.leave.1) });
             });
@@ -1850,7 +1849,7 @@ impl Page {
                 // As long as its share, and as its name at least.
                 let name = crate::press::galley1(ui, t(&set), 16.0, 600, on_shade(SHADES[2]), rect.width() - 72.0);
                 let bar = Rect::from_min_size(rect.min, vec2(((rect.width() - 44.0) * (0.34 + 0.66 * n as f32 / top)).max(name.size().x + 28.0), rect.height()));
-                ui.painter().rect_filled(bar, 0.0, shade_of(SHADES[2]));
+                crate::shape::pebble(ui.painter(), bar, shade_of(SHADES[2]));
                 ui.painter().galley(pos2(bar.left() + 14.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
                 crate::press::label_at(ui.painter(), pos2(bar.right() + 10.0, bar.center().y), egui::Align2::LEFT_CENTER, n.to_string(), 16.0, 600, ink3());
             });
@@ -1976,7 +1975,7 @@ impl Page {
             ui.spacing_mut().item_spacing.x = 8.0;
             let w = if kit::phone() { (ui.available_width() - 8.0 * (list.len() - 1) as f32) / list.len() as f32 } else { 190.0 };
             for (look, glyph, name, m) in list {
-                if kit::button(look, glyph, name, false).width(W::Fixed(w)).height(if kit::phone() { 52.0 } else { 44.0 }).radius(12.0).show(ui).clicked() { out.push(m) }
+                if kit::button(look, glyph, name, false).width(W::Fixed(w)).height(if kit::phone() { 52.0 } else { 44.0 }).show(ui).clicked() { out.push(m) }
             }
         });
     }
@@ -2051,8 +2050,8 @@ impl Page {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let w = (ui.available_width().min(460.0) - 10.0) / 2.0;
-                    if kit::button(Look::Soft, Some(icon::EYE), if self.revealed { t("Hide memo") } else { t("Reveal memo") }, false).width(W::Fixed(w)).height(56.0).radius(12.0).show(ui).clicked() { out.push(Msg::Reveal) }
-                    if kit::button(Look::Primary, None, t("Next scramble"), false).width(W::Fixed(w)).height(56.0).radius(12.0).show(ui).clicked() { out.push(Msg::Next) }
+                    if kit::button(Look::Soft, Some(icon::EYE), if self.revealed { t("Hide memo") } else { t("Reveal memo") }, false).width(W::Fixed(w)).height(56.0).show(ui).clicked() { out.push(Msg::Reveal) }
+                    if kit::button(Look::Primary, None, t("Next scramble"), false).width(W::Fixed(w)).height(56.0).show(ui).clicked() { out.push(Msg::Next) }
                 });
             },
         );
@@ -2083,10 +2082,10 @@ impl Page {
             ui.spacing_mut().item_spacing.x = 8.0;
             for (label, p) in [("+2", Penalty::Plus2), ("DNF", Penalty::Dnf)] {
                 let on = penalty == p;
-                if press(if on { Look::Primary } else { Look::Soft }, vec![Bit::Text(label.into(), 14.0, 600, if on { on_acc() } else { ink2() })]).width(W::Fixed(64.0)).height(44.0).radius(12.0).padding(0.0, 0.0).show(ui).clicked() { out.push(if average { Msg::AvgPenalty(p) } else { Msg::Penalty(p) }) }
+                if press(if on { Look::Primary } else { Look::Soft }, vec![Bit::Text(label.into(), 14.0, 600, if on { on_acc() } else { ink2() })]).width(W::Fixed(64.0)).height(44.0).padding(0.0, 0.0).show(ui).clicked() { out.push(if average { Msg::AvgPenalty(p) } else { Msg::Penalty(p) }) }
             }
             let w = if kit::phone() { W::Fixed(ui.available_width()) } else { W::Shrink };
-            if press(Look::Soft, vec![Bit::Text(t("Delete last try"), 14.0, 600, ink2())]).width(w).height(44.0).radius(12.0).show(ui).clicked() { out.push(if average { Msg::AvgDelete } else { Msg::Delete }) }
+            if press(Look::Soft, vec![Bit::Text(t("Delete last try"), 14.0, 600, ink2())]).width(w).height(44.0).show(ui).clicked() { out.push(if average { Msg::AvgDelete } else { Msg::Delete }) }
         });
     }
 
@@ -2186,12 +2185,12 @@ impl Page {
                             if !ui.is_rect_visible(row) { continue }
                             let (card, open) = (Rect::from_min_max(row.min, pos2(row.right() - 48.0 - 8.0, row.bottom())), Rect::from_min_max(pos2(row.right() - 48.0, row.top()), row.max));
                             let bits = vec![
-                                Bit::Text(t(&s.label), 15.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }),
+                                Bit::Text(t(&s.label), 15.0, if on { 600 } else { 500 }, on_chosen(on, ink2())),
                                 Bit::Fill,
-                                Bit::Text(format!("{chosen}/{of}"), 13.0, 500, if on || partial { acc_mute() } else { ink3() }),
+                                Bit::Text(format!("{chosen}/{of}"), 13.0, 500, if on { acc_mute() } else if partial { acc_ink() } else { ink3() }),
                             ];
-                            if press(Look::Chip { on }, bits).radius(10.0).padding(14.0, 0.0).id(("set", s.id.as_str())).show_at(ui, card).clicked() { out.push(Msg::ToggleSet(s.id.clone())) }
-                            let r = press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_RIGHT, 18.0, ink())]).radius(10.0).padding(0.0, 0.0).id(("open-set", s.id.as_str())).show_at(ui, open);
+                            if press(Look::Chip { on }, bits).padding(14.0, 0.0).id(("set", s.id.as_str())).show_at(ui, card).clicked() { out.push(Msg::ToggleSet(s.id.clone())) }
+                            let r = press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_RIGHT, 18.0, ink())]).padding(0.0, 0.0).id(("open-set", s.id.as_str())).show_at(ui, open);
                             if kit::hint(r, t("Choose its cases")).clicked() { out.push(Msg::Drawer(Some(Pane::Set(s.id.as_str())))) }
                         }
                     }
@@ -2243,7 +2242,7 @@ impl Page {
                             let (rect, _) = ui.allocate_exact_size(vec2(w, 12.0 + size + 8.0 + 24.0 + 10.0), egui::Sense::hover());
                             // Hundreds of them: only those in sight are drawn.
                             if !ui.is_rect_visible(rect) { continue }
-                            if press(Look::Chip { on }, vec![]).radius(12.0).padding(0.0, 0.0).id(("pick-case", c.id.as_str())).show_at(ui, rect).clicked() { out.push(Msg::ToggleCase(c.id.clone())) }
+                            if press(if on { Look::Tonal } else { Look::Chip { on } }, vec![]).padding(0.0, 0.0).id(("pick-case", c.id.as_str())).show_at(ui, rect).clicked() { out.push(Msg::ToggleCase(c.id.clone())) }
                             let pic = egui::Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 12.0), vec2(size, size));
                             diagram::draw_case(ui, pic, c);
                             // A learned case is marked as the algorithms mark it.
@@ -2294,16 +2293,14 @@ impl Page {
         let [yesterday, week, _] = routine::evolution(store);
         let mean = routine::today(store).average().filter(|_| routine::done(store, "avg"));
         let average = chosen.iter().any(|m| m == "avg") && (mean.is_some() || yesterday.is_some() || week.is_some());
-        let least = |i: usize| match tones[i] { None => 54.0, Some(0) if !all => 176.0, _ => 74.0 };
-        let figures = if average { 116.0 } else { 0.0 };
+        let least = |i: usize| match tones[i] { None => 60.0, Some(0) if !all => 190.0, _ => 84.0 };
+        let figures = if average { 132.0 } else { 0.0 };
         let need: f32 = (0..chosen.len()).map(least).sum::<f32>() + figures;
         // What the window leaves is shared by those to come, the next one more than the others.
         let share = |i: usize| match tones[i] { None => 0.0, Some(0) if !all => 1.8, _ => 1.0 };
-        let spare = ((ui.available_height() - need) / (0..chosen.len()).map(share).sum::<f32>().max(1.0)).clamp(0.0, 70.0);
-        let over = ui.available_height() - need - spare * (0..chosen.len()).map(share).sum::<f32>();
+        let spare = ((ui.available_height() - need) / (0..chosen.len()).map(share).sum::<f32>().max(1.0)).clamp(0.0, 90.0);
         let mut parts: Vec<(String, Option<usize>, f32)> = chosen.iter().enumerate().map(|(i, m)| {
-            // The last one reaches the controls, which lie on its colour.
-            (m.clone(), tones[i], least(i) + spare * share(i) + if i + 1 == chosen.len() && !average { over.max(0.0) } else { 0.0 })
+            (m.clone(), tones[i], least(i) + spare * share(i))
         }).collect();
         // One taken away, in the settings, folds where it was; one more unfolds in its place.
         let (kept, now) = (egui::Id::unique("daily-parts"), ui.ctx().cumulative_frame_nr());
@@ -2318,18 +2315,19 @@ impl Page {
                 if *h == 0.0 && now < 0.5 { return false }
                 ui.scope(|ui| {
                     // Not whole yet, or not any more: it does not go over the next one.
-                    if now < h.max(54.0) - 0.5 { ui.set_clip_rect(ui.clip_rect().intersect(Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), now)))) }
+                    if now < h.max(60.0) - 0.5 { ui.set_clip_rect(ui.clip_rect().intersect(Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), now)))) }
                     if self.part(ui, ctx, m, *tone, all, now) { out.push(Msg::Start(Some(m.clone()))) }
                 });
                 true
             });
-            let h = follow(ui, "part-figures", if average { figures.max(figures + over) } else { 0.0 });
+            let h = follow(ui, "part-figures", if average { figures } else { 0.0 });
             if h > 0.5 {
                 let tone = tones.last().copied().flatten().unwrap_or(3);
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
                 let shade = follow(ui, "figures-tone", TONES[tone]);
-                ui.painter().rect_filled(rect, 0.0, shade_of(shade));
-                on_tone(tone, || kit::place(ui, Rect::from_min_max(rect.min + vec2(kit::margin(), 14.0), rect.max - vec2(kit::margin(), 0.0)), Align::Min, |ui| {
+                let rect = rect.shrink2(vec2(kit::margin(), 4.0));
+                crate::shape::pebble(ui.painter(), rect, shade_of(shade));
+                on_tone(tone, || kit::place(ui, rect.shrink2(vec2(24.0, 12.0)), Align::Min, |ui| {
                     ui.set_clip_rect(ui.clip_rect().intersect(rect));
                     ui.spacing_mut().item_spacing.y = 8.0;
                     tx(ui, tf("Ao{0} of the day", &[&routine::avg_n(store)]), 15.0, 600, ink());
@@ -2340,7 +2338,7 @@ impl Page {
         ui.data_mut(|d| d.insert_temp(kept, (now, parts.into_iter().map(|p| (p.0, p.1)).collect::<Vec<_>>())));
     }
 
-    /// A part of today's training, a band across the page: what it is and asks for today, how far it is. The next to do
+    /// A part of today's training, a pebble across the page: what it is and asks for today, how far it is. The next to do
     /// stands out, its button in it; pressing one starts it.
     fn part(&self, ui: &mut Ui, ctx: &Ctx, m: &str, tone: Option<usize>, all: bool, h: f32) -> bool {
         let store = &ctx.store;
@@ -2367,10 +2365,12 @@ impl Page {
         let shade = follow(ui, ("part-tone", m), tone.map_or(0.0, |i| TONES[i]));
         let next = tone == Some(0) && !all;
         let draw = |ui: &mut Ui| {
-            ui.painter().rect_filled(rect.expand2(vec2(0.0, 0.5)), 0.0, mix(shade_of(shade), ink(), 0.04 * over + 0.08 * down));
+            let ground = if tone.is_none() { mix(sunken(), shade_of(1.0), shade) } else { shade_of(shade) };
+            crate::shape::pebble(ui.painter(), rect.shrink2(vec2(kit::margin(), 4.0)), mix(ground, ink(), 0.04 * over + 0.08 * down));
             // The next one says more, one done less: its words change as it does.
             kit::place(ui, rect, Align::Min, |ui| crate::swap::swap(ui, ("part-words", m), (next, tone.is_none()), None, |ui| {
-                let (left, right) = (rect.left() + kit::margin(), rect.right() - kit::margin());
+                let inset = kit::margin() + if ctx.phone { 24.0 } else { 36.0 };
+                let (left, right) = (rect.left() + inset, rect.right() - inset);
                 let p = ui.painter().clone();
                 let counted = |y: f32, colour: Color| if finished {
                     kit::icon_at(&p, pos2(right - 9.0, y), icon::CHECK, 20.0, colour);
@@ -2389,7 +2389,7 @@ impl Page {
                     let begun = routine::chosen(store).iter().any(|m| routine::progress(store, m).0 > 0);
                     let label = t(if n > 0 { "Continue" } else if begun { "Next" } else { "Start" });
                     let w = if ctx.phone { right - left } else { 240.0 };
-                    pressed |= press(Look::Primary, vec![Bit::Text(label, 16.0, 600, on_acc())]).radius(12.0).id(("part-go", m)).show_at(ui, Rect::from_min_size(pos2(left, b), vec2(w, 48.0))).clicked();
+                    pressed |= press(Look::Primary, vec![Bit::Text(label, 16.0, 600, on_acc())]).id(("part-go", m)).show_at(ui, Rect::from_min_size(pos2(left, b), vec2(w, 48.0))).clicked();
                 } else if tone.is_none() {
                     // Done: folded to its name.
                     crate::press::label_at(&p, pos2(left, rect.center().y), egui::Align2::LEFT_CENTER, routine::name(store, m), 17.0, 500, ink3());
@@ -2469,7 +2469,7 @@ impl Page {
         kit::place(ui, room, Align::Min, |ui| kit::with_foot(ui, (id, "foot"), 34.0, out, |ui, out| lying(ui, |ui| kit::row(ui, 8.0, |ui| {
             let w = (ui.available_width() - 8.0 * (buttons.len() - 1) as f32) / buttons.len() as f32;
             for (name, look, m) in buttons {
-                if kit::button(look, None, name, false).width(W::Fixed(w)).height(50.0).radius(12.0).show(ui).clicked() { out.push(m) }
+                if kit::button(look, None, name, false).width(W::Fixed(w)).height(50.0).show(ui).clicked() { out.push(m) }
             }
         })), |ui, _| kit::scroll(ui, id, |ui| egui::Frame::new().inner_margin(Margin { bottom: 8, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, tells)))));
     }
@@ -2582,8 +2582,8 @@ impl Page {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let lines = Bit::Lines(vec![(name, 15.0, 600, ink()), (about, 13.0, 400, ink3())], 2.0);
-                    if press(Look::Chip { on: false }, vec![Bit::Icon(glyph, 18.0, acc_ink()), lines, Bit::Fill]).width(W::Fixed(ui.available_width() - 52.0)).height(None).padding(14.0, 12.0).radius(12.0).id(("module", id)).show(ui).clicked() { out.push(start) }
-                    let r = press(Look::Soft, vec![Bit::Icon(icon::PENCIL, 16.0, ink2())]).width(W::Fixed(44.0)).height(44.0).padding(0.0, 0.0).radius(12.0).id(("module-edit", id)).show(ui);
+                    if press(Look::Chip { on: false }, vec![Bit::Icon(glyph, 18.0, acc_ink()), lines, Bit::Fill]).width(W::Fixed(ui.available_width() - 52.0)).height(None).padding(14.0, 12.0).id(("module", id)).show(ui).clicked() { out.push(start) }
+                    let r = press(Look::Soft, vec![Bit::Icon(icon::PENCIL, 16.0, ink2())]).width(W::Fixed(44.0)).height(44.0).padding(0.0, 0.0).id(("module-edit", id)).show(ui);
                     if kit::hint(r, t(edit)).clicked() { out.push(change) }
                 });
             };
@@ -2630,7 +2630,7 @@ impl Page {
                     kit::rows(ui, |ui| shelf(ui, "training-parts", &Self::part_keys(d), |ui, i| {
                         let Some(m) = modules::find(&ctx.store, &d.modules[i]) else { return };
                         let tool = |ui: &mut Ui, glyph: char, tip: &str, on: bool| {
-                            let r = press(Look::Soft, vec![Bit::Icon(glyph, 16.0, if on { ink2() } else { fade(ink3(), 0.4) })]).width(W::Fixed(40.0)).height(40.0).padding(0.0, 0.0).radius(12.0).enabled(on).id(("training-part", tip, i)).show(ui);
+                            let r = press(Look::Soft, vec![Bit::Icon(glyph, 16.0, if on { ink2() } else { fade(ink3(), 0.4) })]).width(W::Fixed(40.0)).height(40.0).padding(0.0, 0.0).enabled(on).id(("training-part", tip, i)).show(ui);
                             kit::hint(r, t(tip)).clicked()
                         };
                         let (mut up, mut gone) = (false, false);
@@ -2648,7 +2648,7 @@ impl Page {
                     if kit::button(Look::Soft, Some(icon::PLUS), t("Create a module"), false).width(W::Fill).height(48.0).show(ui).clicked() { out.push(Msg::ModuleEdit(None)) }
                     for m in ctx.store.settings.modules.iter().cloned().chain(modules::ready(&Self::puzzle(ctx)).into_iter().map(|r| r.0)) {
                         let lines = Bit::Lines(vec![(m.title(), 15.0, 500, ink()), (Self::summary(&m), 13.0, 400, ink3())], 2.0);
-                        if press(Look::Chip { on: false }, vec![Bit::Icon(Self::glyph(&m), 18.0, acc_ink()), lines, Bit::Fill, Bit::Icon(icon::PLUS, 16.0, ink3())]).width(W::Fill).height(None).padding(14.0, 12.0).radius(12.0).id(("training-add", m.id.as_str())).show(ui).clicked() { change(out, &|d| d.modules.push(m.id.clone())) }
+                        if press(Look::Chip { on: false }, vec![Bit::Icon(Self::glyph(&m), 18.0, acc_ink()), lines, Bit::Fill, Bit::Icon(icon::PLUS, 16.0, ink3())]).width(W::Fill).height(None).padding(14.0, 12.0).id(("training-add", m.id.as_str())).show(ui).clicked() { change(out, &|d| d.modules.push(m.id.clone())) }
                     }
                 });
             });
@@ -3093,7 +3093,7 @@ impl Page {
         if Self::low(ctx) { return }
         let shown = Self::shown(ctx);
         let h = if ctx.phone { 44.0 } else { 40.0 };
-        let chip = |ui: &mut Ui, name: String, on: bool| press(Look::Chip { on }, vec![Bit::Text(name, 14.0, 500, if on { ink() } else { ink2() })]).height(h).radius(12.0).padding(14.0, 0.0).show(ui).clicked();
+        let chip = |ui: &mut Ui, name: String, on: bool| press(Look::Chip { on }, vec![Bit::Text(name, 14.0, 500, on_chosen(on, ink2()))]).height(h).padding(14.0, 0.0).show(ui).clicked();
         let row = |ui: &mut Ui| {
             ui.multiply_opacity(self.chrome());
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);

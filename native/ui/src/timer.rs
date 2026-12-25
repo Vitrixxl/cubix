@@ -10,6 +10,7 @@ use crate::picker;
 use crate::press::{Bit, Look, W, press};
 use crate::block::{self, Block};
 use crate::shell;
+use crate::shape::Row;
 use crate::spring::Spring;
 use crate::task::Task;
 use crate::task::keyboard::{self, Key, key::Named};
@@ -773,7 +774,11 @@ impl Page {
             view.more = Some((t("Puzzle and scramble"), c.label(), Msg::Menu(true)));
         } else {
             let (label, open) = (c.label(), self.menu_open);
-            view.lead = Some(piece(move |ui, out| if picker::button(ui, label, open, a) { out.push(Msg::Menu(!open)) }));
+            view.lead = Some(piece(move |ui, out| {
+                // Its name itself on the page's margin.
+                ui.add_space(-11.0);
+                if picker::button(ui, label, open, a) { out.push(Msg::Menu(!open)) }
+            }));
         }
         view.chrome = a;
         view.page = self.place(ctx, comp);
@@ -829,13 +834,13 @@ impl Page {
     /// The page's measures, its digits as large as the window lets them be.
     fn rest(ctx: &Ctx) -> Rest {
         let of = |big: f32, over, under, foot, slack, beside| Rest { big, high: big * 0.74 + over + under + foot + slack, over, under, foot, beside };
-        if ctx.phone { return of((ctx.height * 0.176).clamp(92.0, 152.0), 26.0, 14.0, 116.0, 38.0, false) }
+        if ctx.phone { return of((ctx.height * 0.176).clamp(92.0, 152.0), 26.0, 14.0, 120.0, 38.0, false) }
         // Little height is shared with the scramble, the longest ones having more of it.
         let long = matches!(Self::context(ctx).puzzle.as_str(), "666" | "777" | "minx");
         if Self::low(ctx) { return of((ctx.height * 0.215).clamp(72.0, 130.0) * if long { 0.66 } else { 1.0 }, 20.0, 10.0, 44.0, 36.0, true) }
         // Upright, a tablet has no room beside the time.
         let beside = ctx.width >= 1000.0 || ctx.width > ctx.height;
-        of((ctx.height * 0.26).clamp(130.0, 260.0), 28.0, 18.0, if beside { 52.0 } else { 116.0 }, 44.0, beside)
+        of((ctx.height * 0.26).clamp(130.0, 260.0), 28.0, 18.0, if beside { 52.0 } else { 124.0 }, 44.0, beside)
     }
 
     /// How wide the averages are beside the time, which leaves them their room.
@@ -854,7 +859,7 @@ impl Page {
         let comp = Self::comp(ctx);
         let tool = move |glyph: char, on: bool, tip: String, m: Msg| -> crate::page::Piece<'a, Msg> {
             piece(move |ui, out| {
-                let r = press(if on { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(glyph, 18.0, fade(if on { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).radius(10.0).padding(0.0, 0.0).opacity(a).show(ui);
+                let r = press(if on { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(glyph, 18.0, fade(if on { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).padding(0.0, 0.0).opacity(a).show(ui);
                 if kit::hint(r, tip).clicked() { out.push(m) }
             })
         };
@@ -907,11 +912,11 @@ impl Page {
         let cells = |ui: &mut Ui| {
             // Each attempt a step of the page's colour once it is made, the one to do of the full colour.
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
-            let w = (rect.width() - 4.0 * (count - 1) as f32) / count as f32;
+            let w = (rect.width() - 8.0 * (count - 1) as f32) / count as f32;
             for i in 0..count {
-                let cell = Rect::from_min_size(rect.min + vec2((w + 4.0) * i as f32, 0.0), vec2(w, rect.height()));
+                let cell = Rect::from_min_size(rect.min + vec2((w + 8.0) * i as f32, 0.0), vec2(w, rect.height()));
                 let k = if i == solves.len() { 1.0 } else if i < solves.len() { SHADES[1] } else { 0.1 };
-                ui.painter().rect_filled(cell, 0.0, fade(shade_of(k), a));
+                crate::shape::pebble(ui.painter(), cell, fade(shade_of(k), a));
                 let v = solves.get(i).map_or("·".into(), |s| fmt_solve_of(s));
                 crate::press::label_at(ui.painter(), pos2(cell.center().x, cell.top() + 8.0), Align2::CENTER_TOP, (i + 1).to_string(), 12.0, 500, fade(on_shade(k), 0.7 * a));
                 crate::press::label_at(ui.painter(), pos2(cell.center().x, cell.bottom() - 8.0), Align2::CENTER_BOTTOM, v, 16.0, 600, fade(on_shade(k), a));
@@ -1001,15 +1006,15 @@ impl Page {
         let (by, k) = (block::edge() - edge, self.aside.value.clamp(0.0, 1.0));
         if k > 0.01 && self.risen.get() > 0.02 && self.timer.phase != Phase::Running {
             let foot = Rect::from_min_max(pos2(room.left(), room.bottom() - l.foot), room.max).translate(vec2(0.0, by));
-            let aside = Rect::from_min_max(pos2(room.right() - Self::aside_width(room), edge + 20.0), room.max).translate(vec2(0.0, by));
+            let top = edge + if Self::low(ctx) { 14.0 } else { 34.0 };
+            let aside = Rect::from_min_size(pos2(room.right() - Self::aside_width(room), top), vec2(Self::aside_width(room), (room.bottom() - top).min(290.0))).translate(vec2(0.0, by));
             on_block_if(true, || ui.scope(|ui| {
                 ui.multiply_opacity(k);
                 kit::place(ui, foot, Align::Min, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     self.verdict(ui, ctx, out);
-                    if !l.beside { self.averages(ui, ctx, out) }
                 });
-                if l.beside { kit::place(ui, aside, Align::Min, |ui| self.averages_aside(ui, ctx, l.high - 38.0, out)); }
+                self.averages(ui, ctx, if l.beside { aside } else { Rect::from_min_max(foot.min + vec2(0.0, 56.0), foot.max) }, out);
             }));
         }
         let at = self.time(ui, ctx, room, edge, &l);
@@ -1037,9 +1042,8 @@ impl Page {
         let row = &mut *self.steps.borrow_mut();
         // No room for them under a long scramble.
         if room.height() < 84.0 || (list.is_empty() && row.is_empty()) { return None }
-        // Across the window, from the page's own side: they leave with it.
-        let (left, across) = (room.left() - kit::margin(), room.width() + 2.0 * kit::margin());
-        let wide = across / n as f32;
+        // From the page's margin to the window's side, where the last one stands.
+        let places = Row::new(room.left(), room.right() + kit::margin(), n);
         let (lo, hi) = list.iter().filter_map(|s| s.value()).fold((f64::MAX, 0.0f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
         // How they compare: a fifth between the fastest and the slowest fills the room, less keeps them close.
         let hi = hi.max(lo * 1.2);
@@ -1090,7 +1094,8 @@ impl Page {
         // A scramble of more lines leaves them less room.
         let key = egui::Id::unique("steps-room");
         if fresh { ui.data_mut(|d| { d.remove::<Spring>(key); }) }
-        let height = kit::glide(ui.ctx(), key, room.height(), Some(room.height()), Spring::smooth) * self.risen.get();
+        let height = room.height() - crate::shape::lift();
+        let height = kit::glide(ui.ctx(), key, height, Some(height), Spring::smooth) * self.risen.get();
         if height < 1.0 { return None }
         let (floor, p) = (block::edge(), block::painter(ui));
         let mut over = None;
@@ -1098,17 +1103,16 @@ impl Page {
             // From the right end: the newest; the one before last leaves past the left as it comes in.
             let place = n as f32 - 1.0 - w.at.value;
             if place <= -1.0 || place >= n as f32 { continue }
-            let r = Rect::from_min_max(pos2((left + wide * place).round(), floor - (height * w.tall.value).max(0.0)), pos2((left + wide * (place + 1.0)).round(), floor + 1.0));
             // From the ground's side to the full colour, what is written going with it.
             let d = w.at.value.max(0.0);
             let far = |d: f32| 0.52 - 0.34 * (d - 1.0).max(0.0) / (n - 2) as f32;
             let k = if d < 1.0 { 1.0 + (far(1.0) - 1.0) * d } else { far(d) };
-            p.rect_filled(r, 0.0, shade_of(k));
+            let r = places.bar(&p, place, floor - (height * w.tall.value).max(0.0) - crate::shape::lift() * self.risen.get(), floor, shade_of(k));
             let on = mix(on_shade(1.0), on_shade(far(d.max(1.0))), d);
-            let size = (wide * 0.21).clamp(13.0, 19.0);
+            let size = (places.wide() * 0.2).clamp(13.0, 22.0);
             let (label, shown) = kit::relay(ui.ctx(), egui::Id::unique(("step", w.id)), w.label.clone(), w.label.clone(), self.risen.get() < 0.02);
             let a = shown * ((r.height() - 22.0) / 12.0).clamp(0.0, 1.0) * if label.starts_with('(') { 0.7 } else { 1.0 };
-            crate::press::label_at(&p, pos2(r.center().x, r.top() + 12.0), Align2::CENTER_TOP, label, size, 600, fade(on, a));
+            crate::press::label_at(&p, pos2(r.center().x, Row::head(r)), Align2::CENTER_CENTER, label, size, 600, fade(on, a));
             if !w.gone && ui.input(|i| i.pointer.interact_pos().is_some_and(|q| r.contains(q))) { over = Some(w.id) }
         }
         over
@@ -1138,41 +1142,24 @@ impl Page {
         })
     }
 
-    /// An average written at `at`, `size` tall; another one takes its place once it has gone.
-    fn number(&self, ui: &Ui, at: egui::Pos2, anchor: Align2, name: &str, v: Option<f64>, size: f32) {
-        let v = fmt_time(v);
-        let (v, k) = kit::relay(ui.ctx(), egui::Id::unique(("average", name)), v.clone(), v.clone(), self.risen.get() < 0.1);
-        crate::press::label_at(ui.painter(), at, anchor, v, size, 600, fade(ink(), k));
-    }
-
-    /// The averages beside the time, large, a line each, as many as `room` holds; pressed, the session opens.
-    fn averages_aside(&self, ui: &mut Ui, ctx: &Ctx, room: f32, out: &mut Vec<Msg>) {
+    /// The averages, each a pebble; pressed, the session opens.
+    fn averages(&self, ui: &mut Ui, ctx: &Ctx, rect: Rect, out: &mut Vec<Msg>) {
         let numbers = self.numbers(ctx);
-        let n = ((room / if ctx.height < 560.0 { 44.0 } else { 60.0 }) as usize).clamp(2, numbers.len());
-        let h = (room / n as f32).min(84.0);
-        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), h * n as f32), Sense::click());
+        let r = ui.interact(rect, egui::Id::unique("averages"), Sense::click());
         let r = kit::hint(r.on_hover_cursor(egui::CursorIcon::PointingHand), t("Session"));
-        for (i, (label, v)) in numbers.iter().take(n).enumerate() {
-            let line = Rect::from_min_size(rect.min + vec2(0.0, h * i as f32), vec2(rect.width(), h));
-            self.number(ui, line.right_center(), Align2::RIGHT_CENTER, label, *v, h * 0.6);
-            crate::press::label_at(ui.painter(), line.left_center(), Align2::LEFT_CENTER, label, 19.0, 500, ink3());
-            if i + 1 < n { ui.painter().hline(line.x_range(), line.bottom(), egui::Stroke::new(1.0, line2())); }
+        // Two by two beside the time, the first alone over the others when they are three; in a row under it.
+        let gap = if rect.height() < 140.0 { 6.0 } else { 10.0 };
+        let rows: Vec<&[(String, Option<f64>)]> = if rect.height() < 100.0 { vec![&numbers[..numbers.len().min(3)]] } else { vec![&numbers[..numbers.len() - 2], &numbers[numbers.len() - 2..]] };
+        let h = (rect.height() - gap * (rows.len() - 1) as f32) / rows.len() as f32;
+        for (i, row) in rows.into_iter().enumerate() {
+            let w = (rect.width() - gap * (row.len() - 1) as f32) / row.len() as f32;
+            for (k, (label, v)) in row.iter().enumerate() {
+                // Another figure takes its place once it has gone.
+                let v = fmt_time(*v);
+                let (v, seen) = kit::relay(ui.ctx(), egui::Id::unique(("average", label)), v.clone(), v.clone(), self.risen.get() < 0.1);
+                kit::figure(ui, Rect::from_min_size(rect.min + vec2((w + gap) * k as f32, (h + gap) * i as f32), vec2(w, h)), label, &v, seen);
+            }
         }
-        if r.clicked() { out.push(Msg::Drawer(Some(Pane::Session))) }
-    }
-
-    /// The averages, each under its name; pressed, the session opens.
-    fn averages(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let numbers = self.numbers(ctx);
-        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
-        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-        ui.painter().hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, line2()));
-        for (i, (label, v)) in numbers.iter().take(3).enumerate() {
-            let x = rect.left() + rect.width() * i as f32 / 3.0;
-            self.number(ui, pos2(x, rect.bottom() + 1.0), Align2::LEFT_BOTTOM, label, *v, 21.0);
-            crate::press::label_at(ui.painter(), pos2(x, rect.top() + 8.0), Align2::LEFT_TOP, label, 13.0, 500, ink3());
-        }
-        kit::icon_at(ui.painter(), pos2(rect.right() - 8.0, rect.center().y + 2.0), icon::CHEVRON_RIGHT, 16.0, ink3());
         if r.clicked() { out.push(Msg::Drawer(Some(Pane::Session))) }
     }
 
@@ -1233,14 +1220,14 @@ impl Page {
             ui.spacing_mut().item_spacing.x = 8.0;
             let width = (ui.available_width() - 2.0 * (h + 8.0)).min(260.0);
             let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
-            crate::surface::fill(ui.painter(), rect, 15.0, track());
+            crate::shape::pebble(ui.painter(), rect, track());
             let each = (rect.width() - 8.0) / 3.0;
             let cell = |i: f32| Rect::from_min_size(rect.min + vec2(4.0 + each * i, 4.0), vec2(each, h - 8.0));
-            crate::surface::fill(ui.painter(), cell(at), 11.2, fade(acc(), lit));
+            crate::shape::pebble(ui.painter(), cell(at), fade(acc(), lit));
             for (i, (label, p)) in [("OK", Penalty::None), ("+2", Penalty::Plus2), ("DNF", Penalty::Dnf)].into_iter().enumerate() {
                 let under = (1.0 - (at - i as f32).abs()).clamp(0.0, 1.0) * lit;
                 let bits = vec![Bit::Text(label.into(), 15.0, 600, fade(mix(ink3(), on_acc(), under), faint))];
-                if press(Look::Tab { on: false }, bits).radius(8.0).padding(0.0, 0.0).id(("verdict", i)).show_at(ui, cell(i as f32)).clicked() && let Some(l) = last { out.push(Msg::Penalty(l.id, p)) }
+                if press(Look::Tab { on: false }, bits).padding(0.0, 0.0).id(("verdict", i)).show_at(ui, cell(i as f32)).clicked() && let Some(l) = last { out.push(Msg::Penalty(l.id, p)) }
             }
             ui.add_space((ui.available_width() - 2.0 * h - 8.0).max(0.0) * if ctx.phone { 1.0 } else { 0.0 });
             for (glyph, tip, faint, m) in [(icon::NEXT, "New scramble", 1.0, Some(Msg::Next)), (icon::TRASH, "Delete", faint, last.map(|l| Msg::Delete(l.id)))] {
@@ -1790,7 +1777,7 @@ fn solve_row(ui: &mut Ui, i: usize, s: &Solve, colour: Color, ao5: Option<f64>, 
     })), Bit::Text(fmt_solve_of(s), 15.0, 500, colour)];
     if commented { bits.push(Bit::Icon(icon::PENCIL, 13.0, ink3())) }
     bits.extend([Bit::Fill, Bit::Text(fmt_time(ao5), 14.0, 400, ink3()), Bit::Icon(icon::CHEVRON_RIGHT, 14.0, ink3())]);
-    let pressed = press(Look::Chip { on: false }, bits).width(W::Fill).height(44.0).radius(9.0).padding(14.0, 0.0).spacing(8.0).id(("solve", s.id)).show(ui).clicked();
+    let pressed = press(Look::Chip { on: false }, bits).width(W::Fill).height(44.0).padding(14.0, 0.0).spacing(8.0).id(("solve", s.id)).show(ui).clicked();
     ui.add_space(6.0);
     pressed
 }

@@ -98,7 +98,7 @@ impl Page {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 // The arrow itself on the page's margin.
                 ui.add_space(-12.0);
-                if press(Look::Ghost, vec![Bit::Icon(icon::BACK, 20.0, ink())]).width(W::Fixed(44.0)).height(44.0).radius(12.0).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::Back) }
+                if press(Look::Ghost, vec![Bit::Icon(icon::BACK, 20.0, ink())]).width(W::Fixed(44.0)).height(44.0).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::Back) }
                 // Whole, in the size it has room for.
                 let name = guides().iter().find(|g| g.id == self.open).map_or_else(|| t("Help"), |g| t(&g.name));
                 let of = |size: f32| crate::press::galley(ui, name.clone(), size, 600, ink(), f32::INFINITY);

@@ -133,7 +133,7 @@ impl Page {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 for (name, look, m) in buttons {
                     let wide = crate::press::galley(ui, name.clone(), 16.0, 600, ink(), f32::INFINITY).size().x + 48.0;
-                    if kit::button(look, None, name, false).width(W::Fixed(wide.max(230.0))).height(50.0).radius(12.0).show(ui).clicked() { out.push(m) }
+                    if kit::button(look, None, name, false).width(W::Fixed(wide.max(230.0))).height(50.0).show(ui).clicked() { out.push(m) }
                 }
             }));
         });

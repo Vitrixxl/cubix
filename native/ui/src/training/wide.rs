@@ -57,15 +57,29 @@ fn grid(ui: &mut Ui, n: usize, cols: usize, h: f32, mut cell: impl FnMut(&mut Ui
     for i in 0..n { cell(ui, i, Rect::from_min_size(rect.min + vec2((i % cols) as f32 * (w + CLOSE), (i / cols) as f32 * (h + CLOSE)), vec2(w, h))) }
 }
 
+/// A tile about to be drawn at `at`: chosen, it is joined to the one before it on its line, if that one is too.
+fn joined(ui: &Ui, id: egui::Id, at: Rect, on: bool) {
+    let k = kit::glide(ui.ctx(), id.with("joined"), on as u8 as f32, Some(on as u8 as f32), crate::spring::Spring::smooth).clamp(0.0, 1.0);
+    // Kept from one tile to the next of a frame: where it is, how much of the colour it has, its place under what is drawn.
+    let (key, now) = (egui::Id::unique("tile-before"), ui.ctx().cumulative_frame_nr());
+    let before = ui.data(|d| d.get_temp::<(u64, Rect, f32, egui::layers::ShapeIdx)>(key));
+    if let Some((_, left, was, under)) = before.filter(|(f, r, ..)| *f == now && (r.top() - at.top()).abs() < 0.5 && (at.left() - r.right() - CLOSE).abs() < 1.0) {
+        ui.painter().set(under, crate::shape::neck(ui.ctx(), left, at, was.min(k), acc()));
+    }
+    let under = ui.painter().add(egui::Shape::Noop);
+    ui.data_mut(|d| d.insert_temp(key, (now, at, k, under)));
+}
+
 /// One of several to choose from: its name, what it says, and how many of it there are.
 fn tile(ui: &mut Ui, at: Rect, id: &str, on: bool, name: String, sub: String, count: Option<String>) -> bool {
     // Closer and smaller where a long word would not hold.
     let (size, most, pad) = if at.width() < 190.0 { (14.0, 18.0, 12.0) } else { (16.0, 22.0, 18.0) };
-    let mut lines = vec![(name, size, 600, if on { ink() } else { ink2() })];
+    let mut lines = vec![(name, size, 600, on_chosen(on, ink2()))];
     if !sub.is_empty() { lines.push((sub, 13.0, 400, if on { acc_mute() } else { ink3() })) }
     let mut bits = vec![Bit::Lines(lines, 2.0), Bit::Fill];
-    if let Some(n) = count { bits.extend([Bit::Text(n, most, 600, if on { ink() } else { ink3() })]) }
-    press(Look::Chip { on }, bits).radius(14.0).padding(pad, 0.0).id(("tile", id)).show_at(ui, at).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    if let Some(n) = count { bits.extend([Bit::Text(n, most, 600, on_chosen(on, ink3()))]) }
+    joined(ui, egui::Id::unique(("tile", id)), at, on);
+    press(Look::Chip { on }, bits).padding(pad, 0.0).id(("tile", id)).show_at(ui, at).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// A quantity, large, and the line it slides on.
@@ -94,14 +108,14 @@ fn bars(ui: &mut Ui, by_set: &[(String, usize)]) {
         // As long as its share, and as its name at least.
         let name = crate::press::galley1(ui, t(set), 17.0, 600, on_shade(shade), rect.width() - 88.0);
         let bar = Rect::from_min_size(rect.min, vec2(follow(ui, ("bar-width", set), ((rect.width() - 56.0) * (0.3 + 0.7 * *n as f32 / top)).max(name.size().x + 32.0)), h));
-        ui.painter().rect_filled(bar, 0.0, shade_of(follow(ui, ("bar-shade", set), shade)));
+        crate::shape::pebble(ui.painter(), bar, shade_of(follow(ui, ("bar-shade", set), shade)));
         ui.painter().galley(pos2(bar.left() + 16.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
         crate::press::label_at(ui.painter(), pos2(bar.right() + 12.0, bar.center().y), egui::Align2::LEFT_CENTER, n.to_string(), 20.0, 600, ink2());
     }));
 }
 
 /// What leaves a page for the one it came from.
-fn back(ui: &mut Ui, at: Rect) -> bool { press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 20.0, ink())]).radius(14.0).padding(0.0, 0.0).id("wide-back").show_at(ui, at).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() }
+fn back(ui: &mut Ui, at: Rect) -> bool { press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_LEFT, 20.0, ink())]).padding(0.0, 0.0).id("wide-back").show_at(ui, at).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() }
 
 impl Page {
     pub(super) fn wide(ctx: &Ctx) -> bool { !ctx.phone && ctx.height >= 760.0 && (ctx.width >= 1240.0 || ctx.height > ctx.width) }
@@ -243,7 +257,7 @@ impl Page {
         let (spec, n) = self.target(ctx);
         fold(ui, "moves", spec.moves, |ui| if !spec.moves.is_empty() { kit::sec(ui, t("Exact number of moves"), None, |ui| grid(ui, spec.moves.len(), spec.moves.len(), h, |ui, i, r| {
             let on = spec.moves[i] == n;
-            if press(Look::Chip { on }, vec![Bit::Text(spec.moves[i].to_string(), 26.0, 600, if on { ink() } else { ink3() })]).radius(14.0).id(("moves", i)).show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::Moves(spec.moves[i])) }
+            if press(Look::Chip { on }, vec![Bit::Text(spec.moves[i].to_string(), 26.0, 600, on_chosen(on, ink3()))]).id(("moves", i)).show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::Moves(spec.moves[i])) }
         })) });
     }
 
@@ -358,7 +372,7 @@ impl Page {
         let x = room.left() + if ask.back.is_some() { 72.0 } else { 0.0 };
         if ask.back.is_some() && back(ui, Rect::from_min_size(room.min, vec2(52.0, 52.0))) { out.extend(ask.back) }
         let leave = Rect::from_min_size(pos2(room.right() - 140.0, room.top()), vec2(140.0, 52.0));
-        if press(Look::Soft, vec![Bit::Text(ask.leave.0, 16.0, 600, ink2())]).radius(14.0).padding(0.0, 0.0).id("setup-leave").show_at(ui, leave).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(ask.leave.1) }
+        if press(Look::Soft, vec![Bit::Text(ask.leave.0, 16.0, 600, ink2())]).padding(0.0, 0.0).id("setup-leave").show_at(ui, leave).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(ask.leave.1) }
         let title = crate::press::galley1(ui, ask.title, if standing(ctx) { 26.0 } else { 30.0 }, 600, ink(), leave.left() - x - 24.0);
         let sub = crate::press::galley1(ui, format!("{} · {}", ask.step, ask.sub), 16.0, 500, ink3(), leave.left() - x - 24.0);
         let under = room.top() + title.size().y + 2.0;
@@ -370,24 +384,24 @@ impl Page {
             0 => {
                 let methods = qbix_core::methods::solving(&puzzle);
                 let cols = methods.len().clamp(1, if standing(ctx) { 2 } else { 4 });
-                let w = (body.width() - CLOSE * (cols - 1) as f32) / cols as f32 - 44.0;
+                let w = (body.width() - CLOSE * (cols - 1) as f32) / cols as f32 - 60.0;
                 let about: Vec<_> = methods.iter().map(|m| crate::press::galley(ui, t(&m.summary), 16.0, 500, if m.id == s.method { acc_mute() } else { ink3() }, w)).collect();
                 let steps = |m: &'static qbix_core::methods::Method| m.steps.iter().filter(|x| x.title != "Going further");
-                let said = 66.0 + about.iter().map(|g| g.size().y).fold(0.0, f32::max) + 24.0;
+                let said = 72.0 + about.iter().map(|g| g.size().y).fold(0.0, f32::max) + 24.0;
                 let most = methods.iter().map(|m| steps(m).count()).max().unwrap_or(0) as f32;
                 let h = (body.height() / methods.len().div_ceil(cols).max(1) as f32 - CLOSE).clamp(76.0, said + 30.0 * most + 14.0);
                 tall_column(ui, "setup-methods", 0.0, |ui| grid(ui, methods.len(), cols, h, |ui, i, r| {
                     let (m, on) = (methods[i], methods[i].id == s.method);
-                    if press(Look::Chip { on }, vec![]).radius(14.0).padding(0.0, 0.0).id(("tile", &m.id)).show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::SetupMethod(m.id.clone())) }
+                    if press(Look::Chip { on }, vec![]).padding(0.0, 0.0).id(("tile", &m.id)).show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::SetupMethod(m.id.clone())) }
                     let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(r));
-                    let x = r.left() + 22.0;
-                    p.galley(pos2(x, r.top() + 20.0), crate::press::galley1(ui, t(&m.name), 26.0, 600, if on { ink() } else { ink2() }, w), egui::Color32::WHITE);
-                    p.galley(pos2(x, r.top() + 58.0), about[i].clone(), egui::Color32::WHITE);
+                    let x = r.left() + 30.0;
+                    p.galley(pos2(x, r.top() + 24.0), crate::press::galley1(ui, t(&m.name), 26.0, 600, on_chosen(on, ink2()), w), egui::Color32::WHITE);
+                    p.galley(pos2(x, r.top() + 62.0), about[i].clone(), egui::Color32::WHITE);
                     for (n, step) in steps(m).enumerate() {
                         let y = r.top() + said + 15.0 + 30.0 * n as f32;
                         if y + 15.0 > r.bottom() { break }
                         crate::press::label_at(&p, pos2(x, y), egui::Align2::LEFT_CENTER, (n + 1).to_string(), 15.0, 600, if on { acc_mute() } else { ink3() });
-                        let name = crate::press::galley1(ui, t(&step.title), 15.0, 500, if on { ink() } else { ink2() }, w - 26.0);
+                        let name = crate::press::galley1(ui, t(&step.title), 15.0, 500, on_chosen(on, ink2()), w - 26.0);
                         p.galley(pos2(x + 26.0, y - name.size().y / 2.0), name, egui::Color32::WHITE);
                     }
                 }));
@@ -407,7 +421,7 @@ impl Page {
                 let h = ((body.height() - LABEL) / 3.0 - CLOSE).clamp(64.0, if standing(ctx) { 170.0 } else { 120.0 });
                 kit::place(ui, a, Align::Min, |ui| kit::sec(ui, t("Time a day"), None, |ui| grid(ui, 3, 1, h, |ui, i, r| {
                     let on = s.time == i as u8;
-                    if press(Look::Chip { on }, vec![Bit::Text(time[i].into(), 26.0, 600, if on { ink() } else { ink3() }), Bit::Fill]).radius(14.0).padding(18.0, 0.0).id(("setup-time", i)).show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::SetupTime(i as u8)) }
+                    if press(Look::Chip { on }, vec![Bit::Text(time[i].into(), 26.0, 600, on_chosen(on, ink3())), Bit::Fill]).padding(18.0, 0.0).id(("setup-time", i)).show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::SetupTime(i as u8)) }
                 })));
                 kit::place(ui, b, Align::Min, |ui| kit::sec(ui, t("What to train"), None, |ui| grid(ui, offered.len(), 2, h, |ui, i, r| {
                     let (m, name) = offered[i];
@@ -445,7 +459,7 @@ impl Page {
         let daily = Rect::from_min_max(pos2(if standing(ctx) { room.right() - 360.0 } else { c.left() }, room.top()), pos2(c.right() - if kept { 62.0 } else { 0.0 }, room.top() + 52.0));
         if tile(ui, daily, "daily", routine::in_daily(&ctx.store, &m.id), t("In the daily training"), String::new(), None) { out.push(Msg::Module(m.id.clone())) }
         if kept {
-            let r = press(Look::Danger, vec![Bit::Icon(icon::TRASH, 18.0, bad())]).radius(14.0).padding(0.0, 0.0).id("module-delete").show_at(ui, Rect::from_min_size(pos2(c.right() - 52.0, room.top()), vec2(52.0, 52.0)));
+            let r = press(Look::Danger, vec![Bit::Icon(icon::TRASH, 18.0, bad())]).padding(0.0, 0.0).id("module-delete").show_at(ui, Rect::from_min_size(pos2(c.right() - 52.0, room.top()), vec2(52.0, 52.0)));
             if kit::hint(r, t("Delete this module")).clicked() { out.push(Msg::ModuleDelete(m.id.clone())) }
         }
 
@@ -500,9 +514,9 @@ impl Page {
     pub(super) fn modules_wide(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let settings = &ctx.store.settings;
         // One card more, what makes a new one.
-        let add = |ui: &mut Ui, at: Rect, id: &str, name: &str| press(Look::Soft, vec![Bit::Icon(icon::PLUS, 18.0, ink2()), Bit::Text(t(name), 16.0, 600, ink2())]).radius(14.0).id(("wide-add", id)).show_at(ui, at).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+        let add = |ui: &mut Ui, at: Rect, id: &str, name: &str| press(Look::Soft, vec![Bit::Icon(icon::PLUS, 18.0, ink2()), Bit::Text(t(name), 16.0, 600, ink2())]).id(("wide-add", id)).show_at(ui, at).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
         let edit = |ui: &mut Ui, card: Rect, id: &str, tip: &str| {
-            let r = press(Look::Ghost, vec![Bit::Icon(icon::PENCIL, 16.0, ink3())]).radius(12.0).padding(0.0, 0.0).id(("wide-edit", id)).show_at(ui, Rect::from_min_size(pos2(card.right() - 52.0, card.top() + 12.0), vec2(40.0, 40.0)));
+            let r = press(Look::Ghost, vec![Bit::Icon(icon::PENCIL, 16.0, ink3())]).padding(0.0, 0.0).id(("wide-edit", id)).show_at(ui, Rect::from_min_size(pos2(card.right() - 52.0, card.top() + 12.0), vec2(40.0, 40.0)));
             kit::hint(r, t(tip)).clicked()
         };
         kit::wide_scroll(ui, "modules-wide", |ui| {
@@ -516,22 +530,22 @@ impl Page {
                 let lines = parts.iter().map(Vec::len).max().unwrap_or(0).clamp(2, 5);
                 kit::sec(ui, t("My trainings"), None, |ui| {
                     if trainings.is_empty() { kit::small(ui, t("Several modules in one go, one after the other, in the order you want.")); }
-                    grid(ui, trainings.len() + 1, cols, if trainings.is_empty() { 76.0 } else { 66.0 + 24.0 * lines as f32 }, |ui, i, r| {
+                    grid(ui, trainings.len() + 1, cols, if trainings.is_empty() { 76.0 } else { 76.0 + 24.0 * lines as f32 }, |ui, i, r| {
                         let Some(x) = trainings.get(i) else { if add(ui, r, "training", "Create a training") { out.push(Msg::TrainingEdit(None)) } return };
                         let response = ui.interact(r, egui::Id::unique(("wide-training", &x.id)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &x.name));
                         let (over, down) = crate::press::springs(ui, response.id, response.hovered(), response.is_pointer_button_down_on());
-                        crate::surface::fill(ui.painter(), r, 14.0, mix(shade_of(TONES[1]), ink(), 0.05 * over + 0.08 * down));
+                        crate::shape::pebble(ui.painter(), r, mix(shade_of(TONES[1]), ink(), 0.05 * over + 0.08 * down));
                         on_tone(1, || {
                             let name = crate::press::galley1(ui, x.name.clone(), 21.0, 600, ink(), r.width() - 84.0);
-                            ui.painter().galley(pos2(r.left() + 20.0, r.top() + 16.0), name, egui::Color32::WHITE);
+                            ui.painter().galley(pos2(r.left() + 26.0, r.top() + 20.0), name, egui::Color32::WHITE);
                             for (n, m) in parts[i].iter().take(lines).enumerate() {
                                 let more = n + 1 == lines && parts[i].len() > lines;
                                 let said = if more { format!("+ {}", parts[i].len() - n) } else { m.title() };
-                                let y = r.top() + 66.0 + 24.0 * n as f32;
-                                if !more { crate::press::label_at(ui.painter(), pos2(r.left() + 20.0, y), egui::Align2::LEFT_CENTER, (n + 1).to_string(), 14.0, 600, ink3()); }
+                                let y = r.top() + 70.0 + 24.0 * n as f32;
+                                if !more { crate::press::label_at(ui.painter(), pos2(r.left() + 26.0, y), egui::Align2::LEFT_CENTER, (n + 1).to_string(), 14.0, 600, ink3()); }
                                 let line = crate::press::galley1(ui, said, 14.0, 500, ink2(), r.width() - 64.0);
-                                ui.painter().galley(pos2(r.left() + 40.0, y - line.size().y / 2.0), line, egui::Color32::WHITE);
+                                ui.painter().galley(pos2(r.left() + 46.0, y - line.size().y / 2.0), line, egui::Color32::WHITE);
                             }
                             if edit(ui, r, &x.id, "Edit") { out.push(Msg::TrainingEdit(Some(x.id.clone()))) } else if response.clicked() { out.push(Msg::Run(x.id.clone())) }
                         });
@@ -541,7 +555,7 @@ impl Page {
                     let lines = Bit::Lines(vec![(m.title(), 16.0, 600, ink()), (about, 13.0, 400, ink3())], 2.0);
                     // What is said keeps clear of the pencil.
                     let bits = vec![Bit::Icon(Self::glyph(m), 20.0, acc_ink()), lines, Bit::Fill, Bit::Paint(vec2(34.0, 1.0), Box::new(|_, _| {}))];
-                    let pressed = press(Look::Chip { on: false }, bits).radius(14.0).padding(18.0, 0.0).spacing(12.0).id(("wide-module", m.id.as_str())).show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                    let pressed = press(Look::Chip { on: false }, bits).padding(18.0, 0.0).spacing(12.0).id(("wide-module", m.id.as_str())).show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                     if edit(ui, Rect::from_center_size(r.center(), vec2(r.width(), 64.0)), &m.id, tip) { out.push(Msg::ModuleEdit(Some(m.id.clone()))) } else if pressed { out.push(Msg::Start(Some(m.id.clone()))) }
                 };
                 let own = &settings.modules;
@@ -584,7 +598,7 @@ impl Page {
             if kit::field_of(ui, &t("Training"), &mut name, 22.0, Margin::symmetric(18, 11)).changed() { change(out, &|d| d.name = name.chars().take(40).collect()) }
         });
         if kept {
-            let r = press(Look::Danger, vec![Bit::Icon(icon::TRASH, 18.0, bad())]).radius(14.0).padding(0.0, 0.0).id("training-delete").show_at(ui, Rect::from_min_size(pos2(room.right() - 52.0, room.top()), vec2(52.0, 52.0)));
+            let r = press(Look::Danger, vec![Bit::Icon(icon::TRASH, 18.0, bad())]).padding(0.0, 0.0).id("training-delete").show_at(ui, Rect::from_min_size(pos2(room.right() - 52.0, room.top()), vec2(52.0, 52.0)));
             if kit::hint(r, t("Delete this training")).clicked() { out.push(Msg::TrainingDelete(d.id.clone())) }
         }
         kit::place(ui, a, Align::Min, |ui| kit::sec(ui, t("Its modules, in this order"), None, |ui| {
@@ -596,21 +610,21 @@ impl Page {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
                 // The first to run of the colour, each after it a shade less: as a day's training.
                 let tone = i.min(3);
-                ui.painter().rect_filled(r, 0.0, shade_of(follow(ui, ("training-part-tone", keys[i]), TONES[tone])));
+                crate::shape::pebble(ui.painter(), r, shade_of(follow(ui, ("training-part-tone", keys[i]), TONES[tone])));
                 on_tone(tone, || {
-                    crate::press::label_at(ui.painter(), pos2(r.left() + 20.0, r.center().y), egui::Align2::LEFT_CENTER, (i + 1).to_string(), 30.0, 600, ink());
-                    let w = r.width() - 64.0 - 112.0;
+                    crate::press::label_at(ui.painter(), pos2(r.left() + 28.0, r.center().y), egui::Align2::LEFT_CENTER, (i + 1).to_string(), 30.0, 600, ink());
+                    let w = r.width() - 70.0 - 122.0;
                     let (name, sub) = (crate::press::galley1(ui, m.title(), 18.0, 600, ink(), w), crate::press::galley1(ui, Self::summary(m), 13.0, 500, ink3(), w));
                     let y = r.center().y - (name.size().y + sub.size().y + 1.0) / 2.0;
                     let under = y + name.size().y + 1.0;
-                    ui.painter().galley(pos2(r.left() + 60.0, y), name, egui::Color32::WHITE);
-                    ui.painter().galley(pos2(r.left() + 60.0, under), sub, egui::Color32::WHITE);
+                    ui.painter().galley(pos2(r.left() + 66.0, y), name, egui::Color32::WHITE);
+                    ui.painter().galley(pos2(r.left() + 66.0, under), sub, egui::Color32::WHITE);
                     let tool = |ui: &mut Ui, x: f32, glyph: char, tip: &str| {
-                        let r = press(Look::Soft, vec![Bit::Icon(glyph, 16.0, ink())]).radius(12.0).padding(0.0, 0.0).id(("wide-part", tip, i)).show_at(ui, Rect::from_center_size(pos2(x, r.center().y), vec2(40.0, 40.0)));
+                        let r = press(Look::Soft, vec![Bit::Icon(glyph, 16.0, ink())]).padding(0.0, 0.0).id(("wide-part", tip, i)).show_at(ui, Rect::from_center_size(pos2(x, r.center().y), vec2(40.0, 40.0)));
                         kit::hint(r, t(tip)).clicked()
                     };
-                    if i > 0 && tool(ui, r.right() - 82.0, icon::CHEVRON_UP, "Move up") { change(out, &|d| d.modules.swap(i - 1, i)) }
-                    if tool(ui, r.right() - 36.0, icon::CLOSE, "Remove") { change(out, &|d| { d.modules.remove(i); }) }
+                    if i > 0 && tool(ui, r.right() - 84.0, icon::CHEVRON_UP, "Move up") { change(out, &|d| d.modules.swap(i - 1, i)) }
+                    if tool(ui, r.right() - 38.0, icon::CLOSE, "Remove") { change(out, &|d| { d.modules.remove(i); }) }
                 });
             }))));
         }));
@@ -620,11 +634,11 @@ impl Page {
                 let cols = ((ui.available_width() + CLOSE) / (320.0 + CLOSE)).floor().clamp(2.0, 4.0) as usize;
                 grid(ui, all.len() + 1, cols, 80.0, |ui, i, r| {
                     let Some(m) = i.checked_sub(1).map(|i| &all[i]) else {
-                        if press(Look::Soft, vec![Bit::Icon(icon::PLUS, 18.0, ink2()), Bit::Text(t("Create a module"), 16.0, 600, ink2())]).radius(14.0).id("training-new-module").show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::ModuleEdit(None)) }
+                        if press(Look::Soft, vec![Bit::Icon(icon::PLUS, 18.0, ink2()), Bit::Text(t("Create a module"), 16.0, 600, ink2())]).id("training-new-module").show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::ModuleEdit(None)) }
                         return;
                     };
                     let lines = Bit::Lines(vec![(m.title(), 16.0, 600, ink()), (Self::summary(m), 13.0, 400, ink3())], 2.0);
-                    if press(Look::Chip { on: false }, vec![Bit::Icon(Self::glyph(m), 20.0, acc_ink()), lines, Bit::Fill, Bit::Icon(icon::PLUS, 18.0, ink3())]).radius(14.0).padding(18.0, 0.0).spacing(12.0).id(("wide-take", m.id.as_str())).show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { change(out, &|d| d.modules.push(m.id.clone())) }
+                    if press(Look::Chip { on: false }, vec![Bit::Icon(Self::glyph(m), 20.0, acc_ink()), lines, Bit::Fill, Bit::Icon(icon::PLUS, 18.0, ink3())]).padding(18.0, 0.0).spacing(12.0).id(("wide-take", m.id.as_str())).show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { change(out, &|d| d.modules.push(m.id.clone())) }
                 });
             }));
         }));

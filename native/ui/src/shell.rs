@@ -133,10 +133,10 @@ fn lay(window: Rect, phone: bool, bottom: f32, start: bool, row: bool) -> Lay {
         y -= h + gap;
         r
     };
-    let nav = take(46.0, 6.0);
+    let nav = take(48.0, 12.0);
     let row = row.then(|| take(44.0, 10.0));
     let start = start.then(|| take(54.0, 10.0));
-    Lay { nav, row, start, floor: y - 6.0 }
+    Lay { nav, row, start, floor: y - if start.is_some() { 8.0 } else { 4.0 } }
 }
 
 /// How large a phone's page says its title.
@@ -223,10 +223,11 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             let own = |s: Section| MAIN.iter().any(|m| m.0 == s) || s == Section::Profile;
             let cells: Vec<(Option<Section>, char, bool)> = MAIN.iter().map(|m| (m.0, m.1)).chain([(Section::Profile, icon::USER)]).map(|(s, g)| (Some(s), g, s == section)).chain([(None, icon::ELLIPSIS, !own(section))]).collect();
             let step = l.nav.width() / cells.len() as f32;
-            mark(ui, cells.iter().position(|c| c.2).map(|i| l.nav.left() + step * (i as f32 + 0.5)), l.nav.bottom() - 5.0, nav);
-            for (i, (s, g, on)) in cells.into_iter().enumerate() {
+            let round = |i: usize| Rect::from_center_size(pos2(l.nav.left() + step * (i as f32 + 0.5), l.nav.center().y), Vec2::splat(l.nav.height()));
+            let lit = mark(ui, cells.iter().position(|c| c.2).map(round), nav);
+            for (i, (s, g, _)) in cells.into_iter().enumerate() {
                 let cell = Rect::from_min_size(pos2(l.nav.left() + step * i as f32, l.nav.top()), vec2(step, l.nav.height()));
-                if nav_button(ui, cell, g, 25.0, on, None, nav).clicked() { out.push(match s { Some(s) => go(s), None => on_menu(if open { Menu::Closed } else { Menu::Sections }) }) }
+                if nav_button(ui, cell, g, 24.0, lit(round(i)), None, nav).clicked() { out.push(match s { Some(s) => go(s), None => on_menu(if open { Menu::Closed } else { Menu::Sections }) }) }
             }
         }) }
         sheet = drawer;
@@ -249,7 +250,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         if changing { strip(ui, window, l.nav.top() - 14.0, tone) }
         pen.end(Part::Strip);
         let named = match lead {
-            Some(lead) => area(ui, head, head, |ui| ui.horizontal_centered(|ui| {
+            Some(lead) => area(ui, head, window, |ui| ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 lead(ui, out);
                 ui.min_rect().width()
@@ -291,7 +292,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
                 let current = names.iter().find(|n| n.1).map(|n| n.0.clone()).unwrap_or_default();
                 let open = menu == Menu::Pages;
                 let bits = vec![Bit::Text(current, 14.0, 600, fade(ink(), a)), Bit::Icon(if open && motion.menu_open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 15.0, fade(ink3(), a))];
-                let r = area(ui, room, row.unwrap_or(head), |ui| press(Look::Soft, bits).height(40.0).radius(12.0).padding(16.0, 0.0).spacing(8.0).opacity(a).id("pages").show(ui));
+                let r = area(ui, room, row.unwrap_or(head), |ui| press(Look::Soft, bits).height(40.0).padding(16.0, 0.0).spacing(8.0).opacity(a).id("pages").show(ui));
                 if r.clicked() && a > 0.5 { out.push(on_menu(if open { Menu::Closed } else { Menu::Pages })) }
                 // Its list opens under it, from its left, as wide as its names.
                 if open {
@@ -310,10 +311,10 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             let all: Vec<(Section, char, String)> = MAIN.iter().map(|&(s, g, name)| (s, g, t(name))).chain(REST.iter().map(|&(s, g, name, _)| (s, g, if s == Section::Profile { profile_tip.clone() } else { t(name) }))).collect();
             // Each with its name where the window is wide enough for all of them, else a row of icons across it.
             let coffee = (icon::COFFEE, t("Buy me a coffee"));
-            let named: Vec<f32> = all.iter().map(|x| x.2.split(" · ").next().unwrap_or_default().to_string()).map(|name| crate::press::galley(ui, name, 14.0, 600, ink(), f32::INFINITY).size().x + 21.0 + 8.0 + 24.0).collect();
+            let named: Vec<f32> = all.iter().map(|x| x.2.split(" · ").next().unwrap_or_default().to_string()).map(|name| crate::press::galley(ui, name, 14.0, 600, ink(), f32::INFINITY).size().x + 21.0 + 8.0 + 32.0).collect();
             let whole = named.iter().sum::<f32>() + 50.0 <= l.nav.width();
             let icon = l.nav.width() / (named.len() + 1) as f32;
-            let mut x = l.nav.left() - if whole { 12.0 } else { 0.0 };
+            let mut x = l.nav.left();
             let mut cells = vec![];
             for w in &named {
                 let w = if whole { *w } else { icon };
@@ -329,17 +330,17 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
                 if !fits { a *= (1.0 - telling * 2.0).max(0.0) }
                 n.show(ui, if fits { free } else { l.nav }, telling, out);
             }
-            // Under its icon.
-            mark(ui, all.iter().position(|x| x.0 == section).map(|i| if whole { cells[i].left() + 12.0 + 10.5 } else { cells[i].center().x }), l.nav.bottom() - 1.0, a);
+            // Round where there is but an icon.
+            let own = |cell: Rect| if whole { cell } else { Rect::from_center_size(cell.center(), Vec2::splat(44.0)) };
+            let lit = mark(ui, all.iter().position(|x| x.0 == section).map(|i| own(cells[i])), a);
             for ((s, g, name), cell) in all.into_iter().zip(cells) {
-                let on = s == section;
                 let label = whole.then(|| name.split(" · ").next().unwrap_or_default().to_string());
-                let r = nav_button(ui, cell, g, 21.0, on, label.clone(), a);
+                let r = nav_button(ui, cell, g, 21.0, lit(own(cell)), label.clone(), a);
                 // What the icon does not say: its name, or how the account's changes stand.
                 let r = if label.as_deref() == Some(name.as_str()) { r } else { kit::hint(r, name) };
                 if r.clicked() { out.push(go(s)) }
             }
-            if kit::hint(nav_button(ui, Rect::from_min_size(pos2(last, l.nav.top()), vec2(if whole { 50.0 } else { icon }, 44.0)), coffee.0, 21.0, false, None, a), coffee.1).clicked() { crate::ctx::open_url(COFFEE); }
+            if kit::hint(nav_button(ui, Rect::from_min_size(pos2(last, l.nav.top()), vec2(if whole { 50.0 } else { icon }, 44.0)), coffee.0, 21.0, 0.0, None, a), coffee.1).clicked() { crate::ctx::open_url(COFFEE); }
         }) }
     }
     pen.end(Part::Foot);
@@ -363,7 +364,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             let (size, tall) = if phone { (16.0, 52.0) } else { (15.0, 44.0) };
             for (name, m, on) in tabs {
                 let bits = vec![Bit::Text(name, size, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill, Bit::Icon(icon::CHECK, 16.0, if on { ink() } else { Color::TRANSPARENT })];
-                if press(Look::Tab { on }, bits).width(W::Fill).height(tall).radius(10.0).padding(16.0, 0.0).show(ui).clicked() { out.push(pick(m)) }
+                if press(Look::Tab { on }, bits).width(W::Fill).height(tall).padding(16.0, 0.0).show(ui).clicked() { out.push(pick(m)) }
             }
         });
     }
@@ -372,7 +373,9 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
 }
 
 /// What is under the controls from `top` down, while its colour changes: `tone` of the page's.
-fn strip(ui: &Ui, window: Rect, top: f32, tone: f32) { fill(ui.painter(), Rect::from_min_max(pos2(window.left(), top), window.max + vec2(0.0, 2.0)), 0.0, shade_of(tone)) }
+fn strip(ui: &Ui, window: Rect, top: f32, tone: f32) {
+    ui.painter().rect_filled(Rect::from_min_max(pos2(window.left(), top), window.max + vec2(0.0, 2.0)), crate::shape::corners(block::corner(window, top), 0.0), shade_of(tone));
+}
 
 /// Draws controls whose middle is at `y`: on what the page stands on there, or on `tone` of its colour while it changes.
 fn on_controls<R>(y: f32, tone: Option<f32>, f: impl FnOnce() -> R) -> R {
@@ -381,19 +384,20 @@ fn on_controls<R>(y: f32, tone: Option<f32>, f: impl FnOnce() -> R) -> R {
     on_block_if(k > 0.004, f)
 }
 
-/// A section's icon: full when it is the one shown.
-fn nav_button(ui: &mut Ui, cell: Rect, g: char, size: f32, on: bool, label: Option<String>, a: f32) -> egui::Response {
-    let c = fade(if on { ink() } else { ink3() }, a);
+/// A section's icon, `lit` as much as the pebble of the one shown is under it.
+fn nav_button(ui: &mut Ui, cell: Rect, g: char, size: f32, lit: f32, label: Option<String>, a: f32) -> egui::Response {
+    let c = fade(mix(ink3(), marked().1, lit), a);
     let mut bits = vec![Bit::Icon(g, size, c)];
     if let Some(name) = label { bits.push(Bit::Text(name, 14.0, 600, c)) }
-    press(Look::Nav { on: false }, bits).spacing(8.0).radius(12.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.02).id(("nav", g)).show_at(ui, cell)
+    press(Look::Nav { on: false }, bits).spacing(8.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.02).id(("nav", g)).show_at(ui, cell)
 }
 
-/// The mark under the section shown: it glides from the one left to the one entered.
-fn mark(ui: &Ui, x: Option<f32>, y: f32, a: f32) {
-    let Some(to) = x else { return };
-    let x = kit::glide(ui.ctx(), egui::Id::unique("nav-mark"), to, Some(to), |v| crate::spring::Spring::with(v, 380.0, 0.78));
-    fill(ui.painter(), Rect::from_center_size(pos2(x, y), vec2(16.0, 3.0)), 1.5, fade(ink(), a));
+/// The pebble under the section shown: it glides from the one left to the one entered, as wide as it. Answers how much
+/// of it is under a cell.
+fn mark(ui: &Ui, cell: Option<Rect>, a: f32) -> impl Fn(Rect) -> f32 + use<> {
+    let sides = cell.map(|to| [("nav-left", to.left()), ("nav-right", to.right())].map(|(id, v)| kit::glide(ui.ctx(), egui::Id::unique(id), v, Some(v), |v| crate::spring::Spring::with(v, 380.0, 0.86))));
+    if let (Some(to), Some([left, right])) = (cell, sides) { crate::shape::pebble(ui.painter(), Rect::from_min_max(pos2(left, to.top()), pos2(right.max(left + 8.0), to.bottom())), fade(marked().0, a)) }
+    move |cell| sides.map_or(0.0, |[left, right]| ((right.min(cell.right()) - left.max(cell.left())) / cell.width()).clamp(0.0, 1.0))
 }
 
 /// A phone page's row, under the thumb: what the page is about, its pages, its other tools; the pages to
@@ -423,7 +427,7 @@ fn phone_row<M: Clone>(ui: &mut Ui, row: Rect, tabs: Vec<(String, M, bool)>, too
     if tabs.len() > 2 {
         let current = tabs.iter().find(|t| t.2).map(|t| t.0.clone()).unwrap_or_default();
         let bits = vec![Bit::Text(current, 14.0, 600, fade(ink(), a)), Bit::Fill, Bit::Icon(icon::CHEVRON_UP, 15.0, fade(ink3(), a))];
-        if press(Look::Soft, bits).radius(10.0).padding(16.0, 0.0).id("pages").show_at(ui, room).clicked() { out.push(on_menu(if menu == Menu::Pages { Menu::Closed } else { Menu::Pages })) }
+        if press(Look::Soft, bits).padding(16.0, 0.0).id("pages").show_at(ui, room).clicked() { out.push(on_menu(if menu == Menu::Pages { Menu::Closed } else { Menu::Pages })) }
         if menu == Menu::Pages { pages_list = Some(tabs) }
         pen.end(Part::Tools);
     } else {
@@ -458,7 +462,7 @@ fn sections<M>(ui: &mut Ui, section: Section, user: String, signed_in: bool, syn
     let entry = |name: String, sub: String, g: char, on: bool, check: bool| {
         let lines = Bit::Lines(vec![(name, 16.0, if on { 600 } else { 500 }, ink()), (sub, 13.0, 400, ink3())], 1.0);
         let end = if check { Bit::Icon(icon::CHECK, 16.0, if on { ink() } else { Color::TRANSPARENT }) } else { Bit::Icon(icon::CHEVRON_RIGHT, 16.0, ink3()) };
-        press(Look::Tab { on }, vec![Bit::Icon(g, 20.0, if on { ink() } else { ink3() }), lines, Bit::Fill, end]).width(W::Fill).height(60.0).radius(10.0).padding(16.0, 0.0).spacing(14.0)
+        press(Look::Tab { on }, vec![Bit::Icon(g, 20.0, if on { ink() } else { ink3() }), lines, Bit::Fill, end]).width(W::Fill).height(60.0).padding(16.0, 0.0).spacing(14.0)
     };
     // What the page shown is about (the timer's puzzle), chosen from here.
     if let Some((name, value, m)) = more
@@ -471,26 +475,26 @@ fn sections<M>(ui: &mut Ui, section: Section, user: String, signed_in: bool, syn
     }
     // The mixes of colours, tried from here: the page over the sheet wears them at once.
     ui.add_space(8.0);
-    let per = PAIRS.len() / 2;
+    let per = 6;
     let w = (ui.available_width() - 24.0) / per as f32;
-    for row in PAIRS.chunks(per) {
+    for row in MIXES.chunks(per) {
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
-        for (i, (id, name, _, _)) in row.iter().enumerate() {
-            let on = mix.0 == *id || (*id == PAIRS[0].0 && !PAIRS.iter().any(|p| p.0 == mix.0));
+        for (i, one) in row.iter().enumerate() {
+            let on = mix_of(mix.0).id == one.id;
             let at = pos2(line.left() + 12.0 + w * (i as f32 + 0.5), line.center().y);
-            let r = ui.interact(Rect::from_center_size(at, vec2(w, 50.0)), egui::Id::unique(("mix", *id)), Sense::click());
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t(name)));
+            let r = ui.interact(Rect::from_center_size(at, vec2(w, 50.0)), egui::Id::unique(("mix", one.id)), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t(one.name)));
             let k = kit::glide(ui.ctx(), r.id.with("on"), on as u8 as f32, Some(on as u8 as f32), crate::spring::Spring::quick).clamp(0.0, 1.1);
-            let (ground, colour) = pair(id);
+            let Duo { ground, colour, .. } = one.duo(is_dark());
             let p = ui.painter();
             if k > 0.01 { p.circle_stroke(at, 17.0 + 4.0 * k, egui::Stroke::new(2.5, fade(ink(), k))); }
             p.circle_filled(at, 17.0, ground);
             p.with_clip_rect(Rect::from_min_max(pos2(at.x - 18.0, at.y), at + vec2(18.0, 18.0)).intersect(ui.clip_rect())).circle_filled(at, 17.0, colour);
-            if r.clicked() { out.push((mix.1)(id)) }
+            if r.clicked() { out.push((mix.1)(one.id)) }
         }
     }
     ui.add_space(8.0);
-    if press(Look::Primary, vec![Bit::Icon(icon::COFFEE, 20.0, on_acc()), Bit::Text(t("Buy me a coffee"), 16.0, 600, on_acc())]).width(W::Fill).height(54.0).radius(14.0).spacing(10.0).id("menu-coffee").show(ui).clicked() {
+    if press(Look::Primary, vec![Bit::Icon(icon::COFFEE, 20.0, on_acc()), Bit::Text(t("Buy me a coffee"), 16.0, 600, on_acc())]).width(W::Fill).height(54.0).spacing(10.0).id("menu-coffee").show(ui).clicked() {
         crate::ctx::open_url(COFFEE);
     }
     ui.add_space(6.0);
@@ -654,11 +658,11 @@ impl<M: Clone> Note<M> {
         };
         let on = k > 0.02;
         let cross = place(Self::CROSS, 40.0, 8.0);
-        let shut = press(Look::Ghost, vec![Bit::Icon(icon::CLOSE, 18.0, fade(ink(), k))]).radius(12.0).padding(0.0, 0.0).opacity(k).enabled(on).id("note-close").show_at(ui, cross);
+        let shut = press(Look::Ghost, vec![Bit::Icon(icon::CLOSE, 18.0, fade(ink(), k))]).padding(0.0, 0.0).opacity(k).enabled(on).id("note-close").show_at(ui, cross);
         if kit::hint(shut, t("Close")).clicked() { out.push(self.close) }
         if let Some((name, m)) = self.action {
             let w = crate::press::galley(ui, name.clone(), 15.0, 600, ink(), f32::INFINITY).size().x + 28.0;
-            if press(Look::Soft, vec![Bit::Text(name, 15.0, 600, fade(ink(), k))]).radius(12.0).padding(0.0, 0.0).opacity(k).enabled(on).id("note-action").show_at(ui, place(w, 38.0, 14.0)).clicked() { out.push(m) }
+            if press(Look::Soft, vec![Bit::Text(name, 15.0, 600, fade(ink(), k))]).padding(0.0, 0.0).opacity(k).enabled(on).id("note-action").show_at(ui, place(w, 38.0, 14.0)).clicked() { out.push(m) }
         }
         // Long words take a second line, smaller.
         let room = x - r.left();
@@ -893,7 +897,7 @@ pub fn confirm<M: Clone>(ui: &mut Ui, phone: bool, m: f32, question: String, det
     };
     let answer = |look, name, phone| {
         let b = kit::button(look, None, name, false);
-        if phone { b.width(W::Fill).height(50.0).radius(14.0) } else { b.height(36.0).radius(9.0) }
+        if phone { b.width(W::Fill).height(50.0) } else { b.height(36.0) }
     };
     if phone {
         return popover(ui, true, m, no.clone(), 0.0, 0.0, out, |ui, out| {
