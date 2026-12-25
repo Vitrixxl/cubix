@@ -295,15 +295,21 @@ fn mixes(ui: &mut Ui, pair: &str, out: &mut Vec<Msg>) {
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t(one.name)));
             let (_, down) = crate::press::springs(ui, r.id, false, r.is_pointer_button_down_on());
             let k = kit::glide(ui.ctx(), r.id.with("on"), on as u8 as f32, Some(on as u8 as f32), crate::spring::Spring::smooth).clamp(0.0, 1.0);
-            let at = rect.shrink(3.0 + 2.0 * k + 1.5 * down);
+            let at = rect.shrink(3.0 + 3.0 * k + 1.5 * down);
             let p = ui.painter();
             let r_at = crate::shape::round(at.width().min(at.height())) * 0.8;
-            if k > 0.01 { p.rect_stroke(rect.shrink(1.0), crate::surface::radius(r_at + 4.0), egui::Stroke::new(2.5, crate::theme::fade(ink(), k)), egui::StrokeKind::Inside); }
-            p.rect_filled(at, crate::surface::radius(r_at), ground);
-            // Its colour rises when it is chosen.
-            let edge = at.bottom() - at.height() * (0.36 + 0.1 * k);
-            p.rect_filled(egui::Rect::from_min_max(egui::pos2(at.left(), edge), at.max), crate::shape::corners(at.width() * 0.13, r_at), colour);
+            if k > 0.01 { p.rect_stroke(rect.shrink(1.0), crate::surface::radius(r_at + 5.0), egui::Stroke::new(2.5, crate::theme::fade(ink(), k)), egui::StrokeKind::Inside); }
+            // Its colour rises when it is chosen. The two are one tile cut in two: alone, the
+            // colour is too low to have corners as round, and would lie over the frame.
+            let edge = egui::emath::GuiRounding::round_to_pixels(at.bottom() - at.height() * (0.36 + 0.1 * k), ui.pixels_per_point());
+            for (from, to, c) in [(at.top() - 1.0, edge, ground), (edge, at.bottom() + 1.0, colour)] {
+                let half = egui::Rect::from_min_max(egui::pos2(at.left() - 1.0, from), egui::pos2(at.right() + 1.0, to));
+                p.with_clip_rect(half.intersect(p.clip_rect())).rect_filled(at, crate::surface::radius(r_at), c);
+            }
+            // The three lie on the deep ground, by day too: white would be lost on a pale one.
             let tile = (edge - at.top()) * 0.3;
+            let plate = egui::Rect::from_center_size(egui::pos2(at.center().x, (at.top() + edge) / 2.0), egui::vec2(3.0 * tile + 6.0, tile)).expand(tile * 0.26);
+            p.rect_filled(plate, tile * 0.44, one.duo(true).ground);
             for (n, c) in [crate::cube3d::CASE[1], crate::cube3d::CASE[2], crate::cube3d::CASE[4]].into_iter().enumerate() {
                 let centre = egui::pos2(at.center().x + (n as f32 - 1.0) * (tile + 3.0), (at.top() + edge) / 2.0);
                 p.rect_filled(egui::Rect::from_center_size(centre, egui::vec2(tile, tile)), tile * 0.24, c);

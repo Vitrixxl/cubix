@@ -887,8 +887,8 @@ pub fn dialog_at<M>(ui: &mut Ui, m: f32, close: M, width: f32, top: Option<f32>,
         draw_surface(ui.painter(), &surface, rect, 1.0);
         ui.interact(rect, id.with("panel"), Sense::click());
         let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - ANSWERS), rect.max);
-        let r = surface.radius as u8;
-        ui.painter().rect_filled(foot, egui::CornerRadius { nw: 0, ne: 0, sw: r, se: r }, fade(shade(), 0.22));
+        // The dialog's own shape, cut: alone, it is too low to have corners as round.
+        ui.painter().with_clip_rect(foot.intersect(ui.clip_rect())).rect_filled(rect, surface.radius, fade(shade(), 0.22));
         ui.painter().hline(foot.x_range(), foot.top(), egui::Stroke::new(1.0, line2()));
         let said = Rect::from_min_max(rect.min + vec2(DIALOG_PAD, DIALOG_PAD), pos2(rect.right() - DIALOG_PAD, foot.top() - DIALOG_PAD));
         let used = area(ui, said, rect, |ui| {
