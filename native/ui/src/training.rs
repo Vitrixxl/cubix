@@ -246,6 +246,12 @@ struct Compared {
     sessions: Vec<Option<f64>>,
 }
 
+/// How tall a list's title is, with what keeps it from it.
+const LABEL: f32 = 28.0;
+
+/// A group seen in a recognition: its set, its name, its mean and its number of tries.
+type Group = (&'static str, &'static str, f64, usize);
+
 /// The training's setup, a question a step: the method, the sets to learn in it, the time a day.
 #[derive(Clone)]
 struct Setup {
@@ -926,6 +932,12 @@ impl Page {
     fn recog_next(&mut self, ctx: &mut Ctx) -> Task<Msg> {
         if self.module == Some("recog") && routine::done(&ctx.store, "recog") { return self.finish(ctx) }
         self.next(ctx)
+    }
+
+    /// The last recognition kept, on its figures as when it ended (for the captures).
+    pub fn recap_last(&mut self, ctx: &Ctx) {
+        self.tries = ctx.store.recognition.last().map_or_else(Vec::new, |s| s.tries.clone());
+        self.recap = !self.tries.is_empty();
     }
 
     /// Where all that moves goes, from what is going on. Nothing does once a time runs: what was around the try has left
@@ -2737,18 +2749,18 @@ impl Page {
     /// improve. Only a recognition is kept with those before (`kept`).
     fn figures_of(&self, ui: &mut Ui, ctx: &Ctx, tries: &[training::RecogTry], kept: bool) {
         let Some(r) = training::recognition(tries) else { return };
-        Self::times_of(ui, &r, kept);
+        kit::stats(ui, Self::times(&r, kept));
         let by = self.compared(ctx, tries, &r, kept);
-        Self::recog_curve(ui, &by.sessions, &by.changes);
-        if !r.groups.is_empty() { Self::groups_list(ui, &r, &by.changes) }
+        Self::recog_curve(ui, &by.sessions, &by.changes, 120.0);
+        if !r.groups.is_empty() { Self::groups_list(ui, 0.0, &r, &by.changes) }
         if !r.slow.is_empty() { Self::slow_list(ui, &r, &by.changes) }
     }
 
     /// The times of some tries: how many, their mean, their ends.
-    fn times_of(ui: &mut Ui, r: &training::Recognition, kept: bool) {
+    fn times(r: &training::Recognition, kept: bool) -> Vec<(String, String)> {
         let time = |ms: f64| fmt_time(Some(ms));
         let last = if r.out > 0 { (t("Time ran out"), r.out.to_string()) } else { (t("Standard deviation"), time(r.deviation)) };
-        kit::stats(ui, vec![(t(if kept { "Cases" } else { "Tries" }), r.count.to_string()), (t("Mean"), time(r.mean)), (t("Median"), time(r.median)), (t("Best"), time(r.best)), (t("Worst"), time(r.worst)), last]);
+        vec![(t(if kept { "Cases" } else { "Tries" }), r.count.to_string()), (t("Mean"), time(r.mean)), (t("Median"), time(r.median)), (t("Best"), time(r.best)), (t("Worst"), time(r.worst)), last]
     }
 
     /// The session just made, the last one kept, beside those before; nothing when it is no recognition (`kept`).
@@ -2778,8 +2790,8 @@ impl Page {
         kit::scroll(ui, "recog-progress", |ui| {
             egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, |ui| {
                 kit::stats(ui, vec![(t("Mean"), fmt_time(Some(r.mean))), (t("Median"), fmt_time(Some(r.median))), (t("Best"), fmt_time(Some(r.best)))]);
-                Self::recog_curve(ui, &by.sessions, &by.changes);
-                Self::groups_list(ui, r, &by.changes);
+                Self::recog_curve(ui, &by.sessions, &by.changes, 120.0);
+                Self::groups_list(ui, 0.0, r, &by.changes);
                 if !r.slow.is_empty() { Self::slow_list(ui, r, &by.changes) }
             }));
         });
@@ -2791,26 +2803,64 @@ impl Page {
         Some((tf(if d <= 0.0 { "{0} s faster than before" } else { "{0} s slower than before" }, &[&fmt_time(Some(d.abs()))]), d <= 0.0))
     }
 
+    /// The mean of these changes (ms) as a figure, and its colour; none without one.
+    fn gain(list: impl Iterator<Item = f64>) -> Option<(String, fn() -> Color)> {
+        let (by, order) = qbix_core::time::change(qbix_core::time::mean(&list.map(Some).collect::<Vec<_>>())?, 0.0);
+        Some((by, kit::change_colour(order)))
+    }
+
+    /// The changes of a group's cases.
+    fn of_group<'a>(changes: &'a [(&str, f64)], &(set, group, ..): &'a Group) -> impl Iterator<Item = f64> + 'a {
+        changes.iter().filter(move |x| catalog().case(x.0).is_some_and(|c| c.set == set && c.group == group)).map(|x| x.1)
+    }
+
+    /// A group's name, after its set's where they are of several.
+    fn group_name(r: &training::Recognition, &(set, group, ..): &Group) -> String {
+        if r.groups.iter().all(|g| g.0 == set) { t(group) } else { format!("{} · {}", catalog().set(set).map_or_else(String::new, |s| t(&s.label)), t(group)) }
+    }
+
     /// The sessions' means one after the other, and how this one goes against those before; nothing at a first one.
-    fn recog_curve(ui: &mut Ui, means: &[Option<f64>], changes: &[(&str, f64)]) {
+    fn recog_curve(ui: &mut Ui, means: &[Option<f64>], changes: &[(&str, f64)], height: f32) {
         let change = Self::change(changes.iter().map(|x| x.1));
         if means.len() < 2 && change.is_none() { return }
         let mut aside = |ui: &mut Ui| if let Some((text, better)) = &change { tx1(ui, text.clone(), 13.0, 600, if *better { ok() } else { bad() }); };
-        kit::sec(ui, t("Progress"), Some(&mut aside), |ui| if means.len() > 1 { crate::charts::trend(ui, &crate::charts::Trend::of(means, means), true, 120.0, |i| fmt_time(means[i])) });
+        kit::sec(ui, t("Progress"), Some(&mut aside), |ui| if means.len() > 1 { crate::charts::trend(ui, &crate::charts::Trend::of(means, means), true, height, |i| fmt_time(means[i])) });
     }
 
-    /// The groups from the fastest to the slowest; under each, what it gained or lost where `changes` knows.
-    fn groups_list(ui: &mut Ui, r: &training::Recognition, changes: &[(&str, f64)]) {
-        let one_set = r.groups.iter().all(|g| g.0 == r.groups[0].0);
+    /// The groups from the fastest to the slowest, each a bar as long as its mean, its name in it; those slower than the
+    /// mean of all have the colour whole. As tall as `tall` lets them all be seen
+    /// (0: as they come); under how many tries each is of, what it gained or lost where `changes` knows.
+    fn groups_list(ui: &mut Ui, tall: f32, r: &training::Recognition, changes: &[(&str, f64)]) {
         let longest = r.groups.last().map_or(1.0, |g| g.2.max(1.0));
-        kit::sec(ui, t("Groups, fastest first"), None, |ui| kit::rows(ui, |ui| for &(set, group, mean, n) in &r.groups {
-            let name = if one_set { t(group) } else { format!("{} · {}", catalog().set(set).map_or_else(String::new, |s| t(&s.label)), t(group)) };
-            let change = Self::change(changes.iter().filter(|x| catalog().case(x.0).is_some_and(|c| c.set == set && c.group == group)).map(|x| x.1));
-            let tries = qbix_core::i18n::plural(n, "{0} try", "{0} tries");
-            kit::line(name).sub(change.map_or_else(|| tries.clone(), |c| format!("{tries} · {}", c.0))).right(move |ui| {
-                kit::short_bar(ui, 72.0, (mean / longest) as f32, acc());
-                tx1(ui, fmt_time(Some(mean)), 15.0, 600, ink());
-            }).show(ui);
+        let h = if tall > 0.0 { ((tall - LABEL + 6.0) / r.groups.len() as f32 - 6.0).floor().clamp(28.0, 60.0) } else { 42.0 };
+        let (small, large) = if h < 46.0 { (15.0, 17.0) } else { (17.0, 20.0) };
+        // At a bar's right, its time, then how many tries it is of, and what it gained or lost under them.
+        let room = ui.available_width() - 72.0 - 76.0;
+        let shade = |group: &Group| if group.2 > r.mean { 1.0 } else { SHADES[2] };
+        let names: Vec<_> = r.groups.iter().map(|g| crate::press::galley1(ui, Self::group_name(r, g), small, 600, on_shade(shade(g)), room - 32.0)).collect();
+        // What each has before its share of the rest: enough for every name to hold in its bar, all of them still in order.
+        let least = r.groups.iter().zip(&names).map(|(g, name)| {
+            let share = (g.2 / longest) as f32;
+            (name.size().x + 32.0 - room * share) / (1.0 - share).max(0.05)
+        }).fold(0.0, f32::max).min(room * 0.7);
+        kit::sec(ui, t("Groups, fastest first"), None, |ui| kit::rows(ui, |ui| for (group, name) in r.groups.iter().zip(names) {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
+            if !ui.is_rect_visible(rect) { continue }
+            let bar = Rect::from_min_size(rect.min, vec2((least + (room - least) * (group.2 / longest) as f32).max(name.size().x + 32.0), h));
+            crate::shape::pebble(ui.painter(), bar, shade_of(shade(group)));
+            ui.painter().galley(pos2(bar.left() + 16.0, bar.center().y - name.size().y / 2.0), name, egui::Color32::WHITE);
+            let label = |at, side, s: String, size, weight, colour| crate::press::label_at(ui.painter(), at, side, s, size, weight, colour);
+            label(pos2(bar.right() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, fmt_time(Some(group.2)), large, 600, ink());
+            let tries = qbix_core::i18n::plural(group.3, "{0} try", "{0} tries");
+            match Self::gain(Self::of_group(changes, group)) {
+                // One line alone holds: what it gained says more.
+                Some((by, colour)) if h < 38.0 => { label(rect.right_center(), egui::Align2::RIGHT_CENTER, by, 14.0, 600, colour()); }
+                Some((by, colour)) => {
+                    label(rect.right_center() + vec2(0.0, 1.0), egui::Align2::RIGHT_BOTTOM, tries, 13.0, 500, ink3());
+                    label(rect.right_center() + vec2(0.0, 1.0), egui::Align2::RIGHT_TOP, by, 13.0, 600, colour());
+                }
+                None => { label(rect.right_center(), egui::Align2::RIGHT_CENTER, tries, 14.0, 500, ink3()); }
+            }
         }));
     }
 

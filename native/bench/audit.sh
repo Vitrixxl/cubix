@@ -47,6 +47,8 @@ training-run-cases|QBIX_SECTION=training training.kind=cases QBIX_ZEN=1
 training-run-steps|QBIX_SECTION=training training.kind=steps QBIX_ZEN=1
 training-run-recognition|QBIX_SECTION=training training.kind=recognition QBIX_ZEN=1
 training-run-blind|QBIX_SECTION=training training.kind=blind QBIX_ZEN=1
+training-end-recognition|QBIX_SECTION=training training.kind=recognition QBIX_RECAP=1
+training-end-day|QBIX_SECTION=training training.kind=daily QBIX_RECAP=1
 algs-0|QBIX_SECTION=algs algs.step.cfop=0
 algs-1|QBIX_SECTION=algs algs.step.cfop=1
 algs-2|QBIX_SECTION=algs algs.step.cfop=2

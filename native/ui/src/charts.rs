@@ -286,8 +286,9 @@ impl Drawing for Bars {
 }
 
 /// How the times spread: a bar for each slice of time between the best and the slowest kept (the slowest twentieth
-/// left out, as one bad solve would flatten the rest), the slice of the mean in the accent.
-pub fn spread(ui: &mut Ui, Spread { sorted, mean }: &Spread, height: f32) {
+/// left out, as one bad solve would flatten the rest), the slice of the mean in the accent. `said` is how many
+/// they are in a slice, where it is read.
+pub fn spread(ui: &mut Ui, Spread { sorted, mean }: &Spread, height: f32, said: impl Fn(usize) -> String) {
     let r = room(ui, height);
     if sorted.len() < 2 { return }
     let id = ui.scope_id().with("spread");
@@ -313,7 +314,7 @@ pub fn spread(ui: &mut Ui, Spread { sorted, mean }: &Spread, height: f32) {
         let colour = if count(i) == 0 && *share <= 0.01 { track() } else { fade(acc(), *tint) };
         let bar = Rect::from_min_size(pos2(r.left() + i as f32 * (wide + 3.0), r.top() + h - tall), vec2(wide, tall));
         crate::surface::fill(ui.painter(), bar, wide / 2.0, mix(colour, ink(), on));
-        if read == Some(i) { told = Some((bar, format!("{} – {} · {}", fmt(edge(i)), fmt(edge(i + 1)), qbix_core::i18n::plural(count(i), "{0} solve", "{0} solves")))) }
+        if read == Some(i) { told = Some((bar, format!("{} – {} · {}", fmt(edge(i)), fmt(edge(i + 1)), said(count(i))))) }
     }
     let under = r.top() + h + 6.0;
     for word in &shown.scale { word.draw(ui, pos2([r.left(), r.center().x, r.right()][word.0], under), [Align2::LEFT_TOP, Align2::CENTER_TOP, Align2::RIGHT_TOP][word.0]) }

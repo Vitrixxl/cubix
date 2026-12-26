@@ -4,8 +4,8 @@
 use super::wide::{Sum, unit};
 use super::*;
 
-/// One of the columns of an end.
-pub(super) type Part<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
+/// One of the columns of an end, told how tall it may be to be seen whole: 0 where it is one above another.
+pub(super) type Part<'a> = Box<dyn FnOnce(&mut Ui, f32) + 'a>;
 
 /// The room between two columns, and the least one is wide.
 const GAP: f32 = 48.0;
@@ -35,28 +35,80 @@ impl Page {
     }
 
     /// The figures of tries, a column each: their times and how they go over the sessions, their groups, the cases to improve.
-    fn parts_of<'a>(&'a self, ctx: &'a Ctx, tries: &'a [training::RecogTry], kept: bool) -> Vec<Part<'a>> {
+    /// Their mean and how many they are go without saying where the colour says them (`said`).
+    fn parts_of<'a>(&'a self, ctx: &'a Ctx, tries: &'a [training::RecogTry], kept: bool, said: bool) -> Vec<Part<'a>> {
         let Some(r) = training::recognition(tries).map(std::rc::Rc::new) else { return vec![] };
         let by = self.compared(ctx, tries, &r, kept);
         let mut parts: Vec<Part> = vec![];
         {
             let (r, by) = (r.clone(), by.clone());
-            parts.push(Box::new(move |ui| {
-                Self::times_of(ui, &r, kept);
-                Self::recog_curve(ui, &by.sessions, &by.changes)
-            }));
+            parts.push(Box::new(move |ui, tall| Self::times_large(ui, tall, tries, &r, &by, kept, said)));
         }
         if !r.groups.is_empty() {
             let (r, by) = (r.clone(), by.clone());
-            parts.push(Box::new(move |ui| Self::groups_list(ui, &r, &by.changes)));
+            parts.push(Box::new(move |ui, tall| Self::groups_list(ui, tall, &r, &by.changes)));
         }
-        if !r.slow.is_empty() { parts.push(Box::new(move |ui| Self::slow_list(ui, &r, &by.changes))) }
+        if !r.slow.is_empty() { parts.push(Box::new(move |ui, tall| Self::slow_large(ui, tall, &r, &by.changes))) }
         parts
+    }
+
+    /// The times of some tries, large, and under them, in what is left of `tall`, how the sessions go or, at a first one,
+    /// how its times spread.
+    fn times_large(ui: &mut Ui, tall: f32, tries: &[training::RecogTry], r: &training::Recognition, by: &Compared, kept: bool, said: bool) {
+        let mut list = Self::times(r, kept);
+        if said { list.drain(..2); }
+        let across = if said { 2 } else { 3 };
+        let lines = list.len().div_ceil(across) as f32;
+        let one = ((tall * 0.4 + 8.0) / lines - 8.0).clamp(68.0, 124.0);
+        kit::figures(ui, &list, across, one);
+        // Under them, a gap of the column's and the chart's title.
+        let high = (tall - lines * (one + 8.0) + 8.0 - 28.0 - LABEL).clamp(96.0, 480.0);
+        if by.sessions.len() > 1 || !by.changes.is_empty() { return Self::recog_curve(ui, &by.sessions, &by.changes, high) }
+        if tries.len() < 8 { return }
+        let spread = crate::charts::Spread::of(&tries.iter().map(|x| Some(x.1 as f64)).collect::<Vec<_>>());
+        kit::sec(ui, t("Distribution"), None, |ui| crate::charts::spread(ui, &spread, high, |n| qbix_core::i18n::plural(n, "{0} try", "{0} tries")));
+    }
+
+    /// The cases slower than the mean, the slowest first, each a tile: its picture, as large as `tall` lets them all be, its
+    /// name, its time.
+    fn slow_large(ui: &mut Ui, tall: f32, r: &training::Recognition, changes: &[(&str, f64)]) {
+        const CLOSE: f32 = 10.0;
+        let slow = &r.slow[..r.slow.len().min(8)];
+        kit::sec(ui, t("Cases to improve"), None, |ui| {
+            let cols = if ui.available_width() >= 400.0 { 2 } else { 1 };
+            let lines = slow.len().div_ceil(cols) as f32;
+            let h = ((tall - LABEL + CLOSE) / lines - CLOSE).floor().clamp(92.0, 176.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), lines * (h + CLOSE) - CLOSE), egui::Sense::hover());
+            let w = (rect.width() - CLOSE * (cols - 1) as f32) / cols as f32;
+            let pad = 14.0 + h * 0.04;
+            let picture = (h - 2.0 * pad).min(w * 0.42);
+            let room = w - picture - 3.0 * pad;
+            // All as large as the longest time lets them.
+            let size = slow.iter().map(|k| (h * 0.2).clamp(20.0, 32.0) * (room / crate::press::width(ui, &fmt_time(Some(k.1)), (h * 0.2).clamp(20.0, 32.0), 600)).min(1.0)).fold(f32::INFINITY, f32::min);
+            for (i, &(c, mean, n)) in slow.iter().enumerate() {
+                let at = Rect::from_min_size(rect.min + vec2((i % cols) as f32 * (w + CLOSE), (i / cols) as f32 * (h + CLOSE)), vec2(w, h));
+                if !ui.is_rect_visible(at) { continue }
+                crate::shape::pebble(ui.painter(), at, sunken());
+                diagram::draw_case(ui, Rect::from_center_size(pos2(at.left() + pad + picture / 2.0, at.center().y), vec2(picture, picture)), c);
+                let line = |s: String, size, weight, colour| crate::press::galley1(ui, s, size, weight, colour, room);
+                let last = match Self::gain(changes.iter().filter(|x| x.0 == c.id).map(|x| x.1)) {
+                    Some((by, colour)) => line(by, 14.0, 600, colour()),
+                    None => line(qbix_core::i18n::plural(n, "{0} try", "{0} tries"), 14.0, 500, ink3()),
+                };
+                let words = [line(c.said(), 16.0, 600, ink2()), line(fmt_time(Some(mean)), size, 600, ink()), last];
+                let mut y = at.center().y - words.iter().map(|g| g.size().y).sum::<f32>() / 2.0;
+                for g in words {
+                    let next = y + g.size().y;
+                    ui.painter().galley(pos2(at.left() + 2.0 * pad + picture, y), g, egui::Color32::WHITE);
+                    y = next;
+                }
+            }
+        });
     }
 
     /// The end of a module, or of a recognition: `kept` with those before.
     pub(super) fn module_end(&self, ui: &mut Ui, ctx: &Ctx, title: String, tries: &[training::RecogTry], kept: bool, buttons: Vec<(String, Look, Msg)>, out: &mut Vec<Msg>) {
-        let parts = self.parts_of(ctx, tries, kept);
+        let parts = self.parts_of(ctx, tries, kept, self.known + self.missed == 0);
         // Without cases to tell apart, its tries themselves, as steps.
         let steps = if parts.len() == 1 { tries.iter().enumerate().map(|(i, x)| (i as i64, (!x.2).then_some(x.1 as f64))).collect() } else { vec![] };
         self.ended(ui, ctx, title, self.sum_of(ctx, tries), buttons, out, parts, steps);
@@ -67,8 +119,8 @@ impl Page {
         let solved = self.solved(ctx);
         let kept = last.is_some_and(|m| m.kind == "recognition");
         let tries = if kept { &self.tries } else { &solved };
-        let mut parts: Vec<Part> = vec![Box::new(|ui| Self::course_list(ui, c))];
-        if last.is_some() { parts.extend(self.parts_of(ctx, tries, kept)) }
+        let mut parts: Vec<Part> = vec![Box::new(|ui, _| Self::course_list(ui, c))];
+        if last.is_some() { parts.extend(self.parts_of(ctx, tries, kept, self.known + self.missed == 0)) }
         // What the module just run came to, else how far the training is.
         let done = c.told.iter().filter(|x| x.is_some()).count();
         let sum = match last {
@@ -80,8 +132,8 @@ impl Page {
 
     /// The end of a part of the daily training.
     pub(super) fn day_end(&self, ui: &mut Ui, ctx: &Ctx, title: String, buttons: Vec<(String, Look, Msg)>, out: &mut Vec<Msg>) {
-        let mut parts = self.parts_of(ctx, &self.tries, true);
-        parts.push(Box::new(|ui| {
+        let mut parts = self.parts_of(ctx, &self.tries, true, false);
+        parts.push(Box::new(|ui, _| {
             Self::day_list(ui, ctx);
             self.figures(ui, ctx);
         }));
@@ -112,8 +164,10 @@ impl Page {
         for i in 0..cols {
             let at = Rect::from_min_size(pos2(over.left() + (w + GAP) * i as f32, over.top()), vec2(w, over.height()));
             let here: Vec<Part> = if i + 1 == cols { parts.by_ref().collect() } else { parts.by_ref().take(1).collect() };
+            // One alone has the column's height to itself.
+            let tall = if here.len() == 1 { at.height() } else { 0.0 };
             kit::place(ui, at, Align::Min, |ui| kit::scroll(ui, ["end-0", "end-1", "end-2", "end-3"][i.min(3)], |ui| {
-                egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, |ui| for part in here { part(ui) }));
+                egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, |ui| for part in here { part(ui, tall) }));
             }));
         }
         let size = Self::ended_size(ctx);

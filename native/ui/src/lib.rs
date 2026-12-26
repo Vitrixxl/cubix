@@ -622,6 +622,11 @@ impl App {
                 None if self.entered && let Ok(id) = std::env::var("QBIX_EDIT") => self.training.update(training::Msg::ModuleEdit(Some(id)), &mut self.ctx).map(Message::Training),
                 // QBIX_ZEN starts the tab's training, for the captures.
                 None if self.entered && std::env::var_os("QBIX_ZEN").is_some() => self.training.update(training::Msg::Begin, &mut self.ctx).map(Message::Training),
+                // QBIX_RECAP shows the end of the last recognition, for the captures.
+                None if self.entered && std::env::var_os("QBIX_RECAP").is_some() => {
+                    self.training.recap_last(&self.ctx);
+                    Task::none()
+                }
                 // QBIX_PANE=daily|choose|cases|set:<set> opens the daily training's settings, the cases' choice, their figures or a set's cases, for the captures.
                 None if self.entered && let Ok(pane) = std::env::var("QBIX_PANE") => self.training.update(training::Msg::Drawer(Some(match pane.as_str() {
                     "choose" => training::Pane::Choose,

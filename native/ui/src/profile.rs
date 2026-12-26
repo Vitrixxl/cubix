@@ -170,6 +170,9 @@ struct Figures {
     spread: crate::charts::Spread,
 }
 
+/// How many solves, in words.
+fn solves_said(n: usize) -> String { qbix_core::i18n::plural(n, "{0} solve", "{0} solves") }
+
 /// ponytail: the first 300 of the order are listed, a row a solve; a list drawing only what shows if more are wanted.
 const SHOWN: usize = 300;
 
@@ -859,7 +862,7 @@ impl Page {
                     if f.n < 2 {
                         ui.allocate_ui(vec2(ui.available_width(), high), |ui| kit::middle(ui, "no-trend", |ui| kit::small(ui, t("Two solves draw a trend"))));
                     } else if spread {
-                        crate::charts::spread(ui, &f.spread, high)
+                        crate::charts::spread(ui, &f.spread, high, solves_said)
                     } else {
                         f.trend(ui, high)
                     }
@@ -900,7 +903,7 @@ impl Page {
         };
         let distribution = |ui: &mut Ui| {
             let mut aside = |ui: &mut Ui| swap(ui, "distribution-means", c, None, |ui| kit::aside(ui, format!("{} {} · {} {}", t("mean"), fmt_time(*mean), t("median"), fmt_time(spread.median()))));
-            kit::sec(ui, t("Distribution"), Some(&mut aside), |ui| crate::charts::spread(ui, spread, 170.0));
+            kit::sec(ui, t("Distribution"), Some(&mut aside), |ui| crate::charts::spread(ui, spread, 170.0, solves_said));
         };
         let numbers = |ui: &mut Ui| swap(ui, "bests", c, None, |ui| {
             kit::sec(ui, format!("{} · {}", t("Bests and current"), c.label()), None, |ui| {
@@ -1251,7 +1254,7 @@ impl Page {
                 // On what they were solved, where there is room to say it.
                 let full = qbix_core::i18n::plural(*count, "{0} smart cube solve", "{0} smart cube solves");
                 let room = ui.available_width() - crate::press::width(ui, &t("Average per stage"), 13.0, 600) - 16.0;
-                let said = if crate::press::width(ui, &full, 13.0, 500) > room { qbix_core::i18n::plural(*count, "{0} solve", "{0} solves") } else { full };
+                let said = if crate::press::width(ui, &full, 13.0, 500) > room { solves_said(*count) } else { full };
                 let mut aside = |ui: &mut Ui| kit::aside(ui, said.clone());
                 kit::sec(ui, t("Average per stage"), Some(&mut aside), |ui| {
                     ui.spacing_mut().item_spacing.y = 12.0;
@@ -1400,7 +1403,7 @@ fn best_and_mean() -> String { format!("{} · {}", t("best"), t("mean")) }
 fn session_rows(ui: &mut Ui, f: &Figures) {
     kit::rows(ui, |ui| {
         for (title, first, count, b, m) in &f.sessions {
-            kit::line(title.clone()).sub(format!("{} · {}", date::short(*first), qbix_core::i18n::plural(*count, "{0} solve", "{0} solves"))).value(format!("{} · {}", fmt_time(*b), fmt_time(*m))).show(ui);
+            kit::line(title.clone()).sub(format!("{} · {}", date::short(*first), solves_said(*count))).value(format!("{} · {}", fmt_time(*b), fmt_time(*m))).show(ui);
         }
     });
 }
