@@ -274,6 +274,24 @@ pub fn pick_file() -> Option<(String, Vec<u8>)> {
     Some((path.file_name()?.to_string_lossy().into_owned(), std::fs::read(&path).ok()?))
 }
 
+/// Keeps a picture where the person says; none when they changed their mind, else whether it could be. Blocks until then.
+#[cfg(not(target_os = "android"))]
+pub fn keep_picture(name: &str, png: &[u8]) -> Option<bool> {
+    // QBIX_KEEP=file.png answers for the dialog, for the captures.
+    let path = std::env::var_os("QBIX_KEEP").map(std::path::PathBuf::from).or_else(|| rfd::FileDialog::new().set_file_name(name).add_filter("PNG", &["png"]).save_file())?;
+    Some(std::fs::write(path, png).inspect_err(|e| eprintln!("keep_picture: {e}")).is_ok())
+}
+
+/// Puts a picture among the phone's own, and shows the system's ways to share it.
+#[cfg(target_os = "android")]
+pub fn keep_picture(name: &str, png: &[u8]) -> Option<bool> {
+    let kept = activity(|env, activity| {
+        let (name, png) = (env.new_string(name)?, env.byte_array_from_slice(png)?);
+        env.call_method(activity, "keep", "(Ljava/lang/String;[B)Z", &[(&name).into(), (&png).into()])?.z()
+    });
+    Some(kept.unwrap_or(false))
+}
+
 /// The activity (QbixActivity), as the host was given it: ndk_context's context is the application's.
 #[cfg(target_os = "android")]
 static ACTIVITY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

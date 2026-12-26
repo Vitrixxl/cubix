@@ -2,6 +2,8 @@ package fr.vitrixxl.qbix;
 
 import android.app.DownloadManager;
 import android.app.NativeActivity;
+import android.content.ClipData;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.res.Configuration;
@@ -10,13 +12,16 @@ import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.io.OutputStream;
 
-/** The NativeActivity, with what Android gives only to Java: a file picked in the system's file explorer, its bars, its dark mode and its updates. */
+/** The NativeActivity, with what Android gives only to Java: a file picked in the system's file explorer, its bars, its dark mode, its updates and its pictures. */
 public class QbixActivity extends NativeActivity {
     private static final int PICK = 7;
     private static final String APK = "application/vnd.android.package-archive";
@@ -97,6 +102,27 @@ public class QbixActivity extends NativeActivity {
     public void install(long build) {
         Uri file = getSystemService(DownloadManager.class).getUriForDownloadedFile(found(build)[0]);
         startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(file, APK).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION));
+    }
+
+    /** Puts a picture among the phone's own, then shows the system's ways to share it. */
+    public boolean keep(String name, byte[] png) {
+        ContentValues about = new ContentValues();
+        about.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        about.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
+        about.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Qbix");
+        Uri picture = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, about);
+        if (picture == null) return false;
+        try (OutputStream out = getContentResolver().openOutputStream(picture)) {
+            out.write(png);
+        } catch (Exception e) {
+            getContentResolver().delete(picture, null, null);
+            return false;
+        }
+        Intent send = new Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, picture).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        // The one who chooses reads it too, for its preview.
+        send.setClipData(ClipData.newRawUri(null, picture));
+        runOnUiThread(() -> startActivity(Intent.createChooser(send, null)));
+        return true;
     }
 
     /** Opens the explorer; the app then asks take() until it answers. */

@@ -43,6 +43,7 @@ mod training;
 mod turn;
 mod wca;
 mod words;
+mod wrapped;
 
 use ctx::{Ctx, SyncState, ToastAction};
 use egui::{Ui, Vec2};
@@ -638,6 +639,8 @@ impl App {
                 None if self.entered && let Some(step) = std::env::var("QBIX_SETUP").ok().and_then(|s| s.parse().ok()) => self.training.update(training::Msg::SetupStep(step), &mut self.ctx).map(Message::Training),
                 _ => self.training.enter(&mut self.ctx).map(Message::Training),
             },
+            // QBIX_YEAR=3 opens the year told on a page, for the captures.
+            Section::Profile if self.entered && std::env::var_os("QBIX_YEAR").is_some() => self.profile.update(profile::Msg::Year(wrapped::Msg::Open), &mut self.ctx).map(Message::Profile),
             Section::Profile => self.profile.enter(&self.ctx).map(Message::Profile),
             Section::Challenges => self.challenges.enter(&self.ctx).map(Message::Challenges),
             Section::Social => self.social.enter(&self.ctx).map(Message::Social),
@@ -661,6 +664,9 @@ impl App {
             if low.is_empty() || qbix_core::t(name).to_lowercase().contains(&low) { out.push((g, qbix_core::t(name), qbix_core::t("Page"), vec![Message::Go(s)])) }
         }
         if low.is_empty() { return out }
+        if ["wrapped", &qbix_core::t("Your year").to_lowercase(), &qbix_core::wrapped::year_told(qbix_core::date::today()).to_string()].iter().any(|n| n.contains(&low)) {
+            out.push((icon::STAR, qbix_core::t("Your year"), qbix_core::t("Page"), vec![Message::Go(Section::Profile), Message::Profile(profile::Msg::Year(wrapped::Msg::Open))]));
+        }
         let mut cases: Vec<&qbix_core::catalog::Case> = qbix_core::catalog::catalog().cases.iter().filter(|c| c.matches(q)).collect();
         cases.sort_by_key(|c| c.puzzle() != puzzle);
         for c in cases.into_iter().take(8) {
@@ -860,6 +866,8 @@ impl App {
             Message::Key(event) => match self.section {
                 Section::Timer => self.timer.key(event, &mut self.ctx).map(Message::Timer),
                 Section::Training => self.training.key(event, &mut self.ctx).map(Message::Training),
+                // The year told has the keys that go from a page to the next, and the one that leaves it.
+                Section::Profile if self.profile.wrapped.is_open() => wrapped::Page::key(&event).map_or_else(Task::none, |m| self.update(Message::Profile(profile::Msg::Year(m)))),
                 Section::Challenges if self.challenges.tournaments.play.is_some() => self.challenges.tournaments.key(&event, &mut self.ctx).map(|m| Message::Challenges(challenges::Msg::Tournaments(m))),
                 Section::Challenges => self.challenges.key(event, &mut self.ctx).map(Message::Challenges),
                 _ => {

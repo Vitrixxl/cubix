@@ -167,7 +167,7 @@ impl Page {
         if !cases {
             kit::place(ui, whole, Align::Min, |ui| crate::swap::swap(ui, "preview", &self.scramble, None, |ui| {
                 if self.scramble.is_empty() { return }
-                kit::place(ui, stage, Align::Center, |ui| kit::middle(ui, "preview", |ui| diagram::turnable(ui, &self.scramble, stage.size())));
+                kit::place(ui, stage, Align::Center, |ui| kit::middle(ui, "preview", |ui| diagram::turnable(ui, 3, &self.scramble, stage.size())));
                 let moves = crate::press::galley(ui, self.scramble.clone(), 15.0, 500, ink3(), under.width());
                 ui.painter().galley(under.center() - moves.size() / 2.0, moves, egui::Color32::WHITE);
             }));

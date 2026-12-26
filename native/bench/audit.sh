@@ -77,6 +77,14 @@ profile-awards|QBIX_SECTION=profile profile.tab=awards
 profile-award|QBIX_SECTION=profile profile.tab=awards|tap @STAR
 profile-battles|QBIX_SECTION=profile profile.tab=battles|net 3
 profile-analysis|QBIX_SECTION=profile profile.tab=analysis
+year-0|QBIX_SECTION=profile QBIX_YEAR=0
+year-1|QBIX_SECTION=profile QBIX_YEAR=1
+year-2|QBIX_SECTION=profile QBIX_YEAR=2
+year-3|QBIX_SECTION=profile QBIX_YEAR=3
+year-4|QBIX_SECTION=profile QBIX_YEAR=4
+year-5|QBIX_SECTION=profile QBIX_YEAR=5
+year-6|QBIX_SECTION=profile QBIX_YEAR=6
+year-7|QBIX_SECTION=profile QBIX_YEAR=7
 settings|QBIX_SECTION=settings
 settings-end|QBIX_SECTION=settings|p:wheel 180,400 -3000; d:wheel 200,250 -900
 settings-delete|QBIX_SECTION=settings|p:seek 180,300 Delete; d:seek 600,200 Delete; tap Delete

@@ -72,7 +72,7 @@ impl Solve {
 }
 
 /// What a solve is of: its context, and whether it is a case's drill.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Class {
     pub puzzle: Word,
     pub solve_mode: Word,

@@ -8,7 +8,7 @@ on wgpu, drawn by the app itself, no web view. It talks to the same API as the w
   methods, the timer, times and averages, the store kept on the device and its synchronisation with the account
   (`/api/sync`, its pages packed by `api/src/pack.rs` and read by `pack.rs`), the app's socket (duel, matches, messages,
   and the API's own requests while it is open), the daily scramble (the web's exactly), awards and levels,
-  spaced repetition, blindfolded memo (Speffz), the analysis of smart cube solves (CFOP steps), other timers' exports,
+  the year told at its end (`wrapped.rs`), spaced repetition, blindfolded memo (Speffz), the analysis of smart cube solves (CFOP steps), other timers' exports,
   and the smart cubes' protocols (GAN, MoYu, QiYi, Giiker, GoCube), tested on captures of real cubes.
 - `ui/`: the interface, in egui. Each page keeps its state and answers messages (`update`); a frame draws the pages
   from their state and hands what was pressed back as messages; work away from the interface (`Task`) comes back as
@@ -40,7 +40,7 @@ person has signed in there. The server is set in Settings › Account (the produ
 `http://127.0.0.1:47130`: Profile signs in with any seeded username (dev, coach, lena_speed…).
 
 Development helpers: `QBIX_SECTION=algs|training|challenges|social|profile|settings|help|devices` opens on a page,
-`QBIX_STATE=session|solves|sessions|cross|menu` on the timer's drawer or menu, `QBIX_CASE="OLL 27"` on a case, `QBIX_SETUP=0|1|2` on a step of the training's setup, `QBIX_PANE=daily|choose` on its daily settings or the choice of cases, `QBIX_MODULE=ready:pll` runs a training module, `QBIX_EDIT=ready:pll` opens its settings, `QBIX_RECAP=1` shows the end of the last recognition kept; `QBIX_RADIO=demo|lost|off` plays a Bluetooth radio (three cubes to connect to, one that goes out of reach, none);
+`QBIX_STATE=session|solves|sessions|cross|menu` on the timer's drawer or menu, `QBIX_CASE="OLL 27"` on a case, `QBIX_SETUP=0|1|2` on a step of the training's setup, `QBIX_PANE=daily|choose` on its daily settings or the choice of cases, `QBIX_MODULE=ready:pll` runs a training module, `QBIX_EDIT=ready:pll` opens its settings, `QBIX_RECAP=1` shows the end of the last recognition kept; `QBIX_YEAR=3` opens the year told (`ui/src/wrapped.rs`, with `QBIX_SECTION=profile`) on a page, `QBIX_KEEP=card.png` keeps its card there without asking; `QBIX_RADIO=demo|lost|off` plays a Bluetooth radio (three cubes to connect to, one that goes out of reach, none);
 `./desk.sh out.png` runs it full screen on Hyprland and captures it.
 
 `bench/` is the app without a window, on a clock moved by hand: a script presses, waits and looks. It films a motion

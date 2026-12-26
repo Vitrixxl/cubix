@@ -121,9 +121,9 @@ pub fn moves(ui: &mut Ui, setup: &str, n: usize, mask: Mask, top: bool, size: f3
     response
 }
 
-/// A 3×3 in the WCA colours after `setup`, turned whole by a drag to see its other sides; a new setup brings it back
+/// A cube of `n` in the WCA colours after `setup`, turned whole by a drag to see its other sides; a new setup brings it back
 /// to the usual angle. As large as `room` lets it be.
-pub fn turnable(ui: &mut Ui, setup: &str, room: egui::Vec2) -> egui::Response {
+pub fn turnable(ui: &mut Ui, n: usize, setup: &str, room: egui::Vec2) -> egui::Response {
     let (rect, response) = fit(ui, room, cube3d::REACH, Sense::drag());
     let id = response.id.with("angle");
     let (mut yaw, mut pitch) = ui.data(|d| d.get_temp::<(f32, f32, String)>(id)).filter(|a| a.2 == setup).map_or((View3::default().yaw, View3::default().pitch), |a| (a.0, a.1));
@@ -135,8 +135,8 @@ pub fn turnable(ui: &mut Ui, setup: &str, room: egui::Vec2) -> egui::Response {
     }
     ui.data_mut(|data| data.insert_temp(id, (yaw, pitch, setup.to_string())));
     if ui.is_rect_visible(rect) {
-        crate::drawn::paint(ui, rect.center(), id, (setup, sides(rect), yaw.to_bits(), pitch.to_bits()), || {
-            let mut cube = Cube::solved(3);
+        crate::drawn::paint(ui, rect.center(), id, (n, setup, sides(rect), yaw.to_bits(), pitch.to_bits()), || {
+            let mut cube = Cube::solved(n);
             cube.apply(&alg::expand(setup));
             cube3d::shapes(around(rect), &cube, &cube3d::WCA, Mask::Full, &View3 { yaw, pitch, ..View3::default() })
         });

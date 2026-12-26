@@ -2010,7 +2010,7 @@ impl Page {
     /// A state on a cube, as large as `room` lets it be, with its solutions on its right when `told`.
     fn state_cube(&self, ui: &mut Ui, room: egui::Vec2, told: bool) {
         let right = ui.max_rect().right();
-        let cube = diagram::turnable(ui, &self.scramble, room).rect;
+        let cube = diagram::turnable(ui, 3, &self.scramble, room).rect;
         if !told { return }
         let slot = Rect::from_min_max(pos2(cube.right() + 24.0, cube.top()), pos2(right.min(cube.right() + 384.0), cube.bottom()));
         // Its own layer of the layout: what stands beside the cube does not count in the room under it.
@@ -2040,7 +2040,7 @@ impl Page {
                     let mut cube = qbix_core::cube::Cube::solved(3);
                     cube.apply(&self.scramble);
                     let setup = format!("{} {}", self.scramble, qbix_core::alg::upright(&cube).unwrap_or_default());
-                    diagram::turnable(ui, &setup, room);
+                    diagram::turnable(ui, 3, &setup, room);
                 }
             },
             |ui| {

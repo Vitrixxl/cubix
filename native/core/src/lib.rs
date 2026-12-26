@@ -18,6 +18,7 @@ pub mod live;
 pub mod methods;
 pub mod modules;
 pub mod pack;
+pub mod png;
 pub mod puzzles;
 pub mod routine;
 pub mod rows;
@@ -28,6 +29,7 @@ pub mod store;
 pub mod sync;
 pub mod time;
 pub mod training;
+pub mod wrapped;
 pub mod timer;
 
 pub use i18n::{t, tf};

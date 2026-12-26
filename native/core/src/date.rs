@@ -104,10 +104,18 @@ impl Days {
         }
         self.day
     }
+    /// The hour of the day of a moment of the day last asked for (`of`).
+    pub fn hour(&self, ms: i64) -> usize { ((ms - self.from) / 3_600_000).clamp(0, 23) as usize }
 }
 
 /// The month a day is in, as `month` counts them.
 pub fn month_of(day: i64) -> i64 { chrono::NaiveDate::from_num_days_from_ce_opt(day as i32).map_or(0, |d| d.year() as i64 * 12 + d.month0() as i64) }
+
+/// The days of a month, counted as `month_of` does.
+pub fn days_of(month: i64) -> std::ops::Range<i64> {
+    let first = |m: i64| chrono::NaiveDate::from_ymd_opt(m.div_euclid(12) as i32, m.rem_euclid(12) as u32 + 1, 1).map_or(0, |d| d.num_days_from_ce() as i64);
+    first(month)..first(month + 1)
+}
 
 /// "22 Nov", or "22 Nov 2025" in another year.
 pub fn short(ms: i64) -> String {

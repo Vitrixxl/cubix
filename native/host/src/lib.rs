@@ -104,9 +104,11 @@ impl Host {
         let full = self.egui.run_ui(raw, |ui| app.ui(ui));
         state.handle_platform_output(window, full.platform_output);
         self.textures.append(full.textures_delta);
+        // The pictures of the window the app asked for: this frame is painted, whatever the screen shows.
+        let kept: Vec<_> = full.viewport_output.get(&ROOT).into_iter().flat_map(|v| &v.commands).filter_map(|c| if let egui::ViewportCommand::Screenshot(to) = c { Some(to.clone()) } else { None }).collect();
         let (shapes, ppp, moves) = (full.shapes, full.pixels_per_point, self.app.moving());
         let asked = std::mem::take(&mut self.asked);
-        let as_was = asked && !moves && self.textures.is_empty() && self.still.as_ref().is_some_and(|(s, p)| *p == ppp && s.len() == shapes.len() && s.iter().zip(&shapes).all(|(a, b)| (a.clip_rect, a.transform_after_tessellation) == (b.clip_rect, b.transform_after_tessellation) && same(&a.shape, &b.shape)));
+        let as_was = asked && !moves && kept.is_empty() && self.textures.is_empty() && self.still.as_ref().is_some_and(|(s, p)| *p == ppp && s.len() == shapes.len() && s.iter().zip(&shapes).all(|(a, b)| (a.clip_rect, a.transform_after_tessellation) == (b.clip_rect, b.transform_after_tessellation) && same(&a.shape, &b.shape)));
         let least = if !self.shown {
             UNSEEN
         } else if as_was {
@@ -114,7 +116,7 @@ impl Host {
         } else {
             self.still = (!moves).then(|| (shapes.clone(), ppp));
             let primitives = self.egui.tessellate(shapes, ppp);
-            self.painter.paint_and_update_textures(ROOT, ppp, [0.0, 0.0, 0.0, 1.0], &primitives, &mut self.textures, Vec::new(), window);
+            self.painter.paint_and_update_textures(ROOT, ppp, [0.0, 0.0, 0.0, 1.0], &primitives, &mut self.textures, kept, window);
             if self.missed.swap(false, Ordering::Relaxed) {
                 self.still = None;
                 PACE

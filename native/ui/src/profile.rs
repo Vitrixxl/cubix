@@ -61,6 +61,7 @@ pub enum Msg {
     Category(&'static str),
     Award(String),
     Drawer(bool),
+    Year(crate::wrapped::Msg),
     /// The order of the statistics' solves: `new`, `old`, `fast` or `slow`.
     Sort(&'static str),
     /// The chart a phone's statistics show: `history` or `distribution`.
@@ -103,6 +104,8 @@ pub struct Page {
     trained: Memo<(String, i64), TrainedFigures>,
     /// Where the awards of the category chosen come from: its place among the others, against the one before.
     toward: f32,
+    /// The year told, over the whole window while it is open.
+    pub wrapped: crate::wrapped::Page,
 }
 
 /// The awards' categories: their id, their name.
@@ -298,7 +301,7 @@ impl Analysis {
 
 impl Page {
     pub fn new() -> Self {
-        Self { config: None, web: None, unopened: false, with: "google", name: String::new(), busy: false, error: None, menu: Spring::dialog(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, awarded: Default::default(), solve: None, list: None, figures: Default::default(), lived: Default::default(), cut: Default::default(), trained: Default::default(), toward: 1.0 }
+        Self { config: None, web: None, unopened: false, with: "google", name: String::new(), busy: false, error: None, menu: Spring::dialog(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, awarded: Default::default(), solve: None, list: None, figures: Default::default(), lived: Default::default(), cut: Default::default(), trained: Default::default(), toward: 1.0, wrapped: Default::default() }
     }
 
     fn tab(ctx: &Ctx) -> Tab {
@@ -319,6 +322,7 @@ impl Page {
     /// The page shown: its figures read again, the server's sign-in options asked once.
     pub fn enter(&mut self, ctx: &Ctx) -> Task<Msg> {
         self.refresh(ctx);
+        self.wrapped.leave();
         let mut tasks = vec![];
         if !ctx.store.signed_in() && self.config.is_none() {
             let api = ctx.api();
@@ -332,6 +336,7 @@ impl Page {
     /// What the page opens on, worked out before it is asked for.
     pub fn prepare(&self, ctx: &Ctx) {
         self.awarded.ask(ctx, (), achievements::compute);
+        self.wrapped.prepare(ctx);
         let c = ctx.store.settings.context.clone();
         self.lived.ask(ctx, (c.clone(), date::today()), move |s| Life::of(s, &c));
         let (c, sort) = (Self::context(ctx), Self::sort(ctx).to_string());
@@ -346,7 +351,7 @@ impl Page {
 
     fn sort(ctx: &Ctx) -> &str { ctx.store.settings.pref("profile.sort").unwrap_or("new") }
 
-    pub fn step_motion(&mut self, dt: f32) -> bool { self.menu.step(dt) }
+    pub fn step_motion(&mut self, dt: f32) -> bool { self.menu.step(dt) | self.wrapped.step(dt) }
 
     pub fn update(&mut self, msg: Msg, ctx: &mut Ctx) -> Task<Msg> {
         match msg {
@@ -461,6 +466,10 @@ impl Page {
                 self.solve = Some(id);
             }
             Msg::Drawer(open) => self.open = open,
+            Msg::Year(m) => {
+                self.open = false;
+                return self.wrapped.update(m, ctx).map(Msg::Year);
+            }
             Msg::Penalty(..) | Msg::Delete(_) => {}
         }
         Task::none()
@@ -476,6 +485,7 @@ impl Page {
     }
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
+        if let Some(view) = self.wrapped.view(ctx) { return view.map(Msg::Year) }
         let tab = Self::tab(ctx);
         let mut view = View::new(t("Profile"), move |ui: &mut Ui, out: &mut Vec<Msg>| match tab {
             Tab::Overview => self.overview(ui, ctx, out),
@@ -738,6 +748,7 @@ impl Page {
                     level(ui);
                 }
                 ui.add_space(if ctx.phone { 20.0 } else { 32.0 });
+                if self.wrapped.invite(ui, ctx) { out.push(Msg::Year(crate::wrapped::Msg::Open)) }
                 // A phone's record and its steps share what the figures under them leave of the window (243 with their gaps):
                 // these are seen whole.
                 if ctx.phone {
