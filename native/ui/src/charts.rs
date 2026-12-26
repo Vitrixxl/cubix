@@ -189,7 +189,9 @@ pub fn trend(ui: &mut Ui, t: &Trend, axis: bool, height: f32, said: impl Fn(usiz
         for w in &now.scale { w.draw(ui, pos2(r.left(), at(pos2(0.0, w.0 as f32 / 2.0)).y), Align2::LEFT_CENTER) }
         for i in 0..if t.n > 0 { 3 } else { 0 } { p.rect_filled(Rect::from_min_size(pos2(r.left() + left, at(pos2(0.0, i as f32 / 2.0)).y.round()), vec2(r.width() - left, 1.0)), 0.0, line()); }
     }
-    for (d, a) in &now.dots { p.circle_filled(at(*d), 2.0, fade(acc(), 0.22 * a)); }
+    // A few times have no line yet, or a short one: they are what is seen. Many are a haze behind it.
+    let few = (1.0 - now.n as f32 / 100.0).max(0.0);
+    for (d, a) in &now.dots { p.circle_filled(at(*d), 2.0 + 1.5 * few, fade(acc(), (0.22 + 0.6 * few) * a)); }
     if now.line.len() > 1 { p.add(PathShape::line(now.line.iter().map(|q| at(*q)).collect(), PathStroke::new(2.0, acc()))); }
     if let Some(b) = now.best { p.circle_filled(at(b), 3.2, ok()); }
     // Where it is read: the solve there, on the line.

@@ -67,6 +67,9 @@ social-groups|QBIX_SECTION=social social.tab=groups|net 3
 social-coaching|QBIX_SECTION=social social.tab=coaching|net 3
 profile-overview|QBIX_SECTION=profile profile.tab=overview
 profile-statistics|QBIX_SECTION=profile profile.tab=statistics
+profile-distribution|QBIX_SECTION=profile profile.tab=statistics profile.chart=distribution
+profile-sessions|QBIX_SECTION=profile profile.tab=statistics|p:seek 180,300 @LAYERS; p:tap @LAYERS
+profile-solves|QBIX_SECTION=profile profile.tab=statistics|p:seek 180,300 @LIST; p:tap @LIST
 profile-training|QBIX_SECTION=profile profile.tab=training
 profile-awards|QBIX_SECTION=profile profile.tab=awards
 profile-award|QBIX_SECTION=profile profile.tab=awards|tap @STAR

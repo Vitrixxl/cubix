@@ -833,11 +833,11 @@ impl App {
                 self.algs.show(&id, &self.ctx);
                 task
             }
-            // Android's back button closes the drawer open, else what Escape closes.
+            // Android's back button does as the drawer's own arrow, or closes the drawer open, else what Escape closes.
             Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::BrowserBack), modifiers, repeat }) => {
-                let close = self.page(self.section).drawer.filter(|d| d.open).map(|d| d.close);
-                if let Some(close) = close {
-                    self.update(close)
+                let leave = self.page(self.section).drawer.filter(|d| d.open).map(|d| d.back.unwrap_or(d.close));
+                if let Some(leave) = leave {
+                    self.update(leave)
                 } else {
                     self.update(Message::Key(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), modifiers, repeat }))
                 }
@@ -1182,7 +1182,7 @@ impl App {
                 if let Some(s) = self.profile.solve.filter(|_| self.profile.open || self.drawer.value > 0.0).and_then(|id| self.timer.open_solve(&self.ctx, id)) {
                     let id = s.id;
                     let body = page::map_piece(page::piece(move |ui: &mut Ui, out: &mut Vec<timer::Msg>| self.timer.solve_view(ui, id, &self.ctx, out)), Message::Timer);
-                    view.drawer = Some(page::Drawer { wide: false, open: self.profile.open, key: format!("solve:{id}"), title: timer::fmt_solve_of(s), sub: Some(qbix_core::date::with_time(s.at())), back: None, close: Message::Profile(profile::Msg::Drawer(false)), body });
+                    view.drawer = Some(page::Drawer { wide: false, open: self.profile.open, key: format!("solve:{id}"), title: timer::fmt_solve_of(s), sub: Some(qbix_core::date::with_time(s.at())), back: self.profile.list.map(|l| Message::Profile(profile::Msg::List(l))), close: Message::Profile(profile::Msg::Drawer(false)), body });
                 }
                 view
             }
