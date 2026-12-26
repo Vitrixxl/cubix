@@ -48,7 +48,7 @@ if (!noPush) run("git", ["push"]);
 // only the web app goes, which the server reads at every request.
 const running = String((await release())?.commit ?? "");
 const known = running !== "" && spawnSync("git", ["cat-file", "-e", `${running}^{commit}`], { cwd: root }).status === 0;
-const api = !known || spawnSync("git", ["diff", "--quiet", running, "HEAD", "--", "api", "data", "Dockerfile", "compose.yaml", ".dockerignore"], { cwd: root }).status !== 0;
+const api = !known || spawnSync("git", ["diff", "--quiet", running, "HEAD", "--", "api", "data", "Dockerfile", "compose.yaml", ".dockerignore", ":(exclude)api/README.md"], { cwd: root }).status !== 0;
 console.log(api ? "The API changed: its image is built here and loaded on the server." : `The API is unchanged since ${running.slice(0, 7)}: only the landing page and the app to download are deployed.`);
 // The API's image, for the Pi's architecture, is built here from the commit while the app is: never on the Pi, whose
 // memory a build fills. Its output goes to a log, so it does not interleave with the app's build.
