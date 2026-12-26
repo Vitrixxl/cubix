@@ -376,6 +376,82 @@ pub fn pick_file() -> Option<(String, Vec<u8>)> {
     Some((String::new(), bytes))
 }
 
+/// Opens a page of the app's own over it: in a window without tabs nor an address, where the person's browser can. It is
+/// that browser all the same, with what they are signed in to: Google signs nobody in from a web view.
+#[cfg(not(target_os = "android"))]
+pub fn open_page(url: &str) -> bool { app_window(url) || open_url(url) }
+
+/// The page closes its own window.
+#[cfg(not(target_os = "android"))]
+pub fn close_page() {}
+
+// ponytail: Linux alone, where the desktop app is built for now; macOS and Windows open the browser.
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+fn app_window(_url: &str) -> bool { false }
+
+/// Asks the person's browser for a window of its own on `url`; false when it is none that has any (Firefox's family).
+#[cfg(target_os = "linux")]
+fn app_window(url: &str) -> bool {
+    use std::os::unix::process::CommandExt;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    let said = |command: &str, args: &[&str]| Command::new(command).args(args).stderr(Stdio::null()).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| s.ends_with(".desktop"));
+    let Some(entry) = said("xdg-settings", &["get", "default-web-browser"]).or_else(|| said("xdg-mime", &["query", "default", "x-scheme-handler/https"])) else { return false };
+    let own = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")));
+    let shared = std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let Some(text) = own.into_iter().chain(shared.split(':').map(PathBuf::from)).find_map(|d| std::fs::read_to_string(d.join("applications").join(&entry)).ok()) else { return false };
+    let Some(command) = window_command(&text, url) else { return false };
+    // Its own from then on: it stays when the app is closed.
+    let Ok(mut child) = Command::new(&command[0]).args(&command[1..]).process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    std::thread::spawn(move || child.wait());
+    true
+}
+
+/// What starts a browser on a window of its own, from its desktop entry; none when it is not of Chromium's family, the one
+/// that has them.
+#[cfg(any(test, target_os = "linux"))]
+fn window_command(entry: &str, url: &str) -> Option<Vec<String>> {
+    let exec = entry.lines().skip_while(|l| l.trim() != "[Desktop Entry]").skip(1).take_while(|l| !l.starts_with('[')).find_map(|l| l.strip_prefix("Exec")?.trim_start().strip_prefix('='))?;
+    let name = exec.to_lowercase();
+    if !["chrom", "brave", "edge", "vivaldi", "opera", "helium", "thorium"].iter().any(|b| name.contains(b)) { return None }
+    // Its words, between quotes where they hold a space.
+    let (mut words, mut word, mut quoted, mut any) = (vec![], String::new(), false, false);
+    let mut chars = exec.trim().chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => (quoted, any) = (!quoted, true),
+            '\\' if quoted => word.extend(chars.next()),
+            ' ' if !quoted => if any || !word.is_empty() { words.push(std::mem::take(&mut word)); any = false },
+            c => word.push(c),
+        }
+    }
+    if any || !word.is_empty() { words.push(word) }
+    // What stands for an address (%U), and Flatpak's marks around it.
+    words.retain(|w| !(w.len() == 2 && w.starts_with('%')) && !w.starts_with("@@"));
+    if words.is_empty() { return None }
+    words.extend([format!("--app={url}"), "--window-size=480,780".into()]);
+    Some(words)
+}
+
+/// Opens a page of the app's own over it, with the engine of the person's browser (a custom tab): it rises from the foot of
+/// the screen, and has what they are signed in to there. Google signs nobody in from a web view.
+#[cfg(target_os = "android")]
+pub fn open_page(url: &str) -> bool {
+    let ground: egui::Color32 = crate::theme::ground().into();
+    let opened = activity(|env, activity| {
+        let url = env.new_string(url)?;
+        env.call_method(activity, "page", "(Ljava/lang/String;I)Z", &[(&url).into(), i32::from_be_bytes([255, ground.r(), ground.g(), ground.b()]).into()])?.z()
+    });
+    opened == Some(true) || open_url(url)
+}
+
+/// Takes that page away, once it has shown that it is done.
+#[cfg(target_os = "android")]
+pub fn close_page() {
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    activity(|env, activity| env.call_method(activity, "back", "()V", &[]).map(|_| ()));
+}
+
 /// Opens an address in the person's browser (the system's; UIKit's on the iPhone).
 #[cfg(not(target_os = "android"))]
 pub fn open_url(url: &str) -> bool {
@@ -462,4 +538,21 @@ pub fn beep() {
         Ok(())
     };
     let _ = tone();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_command;
+
+    #[test]
+    fn a_browser_of_chromium_s_family_gives_a_window() {
+        let of = |exec: &str| window_command(&format!("[Desktop Entry]\nName=Browser\nExec={exec}\n[Desktop Action new-window]\nExec=other\n"), "https://a.b/connect?code=1&lang=fr");
+        let tail = ["--app=https://a.b/connect?code=1&lang=fr", "--window-size=480,780"];
+        assert_eq!(of("/usr/bin/google-chrome-stable %U").unwrap(), [&["/usr/bin/google-chrome-stable"][..], &tail].concat());
+        assert_eq!(of("\"/opt/my apps/brave\" --profile-directory=\"Profile 1\" %u").unwrap(), [&["/opt/my apps/brave", "--profile-directory=Profile 1"][..], &tail].concat());
+        assert_eq!(of("/usr/bin/flatpak run --command=chromium --file-forwarding org.chromium.Chromium @@u %U @@").unwrap(), [&["/usr/bin/flatpak", "run", "--command=chromium", "--file-forwarding", "org.chromium.Chromium"][..], &tail].concat());
+        // Those that have none open their usual tab.
+        assert_eq!(of("/usr/lib/firefox/firefox %u"), None);
+        assert_eq!(window_command("Exec=chromium", "https://a.b"), None);
+    }
 }

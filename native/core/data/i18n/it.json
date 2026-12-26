@@ -87,7 +87,6 @@
  "Enter a time": "Inserisci un tempo",
  "EOLine (ZZ)": "EOLine (ZZ)",
  "Every solve, learned case and message goes, on every device. This cannot be undone.": "Ogni risoluzione, caso imparato e messaggio sparisce, su tutti i dispositivi. Non si può annullare.",
- "Everything you do as a guest is kept and attached to your account when you sign in.": "Tutto ciò che fai come ospite viene conservato e associato al tuo account quando accedi.",
  "Exact number of moves": "Numero esatto di mosse",
  "Export all solves": "Esporta tutte le risoluzioni",
  "F2L drill": "Esercizio F2L",
@@ -95,7 +94,6 @@
  "Find a cuber": "Trova un cuber",
  "Find a cuber by their username to add them.": "Cerca un cuber con il suo nome utente per aggiungerlo.",
  "Find a cuber by username": "Trova un cuber per nome utente",
- "Finish signing in in your browser, then come back here.": "Completa l’accesso nel browser, poi torna qui.",
  "First attempt": "Primo tentativo",
  "First block (Roux)": "Primo blocco (Roux)",
  "Flash recognition": "Riconoscimento lampo",
@@ -162,7 +160,6 @@
  "New state": "Nuovo stato",
  "New training": "Nuovo allenamento",
  "No Bluetooth adapter on this device": "Nessun adattatore Bluetooth su questo dispositivo",
- "No browser could be opened. Copy the link, open it in your browser, then come back here.": "Non è stato possibile aprire un browser. Copia il link, aprilo nel browser, poi torna qui.",
  "No conversation yet": "Ancora nessuna conversazione",
  "No cube found yet.": "Ancora nessun cubo trovato.",
  "No end": "Senza fine",
@@ -200,7 +197,6 @@
  "Probability {0}": "Probabilità {0}",
  "Progress": "Progressi",
  "Public link": "Link pubblico",
- "Qbix works offline and without an account. An account only syncs your data between devices.": "Qbix funziona offline e senza account. L’account serve solo a sincronizzare i tuoi dati tra dispositivi.",
  "Random": "Casuale",
  "Rank today": "Posizione di oggi",
  "Ready to go": "Pronti all’uso",
@@ -749,5 +745,10 @@
  "Most of all, {0}": "Soprattutto {0}",
  "Cube in hand": "Cubo in mano",
  "Save the picture": "Salva l’immagine",
- "The picture could not be saved": "Impossibile salvare l’immagine"
+ "The picture could not be saved": "Impossibile salvare l’immagine",
+ "Your times on all your devices": "I tuoi tempi su tutti i tuoi dispositivi",
+ "Qbix works without an account too. What you do as a guest is kept.": "Qbix funziona anche senza account. Ciò che fai come ospite resta.",
+ "On the page that just opened.": "Nella pagina appena aperta.",
+ "No browser could be opened": "Non è stato possibile aprire un browser",
+ "Copy the link, open it in your browser, then come back here.": "Copia il link, aprilo nel browser, poi torna qui."
 }

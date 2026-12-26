@@ -350,6 +350,12 @@ pub fn apply(id: &str, mode: &str) {
     })
 }
 
+/// The mix in use, for a page of the app's that is not drawn here: its ground, what is written on it, its colour, what is
+/// written on that one ("161413-f8f3ef-ff8f45-161413").
+pub fn look() -> String {
+    THEME.with_borrow(|t| [t.duo.ground, t.duo.ink, t.duo.colour, t.duo.on].map(|c| [c.r, c.g, c.b].map(|v| format!("{:02x}", (v * 255.0).round() as u8)).concat()).join("-"))
+}
+
 /// What the system said of its mode; `apply` follows it when the settings leave the mode to it.
 pub fn set_system_dark(dark: bool) { SYSTEM_DARK.store(dark, std::sync::atomic::Ordering::Relaxed) }
 

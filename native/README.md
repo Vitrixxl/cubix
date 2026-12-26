@@ -35,7 +35,7 @@ QBIX_DATA_DIR=/tmp/qbix cargo run …  # with data apart (the default: ~/.local/
 ```
 
 Signing in with Google or the WCA goes through the browser: the app asks the server for a code and opens its page
-`/connect?code=…` (`api/src/connect.rs`, a page of its own, outside the web app), then receives the session once the
+`/connect?code=…` over itself, in a window without tabs or a custom tab, by the person's own browser (`api/src/connect.rs`, a page of its own, outside the web app), then receives the session once the
 person has signed in there. The server is set in Settings › Account (the production one by default). For the dev API (`bun run dev:docker`), use
 `http://127.0.0.1:47130`: Profile signs in with any seeded username (dev, coach, lena_speed…).
 

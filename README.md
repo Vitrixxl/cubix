@@ -98,7 +98,7 @@ stockage navigateur, séparé du compte de production.
 
 En production, on se connecte avec Google (`CUBIX_GOOGLE_CLIENT_ID`, l'ID client
 OAuth web) ou la WCA (`CUBIX_WCA_CLIENT_ID` et `CUBIX_WCA_CLIENT_SECRET`, voir `.env.example`), qui
-lie aussi un WCA ID vérifié au profil. L'application native n'a pas de vue web : elle ouvre dans le navigateur la page `/connect` (`api/src/connect.rs`, hors de l'application web), où l'on se connecte de la même façon, et reçoit la session par un code à usage unique. En dev (`CUBIX_DEV_LOGIN=1`), le dialogue de connexion ajoute une « Dev sign-in » :
+lie aussi un WCA ID vérifié au profil. L'application native ouvre par-dessus elle la page `/connect` (`api/src/connect.rs`, hors de l'application web), à ses couleurs : une fenêtre sans onglets sur ordinateur, une feuille (custom tab) sur Android, toujours avec le navigateur de la personne, car Google refuse les vues web. On s'y connecte de la même façon, et l'application reçoit la session par un code à usage unique. En dev (`CUBIX_DEV_LOGIN=1`), le dialogue de connexion ajoute une « Dev sign-in » :
 un simple nom d'utilisateur, créé s'il n'existe pas.
 
 | Accès | Identifiant | Jeton |

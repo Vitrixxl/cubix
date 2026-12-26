@@ -24,6 +24,7 @@ use qbix_core::time::{best, fmt_time, last_average, mean, rolling};
 use qbix_core::{date, t, tf};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
@@ -51,10 +52,11 @@ pub enum Msg {
     SignIn,
     Config(Result<Config, ApiError>),
     SignedIn(Result<Auth, ApiError>),
-    /// Signing in through the browser, with Google or the WCA.
-    Web(&'static str),
+    /// Signing in on the server's page, with Google or the WCA.
+    Web,
     WebStarted(Result<account::AppSignIn, ApiError>),
-    WebPolled(Result<Option<Auth>, ApiError>),
+    /// What came of the wait for that page, told by its code.
+    WebEnded(String, Result<Option<Auth>, ApiError>),
     WebCancel,
     /// The sign-in page's address, for a browser the app could not open or another one.
     WebCopy,
@@ -76,11 +78,10 @@ pub enum Msg {
 
 pub struct Page {
     config: Option<Config>,
-    /// A sign-in waiting in the browser: its code, and when it was started.
-    web: Option<(String, std::time::Instant)>,
+    /// A sign-in waiting on its page: its code, and what tells the thread that waits for it to give up.
+    web: Option<(String, Arc<AtomicBool>)>,
     /// No browser could be opened for it: the person opens its page themselves.
     unopened: bool,
-    with: &'static str,
     name: String,
     busy: bool,
     error: Option<String>,
@@ -301,7 +302,7 @@ impl Analysis {
 
 impl Page {
     pub fn new() -> Self {
-        Self { config: None, web: None, unopened: false, with: "google", name: String::new(), busy: false, error: None, menu: Spring::dialog(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, awarded: Default::default(), solve: None, list: None, figures: Default::default(), lived: Default::default(), cut: Default::default(), trained: Default::default(), toward: 1.0, wrapped: Default::default() }
+        Self { config: None, web: None, unopened: false, name: String::new(), busy: false, error: None, menu: Spring::dialog(0.0), menu_open: false, category: "speed", award: None, open: false, summary: None, awarded: Default::default(), solve: None, list: None, figures: Default::default(), lived: Default::default(), cut: Default::default(), trained: Default::default(), toward: 1.0, wrapped: Default::default() }
     }
 
     fn tab(ctx: &Ctx) -> Tab {
@@ -393,10 +394,9 @@ impl Page {
                 let (api, name) = (ctx.api(), self.name.clone());
                 return Task::perform(spawn(move || account::dev_login(&api, &name)), Msg::SignedIn);
             }
-            Msg::Web(with) => {
+            Msg::Web => {
                 self.busy = true;
                 self.error = None;
-                self.with = with;
                 let api = ctx.api();
                 return Task::perform(spawn(move || account::app_start(&api)), Msg::WebStarted);
             }
@@ -404,39 +404,37 @@ impl Page {
                 self.busy = false;
                 match r {
                     Ok(s) => {
-                        self.unopened = !crate::ctx::open_url(&account::app_page(&ctx.store.settings.server, &s.code, self.with));
-                        self.web = Some((s.code.clone(), qbix_core::clock::now()));
-                        return self.poll(ctx, s.code);
+                        self.unopened = !crate::ctx::open_page(&account::app_page(&ctx.store.settings.server, &s.code, &look()));
+                        let (api, code, given_up) = (ctx.api(), s.code.clone(), Arc::new(AtomicBool::new(false)));
+                        self.web = Some((s.code, given_up.clone()));
+                        // Its page has shown that it is done, and goes, once its session is here.
+                        return Task::perform(spawn(move || {
+                            let r = account::app_wait(&api, &code, &given_up).inspect(|auth| if auth.is_some() { crate::ctx::close_page() });
+                            (code, r)
+                        }), |(code, r)| Msg::WebEnded(code, r));
                     }
                     Err(e) => self.error = Some(e.message()),
                 }
             }
-            // Asked again every two seconds, until the page has signed in or its ten minutes are over.
-            Msg::WebPolled(r) => {
-                let Some((code, since)) = self.web.clone() else { return Task::none() };
+            Msg::WebEnded(code, r) => if self.web.take_if(|w| w.0 == code).is_some() {
                 match r {
-                    Ok(Some(auth)) => {
-                        self.web = None;
-                        return self.update(Msg::SignedIn(Ok(auth)), ctx);
-                    }
-                    Ok(None) | Err(ApiError::Network(_)) if since.elapsed().as_secs() < 600 && !ctx.store.signed_in() => return self.poll(ctx, code),
-                    Ok(None) | Err(ApiError::Network(_)) => self.web = None,
-                    Err(e) => {
-                        self.web = None;
-                        self.error = Some(e.message());
-                    }
+                    Ok(Some(auth)) => return self.update(Msg::SignedIn(Ok(auth)), ctx),
+                    Ok(None) => {}
+                    Err(e) => self.error = Some(e.message()),
                 }
-            }
-            Msg::WebCancel => self.web = None,
+            },
+            Msg::WebCancel => self.give_up(),
             Msg::WebCopy => if let Some((code, _)) = &self.web {
                 ctx.toast(t("Link copied"));
-                return Task::copy(account::app_page(&ctx.store.settings.server, code, self.with));
+                return Task::copy(account::app_page(&ctx.store.settings.server, code, &look()));
             },
             Msg::Config(r) => self.config = r.ok(),
             Msg::SignedIn(r) => {
                 self.busy = false;
                 match r {
                     Ok(auth) if !auth.user.is_guest => {
+                        // Signed in another way meanwhile.
+                        self.give_up();
                         let name = auth.user.username.clone();
                         ctx.store.sign_in(auth.user, auth.token);
                         ctx.pull = true;
@@ -646,50 +644,88 @@ impl Page {
         r.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
 
-    /// A guest's way in: Google or the WCA through the browser, a bare username on a test server.
-    fn poll(&self, ctx: &Ctx, code: String) -> Task<Msg> {
-        let api = ctx.api();
-        Task::perform(spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            account::app_finish(&api, &code)
-        }), Msg::WebPolled)
-    }
+    /// The sign-in's page is no more waited for.
+    fn give_up(&mut self) { if let Some((_, given_up)) = self.web.take() { given_up.store(true, Ordering::Relaxed) } }
 
+    /// A guest's way in, a pebble of its own: what an account is for, and what opens the server's page to sign in on (a bare
+    /// username on a test server).
     fn sign_in(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        ui.spacing_mut().item_spacing.y = 10.0;
-        kit::body(ui, t("Qbix works offline and without an account. An account only syncs your data between devices."));
-        // What the server offers, then what the browser is asked, come in under one another, and take along what follows.
-        fold(ui, "sign-in-ways", self.config.is_some(), |ui| {
-            let Some(c) = &self.config else { return drop(kit::small(ui, tf("Connecting to {0}…", &[&ctx.store.settings.server]))) };
-            if c.google.is_some() && kit::button(Look::Primary, None, t("Continue with Google"), false).width(W::Fill).enabled(!self.busy).show(ui).clicked() { out.push(Msg::Web("google")) }
-            if c.wca && kit::button(if c.google.is_some() { Look::Soft } else { Look::Primary }, None, t("Continue with WCA"), false).width(W::Fill).enabled(!self.busy).show(ui).clicked() { out.push(Msg::Web("wca")) }
-        });
-        fold(ui, "sign-in-web", (self.web.is_some(), self.unopened), |ui| if self.web.is_some() {
-            kit::small(ui, if self.unopened { t("No browser could be opened. Copy the link, open it in your browser, then come back here.") } else { t("Finish signing in in your browser, then come back here.") });
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if kit::button(Look::Soft, None, t("Copy the link"), !ctx.phone).show(ui).clicked() { out.push(Msg::WebCopy) }
-                if kit::button(Look::Ghost, None, t("Cancel"), !ctx.phone).show(ui).clicked() { out.push(Msg::WebCancel) }
+        let phone = ctx.phone;
+        egui::Frame::new().fill(sunken().into()).corner_radius(if phone { 30 } else { 40 }).inner_margin(egui::Margin::symmetric(if phone { 20 } else { 34 }, if phone { 20 } else { 26 })).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 14.0;
+            // Before it is asked for, then while the page is there.
+            fold(ui, "sign-in", (self.web.is_some(), self.unopened), |ui| {
+                let (title, sub) = match (&self.web, self.unopened) {
+                    (None, _) => (t("Your times on all your devices"), t("Qbix works without an account too. What you do as a guest is kept.")),
+                    (_, false) => (t("Signing in…"), t("On the page that just opened.")),
+                    (_, true) => (t("No browser could be opened"), t("Copy the link, open it in your browser, then come back here.")),
+                };
+                let words = |ui: &mut Ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    tx(ui, title, if phone { 18.0 } else { 20.0 }, 600, ink());
+                    tx(ui, sub, 14.0, 500, ink3());
+                };
+                // The server says how one signs in there; without an answer, that it is awaited.
+                let offers = self.config.as_ref().is_none_or(|c| c.google.is_some() || c.wca);
+                let (high, wide) = (50.0, |name: &str, more: f32| crate::press::width(ui, name, 15.0, 600) + more);
+                let list: Vec<(Look, Option<char>, String, f32, Msg)> = if self.web.is_some() {
+                    let (cancel, copy) = (t("Cancel"), t("Copy the link"));
+                    let (a, b) = (wide(&cancel, 48.0), wide(&copy, 48.0));
+                    vec![(Look::Ghost, None, copy, b, Msg::WebCopy), (Look::Soft, None, cancel, a, Msg::WebCancel)]
+                } else if offers {
+                    let name = t("Sign in");
+                    let w = wide(&name, 88.0);
+                    vec![(Look::Primary, Some(icon::LOG_IN), name, w, Msg::Web)]
+                } else {
+                    vec![]
+                };
+                let enabled = !self.busy && self.config.is_some();
+                let n = list.len() as f32;
+                let mut buttons = |ui: &mut Ui, share: Option<f32>| for (look, glyph, name, w, m) in list.iter().cloned() {
+                    if kit::button(look, glyph, name, false).width(W::Fixed(share.unwrap_or(w))).height(high).enabled(enabled).show(ui).clicked() { out.push(m) }
+                };
+                if phone {
+                    ui.vertical(words);
+                    if n > 0.0 {
+                        let share = (ui.available_width() - 8.0 * (n - 1.0)) / n;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            buttons(ui, Some(share))
+                        });
+                    }
+                } else {
+                    let taken: f32 = list.iter().map(|b| b.3 + 8.0).sum();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let room = (ui.available_width() - taken - 16.0).max(120.0);
+                        ui.allocate_ui(vec2(room, high), |ui| ui.vertical(|ui| {
+                            ui.set_width(room);
+                            words(ui)
+                        }));
+                        ui.add_space((ui.available_width() - taken + 8.0).max(0.0));
+                        buttons(ui, None)
+                    });
+                }
             });
-        });
-        let dev = self.config.as_ref().is_some_and(|c| c.dev);
-        fold(ui, "sign-in-name", dev, |ui| if dev {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let mut name = self.name.clone();
-                let label = if self.busy { t("Signing in…") } else { t("Test sign-in") };
-                // The button as wide whatever it says: the field beside it does not move.
-                let wide = [t("Signing in…"), t("Test sign-in")].map(|s| crate::press::galley(ui, s, 14.0, 600, ink(), f32::INFINITY).size().x).into_iter().fold(0.0, f32::max) + 32.0;
-                let w = ui.available_width() - wide - 8.0;
-                let r = ui.allocate_ui(vec2(w, 40.0), |ui| kit::field(ui, &t("Username"), &mut name)).inner;
-                if r.changed() { out.push(Msg::Name(name)) }
-                let ready = self.name.len() >= 3 && !self.busy;
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && ready { out.push(Msg::SignIn) }
-                if kit::button(Look::Soft, None, label, false).width(wide).enabled(ready).show(ui).clicked() { out.push(Msg::SignIn) }
+            let dev = self.config.as_ref().is_some_and(|c| c.dev);
+            fold(ui, "sign-in-name", dev, |ui| if dev {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let mut name = self.name.clone();
+                    let label = if self.busy { t("Signing in…") } else { t("Test sign-in") };
+                    // The button as wide whatever it says: the field beside it does not move.
+                    let wide = [t("Signing in…"), t("Test sign-in")].map(|s| crate::press::galley(ui, s, 14.0, 600, ink(), f32::INFINITY).size().x).into_iter().fold(0.0, f32::max) + 32.0;
+                    let w = (ui.available_width() - wide - 8.0).min(320.0);
+                    let r = ui.allocate_ui(vec2(w, 40.0), |ui| kit::field(ui, &t("Username"), &mut name)).inner;
+                    if r.changed() { out.push(Msg::Name(name)) }
+                    let ready = self.name.len() >= 3 && !self.busy;
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && ready { out.push(Msg::SignIn) }
+                    if kit::button(Look::Soft, None, label, false).width(wide).enabled(ready).show(ui).clicked() { out.push(Msg::SignIn) }
+                });
             });
+            fold(ui, "sign-in-error", &self.error, |ui| if let Some(e) = &self.error { tx(ui, e.clone(), 14.0, 500, bad()); });
         });
-        fold(ui, "sign-in-error", &self.error, |ui| if let Some(e) = &self.error { tx(ui, e.clone(), 13.0, 500, bad()); });
-        kit::small(ui, t("Everything you do as a guest is kept and attached to your account when you sign in."));
     }
 
     fn overview(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
@@ -756,12 +792,7 @@ impl Page {
                     (big, high) = ((left * 0.43).clamp(72.0, 128.0), (left * 0.68).clamp(124.0, 290.0));
                 }
                 fold(ui, "account", signed_in, |ui| if !signed_in {
-                    // A desktop's buttons stay the size of what they say, not the window's. In a block of its own: the section's is already as
-                    // wide as its line, and egui never makes one narrower than what it holds.
-                    kit::sec(ui, t("Account"), None, |ui| ui.vertical(|ui| {
-                        if !ctx.phone { ui.set_max_width(480.0) }
-                        self.sign_in(ui, ctx, out)
-                    }));
+                    self.sign_in(ui, ctx, out);
                     ui.add_space(30.0);
                     ui.allocate_space(vec2(1.0, 0.0));
                 });

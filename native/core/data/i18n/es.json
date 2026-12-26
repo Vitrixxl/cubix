@@ -87,7 +87,6 @@
  "Enter a time": "Introducir un tiempo",
  "EOLine (ZZ)": "EOLine (ZZ)",
  "Every solve, learned case and message goes, on every device. This cannot be undone.": "Cada resolución, caso aprendido y mensaje desaparece, en todos los dispositivos. No se puede deshacer.",
- "Everything you do as a guest is kept and attached to your account when you sign in.": "Todo lo que haces como invitado se conserva y se asocia a tu cuenta al iniciar sesión.",
  "Exact number of moves": "Número exacto de movimientos",
  "Export all solves": "Exportar todas las resoluciones",
  "F2L drill": "Práctica de F2L",
@@ -95,7 +94,6 @@
  "Find a cuber": "Buscar un cubero",
  "Find a cuber by their username to add them.": "Busca a un cubero por su nombre de usuario para añadirlo.",
  "Find a cuber by username": "Buscar un cubero por nombre de usuario",
- "Finish signing in in your browser, then come back here.": "Termina de iniciar sesión en tu navegador y vuelve aquí.",
  "First attempt": "Primer intento",
  "First block (Roux)": "Primer bloque (Roux)",
  "Flash recognition": "Reconocimiento relámpago",
@@ -162,7 +160,6 @@
  "New state": "Nuevo estado",
  "New training": "Nuevo entrenamiento",
  "No Bluetooth adapter on this device": "No hay adaptador Bluetooth en este dispositivo",
- "No browser could be opened. Copy the link, open it in your browser, then come back here.": "No se pudo abrir ningún navegador. Copia el enlace, ábrelo en tu navegador y vuelve aquí.",
  "No conversation yet": "Todavía no hay conversaciones",
  "No cube found yet.": "Todavía no se ha encontrado ningún cubo.",
  "No end": "Sin fin",
@@ -200,7 +197,6 @@
  "Probability {0}": "Probabilidad {0}",
  "Progress": "Progreso",
  "Public link": "Enlace público",
- "Qbix works offline and without an account. An account only syncs your data between devices.": "Qbix funciona sin conexión y sin cuenta. La cuenta solo sincroniza tus datos entre dispositivos.",
  "Random": "Aleatorio",
  "Rank today": "Puesto de hoy",
  "Ready to go": "Listos para usar",
@@ -749,5 +745,10 @@
  "Most of all, {0}": "Sobre todo, {0}",
  "Cube in hand": "Cubo en mano",
  "Save the picture": "Guardar la imagen",
- "The picture could not be saved": "No se pudo guardar la imagen"
+ "The picture could not be saved": "No se pudo guardar la imagen",
+ "Your times on all your devices": "Tus tiempos en todos tus dispositivos",
+ "Qbix works without an account too. What you do as a guest is kept.": "Qbix también funciona sin cuenta. Lo que haces como invitado se conserva.",
+ "On the page that just opened.": "En la página que se acaba de abrir.",
+ "No browser could be opened": "No se pudo abrir ningún navegador",
+ "Copy the link, open it in your browser, then come back here.": "Copia el enlace, ábrelo en tu navegador y vuelve aquí."
 }

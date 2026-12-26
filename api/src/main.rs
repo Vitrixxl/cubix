@@ -523,6 +523,7 @@ async fn route(state: &'static AppState, req: Req) -> Res {
         ["api", "auth", "wca", "callback"] => (true, "GET,HEAD", answered(wca_auth::callback(state, req))),
         // The native app's sign-in page, a page of its own outside the site.
         ["connect"] => (false, "GET,HEAD", answered(async { connect::page() })),
+        ["connect", "onest.woff2"] => (false, "GET,HEAD", answered(async { connect::font() })),
         ["api", first, ..] if !first.is_empty() || segments.len() > 2 => (true, "", answered(api::dispatch(state, req))),
         _ => {
             return match &state.web {
@@ -543,9 +544,9 @@ async fn route(state: &'static AppState, req: Req) -> Res {
     if res.status() == StatusCode::SWITCHING_PROTOCOLS {
         return res;
     }
-    // Another picture has another name: one already fetched is never asked for again.
-    let picture = res.status() == StatusCode::OK && matches!(segments[..], ["api", "avatars", _]);
-    set(&mut res, header::CACHE_CONTROL, if picture { "public, max-age=31536000, immutable" } else { "no-store" });
+    // Another picture has another name, and a page's face is the same for good: one already fetched is never asked for again.
+    let lasts = res.status() == StatusCode::OK && matches!(segments[..], ["api", "avatars", _] | ["connect", "onest.woff2"]);
+    set(&mut res, header::CACHE_CONTROL, if lasts { "public, max-age=31536000, immutable" } else { "no-store" });
     if open {
         set(&mut res, header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
         set(&mut res, header::ACCESS_CONTROL_EXPOSE_HEADERS, "*");

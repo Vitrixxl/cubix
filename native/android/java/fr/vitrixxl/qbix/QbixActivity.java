@@ -21,14 +21,16 @@ import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
 
-/** The NativeActivity, with what Android gives only to Java: a file picked in the system's file explorer, its bars, its dark mode, its updates and its pictures. */
+/** The NativeActivity, with what Android gives only to Java: a file picked in the system's file explorer, a page over the app, its bars, its dark mode, its updates and its pictures. */
 public class QbixActivity extends NativeActivity {
-    private static final int PICK = 7;
+    private static final int PICK = 7, PAGE = 8;
     private static final String APK = "application/vnd.android.package-archive";
     /** The file picked, empty when none was; null while the explorer is open. */
     private static volatile byte[] picked;
     /** What the system's bars and the notch cover of each side of the window (left, top, right, bottom), in pixels. */
     private static volatile int[] bars = new int[4];
+    /** Whether nothing stands over the app. */
+    private boolean resumed;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -123,6 +125,50 @@ public class QbixActivity extends NativeActivity {
         send.setClipData(ClipData.newRawUri(null, picture));
         runOnUiThread(() -> startActivity(Intent.createChooser(send, null)));
         return true;
+    }
+
+    /** Opens a page over the app with the browser's own engine (a custom tab), a sheet nearly as tall as the screen on the app's ground. */
+    public boolean page(String url, int ground) {
+        Bundle session = new Bundle();
+        // None: the page is asked for alone. A sheet has to be opened for a result.
+        session.putBinder("android.support.customtabs.extra.SESSION", null);
+        Intent page = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).putExtras(session)
+            .putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", ground)
+            .putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 0)
+            .putExtra("androidx.browser.customtabs.extra.NAVIGATION_BAR_COLOR", ground)
+            .putExtra("androidx.browser.customtabs.extra.COLOR_SCHEME", Color.luminance(ground) < 0.5 ? 2 : 1)
+            .putExtra("androidx.browser.customtabs.extra.SHARE_STATE", 2)
+            .putExtra("androidx.browser.customtabs.extra.TOOLBAR_CORNER_RADIUS_DP", 16)
+            .putExtra("androidx.browser.customtabs.extra.DISABLE_BACKGROUND_INTERACTION", true)
+            .putExtra("androidx.browser.customtabs.extra.INITIAL_ACTIVITY_HEIGHT_PX", (int) (getWindow().getDecorView().getHeight() * 0.88));
+        try {
+            startActivityForResult(page, PAGE);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Back to the app from the page opened over it, which most often has gone by itself: called for nothing, the app would go black a moment. */
+    public void back() {
+        runOnUiThread(() -> {
+            if (!resumed) finishActivity(PAGE);
+            getWindow().getDecorView().postDelayed(() -> {
+                if (!resumed) startActivity(new Intent(this, QbixActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            }, 600);
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        resumed = false;
     }
 
     /** Opens the explorer; the app then asks take() until it answers. */

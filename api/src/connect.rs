@@ -1,5 +1,7 @@
-//! The native app's sign-in (native/): the app has no web view, so it sends the person to a page of its own in their
-//! browser, `/connect`, which is not part of the web app. The app asks `auth/app/start` for a code and opens
+//! The native app's sign-in (native/): Google signs nobody in from a web view, so the app opens a page of its own,
+//! `/connect`, which is not part of the web app, over itself with the engine of the person's browser: a window without
+//! tabs on a desktop, a custom tab on Android; in the browser where it can do neither. The app says its colours and its
+//! language in the page's address (`look`, `lang`). The app asks `auth/app/start` for a code and opens
 //! `/connect?code=…`; the page signs in with Google, the WCA or (dev servers) a username, then hands the session it got to
 //! the code (`auth/app/approve`); the app, asking `auth/app/finish` meanwhile, receives it once. The code is 256 random
 //! bits only the app and the page it opened know, and lasts ten minutes.
@@ -81,10 +83,15 @@ pub fn finish(state: &AppState, body: &Value) -> Result<Value> {
     Ok(session.unwrap_or_else(|| json!({"pending": true})))
 }
 
-/// The sign-in page itself, never cached, never framed, its address (which carries the code) kept from the sites it
-/// links to.
+/// The sign-in page itself, never cached, never framed. The sites it links to are told the site alone, without which
+/// Google does not draw its button, never the address, which carries the code.
 pub fn page() -> Res {
-    with(held(StatusCode::OK, "text/html; charset=utf-8", include_str!("connect.html")), [(header::REFERRER_POLICY, "no-referrer")])
+    with(held(StatusCode::OK, "text/html; charset=utf-8", include_str!("connect.html")), [(header::REFERRER_POLICY, "strict-origin")])
+}
+
+/// The page's face, the app's: Onest, cut to the letters of its languages (desktop/assets/fonts/source/Onest.woff2).
+pub fn font() -> Res {
+    held(StatusCode::OK, "font/woff2", &include_bytes!("connect.woff2")[..])
 }
 
 #[cfg(test)]

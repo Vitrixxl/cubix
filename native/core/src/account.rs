@@ -3,6 +3,7 @@ use crate::api::{Api, ApiError};
 use crate::store::User;
 use serde::Deserialize;
 use serde_json::json;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Auth {
@@ -26,7 +27,7 @@ pub fn config(api: &Api) -> Result<Config, ApiError> { api.get("auth/config") }
 
 pub fn dev_login(api: &Api, username: &str) -> Result<Auth, ApiError> { api.post("auth/dev", &json!({ "username": username })) }
 
-/// A sign-in through the browser: the code the page `/connect` hands the session to.
+/// A sign-in on the server's own page: the code the page `/connect` hands the session to.
 #[derive(Clone, Debug, Deserialize)]
 pub struct AppSignIn {
     pub code: String,
@@ -41,8 +42,22 @@ pub fn app_finish(api: &Api, code: &str) -> Result<Option<Auth>, ApiError> {
     serde_json::from_value(v).map(Some).map_err(|e| ApiError::Network(e.to_string()))
 }
 
-/// The address of the sign-in page for `code` on `server`, opening on `with` (google, wca).
-pub fn app_page(server: &str, code: &str, with: &str) -> String { format!("{}/connect?code={code}&with={with}", server.trim_end_matches('/')) }
+/// The session the page leaves under `code`, waited for on this thread: asked for each second until it is there; none once
+/// its ten minutes are over, or `given_up`. A phone holds the app's own loop still while the page stands over it.
+pub fn app_wait(api: &Api, code: &str, given_up: &AtomicBool) -> Result<Option<Auth>, ApiError> {
+    for _ in 0..600 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if given_up.load(Relaxed) { break }
+        match app_finish(api, code) {
+            Ok(None) | Err(ApiError::Network(_)) => {}
+            r => return r,
+        }
+    }
+    Ok(None)
+}
+
+/// The address of the sign-in page for `code` on `server`, in the app's language and its colours (`look`).
+pub fn app_page(server: &str, code: &str, look: &str) -> String { format!("{}/connect?code={code}&lang={}&look={look}", server.trim_end_matches('/'), crate::i18n::language()) }
 
 pub fn logout(api: &Api) -> Result<serde_json::Value, ApiError> { api.post("auth/logout", &json!({})) }
 
