@@ -1270,7 +1270,10 @@ impl Page {
     fn algorithm_view(&self, ui: &mut Ui, ctx: &Ctx, c: &Case, out: &mut Vec<Msg>) {
         let current = chosen(ctx, c).unwrap_or_default();
         // The algorithm in full, its moves wrapping: the one just played on the accent, those before it muted.
-        kit::sec(ui, t("Algorithm"), None, |ui| {
+        // Its video, where there is one, at the end of its line.
+        let video = c.algorithms.iter().find(|a| a.executable() == current).and_then(|a| a.youtube.as_deref());
+        let mut watch = |ui: &mut Ui| if let Some(url) = video && kit::button(Look::Soft, Some(icon::YOUTUBE), t("Video"), true).height(if ctx.phone { 40.0 } else { 32.0 }).show(ui).clicked() { crate::ctx::open_url(url); };
+        kit::sec(ui, t("Algorithm"), Some(&mut watch), |ui| {
             // As it is written, its brackets kept: the move being played on the accent, those before it muted.
             let written = c.algorithms.iter().find(|a| a.executable() == current).map_or_else(|| qbix_core::alg::triggers(&current), |a| a.display());
             // Another one made the main one is written once the one before is gone, the room it takes changing as it does.
@@ -1336,6 +1339,11 @@ impl Page {
                         let (main, make, phone) = (t("Main"), t("Make main"), kit::phone());
                         let (w, h) = (width_of(ui, make.clone(), 13.0) + 24.0, if phone { 40.0 } else { 32.0 });
                         kit::alg_line(a.display()).sub(meta.join(" · ")).right(|ui| {
+                            // Its video, said where there is room for it.
+                            if let Some(url) = &a.youtube {
+                                let watch = if phone { press(Look::Soft, vec![Bit::Icon(icon::YOUTUBE, 18.0, ink2())]).padding(0.0, 0.0).width(W::Fixed(h + 6.0)) } else { kit::button(Look::Soft, Some(icon::YOUTUBE), t("Video"), true) };
+                                if watch.height(h).id(("video", &c.id, &a.alg)).show(ui).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { crate::ctx::open_url(url); }
+                            }
                             let (on, shown) = kit::changed(ui.ctx(), egui::Id::unique(("main", &c.id, &a.alg)), on, on);
                             ui.allocate_ui_with_layout(vec2(w.max(width_of(ui, main.clone(), 13.0)), h), egui::Layout::right_to_left(Align::Center), |ui| {
                                 ui.set_min_size(ui.max_rect().size());

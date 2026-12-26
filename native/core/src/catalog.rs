@@ -10,6 +10,9 @@ pub struct Alg {
     pub alg: String,
     #[serde(default)]
     pub votes: Option<i32>,
+    /// A video of it, on YouTube.
+    #[serde(default)]
+    pub youtube: Option<String>,
     #[serde(default)]
     #[serde(rename = "gen")]
     pub generator: Option<String>,

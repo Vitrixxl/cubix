@@ -45,4 +45,6 @@ pub const USER_PLUS: char = '\u{e1a1}';
 pub const ELLIPSIS: char = '\u{e0ba}';
 pub const FLAG: char = '\u{e0d6}';
 pub const STAR: char = '\u{e179}';
+pub const YOUTUBE: char = '\u{e1b2}';
+pub const LOG_IN: char = '\u{e110}';
 pub const BOX: char = '\u{e065}';
