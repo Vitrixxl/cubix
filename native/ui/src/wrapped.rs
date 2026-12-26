@@ -276,11 +276,19 @@ impl Page {
             Msg::Close => self.open = false,
             Msg::Go(on) => {
                 let to = if on { (self.at + 1).min(last) } else { self.at.saturating_sub(1) };
-                if to != self.at { (self.at, self.age) = (to, 0.0) }
+                if to != self.at {
+                    (self.at, self.age) = (to, 0.0);
+                    self.card.set(None);
+                }
             }
             Msg::Keep => {
-                let (Some(egui), Some(card)) = (ctx.wake.get(), self.card.get()) else { return Task::none() };
-                if std::mem::replace(&mut self.keeping, true) { return Task::none() }
+                if !self.open || self.at != last || self.keeping { return Task::none() }
+                // Pressed while the card still comes up, it stands at once, and is taken as soon as it is drawn so.
+                let (Some(egui), Some(card)) = (ctx.wake.get(), self.card.get()) else {
+                    self.age = LASTS;
+                    return Task::perform(spawn(|| std::thread::sleep(std::time::Duration::from_millis(60))), |()| Msg::Keep);
+                };
+                self.keeping = true;
                 let (tx, rx) = std::sync::mpsc::channel();
                 egui.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| { let _ = tx.send(image); })));
                 let (scale, name) = (egui.pixels_per_point(), format!("qbix-{}.png", year_told(date::today())));
@@ -481,7 +489,7 @@ fn cell(ui: &Ui, r: Rect, name: &str, value: &str) {
 /// How round the card is, of its width.
 const ROUND: f32 = 0.1;
 
-/// The card's picture to its very corners: what showed of the page past them is of its colour.
+/// The card's picture to its very corners and sides: what showed of the page past them is of its colour.
 fn whole(mut card: egui::ColorImage) -> egui::ColorImage {
     let [w, h] = card.resolution();
     let r = w as f32 * ROUND;
@@ -489,7 +497,8 @@ fn whole(mut card: egui::ColorImage) -> egui::ColorImage {
     for (i, p) in card.pixels_mut().iter_mut().enumerate() {
         // From the pixel to the nearest place a corner turns around: under two pixels from its edge, they are mixed.
         let of = |v: usize, long: usize| { let v = v as f32 + 0.5; (r - v).max(v - (long as f32 - r)).max(0.0) };
-        if Vec2::new(of(i % w, w), of(i / w, h)).length() > r - 2.0 && of(i % w, w) > 0.0 && of(i / w, h) > 0.0 { *p = colour }
+        let side = |v: usize, long: usize| v < 2 || v + 2 >= long;
+        if side(i % w, w) || side(i / w, h) || Vec2::new(of(i % w, w), of(i / w, h)).length() > r - 2.0 && of(i % w, w) > 0.0 && of(i / w, h) > 0.0 { *p = colour }
     }
     card
 }
@@ -626,6 +635,8 @@ mod tests {
         };
         let mut page = ColorImage::new([w, h], (0..w * h).map(|i| if inside(i % w, i / w) { Color32::BLUE } else { Color32::WHITE }).collect());
         page.pixels_mut()[w * 60 + 50] = Color32::RED;
+        // Between two pixels, its side lets some of the page through.
+        for y in 0..h { page.pixels_mut()[w * y] = Color32::GRAY }
         let kept = super::whole(page);
         assert_eq!(kept.pixels().iter().filter(|p| **p == Color32::BLUE).count(), w * h - 1);
         assert_eq!(kept.pixels()[w * 60 + 50], Color32::RED);
