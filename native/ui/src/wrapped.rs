@@ -483,7 +483,7 @@ const ROUND: f32 = 0.1;
 
 /// The card's picture to its very corners: what showed of the page past them is of its colour.
 fn whole(mut card: egui::ColorImage) -> egui::ColorImage {
-    let [w, h] = card.size();
+    let [w, h] = card.resolution();
     let r = w as f32 * ROUND;
     let Some(&colour) = card.pixels().get(w * (h / 100) + w / 2) else { return card };
     for (i, p) in card.pixels_mut().iter_mut().enumerate() {
