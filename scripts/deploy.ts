@@ -60,10 +60,12 @@ const image = api && new Promise<number>((done) => {
   const log = openSync(IMAGE_LOG, "w");
   // Always the same folder: rdock drops a Dockerfile's old layers, which it knows by its path.
   const context = join(homedir(), ".cache/cubix-deploy/image");
-  // An rdock from before --platform makes an image for this machine, which the Pi could not run.
+  // An rdock from before --platform makes an image for this machine, which the Pi could not run, and says arm64 of it all the
+  // same: the program itself is looked at (the machine its ELF header names, 0xb7 for arm64).
   const script = `set -e; rm -rf "$0"; mkdir -p "$0"; git archive ${head} Dockerfile api data | tar -xf - -C "$0"
 rdock build --platform linux/arm64 --build-arg CUBIX_BUILD_NUMBER=${build} --build-arg CUBIX_COMMIT=${head} -t ${IMAGE} "$0"
-[ "$(rdock image inspect --format '{{.Architecture}}' ${IMAGE})" = arm64 ] || { echo "This rdock does not build for arm64: update it."; exit 1; }`;
+id=$(rdock create ${IMAGE}); rdock cp "$id:/usr/local/bin/cubix-api" "$0/program"; rdock rm "$id" > /dev/null
+[ "$(od -An -tx1 -j18 -N1 "$0/program" | tr -d ' ')" = b7 ] || { echo "This rdock does not build for arm64: update it."; exit 1; }`;
   // The build number and the commit go to the image as build arguments: it reads no git history.
   spawn("bash", ["-o", "pipefail", "-c", script, context], { cwd: root, stdio: ["ignore", log, log] })
     .on("exit", (code) => { closeSync(log); done(code ?? 1); });
