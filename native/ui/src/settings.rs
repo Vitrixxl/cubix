@@ -266,8 +266,10 @@ impl Page {
         kit::sec(ui, t("About"), None, |ui| {
             kit::rows(ui, |ui| {
                 kit::line(t("Licences")).sub("Onest, Noto Emoji (OFL) · Lucide (ISC)").show(ui);
-                if ctx.update {
-                    kit::line(t("Version")).sub(t("A new version is available")).right(|ui| if kit::button(Look::Primary, None, t("Update"), true).show(ui).clicked() { out.push(Msg::Update) }).show(ui);
+                if let Some(coming) = ctx.update.and_then(|u| u.coming()) {
+                    kit::line(t("Version")).sub(t("Downloading the update…")).value(format!("{coming} %")).show(ui);
+                } else if let Some(u) = ctx.update {
+                    kit::line(t("Version")).sub(t("A new version is available")).right(|ui| if kit::button(Look::Primary, None, t(u.action()), true).show(ui).clicked() { out.push(Msg::Update) }).show(ui);
                 } else {
                     // A served build says when it was made: what tells two of them apart.
                     let build = crate::ctx::build();

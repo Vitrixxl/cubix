@@ -92,6 +92,8 @@ enum Message {
     ToastClose,
     /// The build the server offers.
     Latest(Option<u64>),
+    /// How far its download is, in hundredths.
+    Fetched(u8),
     Installed(bool),
     SyncTick,
     /// An exchange with the server is over: the session it was made in, the operations it sent up, if any, and what came
@@ -343,6 +345,11 @@ impl App {
         if let Ok(id) = std::env::var("QBIX_CASE") {
             app.ctx.store.settings.set_pref("algs.step.cfop", std::env::var("QBIX_STEP").unwrap_or_else(|_| "2".into()));
             app.algs.show(&id, &app.ctx);
+        }
+        // QBIX_UPDATE offers a newer build, so much of it here (0 to 100, anything else for none), for the captures.
+        if let Ok(here) = std::env::var("QBIX_UPDATE") {
+            app.ctx.update = Some(ctx::Update { build: 1, here: here.parse().ok() });
+            app.ctx.toast_with(qbix_core::t(if app.ctx.update.is_some_and(|u| u.coming().is_some()) { "Downloading the update…" } else { "A new version is available" }), ToastAction::Update);
         }
         // QBIX_SOLVE opens the last solve in the statistics, for the captures.
         if std::env::var_os("QBIX_SOLVE").is_some() { (app.profile.solve, app.profile.open) = (app.ctx.store.solves.last().map(|s| s.id), true) }
@@ -883,23 +890,27 @@ impl App {
                 Task::none()
             }
             Message::Latest(build) => {
-                if build.is_some_and(|b| b > ctx::build()) {
-                    self.ctx.update = true;
-                    self.ctx.toast_with(qbix_core::t("A new version is available"), ToastAction::Update);
-                }
-                Task::none()
+                let Some(build) = build.filter(|b| *b > ctx::build()) else { return Task::none() };
+                self.offer(build);
+                // The app was left while it came: it is followed again.
+                if self.ctx.update.is_some_and(|u| u.coming().is_some()) { self.install() } else { Task::none() }
             }
             Message::Unsaved(e) => {
                 self.ctx.toast(format!("{}: {e}", qbix_core::t("This change could not be saved")));
                 Task::none()
             }
             Message::Toast(ToastAction::Update) | Message::Settings(settings::Msg::Update) => {
-                self.ctx.toast(qbix_core::t("Downloading the update…"));
-                let server = self.ctx.store.settings.server.clone();
-                Task::perform(ctx::spawn(move || ctx::install(&qbix_core::api::apk(&server))), Message::Installed)
+                // One download at a time.
+                if self.ctx.update.is_some_and(|u| u.coming().is_some()) { Task::none() } else { self.install() }
+            }
+            Message::Fetched(here) => {
+                if let Some(u) = &mut self.ctx.update { u.here = Some(here) }
+                Task::none()
             }
             Message::Installed(ok) => {
-                if !ok { self.ctx.toast(qbix_core::t("The update could not be installed")) }
+                // The installer may be left without installing: the file is kept, and offered again.
+                if let Some(u) = self.ctx.update { self.offer(u.build) }
+                if !ok { self.ctx.toast_with(qbix_core::t("The update could not be installed"), ToastAction::Update) }
                 Task::none()
             }
             Message::Timer(m) => self.timer.update(m, &mut self.ctx).map(Message::Timer),
@@ -1121,6 +1132,28 @@ impl App {
         Task::perform(ctx::spawn(move || qbix_core::api::latest_build(&server)), Message::Latest)
     }
 
+    /// Says that a newer build is served, and how much of it is here.
+    fn offer(&mut self, build: u64) {
+        self.ctx.update = Some(ctx::Update { build, here: ctx::downloaded(build) });
+        self.ctx.toast_with(qbix_core::t("A new version is available"), ToastAction::Update);
+    }
+
+    /// Downloads the build offered if it is not here, and shows it to the system's installer.
+    fn install(&mut self) -> Task<Message> {
+        let Some(u) = &mut self.ctx.update else { return Task::none() };
+        let build = u.build;
+        if u.here != Some(100) {
+            u.here = u.here.or(Some(0));
+            self.ctx.toast_with(qbix_core::t("Downloading the update…"), ToastAction::Update);
+        }
+        let (server, tx, egui) = (self.ctx.store.settings.server.clone(), self.tx.clone(), self.egui.clone());
+        let told = move |here| {
+            let _ = tx.send(Message::Fetched(here));
+            if let Some(e) = &egui { e.request_repaint() }
+        };
+        Task::perform(ctx::spawn(move || ctx::install(&server, build, told)), Message::Installed)
+    }
+
     /// Whether the page's drawer is open, which of the section's pages is shown (`place`).
     fn page_state(&self) -> (bool, (bool, i32, usize)) {
         let v = self.page(self.section);
@@ -1158,9 +1191,11 @@ impl App {
         self.entered = false;
         self.drawer.to(if open { 1.0 } else { 0.0 });
         if let Some(t) = self.ctx.toast.take() {
+            // A download is told until it ends, or its cross is pressed.
+            let lasts = t.1 == Some(ToastAction::Update) && self.ctx.update.is_some_and(|u| u.coming().is_some());
+            self.toast_until = (!lasts).then(|| qbix_core::clock::now() + Duration::from_secs(5));
             self.toast_text = Some(t);
             self.toast.to(1.0);
-            self.toast_until = Some(qbix_core::clock::now() + Duration::from_secs(5));
         }
         let shell_moving = [&self.drawer, &self.enter, &self.toast, &self.menu].iter().any(|s| !s.settled());
         self.moving |= shell_moving || self.stand.restless() || self.timer.busy() || self.training.busy() || self.challenges.busy() || self.challenges.tournaments.busy();
@@ -1267,7 +1302,11 @@ impl App {
             motion: shell::Motion { drawer: self.drawer.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, menu_open: self.menu.target > 0.5 },
             phone: self.ctx.phone,
             stand: &self.stand,
-            toast: self.toast_text.clone().map(|(text, action)| (text, action.map(|a| (qbix_core::t(if a == ToastAction::Update { "Update" } else { "Undo" }), Message::Toast(a))))),
+            toast: self.toast_text.clone().map(|(text, action)| shell::Told {
+                text,
+                share: self.ctx.update.filter(|_| action == Some(ToastAction::Update)).and_then(|u| u.coming()),
+                action: action.map(|a| (qbix_core::t(match (a, self.ctx.update) { (ToastAction::UndoDelete, _) => "Undo", (_, Some(u)) => u.action(), _ => "Update" }), Message::Toast(a))),
+            }),
             toast_close: Message::ToastClose,
             go: Message::Go,
             sync: shell::sync_badge(&self.ctx.sync, pending),
@@ -1508,6 +1547,24 @@ mod tests {
         // On its way out, it opens nothing more.
         let _ = w.app.update(Message::Run(vec![Message::Go(Section::Help)]));
         assert!(w.app.section == Section::Settings);
+    }
+
+    /// A build offered is downloaded once, says how far it is, and is offered again when it was not installed.
+    #[test]
+    fn an_update_is_downloaded_once() {
+        let mut app = Window::new(Section::Settings, vec2(392.0, 844.0)).app;
+        assert!(app.update(Message::Latest(Some(0))).0.is_empty() && app.ctx.update.is_none());
+        assert!(app.update(Message::Latest(Some(7))).0.is_empty());
+        assert_eq!(app.ctx.update, Some(ctx::Update { build: 7, here: None }));
+        assert_eq!(app.update(Message::Toast(ToastAction::Update)).0.len(), 1);
+        let _ = app.update(Message::Fetched(42));
+        assert_eq!(app.ctx.update.and_then(|u| u.coming()), Some(42));
+        assert!(app.toast_until.is_none(), "it is told until it ends");
+        assert!(app.update(Message::Settings(settings::Msg::Update)).0.is_empty(), "it is on its way already");
+        let _ = app.update(Message::Installed(false));
+        assert_eq!(app.ctx.update, Some(ctx::Update { build: 7, here: None }));
+        assert_eq!(app.toast_text.as_ref().and_then(|t| t.1), Some(ToastAction::Update), "it can be asked for again");
+        assert!(app.toast_until.is_some());
     }
 
     #[test]

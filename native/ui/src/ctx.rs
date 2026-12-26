@@ -99,8 +99,24 @@ impl<K: PartialEq, V: Send + Sync + 'static> Ahead<K, V> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToastAction {
     UndoDelete,
-    /// Downloads the build the server offers and hands it to the system's installer.
+    /// Downloads the build the server offers, unless it is here already, and hands it to the system's installer.
     Update,
+}
+
+/// A newer build than this one, which the server offers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Update {
+    pub build: u64,
+    /// How much of it is on the phone, in hundredths: 100 once it only has to be installed, None when it is not here.
+    pub here: Option<u8>,
+}
+
+impl Update {
+    /// How far its download is, while it lasts.
+    pub fn coming(&self) -> Option<u8> { self.here.filter(|p| *p < 100) }
+
+    /// What its button does.
+    pub fn action(&self) -> &'static str { if self.here.is_some() { "Install" } else { "Update" } }
 }
 
 /// The smart cube: what the radio sees and, once one is connected, its state as it turns.
@@ -129,8 +145,8 @@ pub struct Ctx {
     pub width: f32,
     pub height: f32,
     pub toast: Option<(String, Option<ToastAction>)>,
-    /// The server offers a newer build than this one.
-    pub update: bool,
+    /// The newer build the server offers, if it does.
+    pub update: Option<Update>,
     /// The account's changes should come down now (a sign-in).
     pub pull: bool,
     /// The app's socket, once connected (messages sent while it is down are dropped).
@@ -157,7 +173,7 @@ impl Ctx {
             stats.refresh(&copy);
             let _ = ready.set(stats);
         });
-        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: false, pull: false, live: None, online: false, ble: None, smart: Smart::default(), stats: Default::default(), first, wake: Default::default() }
+        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: None, pull: false, live: None, online: false, ble: None, smart: Smart::default(), stats: Default::default(), first, wake: Default::default() }
     }
 
     /// The store changed: it is written now (on its own thread, which says what it cannot write), and goes up at the next
@@ -212,56 +228,42 @@ pub fn spawn<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> cr
 /// This build's number (the minute of the last commit that changed the app), 0 when it was not built to be served.
 pub fn build() -> u64 { option_env!("QBIX_BUILD").and_then(|b| b.parse().ok()).unwrap_or(0) }
 
-/// Installs the app found at an address. Only Android's build is served: elsewhere the app is built where it runs.
+/// How much of a build is on the phone (`Update::here`). Only Android's build is served: elsewhere the app is built
+/// where it runs.
 #[cfg(not(target_os = "android"))]
-pub fn install(url: &str) -> bool { open_url(url) }
+pub fn downloaded(_build: u64) -> Option<u8> { None }
 
-/// Installs the app found at an address: the system downloads it, then its installer is shown the file.
 #[cfg(target_os = "android")]
-pub fn install(url: &str) -> bool {
-    use jni::objects::{JObject, JValue};
-    const APK: &str = "application/vnd.android.package-archive";
-    let android = ndk_context::android_context();
-    let run = |env: &mut jni::JNIEnv| -> jni::errors::Result<bool> {
-        // SAFETY: the activity is the process's own, alive as long as it is.
-        let activity = unsafe { JObject::from_raw(android.context().cast()) };
-        let (service, address, mime, name) = (env.new_string("download")?, env.new_string(url)?, env.new_string(APK)?, env.new_string("qbix.apk")?);
-        let downloads = env.call_method(&activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&service)])?.l()?;
-        // The last update's file goes first: the system would keep both under two names.
-        let folder = env.call_method(&activity, "getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;", &[JValue::Object(&JObject::null())])?.l()?;
-        let old = env.new_object("java/io/File", "(Ljava/io/File;Ljava/lang/String;)V", &[JValue::Object(&folder), JValue::Object(&name)])?;
-        env.call_method(&old, "delete", "()Z", &[])?;
-        let uri = env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&address)])?.l()?;
-        let request = env.new_object("android/app/DownloadManager$Request", "(Landroid/net/Uri;)V", &[JValue::Object(&uri)])?;
-        env.call_method(&request, "setMimeType", "(Ljava/lang/String;)Landroid/app/DownloadManager$Request;", &[JValue::Object(&mime)])?;
-        env.call_method(&request, "setDestinationInExternalFilesDir", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Landroid/app/DownloadManager$Request;", &[JValue::Object(&activity), JValue::Object(&JObject::null()), JValue::Object(&name)])?;
-        let id = env.call_method(&downloads, "enqueue", "(Landroid/app/DownloadManager$Request;)J", &[JValue::Object(&request)])?.j()?;
-        // ponytail: asked twice a second for five minutes, a failed download only seen as that time running out; the
-        // download's status row if people wait on bad networks.
-        for _ in 0..600 {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            let file = env.call_method(&downloads, "getUriForDownloadedFile", "(J)Landroid/net/Uri;", &[JValue::Long(id)])?.l()?;
-            if file.is_null() { continue }
-            let action = env.new_string("android.intent.action.VIEW")?;
-            let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)])?;
-            env.call_method(&intent, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&file), JValue::Object(&mime)])?;
-            // A task of its own, and the installer may read the file.
-            env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(0x1000_0001)])?;
-            env.call_method(&activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)])?;
-            return Ok(true);
-        }
-        Ok(false)
-    };
-    // SAFETY: the VM is the process's own.
-    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(android.vm().cast()) }) else { return false };
-    let Ok(mut env) = vm.attach_current_thread() else { return false };
-    let done = run(&mut env);
-    // An exception left pending would end the process at the next call into the VM.
-    if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_describe();
-        let _ = env.exception_clear();
+pub fn downloaded(build: u64) -> Option<u8> {
+    activity(|env, a| env.call_method(a, "downloaded", "(J)I", &[(build as i64).into()])?.i()).and_then(|p| u8::try_from(p).ok())
+}
+
+/// Installs the build a server offers; false when it could not be.
+#[cfg(not(target_os = "android"))]
+pub fn install(server: &str, _build: u64, _told: impl Fn(u8)) -> bool { open_url(&qbix_core::api::apk(server)) }
+
+/// Installs the build a server offers: the system downloads it, unless it has or is at it already, then its installer
+/// is shown the file. `told` how far the download is, each time it moves.
+#[cfg(target_os = "android")]
+pub fn install(server: &str, build: u64, told: impl Fn(u8)) -> bool {
+    if downloaded(build).is_none() {
+        let url = qbix_core::api::apk(server);
+        let asked = activity(|env, a| {
+            let url = env.new_string(&url)?;
+            env.call_method(a, "download", "(Ljava/lang/String;J)V", &[(&url).into(), (build as i64).into()])?.v()
+        });
+        if asked.is_none() { return false }
     }
-    done.inspect_err(|e| eprintln!("install: {e}")).unwrap_or(false)
+    // The system keeps at it through a network lost, as long as it takes: so is it followed.
+    let mut last = None;
+    loop {
+        match downloaded(build) {
+            None => return false,
+            Some(100..) => return activity(|env, a| env.call_method(a, "install", "(J)V", &[(build as i64).into()])?.v()).is_some(),
+            here => if here != last { last = here; here.into_iter().for_each(&told) },
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
 }
 
 /// A file picked in the system's file explorer, read whole: its name and its bytes; None when none was picked.

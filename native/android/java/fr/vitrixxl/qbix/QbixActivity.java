@@ -1,19 +1,25 @@
 package fr.vitrixxl.qbix;
 
+import android.app.DownloadManager;
 import android.app.NativeActivity;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 
-/** The NativeActivity, with what Android gives only to Java: a file picked in the system's file explorer, its bars and its dark mode. */
+/** The NativeActivity, with what Android gives only to Java: a file picked in the system's file explorer, its bars, its dark mode and its updates. */
 public class QbixActivity extends NativeActivity {
     private static final int PICK = 7;
+    private static final String APK = "application/vnd.android.package-archive";
     /** The file picked, empty when none was; null while the explorer is open. */
     private static volatile byte[] picked;
     /** What the system's bars and the notch cover of each side of the window (left, top, right, bottom), in pixels. */
@@ -46,6 +52,51 @@ public class QbixActivity extends NativeActivity {
             WindowInsetsController bars = getWindow().getInsetsController();
             if (bars != null) bars.setSystemBarsAppearance((top ? status : 0) | (foot ? buttons : 0), status | buttons);
         });
+    }
+
+    private File apk() {
+        return new File(getExternalFilesDir(null), "qbix.apk");
+    }
+
+    /** The system's download of a build, told by its address: its number, its state, its bytes so far and in all; null when there is none. */
+    private long[] found(long build) {
+        try (Cursor c = getSystemService(DownloadManager.class).query(new DownloadManager.Query())) {
+            int url = c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI);
+            String[] names = {DownloadManager.COLUMN_ID, DownloadManager.COLUMN_STATUS, DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR, DownloadManager.COLUMN_TOTAL_SIZE_BYTES};
+            while (c.moveToNext()) {
+                if (!c.getString(url).endsWith("?" + build)) continue;
+                long[] found = new long[names.length];
+                for (int i = 0; i < names.length; i++) found[i] = c.getLong(c.getColumnIndexOrThrow(names[i]));
+                return found;
+            }
+            return null;
+        }
+    }
+
+    /** How much of a build is on the phone, in hundredths: 100 once its file can be installed, -1 when it has to be downloaded. */
+    public int downloaded(long build) {
+        long[] d = found(build);
+        if (d == null || d[1] == DownloadManager.STATUS_FAILED) return -1;
+        if (d[1] != DownloadManager.STATUS_SUCCESSFUL) return d[3] > 0 ? (int) Math.min(99, 100 * d[2] / d[3]) : 0;
+        // The file may have been deleted since, or be another build's: it says itself what it is.
+        PackageInfo file = getPackageManager().getPackageArchiveInfo(apk().getPath(), 0);
+        return file != null && file.getLongVersionCode() >= build ? 100 : -1;
+    }
+
+    /** Asks the system for a build; what it had of others goes first, which it would keep under other names. */
+    public void download(String url, long build) {
+        DownloadManager downloads = getSystemService(DownloadManager.class);
+        try (Cursor c = downloads.query(new DownloadManager.Query())) {
+            while (c.moveToNext()) downloads.remove(c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)));
+        }
+        apk().delete();
+        downloads.enqueue(new DownloadManager.Request(Uri.parse(url + "?" + build)).setMimeType(APK).setDestinationInExternalFilesDir(this, null, "qbix.apk"));
+    }
+
+    /** Shows the system's installer a build downloaded. */
+    public void install(long build) {
+        Uri file = getSystemService(DownloadManager.class).getUriForDownloadedFile(found(build)[0]);
+        startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(file, APK).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION));
     }
 
     /** Opens the explorer; the app then asks take() until it answers. */

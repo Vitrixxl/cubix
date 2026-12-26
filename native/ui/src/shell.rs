@@ -54,6 +54,14 @@ pub struct Motion {
     pub menu_open: bool,
 }
 
+/// The toast: its text, how far what it tells of is (in hundredths, as it goes on) and, if it has a button, its name and
+/// what it does.
+pub struct Told<M> {
+    pub text: String,
+    pub share: Option<u8>,
+    pub action: Option<(String, M)>,
+}
+
 pub struct Frame<'a, M> {
     pub section: Section,
     pub view: View<'a, M>,
@@ -61,8 +69,7 @@ pub struct Frame<'a, M> {
     pub turn: &'a Turn,
     pub motion: Motion,
     pub phone: bool,
-    /// The toast's text and, if it has a button, its name and what it does.
-    pub toast: Option<(String, Option<(String, M)>)>,
+    pub toast: Option<Told<M>>,
     /// What sends it away.
     pub toast_close: M,
     pub go: fn(Section) -> M,
@@ -189,7 +196,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     // A desktop's drawer, as a dialog over the page; a phone's, and its menus, rise over it.
     let (mut opened, mut sheet, mut pages_list) = (None, None, None);
     // What the app has to say, gone with the rest while a solve runs.
-    let mut note = toast.filter(|_| motion.toast > 0.002 && a > 0.02).map(|(text, action)| Note { text, action, close: toast_close });
+    let mut note = toast.filter(|_| motion.toast > 0.002 && a > 0.02).map(|told| Note { told, close: toast_close });
     let telling = motion.toast.clamp(0.0, 1.0) * a;
     if solo {
         stand.draw(ui.painter(), window, &block, 0.0, turn.fresh());
@@ -653,18 +660,20 @@ fn scrim(ui: &mut Ui, window: Rect, alpha: f32, id: egui::Id) -> bool {
 /// What the app has to say for a moment, in the room given: flat on what is there, never over what is read. Its words,
 /// its button if it has one, and a cross that sends it away.
 struct Note<M> {
-    text: String,
-    action: Option<(String, M)>,
+    told: Told<M>,
     close: M,
 }
 
 impl<M: Clone> Note<M> {
     const CROSS: f32 = 40.0;
+    /// The room of "100 %".
+    const SHARE: f32 = 48.0;
 
     /// How wide it is on one line.
     fn width(&self, ui: &Ui) -> f32 {
         let of = |s: &str, weight: u16| crate::press::galley(ui, s.to_string(), 15.0, weight, ink(), f32::INFINITY).size().x;
-        of(&self.text, 500) + self.action.as_ref().map_or(0.0, |(name, _)| of(name, 600) + 28.0 + 14.0) + 8.0 + Self::CROSS
+        let end = match &self.told { Told { share: Some(_), .. } => Self::SHARE + 14.0, Told { action: Some((name, _)), .. } => of(name, 600) + 28.0 + 14.0, _ => 0.0 };
+        of(&self.told.text, 500) + end + 8.0 + Self::CROSS
     }
 
     /// Drawn `k` of the way in: against the right of `r`, or, on a phone, its words from the left.
@@ -682,15 +691,24 @@ impl<M: Clone> Note<M> {
         let cross = place(Self::CROSS, 40.0, 8.0);
         let shut = press(Look::Ghost, vec![Bit::Icon(icon::CLOSE, 18.0, fade(ink(), k))]).padding(0.0, 0.0).opacity(k).enabled(on).id("note-close").show_at(ui, cross);
         if kit::hint(shut, t("Close")).clicked() { out.push(self.close) }
-        if let Some((name, m)) = self.action {
+        let Told { text, share, action } = self.told;
+        if let Some(share) = share {
+            let at = place(Self::SHARE, 38.0, 14.0);
+            crate::press::label_at(ui.painter(), at.right_center(), egui::Align2::RIGHT_CENTER, &format!("{share} %"), 15.0, 600, fade(ink(), k));
+        } else if let Some((name, m)) = action {
             let w = crate::press::galley(ui, name.clone(), 15.0, 600, ink(), f32::INFINITY).size().x + 28.0;
             if press(Look::Soft, vec![Bit::Text(name, 15.0, 600, fade(ink(), k))]).padding(0.0, 0.0).opacity(k).enabled(on).id("note-action").show_at(ui, place(w, 38.0, 14.0)).clicked() { out.push(m) }
         }
         // Long words take a second line, smaller.
         let room = x - r.left();
-        let mut words = crate::press::galley(ui, self.text.clone(), 15.0, 500, fade(ink(), k), room);
-        if words.rows.len() > 1 { words = crate::press::galley(ui, self.text, 13.5, 500, fade(ink(), k), room) }
-        ui.painter().galley(pos2(r.left(), r.center().y - words.size().y / 2.0), words, egui::Color32::WHITE);
+        let mut words = crate::press::galley(ui, text.clone(), 15.0, 500, fade(ink(), k), room);
+        if words.rows.len() > 1 { words = crate::press::galley(ui, text, 13.5, 500, fade(ink(), k), room) }
+        // What goes on has its bar under its words.
+        let under = if share.is_some() { 12.0 } else { 0.0 };
+        let top = r.center().y - (words.size().y + under) / 2.0;
+        let bar = Rect::from_min_size(pos2(r.left(), top + words.size().y + under - 4.0), vec2(room, 4.0));
+        ui.painter().galley(pos2(r.left(), top), words, egui::Color32::WHITE);
+        if let Some(share) = share { area(ui, bar, bar, |ui| ui.scope(|ui| { ui.set_opacity(k); kit::bar(ui, f32::from(share) / 100.0, acc(), 4.0) })); }
     }
 }
 
