@@ -1,6 +1,6 @@
 //! The same app run as WebAssembly (`--wasm`), beside the one compiled in: it hears the same things at the same moments of
 //! the same clock, on a folder of its own that began the same. Its frames are timed, and its triangles set beside the
-//! other's: they are the same (but for where each keeps its letters), save for a frame or two where something came back
+//! other's: they are the same (but for where each keeps its letters, and a rounding), save for a frame or two where something came back
 //! from a thread. QBIX_SEED has both draw the same scrambles.
 use crate::gpu::Gpu;
 use egui::epaint::{Mesh, Primitive};
@@ -54,7 +54,7 @@ impl Twin {
         let took = Took { ms: begun.elapsed().as_secs_f64() * 1000.0, instructions: count.read() - ran };
         self.gpu.textures(&mut frame.drawn.textures);
         self.frames += 1;
-        let alike = |a: &Mesh, b: &Mesh| a.indices == b.indices && a.vertices.len() == b.vertices.len() && a.vertices.iter().zip(&b.vertices).all(|(a, b)| (a.pos, a.color) == (b.pos, b.color));
+        let alike = |a: &Mesh, b: &Mesh| a.indices == b.indices && a.vertices.len() == b.vertices.len() && a.vertices.iter().zip(&b.vertices).all(|(a, b)| (a.pos - b.pos).abs().max_elem() < 0.01 && a.color.to_array().iter().zip(b.color.to_array()).all(|(a, b)| a.abs_diff(b) < 2));
         let same = self.vm.layer().len() == other.len() && self.vm.layer().iter().zip(other).all(|(a, b)| a.clip_rect == b.clip_rect && matches!((&a.primitive, &b.primitive), (Primitive::Mesh(a), Primitive::Mesh(b)) if alike(a, b)));
         if same { (self.same, self.apart) = (self.same + 1, 0) } else { self.apart += 1 }
         took

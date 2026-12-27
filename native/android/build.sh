@@ -21,12 +21,14 @@ out=$tgt/android
 code=${QBIX_BUILD:-$(( $(git log -1 --format=%ct -- .) / 60 ))}
 if [ $play ]; then unset QBIX_BUILD; else export QBIX_BUILD=$code; fi
 lib=qbixhost
+# The site's app runs the builds that come after it as WebAssembly (vm/), without the system's installer; Play brings its own.
+vm="--features vm"; [ $play ] && vm=
 rm -rf $out && mkdir -p $out/lib
 sed "s/android:value=\"qbix\"/android:value=\"$lib\"/" android/AndroidManifest.xml | if [ $play ]; then grep -v REQUEST_INSTALL_PACKAGES; else cat; fi > $out/AndroidManifest.xml
 build() { # target abi clang
   t=$1; up=$(echo "$t" | tr a-z- A-Z_)
   export CC_$(echo "$t" | tr - _)=$NDK/${3}30-clang AR_$(echo "$t" | tr - _)=$NDK/llvm-ar CARGO_TARGET_${up}_LINKER=$NDK/${3}30-clang
-  cargo build --release -p qbix-host --lib --target "$t"
+  cargo build --release -p qbix-host --lib $vm --target "$t"
   mkdir -p $out/lib/$2 && cp $tgt/$t/release/lib$lib.so $out/lib/$2/
   "$NDK/llvm-strip" $out/lib/$2/lib$lib.so
 }
