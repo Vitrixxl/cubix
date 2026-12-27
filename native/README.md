@@ -20,6 +20,8 @@ on wgpu, drawn by the app itself, no web view. It talks to the same API as the w
   and what belongs together melts into one shape; `block.rs`: the colour the page stands on; Onest, no glow), the 3D cube and the case diagrams (the other puzzles', `assets/cases`, embedded by `build.rs` as shapes, a hundredth of
   their pixels' weight), the icons (Lucide's font cut to those of `icon.rs`, `bun desktop/scripts/cut-icons.ts`), the Bluetooth radio (btleplug, desktop only).
 - `bench/`: the workshop's tool, in nothing that ships (below).
+- `guest/`: the app (`ui/`, `core/`) as WebAssembly, which a phone downloads instead of an APK; `vm/`: what runs it there
+  (« Updates without the installer », below).
 - `host/`: the app in a window of its own (winit, egui-winit, egui-wgpu), on the desktop and as Android's
   NativeActivity; the desktop binary is `qbix`.
 - `core/data/`: the methods and the guides exported from `src/` (`bun native/core/data/export-methods.ts`,
@@ -61,6 +63,40 @@ a line to its `screens` with a new screen.
 `bun scripts/weigh.ts` weighs what the app, or the site, puts on the network: a proxy that counts each request's bytes, and
 can play a slow line. Point a copy of a `qbix.json` at its port.
 
+## Updates without the installer
+
+The app is compiled twice from the same code: into the host, for the processor, which is what is installed; and to
+WebAssembly (`guest/build.sh`), which the site offers beside the APK. An installed app that finds a newer one there fetches
+it (4 MB), checks its signature, has wasmtime compile it for the phone's processor while the person goes on, and says so: a
+press, and it is in the other's place, in the same window; left alone, it is the one that opens the next time. No installer,
+no question of the system's.
+
+- **What is native stays so.** The network, the device (`ui/src/system.rs`) and what keeps a processor busy for long
+  (`core/src/heavy.rs`: random states solved, the steps' searches; the cases' pictures) are the host's own code, asked for by
+  name with bytes both ways (`core/src/host.rs`, `core/src/wire.rs`). A name the host does not know has no answer, and the
+  app does the work itself: a name is never given another meaning, its next version gets another one (`crosses/2`).
+- **A frame** crosses in `ui/src/frame.rs`: what the window heard goes in, triangles come out, copied straight from the app's
+  memory. It takes about a quarter longer than the app compiled in, and draws the same pixels: `qbix-bench --wasm
+  target/app.wasm "…"` runs both side by side, times them and compares them. Run it after a change of either file.
+- **Its threads** are the system's (wasm32-wasip1-threads), over one shared memory; its files are its folder's, and nothing
+  else's (`vm/src/wasi.rs`).
+- **When it fails** (a panic, a file that does not open, three starts that did not last), the app compiled in takes its place
+  back in the same window, and that build is neither run nor fetched again (`vm/src/updates.rs`).
+- **When an APK is needed all the same**: a change of the host itself (`host/`, `vm/`, the Java, a permission), or of what the
+  two say to each other: raise `VERSION` in `ui/src/frame.rs`, and the apps installed before go back to the APK for that build.
+  Every deployment ships both, so a new phone starts on the compiled one.
+- **The key** is `~/.local/share/qbix-toolchain/ota.pem`; its public half, `vm/ota.pub`, is in every installed app. Copy it to
+  each machine that deploys and keep it safe: without it a deployment only offers the APK.
+
+```sh
+guest/build.sh                       # → target/app.wasm (rustup target add wasm32-wasip1-threads, in ~/.local/share/qbix-toolchain)
+QBIX_WASM=target/app.wasm cargo run --release -p qbix-host --features vm    # the desktop's window on it
+```
+
+The site's Android app has `vm`; the Play Store's does not for now (its rules allow code run by a virtual machine), nor does
+the desktop's, built where it runs. An iPhone lets no app compile: wasmtime's interpreter (Pulley) would run it there, far
+slower.
+
 ## Android
 
 ```sh
@@ -73,6 +109,6 @@ adb install -r target/qbix.apk
 A NativeActivity, no Java. The script uses a Rust toolchain with the Android targets and a JDK kept in
 `~/.local/share/qbix-toolchain` (apart from the system's), the SDK and NDK of `~/Android/Sdk`, and signs with a debug key.
 The site offers a phone the arm64 APK, half the weight; `qbix.apk` runs on any processor, and the apps installed before the
-other existed update to it. The site's APK installs its own updates; the Play build has neither the build number nor the permission to install, so
+other existed update to it. The site's APK runs its updates as they come (above), and installs those it cannot; the Play build has neither the build number nor the permission to install, so
 Play brings them. It is signed with the upload key `upload.keystore` of that folder (its password in `upload.pass`),
 made on the first run: keep a copy of both, Play knows the app's uploads by it.
