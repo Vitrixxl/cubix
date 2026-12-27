@@ -138,7 +138,7 @@ impl Page {
                 }
                 Err(e) => self.error = Some(e.message()),
             },
-            Msg::Pick => return Task::perform(crate::ctx::spawn(crate::ctx::pick_file), Msg::Picked),
+            Msg::Pick => return Task::perform(crate::ctx::spawn(crate::system::pick_file), Msg::Picked),
             Msg::Picked(Some((_, bytes))) => return Self::import(ctx, move || Ok(bytes)),
             Msg::Picked(None) => {}
             Msg::Read(Ok(import)) => {
@@ -272,7 +272,7 @@ impl Page {
                     kit::line(t("Version")).sub(t("A new version is available")).right(|ui| if kit::button(Look::Primary, None, t(u.action()), true).show(ui).clicked() { out.push(Msg::Update) }).show(ui);
                 } else {
                     // A served build says when it was made: what tells two of them apart.
-                    let build = crate::ctx::build();
+                    let build = crate::system::build();
                     let made = if build > 0 { format!("{} · {}", env!("CARGO_PKG_VERSION"), qbix_core::date::with_time(build as i64 * 60_000)) } else { env!("CARGO_PKG_VERSION").to_string() };
                     kit::line(t("Version")).value(made).show(ui);
                 }

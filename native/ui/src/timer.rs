@@ -316,7 +316,7 @@ impl Page {
         if let Some(stop) = self.timer.tick(now) { task = self.stopped(stop, ctx) }
         // The inspection's alerts: a beep at 8 seconds, another at 12 (WCA regulation A3a2).
         let due = self.timer.inspection_elapsed(now).map_or(0, |gone| if gone.as_secs() >= 12 { 2 } else if gone.as_secs() >= 8 { 1 } else { 0 });
-        if due > self.beeped { crate::ctx::beep() }
+        if due > self.beeped { crate::system::beep() }
         self.beeped = due;
         self.keep_round(ctx);
         self.follow();

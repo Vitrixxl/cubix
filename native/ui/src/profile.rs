@@ -404,12 +404,12 @@ impl Page {
                 self.busy = false;
                 match r {
                     Ok(s) => {
-                        self.unopened = !crate::ctx::open_page(&account::app_page(&ctx.store.settings.server, &s.code, &look()));
+                        self.unopened = !crate::system::open_page(&account::app_page(&ctx.store.settings.server, &s.code, &look()));
                         let (api, code, given_up) = (ctx.api(), s.code.clone(), Arc::new(AtomicBool::new(false)));
                         self.web = Some((s.code, given_up.clone()));
                         // Its page has shown that it is done, and goes, once its session is here.
                         return Task::perform(spawn(move || {
-                            let r = account::app_wait(&api, &code, &given_up).inspect(|auth| if auth.is_some() { crate::ctx::close_page() });
+                            let r = account::app_wait(&api, &code, &given_up).inspect(|auth| if auth.is_some() { crate::system::close_page() });
                             (code, r)
                         }), |(code, r)| Msg::WebEnded(code, r));
                     }
@@ -1018,7 +1018,7 @@ impl Page {
                 continue;
             }
             let begins = Closing::begins(ui);
-            let over = ui.rect_contains_pointer(rect) && !crate::ctx::android();
+            let over = ui.rect_contains_pointer(rect) && !crate::system::android();
             let (h, p) = crate::press::springs(ui, response.id, over, response.is_pointer_button_down_on());
             let rect = rect.translate(vec2(0.0, closing.shift(row)));
             let seen = closing.seen(row);

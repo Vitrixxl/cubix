@@ -29,6 +29,15 @@ pub fn hold() {
     HELD.store(0, Ordering::Relaxed);
 }
 
+/// How far the clock held has gone, in nanoseconds, if it is held: for another one to be held there (`hold_at`).
+pub fn held() -> Option<u64> { Some(HELD.load(Ordering::Relaxed)).filter(|gone| *gone != FREE) }
+
+/// Holds the clock where another one is.
+pub fn hold_at(gone: u64) {
+    SINCE.get_or_init(Instant::now);
+    HELD.store(gone, Ordering::Relaxed);
+}
+
 /// Runs `f` as of a moment just gone: what a press does counts from when it was made, not from the frame that answers it.
 pub fn at<R>(moment: Instant, f: impl FnOnce() -> R) -> R {
     let before = AT.replace(Some(moment.min(now())));

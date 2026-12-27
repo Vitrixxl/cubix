@@ -1,7 +1,11 @@
 //! The host: the app (native/ui) in a window of its own. winit gives the window, touch and keys, egui-winit turns
 //! them into egui's input, the app draws its frame, egui-wgpu puts it on the GPU. What the stores ship.
-use egui::ViewportId;
-use egui::epaint::{ClippedShape, Shape};
+mod program;
+
+use egui::{TextureId, ViewportId};
+use program::{Program, Shown};
+use qbix_ui::engine::Given;
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,13 +24,18 @@ const PACE: Duration = Duration::from_millis(8);
 /// The least between two frames of a window that nobody sees: its time still counts, what it does comes to an end.
 const UNSEEN: Duration = Duration::from_secs(1);
 
-/// A frame asked for, from any thread (the app's work coming back), after a delay.
+/// What is asked of the window from any thread.
 #[derive(Debug)]
-pub struct Wake(Duration);
+pub enum Wake {
+    /// A frame, after a delay (the app's work coming back).
+    Frame(Duration),
+    /// The newer build that came is to take the app's place.
+    #[cfg(feature = "vm")]
+    Renew,
+}
 
 struct Host {
-    app: qbix_ui::App,
-    egui: egui::Context,
+    app: Program,
     painter: egui_wgpu::winit::Painter,
     window: Option<(Arc<Window>, egui_winit::State)>,
     repaint_at: Option<Instant>,
@@ -34,14 +43,14 @@ struct Host {
     shown: bool,
     /// When each of the events the next frame is given came.
     came: Vec<Instant>,
-    /// What the screen shows, its pixels to a point, when nothing of it moves: the same picture is not painted again.
-    still: Option<(Vec<ClippedShape>, f32)>,
     /// The next frame was asked for here: one that the system asks for is painted, whatever it shows.
     asked: bool,
     /// Until when a pointer that only moves waits for its frame.
     paced: Instant,
     /// The pictures (letters, faces) that the GPU does not have yet: a frame may have no surface to go to.
     textures: egui::TexturesDelta,
+    /// Those that it has: another app's take their place.
+    known: HashSet<TextureId>,
     /// The last frame painted never got to the screen.
     missed: Arc<AtomicBool>,
     /// Tells the app what winit does not of the system: its dark mode, what its bars cover of the window.
@@ -78,17 +87,6 @@ fn script() -> Vec<(f64, egui::Event)> {
     out
 }
 
-/// Whether two shapes are the same picture. What the app keeps from a frame to the next (its texts, its triangles) is
-/// told by where it is kept, without looking at it.
-fn same(a: &Shape, b: &Shape) -> bool {
-    match (a, b) {
-        (Shape::Vec(a), Shape::Vec(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
-        (Shape::Mesh(a), Shape::Mesh(b)) => Arc::ptr_eq(a, b),
-        (Shape::Text(a), Shape::Text(b)) => Arc::ptr_eq(&a.galley, &b.galley) && (a.pos, a.fallback_color, a.override_text_color, a.opacity_factor, a.angle, a.underline) == (b.pos, b.fallback_color, b.override_text_color, b.opacity_factor, b.angle, b.underline),
-        _ => a == b,
-    }
-}
-
 impl Host {
     fn redraw(&mut self) {
         let Some((window, state)) = &mut self.window else { return };
@@ -99,33 +97,27 @@ impl Host {
         let now = self.started.elapsed().as_secs_f64();
         while self.script.first().is_some_and(|s| s.0 <= now) { raw.events.push(self.script.remove(0).1) }
         self.came.resize(raw.events.len(), begun);
-        self.app.came(std::mem::take(&mut self.came));
-        let app = &mut self.app;
-        let full = self.egui.run_ui(raw, |ui| app.ui(ui));
-        state.handle_platform_output(window, full.platform_output);
-        self.textures.append(full.textures_delta);
-        // The pictures of the window the app asked for: this frame is painted, whatever the screen shows.
-        let kept: Vec<_> = full.viewport_output.get(&ROOT).into_iter().flat_map(|v| &v.commands).filter_map(|c| if let egui::ViewportCommand::Screenshot(to) = c { Some(to.clone()) } else { None }).collect();
-        let (shapes, ppp, moves) = (full.shapes, full.pixels_per_point, self.app.moving());
-        let asked = std::mem::take(&mut self.asked);
-        let as_was = asked && !moves && kept.is_empty() && self.textures.is_empty() && self.still.as_ref().is_some_and(|(s, p)| *p == ppp && s.len() == shapes.len() && s.iter().zip(&shapes).all(|(a, b)| (a.clip_rect, a.transform_after_tessellation) == (b.clip_rect, b.transform_after_tessellation) && same(&a.shape, &b.shape)));
+        let given = Given { raw, came: std::mem::take(&mut self.came), seen: self.shown, may_stay: std::mem::take(&mut self.asked) && self.textures.is_empty() };
+        let Some(Shown { pixels_per_point, triangles, textures, platform, next, pictures }) = self.app.frame(given) else { return self.renewed() };
+        state.handle_platform_output(window, platform);
+        self.known.extend(textures.set.keys());
+        for id in &textures.free { self.known.remove(id); }
+        self.textures.append(textures);
         let least = if !self.shown {
             UNSEEN
-        } else if as_was {
-            PACE
-        } else {
-            self.still = (!moves).then(|| (shapes.clone(), ppp));
-            let primitives = self.egui.tessellate(shapes, ppp);
-            self.painter.paint_and_update_textures(ROOT, ppp, [0.0, 0.0, 0.0, 1.0], &primitives, &mut self.textures, kept, window);
+        } else if let Some(triangles) = triangles {
+            self.painter.paint_and_update_textures(ROOT, pixels_per_point, [0.0, 0.0, 0.0, 1.0], triangles, &mut self.textures, pictures, window);
             if self.missed.swap(false, Ordering::Relaxed) {
-                self.still = None;
+                self.app.lost();
                 PACE
             } else {
                 Duration::ZERO
             }
+        } else {
+            PACE
         };
         self.paced = begun + least;
-        if let Some(delay) = full.viewport_output.get(&ROOT).map(|v| v.repaint_delay) { self.ask(begun, delay.max(least)) }
+        if let Some(delay) = next { self.ask(begun, delay.max(least)) }
         if !self.script.is_empty() { self.ask(begun, Duration::from_millis(16)) }
     }
 
@@ -137,6 +129,27 @@ impl Host {
             None => {}
         }
     }
+
+    /// Another app is in this one's place: the window is its own from its first frame.
+    fn renewed(&mut self) {
+        if let Some(state) = self.painter.render_state() {
+            let mut renderer = state.renderer.write();
+            for id in self.known.drain() { renderer.free_texture(&id) }
+        }
+        self.textures.clear();
+        self.came.clear();
+        if let Some((window, state)) = &mut self.window {
+            *state = Self::heard(&self.app, window);
+            Self::letters(state, &self.painter);
+        }
+        self.ask_now();
+    }
+
+    /// What turns the window's events into egui's, for the app that runs.
+    fn heard(app: &Program, window: &Arc<Window>) -> egui_winit::State { egui_winit::State::new(app.context().clone(), ROOT, window, Some(window.scale_factor() as f32), None, None) }
+
+    /// The letters' texture may grow as wide as the largest digits of a large screen need: full, it is made again.
+    fn letters(state: &mut egui_winit::State, painter: &egui_wgpu::winit::Painter) { if let Some(side) = painter.max_texture_side() { state.set_max_texture_side(side.min(4096)) } }
 
     fn ask_now(&mut self) {
         self.asked = true;
@@ -155,15 +168,15 @@ impl ApplicationHandler<Wake> for Host {
                 #[cfg(target_os = "linux")]
                 let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(attributes, "qbix", "qbix");
                 let window = Arc::new(event_loop.create_window(attributes).expect("a window"));
-                let state = egui_winit::State::new(self.egui.clone(), ROOT, &window, Some(window.scale_factor() as f32), None, None);
+                let state = Self::heard(&self.app, &window);
                 self.window = Some((window.clone(), state));
                 window
             }
         };
         pollster::block_on(self.painter.set_window(ROOT, Some(window.clone()))).expect("a GPU surface");
-        // The letters' texture may grow as wide as the largest digits of a large screen need: full, it is made again.
-        if let (Some((_, state)), Some(side)) = (&mut self.window, self.painter.max_texture_side()) { state.set_max_texture_side(side.min(4096)) }
-        (self.shown, self.still) = (true, None);
+        if let Some((_, state)) = &mut self.window { Self::letters(state, &self.painter) }
+        self.shown = true;
+        self.app.lost();
         (self.system)();
         window.request_redraw();
     }
@@ -175,7 +188,13 @@ impl ApplicationHandler<Wake> for Host {
         let _ = pollster::block_on(self.painter.set_window(ROOT, None));
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, wake: Wake) { self.ask(Instant::now(), wake.0) }
+    fn user_event(&mut self, _: &ActiveEventLoop, wake: Wake) {
+        match wake {
+            Wake::Frame(delay) => self.ask(Instant::now(), delay),
+            #[cfg(feature = "vm")]
+            Wake::Renew => if self.app.renew() { self.renewed() },
+        }
+    }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let at = made();
@@ -198,7 +217,7 @@ impl ApplicationHandler<Wake> for Host {
         }
         // Only the pointer and the keys leave the window as it is on the screen: the rest paints it again.
         let moves = matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::Touch(winit::event::Touch { phase: winit::event::TouchPhase::Moved, .. }));
-        if !moves && !matches!(event, WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::Touch(_) | WindowEvent::KeyboardInput { .. } | WindowEvent::ModifiersChanged(_)) { self.still = None }
+        if !moves && !matches!(event, WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::Touch(_) | WindowEvent::KeyboardInput { .. } | WindowEvent::ModifiersChanged(_)) { self.app.lost() }
         let Some((window, state)) = &mut self.window else { return };
         let repaint = state.on_window_event(window, &event).repaint;
         self.came.resize(state.egui_input().events.len(), at);
@@ -228,16 +247,8 @@ fn made() -> Instant {
 
 /// The app's life, `system` telling it what winit does not of the system (`Host`).
 pub fn run(event_loop: EventLoop<Wake>, system: impl Fn() + 'static) {
-    // What the app opens on is read while the GPU gets ready.
-    qbix_ui::begin();
-    let egui = egui::Context::default();
-    // The app's threads ask for frames through egui; the loop hears them as `Wake`. A frame's own are in what it gives.
     let proxy: EventLoopProxy<Wake> = event_loop.create_proxy();
-    let here = std::thread::current().id();
     let again = proxy.clone();
-    egui.set_request_repaint_callback(move |info| {
-        if std::thread::current().id() != here { let _ = proxy.send_event(Wake(info.delay)); }
-    });
     // One frame waiting for the screen and no more: what is pressed shows on the next one.
     let mut config = egui_wgpu::WgpuConfiguration::default().with_surface_config(egui_wgpu::SurfaceConfig::LOW_LATENCY);
     // A frame that found no surface is painted again, at once when the surface only had to be made anew.
@@ -247,15 +258,17 @@ pub fn run(event_loop: EventLoop<Wake>, system: impl Fn() + 'static) {
         move |status| {
             missed.store(true, Ordering::Relaxed);
             let then = usual(status);
-            if !matches!(then, egui_wgpu::SurfaceErrorAction::SkipFrame) { let _ = again.send_event(Wake(Duration::ZERO)); }
+            if !matches!(then, egui_wgpu::SurfaceErrorAction::SkipFrame) { let _ = again.send_event(Wake::Frame(Duration::ZERO)); }
             then
         }
     });
-    let painter = pollster::block_on(egui_wgpu::winit::Painter::new(egui.clone(), config, false, Default::default()));
+    let app = Program::new(proxy);
+    let painter = pollster::block_on(egui_wgpu::winit::Painter::new(app.context().clone(), config, false, Default::default()));
     let now = Instant::now();
-    let mut host = Host { app: qbix_ui::App::new(), egui, painter, window: None, repaint_at: None, shown: true, came: vec![], still: None, asked: false, paced: now, textures: Default::default(), missed, system: Box::new(system), script: script(), started: now };
+    let mut host = Host { app, painter, window: None, repaint_at: None, shown: true, came: vec![], asked: false, paced: now, textures: Default::default(), known: HashSet::new(), missed, system: Box::new(system), script: script(), started: now };
     event_loop.run_app(&mut host).expect("the event loop runs");
     host.textures.clear();
+    host.app.close();
 }
 
 /// The Android app's entry: the app's files in its private folder.
@@ -273,13 +286,13 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         // SAFETY: two NUL-terminated strings that live through the call; 6 is ANDROID_LOG_ERROR.
         unsafe { __android_log_write(6, c"qbix".as_ptr(), text.as_ptr()) };
     }));
-    qbix_ui::set_activity(app.activity_as_ptr() as usize);
+    qbix_ui::system::set_activity(app.activity_as_ptr() as usize);
     if let Some(dir) = app.internal_data_path() {
         // SAFETY: set once, before any other thread starts.
         unsafe { std::env::set_var("QBIX_DATA_DIR", dir) };
     }
     // The system's dark mode and its bars: asked again when the settings change (winit tells it as the scale's), when the
     // window does and on coming back.
-    qbix_ui::read_system();
-    run(EventLoop::with_user_event().with_android_app(app).build().expect("an event loop"), qbix_ui::read_system);
+    qbix_ui::system::read_system();
+    run(EventLoop::with_user_event().with_android_app(app).build().expect("an event loop"), qbix_ui::system::read_system);
 }

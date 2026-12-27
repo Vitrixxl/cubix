@@ -107,8 +107,8 @@ fn afloat<R>(ui: &mut Ui, rect: Rect, clip: Rect, f: impl FnOnce(&mut Ui) -> R) 
 /// nothing is pressed: Android's (its buttons, or the line of its gestures), the iPhone's as it says (its notch, its home
 /// line), a phone-sized window's margins.
 fn bars(ui: &Ui) -> (f32, f32) {
-    if crate::ctx::android() {
-        let [_, top, _, foot] = crate::ctx::bars(ui.ctx());
+    if crate::system::android() {
+        let [_, top, _, foot] = crate::system::bars(ui.ctx());
         return ((top + 8.0).max(40.0), if foot > 0.0 { foot + 8.0 } else { 18.0 })
     }
     let (whole, safe) = (ui.ctx().viewport_rect(), ui.ctx().content_rect());
@@ -118,7 +118,7 @@ fn bars(ui: &Ui) -> (f32, f32) {
 /// A wide window but for what Android's bars cover of it, on any of its sides: what is pressed keeps its margins from the
 /// buttons, and clears the rest.
 fn clear(ui: &Ui, window: Rect) -> Rect {
-    let [left, top, right, foot] = crate::ctx::bars(ui.ctx());
+    let [left, top, right, foot] = crate::system::bars(ui.ctx());
     let past = |bar: f32, margin: f32| (bar + 4.0 - margin).max(0.0);
     Rect::from_min_max(window.min + vec2(past(left, 40.0), past(top, if low(window) { 8.0 } else { 26.0 })), window.max - vec2(past(right, 40.0), foot))
 }
@@ -201,7 +201,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     if solo {
         stand.draw(ui.painter(), window, &block, 0.0, turn.fresh());
         block::set_start_room(ui, None);
-        let (top, bottom, sides) = if !phone { (if low(window) { 12.0 } else { 30.0 }, 24.0, 40.0) } else if crate::ctx::android() { (bars(ui).0, bars(ui).1 + 12.0, 20.0) } else { (12.0, 16.0, 20.0) };
+        let (top, bottom, sides) = if !phone { (if low(window) { 12.0 } else { 30.0 }, 24.0, 40.0) } else if crate::system::android() { (bars(ui).0, bars(ui).1 + 12.0, 20.0) } else { (12.0, 16.0, 20.0) };
         let room = if phone { window } else { clear(ui, window) };
         let rect = Rect::from_min_max(room.min + vec2(sides, top), room.max - vec2(sides, bottom));
         show(ui, rect, out);
@@ -366,7 +366,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
                 let r = if label.as_deref() == Some(name.as_str()) { r } else { kit::hint(r, name) };
                 if r.clicked() { out.push(go(s)) }
             }
-            if kit::hint(nav_button(ui, Rect::from_min_size(pos2(last, l.nav.top()), vec2(if whole { 50.0 } else { icon }, 44.0)), coffee.0, 21.0, 0.0, None, a), coffee.1).clicked() { crate::ctx::open_url(COFFEE); }
+            if kit::hint(nav_button(ui, Rect::from_min_size(pos2(last, l.nav.top()), vec2(if whole { 50.0 } else { icon }, 44.0)), coffee.0, 21.0, 0.0, None, a), coffee.1).clicked() { crate::system::open_url(COFFEE); }
         }) }
     }
     pen.end(Part::Foot);
@@ -397,7 +397,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     if let Some(d) = opened { drawer_dialog(ui, window, d, motion.drawer, out) }
     if let Some(o) = overlay { area(ui, window, window, |ui| o(ui, out)) }
     // The system's icons are read on what is under them: the page, its colour, or the sheet over them.
-    crate::ctx::system_icons(block::over(window.top() + 12.0, is_dark), if SHEET.get() { is_dark() } else { block::over(window.bottom() - 12.0, is_dark) });
+    crate::system::system_icons(block::over(window.top() + 12.0, is_dark), if SHEET.get() { is_dark() } else { block::over(window.bottom() - 12.0, is_dark) });
 }
 
 /// What is under the controls from `top` down, while its colour changes: `tone` of the page's.
@@ -523,7 +523,7 @@ fn sections<M>(ui: &mut Ui, section: Section, user: String, signed_in: bool, syn
     }
     ui.add_space(8.0);
     if press(Look::Primary, vec![Bit::Icon(icon::COFFEE, 20.0, on_acc()), Bit::Text(t("Buy me a coffee"), 16.0, 600, on_acc())]).width(W::Fill).height(54.0).spacing(10.0).id("menu-coffee").show(ui).clicked() {
-        crate::ctx::open_url(COFFEE);
+        crate::system::open_url(COFFEE);
     }
     ui.add_space(6.0);
 }
@@ -760,7 +760,7 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
         let id = spot("menu");
         let veil = ui.interact(window, id.with("scrim"), Sense::click()).clicked();
         if m > 0.5 { SHEET.set(true) }
-        let foot = if crate::ctx::android() { bars(ui).1 + 12.0 } else { 16.0 } + FOOT;
+        let foot = if crate::system::android() { bars(ui).1 + 12.0 } else { 16.0 } + FOOT;
         // Measured first: it rises from under the screen, whole, and leaves the same way.
         let (measured, most) = (grown(ui, id, Vec2::INFINITY).y, window.height() * 0.875 + FOOT);
         let h = measured.min(most);

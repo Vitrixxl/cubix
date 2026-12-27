@@ -381,15 +381,17 @@ fn named(token: &str) -> Option<usize> {
 }
 
 /// A scramble reaching a step's random state, as the solver writes it.
-pub fn scramble(s: &Spec, count: u32, rng: &mut Rng) -> String {
+pub fn scramble(s: &Spec, count: u32, rng: &mut Rng) -> String { crate::heavy::step(s, count, rng) }
+
+pub(crate) fn scramble_here(s: &Spec, count: u32, rng: &mut Rng) -> String {
     let st = pattern(s, count, rng);
-    let mut out = String::new();
-    scrambler::pattern(&st.edges, &st.eo, &st.corners, &st.co, &mut out);
-    out.trim().to_string()
+    crate::heavy::pattern(&st.edges, &st.eo, &st.corners, &st.co).trim().to_string()
 }
 
 /// Optimal solutions of the step, different pairs first (moves, slot names), written with white on U.
-pub fn solutions(scramble: &str, s: &Spec, limit: usize) -> Vec<(String, String)> {
+pub fn solutions(scramble: &str, s: &Spec, limit: usize) -> Vec<(String, String)> { crate::heavy::solutions(scramble, s, limit) }
+
+pub(crate) fn solutions_here(scramble: &str, s: &Spec, limit: usize) -> Vec<(String, String)> {
     if s.goal.is_empty() { return vec![] }
     let Some(st) = after(scramble) else { return vec![] };
     let sv = solver(s);
@@ -447,7 +449,9 @@ fn cross_solvers() -> &'static [Vec<(Solver, String)>; 3] {
 /// The shortest ways to a scramble's cross and `pairs` pairs, the shortest first: one for each of the four pairs, the
 /// three couples the soonest solved, or the one set of three. Among the ways as short to one or two pairs, the one with
 /// the fewest turns of the front and the back. Empty for a scramble of anything but face turns.
-pub fn crosses(scramble: &str, pairs: usize) -> Vec<Way> {
+pub fn crosses(scramble: &str, pairs: usize) -> Vec<Way> { crate::heavy::crosses(scramble, pairs) }
+
+pub(crate) fn crosses_here(scramble: &str, pairs: usize) -> Vec<Way> {
     let Some(st) = after(scramble) else { return vec![] };
     let (solvers, limit) = (&cross_solvers()[pairs - 1], [4, 3, 1][pairs - 1]);
     let cost = |path: &[usize]| path.iter().map(|&m| [0, 0, 0, 0, 1, 2][moves()[m].face]).sum::<u32>();

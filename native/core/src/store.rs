@@ -441,7 +441,7 @@ impl Store {
         let from = first(bytes, br#""solves":[{"#)? + 10;
         // Its end: from the file's, where little follows it.
         let to = from + bytes[from..].windows(11).rposition(|w| w == br#"],"learned""#)?;
-        let n = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+        let n = crate::host::cores();
         let mut cuts = vec![from];
         for i in 1..n {
             let at = from + (to - from) * i / n;

@@ -1,6 +1,7 @@
 //! The app on its clock, and what a script does to it.
 use crate::film::Film;
 use crate::gpu::Gpu;
+use crate::twin::{Took, Twin};
 use crate::{Options, allocated, fail};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, TouchPhase, Vec2, ViewportId, pos2, vec2};
 use std::time::{Duration, Instant};
@@ -28,6 +29,8 @@ struct Cost {
     triangles: f64,
     hand: f64,
     card: f64,
+    /// The whole frame of the app run as WebAssembly.
+    wasm: Option<Took>,
     /// Of the interface, then of the triangles.
     instructions: [u64; 2],
     allocations: u64,
@@ -54,6 +57,7 @@ pub struct Stage {
     film: Option<Film>,
     timed: Option<(String, Vec<Cost>)>,
     count: crate::count::Instructions,
+    twin: Option<Twin>,
 }
 
 /// An icon by its name in the app's list.
@@ -111,14 +115,14 @@ fn gather(shape: &Shape, clip: Rect, by: egui::emath::TSTransform, rank: usize, 
 }
 
 impl Stage {
-    pub fn new(o: Options) -> Self {
+    pub fn new(o: Options, twin: Option<Twin>) -> Self {
         qbix_core::clock::hold();
         let begun = Instant::now();
         let app = qbix_ui::App::new();
         let opened = begun.elapsed().as_secs_f64() * 1000.0;
         let gpu = Gpu::new();
         println!("app opened in {opened:.1} ms · {} · {}x{} {}", gpu.name(), o.size.x, o.size.y, if o.touch { "touched" } else { "pointed at" });
-        Self { app, egui: egui::Context::default(), gpu, o, now: 0.0, events: vec![], pointer: Pos2::ZERO, texts: vec![], covers: vec![], restless: true, primitives: vec![], film: None, timed: None, count: crate::count::Instructions::new() }
+        Self { app, egui: egui::Context::default(), gpu, o, now: 0.0, events: vec![], pointer: Pos2::ZERO, texts: vec![], covers: vec![], restless: true, primitives: vec![], film: None, timed: None, count: crate::count::Instructions::new(), twin }
     }
 
     fn pixels(&self) -> [u32; 2] { [(self.o.size.x * self.o.scale).round() as u32, (self.o.size.y * self.o.scale).round() as u32] }
@@ -129,6 +133,7 @@ impl Stage {
         self.now += dt as f64;
         let mut raw = egui::RawInput { time: Some(self.now), predicted_dt: dt, focused: true, max_texture_side: Some(4096), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.o.size)), events: std::mem::take(&mut self.events), ..Default::default() };
         raw.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.o.scale);
+        let heard = self.twin.as_ref().map(|_| raw.clone());
         let (before, ran) = (allocated(), self.count.read());
         let begun = Instant::now();
         let app = &mut self.app;
@@ -146,10 +151,11 @@ impl Stage {
         instructions[1] = self.count.read() - ran;
         let after = allocated();
         let sent = self.gpu.textures(&mut full.textures_delta);
+        let wasm = self.twin.as_mut().zip(heard).map(|(t, raw)| t.frame(raw, &self.primitives, &self.count));
         if self.timed.is_some() || self.film.is_some() {
             let [hand, card] = self.gpu.draw(&self.primitives, self.pixels(), self.o.scale);
             let vertices = self.primitives.iter().map(|p| if let egui::epaint::Primitive::Mesh(m) = &p.primitive { m.vertices.len() } else { 0 }).sum();
-            if let Some((_, costs)) = &mut self.timed { costs.push(Cost { ui, triangles, hand, card, instructions, allocations: after.0 - before.0, allocated: after.1 - before.1, vertices, shapes, sent }) }
+            if let Some((_, costs)) = &mut self.timed { costs.push(Cost { ui, triangles, hand, card, wasm, instructions, allocations: after.0 - before.0, allocated: after.1 - before.1, vertices, shapes, sent }) }
         }
         if self.film.is_some() {
             let picture = self.gpu.picture();
@@ -227,6 +233,7 @@ impl Stage {
         for step in script.split([';', '\n']).map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('#')) {
             self.step(step).map_err(|e| format!("{step}: {e}"))?;
         }
+        if let Some(t) = &self.twin { println!("{}", t.said()) }
         Ok(())
     }
 
@@ -341,6 +348,15 @@ impl Stage {
                 let path = self.o.out.join(format!("{rest}.png"));
                 self.shot().save(&path).map_err(|e| e.to_string())?;
                 println!("shot {}", path.display());
+                let (size, scale) = (self.pixels(), self.o.scale);
+                let own = self.gpu.picture();
+                if let Some(t) = &mut self.twin {
+                    let (path, picture) = (self.o.out.join(format!("{rest}-wasm.png")), t.picture(size, scale));
+                    picture.save(&path).map_err(|e| e.to_string())?;
+                    // A letter kept elsewhere in its picture may be told apart by a rounding.
+                    let far = own.pixels().zip(picture.pixels()).filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 3)).count();
+                    println!("shot {}: {far} pixels of {} are not the other's", path.display(), size[0] * size[1]);
+                }
             }
             "film" => {
                 let (name, every) = rest.split_once(' ').unwrap_or((rest, "0.05"));
@@ -430,6 +446,12 @@ fn report(name: &str, costs: &[Cost]) {
     println!("  triangles (ms)      {}", of(&|c| c.triangles));
     println!("  handed over (ms)    {}", of(&|c| c.hand));
     println!("  card (ms)           {}", of(&|c| c.card));
+    if costs.iter().all(|c| c.wasm.is_some()) {
+        println!("  as wasm, all (ms)   {}", of(&|c| c.wasm.as_ref().map_or(0.0, |w| w.ms)));
+        println!("  compiled in, all    {}", of(&|c| c.ui + c.triangles));
+        println!("  as wasm, instr. (k) {}", of(&|c| c.wasm.as_ref().map_or(0.0, |w| w.instructions as f64 / 1000.0)));
+        println!("  compiled in, instr. {}", of(&|c| (c.instructions[0] + c.instructions[1]) as f64 / 1000.0));
+    }
     println!("  instructions (k)    {}", of(&|c| c.instructions[0] as f64 / 1000.0));
     println!("  … for triangles     {}", of(&|c| c.instructions[1] as f64 / 1000.0));
     println!("  allocations         {}", of(&|c| c.allocations as f64));

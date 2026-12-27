@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "ui", "host", "bench"]
+members = ["core", "ui", "guest", "vm", "host", "bench"]
 
 [workspace.package]
 edition = "2024"
@@ -30,3 +30,6 @@ opt-level = 2
 # how long ago a touch or a key was made (`event_age`, in the mod.rs beside it), which times a solve.
 [patch.crates-io]
 android-activity = { path = "vendor/android-activity" }
+# parking_lot_core kept here (vendor/parking_lot_core, 0.9.12) for one: egui's locks wait for one another in the app run as
+# WebAssembly too (src/thread_parker/wasm_threads.rs), where it would end instead.
+parking_lot_core = { path = "vendor/parking_lot_core" }

@@ -142,7 +142,8 @@ fn plain(event: &str, time_ms: u64, penalty: Penalty, scramble: Option<String>, 
 
 /// "2023-10-05 12:00:00" in local time, or an RFC 3339 date.
 fn date(value: &str) -> Option<i64> {
-    use chrono::{Local, NaiveDateTime, TimeZone};
+    use crate::date::Local;
+    use chrono::{NaiveDateTime, TimeZone};
     let v = value.trim();
     for f in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S"] {
         if let Ok(d) = NaiveDateTime::parse_from_str(v, f) { return Local.from_local_datetime(&d).earliest().map(|t| t.timestamp_millis()) }

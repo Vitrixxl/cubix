@@ -55,9 +55,7 @@ pub fn practice(c: &Context, seed: u64) -> Option<String> {
         "half-turns" => random_moves(&faces_all, &["2"], if size == Some(2) { 15 } else { 30 }, &mut rng),
         "outer-turns" => random_moves(&faces_all, &["", "'", "2"], [0, 0, 11, 22, 40, 60, 80, 100][size?.min(7)], &mut rng),
         "edges-only" | "corners-only" => {
-            let mut out = String::new();
-            scrambler::orbit(kind == "corners-only", &mut rng, &mut out);
-            out.trim().to_string()
+            crate::heavy::orbit(kind == "corners-only", &mut rng).trim().to_string()
         }
         "last-layer" => format!("{} {} {}", case_setup("oll", &mut rng)?, case_setup("pll", &mut rng)?, rng.pick(&alg::AUFS)).trim().to_string(),
         "oll" | "pll" | "f2l" => format!("{} {}", case_setup(kind, &mut rng)?, rng.pick(&alg::AUFS)).trim().to_string(),

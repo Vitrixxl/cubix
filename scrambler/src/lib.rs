@@ -64,8 +64,9 @@ pub fn pattern(edges: &[u8], edge_twists: &[u8], corners: &[u8], corner_twists: 
 pub fn prepare() { cube::tables(); }
 
 /// The WebAssembly interface, without bindings: the caller seeds, writes its input at io(), calls, and reads the
-/// scramble back from io() (the call returns its length, -1 for an error).
-#[cfg(target_arch = "wasm32")]
+/// scramble back from io() (the call returns its length, -1 for an error). For the browser alone: within the app run as
+/// WebAssembly (native/guest) this is a library like any other.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod wasm {
     use super::*;
     use std::cell::RefCell;

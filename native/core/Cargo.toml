@@ -8,8 +8,11 @@ scrambler = { path = "../../scrambler" }
 serde.workspace = true
 serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-ureq = { version = "3", features = ["json"] }
-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
 # The long calls made on the socket (live.rs), gzipped both ways; ureq brings it already.
 flate2 = "1"
 aes = "0.8"
+
+# The network (net.rs), which the app run as WebAssembly has from its host.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+ureq = "3"
+tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }

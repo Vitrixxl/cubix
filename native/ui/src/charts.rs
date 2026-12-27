@@ -66,7 +66,7 @@ fn reading(ui: &Ui, id: Id, r: Rect) -> Option<Pos2> {
         held: Option<Pos2>,
     }
     let response = ui.interact(r, id, Sense::click());
-    if !crate::ctx::android() { return response.contains_pointer().then(|| ui.input(|i| i.pointer.hover_pos())).flatten() }
+    if !crate::system::android() { return response.contains_pointer().then(|| ui.input(|i| i.pointer.hover_pos())).flatten() }
     let key = id.with("finger");
     let mut f: Finger = ui.data(|d| d.get_temp(key)).unwrap_or_default();
     let (pressed, down, at) = ui.input(|i| (i.pointer.any_pressed(), i.pointer.any_down(), i.pointer.interact_pos()));
@@ -202,7 +202,7 @@ pub fn trend(ui: &mut Ui, t: &Trend, axis: bool, height: f32, said: impl Fn(usiz
         ui.painter().rect_filled(Rect::from_min_max(pos2(on.x - 0.5, r.top()), pos2(on.x + 0.5, r.bottom())), 0.0, line2());
         if now.height(x).is_some() { ui.painter().circle_filled(on, 4.5, ink()); }
         // Clear of the finger.
-        let y = if crate::ctx::android() { on.y.min(q.y - 34.0) } else { on.y };
+        let y = if crate::system::android() { on.y.min(q.y - 34.0) } else { on.y };
         (Rect::from_center_size(pos2(on.x, y), vec2(9.0, 9.0)), said(i))
     });
     tell(ui, id, told);

@@ -2,15 +2,13 @@
 //! each message tagged with its channel, and the API's own requests (`Sender::call`), which spares a poor line a
 //! connection for each. A thread holds it, reconnecting after a pause when it drops; the app sends through `Sender` and
 //! reads `Event`s.
+use crate::net::{Heard, Line, Said};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
-use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Message, WebSocket};
 
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -134,27 +132,18 @@ fn answer(message: &[u8]) -> Option<(u64, Answer)> {
 }
 
 impl Up {
-    fn message(self) -> Message {
+    fn said(self) -> Said {
         match self {
             Up::Call(text) if text.len() > 300 => {
                 let mut z = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
                 match z.write_all(text.as_bytes()).and_then(|_| z.finish()) {
-                    Ok(small) => Message::binary(small),
-                    Err(_) => Message::text(text),
+                    Ok(small) => Said::Binary(small),
+                    Err(_) => Said::Text(text),
                 }
             }
-            Up::Call(text) | Up::Text(text) => Message::text(text),
+            Up::Call(text) | Up::Text(text) => Said::Text(text),
         }
     }
-}
-
-fn timeout(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, d: Option<Duration>) {
-    let stream = match ws.get_mut() {
-        MaybeTlsStream::Plain(s) => s,
-        MaybeTlsStream::Rustls(s) => s.get_mut(),
-        _ => return,
-    };
-    let _ = stream.set_read_timeout(d);
 }
 
 /// A server that takes calls pings every 30 seconds: past this, nothing heard, the line is dead.
@@ -172,14 +161,14 @@ pub fn connect(server: &str, token: Option<String>, cursor: i64, events: impl Fn
     std::thread::spawn(move || {
         let mut pause = Duration::from_secs(1);
         loop {
-            match tungstenite::connect(&url) {
-                Ok((mut ws, _)) => {
+            match Line::open(&url) {
+                Some(mut line) => {
                     let auth = json!({ "channel": "live", "type": "auth", "token": link.token, "after": link.cursor.load(Ordering::Relaxed), "calls": 1 });
-                    if ws.send(Message::text(auth.to_string())).is_err() {
+                    if !line.say(Said::Text(auth.to_string())) {
                         std::thread::sleep(pause);
                         continue;
                     }
-                    timeout(&mut ws, Some(Duration::from_millis(40)));
+                    line.patience(Duration::from_millis(40));
                     // Messages sent while it was down are stale.
                     while rx.try_recv().is_ok() {}
                     let (mut takes_calls, mut heard, mut turn) = (false, Instant::now(), SystemTime::now());
@@ -187,17 +176,17 @@ pub fn connect(server: &str, token: Option<String>, cursor: i64, events: impl Fn
                         loop {
                             match rx.try_recv() {
                                 Ok(up) => {
-                                    if ws.send(up.message()).is_err() { break }
+                                    if !line.say(up.said()) { break }
                                 }
                                 Err(mpsc::TryRecvError::Empty) => break,
                                 Err(mpsc::TryRecvError::Disconnected) => break 'open false,
                             }
                         }
-                        let read = ws.read();
-                        if read.is_ok() { heard = Instant::now() }
-                        match read {
-                            Ok(Message::Text(t)) => {
-                                let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
+                        let said = line.hear();
+                        if !matches!(said, Heard::Nothing) { heard = Instant::now() }
+                        match said {
+                            Heard::Text(t) => {
+                                let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
                                 let ready = v["channel"] == "live" && v["type"] == "ready";
                                 // Not as soon as it opens: a session that ended is closed at once, each time.
                                 if ready { pause = Duration::from_secs(1) }
@@ -207,13 +196,11 @@ pub fn connect(server: &str, token: Option<String>, cursor: i64, events: impl Fn
                                 }
                                 if !events(if ready { Event::Ready(v) } else { Event::Message(v) }) { break 'open false }
                             }
-                            Ok(Message::Binary(b)) => {
+                            Heard::Binary(b) => {
                                 if let Some((id, a)) = answer(&b) && let Ok(mut c) = link.calls.lock() && let Some(to) = c.waiting.remove(&id) { let _ = to.send(a); }
                             }
-                            Ok(Message::Close(_)) => break true,
-                            Ok(_) => {}
-                            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-                            Err(_) => break true,
+                            Heard::Life | Heard::Nothing => {}
+                            Heard::Closed => break true,
                         }
                         let slept = turn.elapsed().is_ok_and(|t| t > ASLEEP);
                         turn = SystemTime::now();
@@ -226,7 +213,7 @@ pub fn connect(server: &str, token: Option<String>, cursor: i64, events: impl Fn
                     }
                     if !open || !events(Event::Closed) { return }
                 }
-                Err(_) => {
+                None => {
                     if !events(Event::Closed) { return }
                 }
             }
@@ -240,6 +227,8 @@ pub fn connect(server: &str, token: Option<String>, cursor: i64, events: impl Fn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpStream;
+    use tungstenite::{Message, WebSocket};
 
     /// A server that takes calls, for one test: `turn` answers each message of the app's.
     fn serve(turn: impl Fn(&mut WebSocket<TcpStream>, Value) -> bool + Send + 'static) -> String {

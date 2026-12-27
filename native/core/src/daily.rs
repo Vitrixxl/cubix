@@ -48,8 +48,7 @@ fn twists(count: usize, m: u8, s: &mut Seeded) -> Vec<u8> {
 /// The day's scramble of a puzzle.
 pub fn scramble(day: &str, event: &str) -> String {
     let mut s = Seeded::new(&format!("qbix-daily:{day}:{event}"));
-    let mut out = String::new();
-    if event == "333" {
+    let out = if event == "333" {
         let mut edges: Vec<u8> = (0..12).collect();
         shuffle(&mut edges, &mut s);
         let mut corners: Vec<u8> = (0..8).collect();
@@ -57,12 +56,12 @@ pub fn scramble(day: &str, event: &str) -> String {
         if odd(&edges) != odd(&corners) { edges.swap(0, 1) }
         let eo = twists(12, 2, &mut s);
         let co = twists(8, 3, &mut s);
-        scrambler::pattern(&edges, &eo, &corners, &co, &mut out);
+        crate::heavy::pattern(&edges, &eo, &corners, &co)
     } else {
         let a = s.below(4294967296.0);
         let b = s.below(4294967296.0);
-        scrambler::event(event, &mut scrambler::Rng::new(a << 32 | b), &mut out);
-    }
+        crate::heavy::event(event, &mut scrambler::Rng::new(a << 32 | b)).unwrap_or_default()
+    };
     out.trim().to_string()
 }
 

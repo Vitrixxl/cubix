@@ -193,7 +193,7 @@ impl<'a> Line<'a> {
         let card = Rect::from_min_max(egui::pos2(card.left(), top), egui::pos2(card.right(), rect.bottom() + pad));
         let (mut h, mut p) = (0.0, 0.0);
         let pressed = response.is_some_and(|response| {
-            (h, p) = press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
+            (h, p) = press::springs(ui, response.id, response.hovered() && !crate::system::android(), response.is_pointer_button_down_on());
             response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
         });
         // Under the content, drawn in the place kept for it.
@@ -606,7 +606,7 @@ pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<
     let mut pressed = None;
     for (i, ((name, on), r)) in items.iter().zip(&rects).enumerate() {
         let response = ui.interact(*r, id.with(i), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let (over, _) = crate::press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), false);
+        let (over, _) = crate::press::springs(ui, response.id, response.hovered() && !crate::system::android(), false);
         // Its name thickens as the thumb comes, and thins as it leaves.
         let on = *on as u8 as f32;
         let k = glide(ui.ctx(), response.id.with("on"), on, Some(on), crate::spring::Spring::quick).clamp(0.0, 1.0);
@@ -627,7 +627,7 @@ pub fn phone() -> bool { PHONE.load(std::sync::atomic::Ordering::Relaxed) }
 pub fn set_phone(on: bool) { PHONE.store(on, std::sync::atomic::Ordering::Relaxed) }
 
 /// Whether a finger presses, however wide the window is: a phone, a tablet, a computer whose screen was touched.
-pub fn touched(ui: &Ui) -> bool { crate::ctx::android() || cfg!(target_os = "ios") || ui.input(|i| i.has_touch_screen()) }
+pub fn touched(ui: &Ui) -> bool { crate::system::android() || cfg!(target_os = "ios") || ui.input(|i| i.has_touch_screen()) }
 /// What says how to time a solve, by what presses: a finger, or a key.
 pub fn pad_hint(ui: &Ui, phase: Phase) -> String {
     t(match (phase, touched(ui)) {
@@ -641,7 +641,7 @@ pub fn pad_hint(ui: &Ui, phase: Phase) -> String {
 }
 /// A tool of the page's bar: a quiet icon on the desktop, a filled square under the thumb on a phone.
 pub fn tool_look() -> Look { if phone() { Look::Soft } else { Look::Ghost } }
-pub fn tool_size() -> f32 { if phone() { 44.0 } else if crate::ctx::android() { 40.0 } else { 36.0 } }
+pub fn tool_size() -> f32 { if phone() { 44.0 } else if crate::system::android() { 40.0 } else { 36.0 } }
 
 /// A hairline across.
 pub fn rule(ui: &mut Ui) {
@@ -1188,7 +1188,7 @@ pub fn card_button(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, on: 
         add(ui)
     }).response.rect;
     let response = ui.interact(rect, id, Sense::click());
-    let (h, p) = crate::press::springs(ui, id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
+    let (h, p) = crate::press::springs(ui, id, response.hovered() && !crate::system::android(), response.is_pointer_button_down_on());
     let fill = if on { acc_tint2() } else { mix(sunken(), mix(track(), crate::theme::line2(), p), h.max(p)) };
     let (fill, _) = press::worn(ui, id, Look::Chip { on }, fill, [Color::TRANSPARENT; 3]);
     ui.painter().set(ground, egui::epaint::RectShape::filled(rect, crate::surface::radius(crate::shape::round(rect.height()).min(30.0)), fill));

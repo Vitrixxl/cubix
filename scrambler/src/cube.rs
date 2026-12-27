@@ -215,7 +215,7 @@ fn prune_table(na: usize, nb: usize, a: &[u16], b: &[u16], moves: usize) -> Vec<
 }
 
 /// Two halves of the work, each on a core of its own where there are threads.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
     std::thread::scope(|s| {
         let a = s.spawn(a);
@@ -224,7 +224,7 @@ fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, 
     })
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
 fn both<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) { (a(), b()) }
 
 fn build() -> Tables {

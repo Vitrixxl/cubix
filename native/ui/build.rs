@@ -55,6 +55,10 @@ impl Picture {
 }
 
 fn main() {
+    // `radio`: the platforms whose Bluetooth the app speaks to (src/ble.rs), a desktop's.
+    println!("cargo::rustc-check-cfg=cfg(radio)");
+    let of = |what: &str| std::env::var(what).unwrap_or_default();
+    if of("CARGO_CFG_TARGET_OS") != "android" && of("CARGO_CFG_TARGET_FAMILY") != "wasm" { println!("cargo::rustc-cfg=radio") }
     // Asked as it runs: a deployment's checkout, gone after it, shares what is compiled here.
     let dir = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../assets/cases");
     println!("cargo:rerun-if-changed={}", dir.display());

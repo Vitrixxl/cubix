@@ -10,13 +10,12 @@ mod block;
 mod challenges;
 mod charts;
 mod ctx;
-#[cfg(target_os = "android")]
-pub use ctx::{read_system, set_activity};
-pub use ctx::{as_android, set_bars};
 mod cube3d;
 mod devices;
 mod diagram;
 mod drawn;
+pub mod engine;
+pub mod frame;
 mod help;
 mod intro;
 mod icon;
@@ -35,6 +34,7 @@ mod settings;
 mod shape;
 mod surface;
 mod swap;
+pub mod system;
 mod task;
 mod theme;
 mod timer;
@@ -93,6 +93,8 @@ enum Message {
     ToastClose,
     /// The build the server offers.
     Latest(Option<u64>),
+    /// It came by itself, or could not: it is offered.
+    Came(u64),
     /// How far its download is, in hundredths.
     Fetched(u8),
     Installed(bool),
@@ -210,13 +212,6 @@ pub struct App {
     fine: bool,
 }
 
-/// The system's dark mode as a platform without it in the window reports it (Android): 0 not said, 1 light, 2 dark.
-static SYSTEM_DARK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-/// Tells the app the system's mode, from a platform that watches it itself (Android's activity).
-#[cfg(target_os = "android")]
-fn system_dark(dark: bool) { SYSTEM_DARK.store(if dark { 2 } else { 1 }, Ordering::Relaxed) }
-
 impl Default for App {
     fn default() -> Self { Self::new() }
 }
@@ -331,7 +326,7 @@ impl App {
             news: 0,
             fell: false,
             // A build made to be served asks the server whether it offers a newer one.
-            build_due: ctx::build() > 0,
+            build_due: system::build() > 0,
             tx,
             rx,
             queue: Default::default(),
@@ -465,10 +460,7 @@ impl App {
             self.queue.push_back(Message::Resized(size));
         }
         // The window says it, or the platform did (Linux's comes from the portal, in `new`).
-        let told = match SYSTEM_DARK.load(Ordering::Relaxed) {
-            0 => ui.input(|i| i.raw.system_theme).map(|t| t == egui::Theme::Dark).filter(|_| !cfg!(target_os = "linux")),
-            v => Some(v == 2),
-        };
+        let told = system::told_dark().or_else(|| ui.input(|i| i.raw.system_theme).map(|t| t == egui::Theme::Dark).filter(|_| !cfg!(target_os = "linux")));
         if let Some(dark) = told
             && self.dark != Some(dark)
         {
@@ -903,10 +895,20 @@ impl App {
                 Task::none()
             }
             Message::Latest(build) => {
-                let Some(build) = build.filter(|b| *b > ctx::build()) else { return Task::none() };
+                let Some(build) = build.filter(|b| *b > system::build()) else { return Task::none() };
+                // One that this app's host runs comes by itself, and is offered once it is here: a press, and it is in this
+                // one's place. Left alone, it is there the next time.
+                if system::quiet() && system::downloaded(build).is_none_or(|here| here < 100) {
+                    let server = self.ctx.store.settings.server.clone();
+                    return Task::perform(ctx::spawn(move || system::come(&server, build)), move |_| Message::Came(build));
+                }
                 self.offer(build);
                 // The app was left while it came: it is followed again.
                 if self.ctx.update.is_some_and(|u| u.coming().is_some()) { self.install() } else { Task::none() }
+            }
+            Message::Came(build) => {
+                self.offer(build);
+                Task::none()
             }
             Message::Unsaved(e) => {
                 self.ctx.toast(format!("{}: {e}", qbix_core::t("This change could not be saved")));
@@ -1147,7 +1149,7 @@ impl App {
 
     /// Says that a newer build is served, and how much of it is here.
     fn offer(&mut self, build: u64) {
-        self.ctx.update = Some(ctx::Update { build, here: ctx::downloaded(build) });
+        self.ctx.update = Some(ctx::Update { build, here: system::downloaded(build) });
         self.ctx.toast_with(qbix_core::t("A new version is available"), ToastAction::Update);
     }
 
@@ -1164,7 +1166,7 @@ impl App {
             let _ = tx.send(Message::Fetched(here));
             if let Some(e) = &egui { e.request_repaint() }
         };
-        Task::perform(ctx::spawn(move || ctx::install(&server, build, told)), Message::Installed)
+        Task::perform(ctx::spawn(move || system::install(&server, build, told)), Message::Installed)
     }
 
     /// Whether the page's drawer is open, which of the section's pages is shown (`place`).

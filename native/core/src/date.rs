@@ -1,5 +1,9 @@
 //! Dates as the API writes them (ISO 8601, UTC) and as the interface shows them (the device's time zone).
-use chrono::{DateTime, Datelike, Local, TimeZone, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, TimeZone, Utc};
+#[cfg(not(target_family = "wasm"))]
+pub use chrono::Local;
+#[cfg(target_family = "wasm")]
+pub use zoned::Local;
 
 /// Milliseconds since 1970 from an ISO date ("2026-11-22T10:04:05.123Z"; SQLite's "2026-11-22 10:04:05" too).
 pub fn parse(s: &str) -> Option<i64> {
@@ -75,7 +79,87 @@ impl<'de> serde::Deserialize<'de> for Stamp {
     }
 }
 
-fn local(ms: i64) -> DateTime<Local> { Local.timestamp_millis_opt(ms).single().unwrap_or_default() }
+fn local(ms: i64) -> DateTime<FixedOffset> { Local.timestamp_millis_opt(ms).single().map(|d| d.fixed_offset()).unwrap_or_default() }
+
+/// The device's time zone for an app that is run (`host`), which has none of its own: the seconds it is ahead of UTC, and
+/// each moment (in seconds) from which that changes, from 1970 to 2050.
+#[cfg(not(target_family = "wasm"))]
+pub fn zone() -> Vec<u8> {
+    let ahead = |at: i64| Utc.timestamp_opt(at, 0).single().map_or(0, |d| d.with_timezone(&Local).offset().local_minus_utc());
+    let mut out = crate::wire::Out::new();
+    // The clocks of a place are never moved twice within a week.
+    let (mut at, mut now) = (0, ahead(0));
+    out.i64(at).i32(now);
+    while at < 2_524_608_000 {
+        let next = at + 7 * 86_400;
+        let then = ahead(next);
+        if then != now {
+            let (mut before, mut after) = (at, next);
+            while after - before > 1 {
+                let middle = (before + after) / 2;
+                if ahead(middle) == now { before = middle } else { after = middle }
+            }
+            out.i64(after).i32(then);
+            now = then;
+        }
+        at = next;
+    }
+    out.done()
+}
+
+/// The device's time zone as the host tells it.
+#[cfg(any(test, target_family = "wasm"))]
+mod zoned {
+    use chrono::{FixedOffset, MappedLocalTime};
+    #[cfg(target_family = "wasm")]
+    use chrono::{NaiveDate, NaiveDateTime, TimeZone};
+
+    pub(super) struct Zone(Vec<(i64, i32)>);
+
+    impl Zone {
+        pub(super) fn read(told: &[u8]) -> Self {
+            let mut r = crate::wire::In(told);
+            Zone(std::iter::from_fn(|| Some((r.i64()?, r.i32()?))).collect())
+        }
+
+        fn ahead(&self, at: i64) -> i32 { self.0.get(self.0.partition_point(|(from, _)| *from <= at).saturating_sub(1)).map_or(0, |z| z.1) }
+
+        pub(super) fn of_utc(&self, at: i64) -> FixedOffset { FixedOffset::east_opt(self.ahead(at)).unwrap_or(FixedOffset::east_opt(0).expect("none ahead")) }
+
+        /// What a local time is ahead by: twice what it is as the clocks go back, never as they are put forward.
+        pub(super) fn of_local(&self, at: i64) -> MappedLocalTime<FixedOffset> {
+            let (before, after) = (self.ahead(at - 86_400), self.ahead(at + 86_400));
+            let held = |ahead: i32| FixedOffset::east_opt(ahead).filter(|_| self.ahead(at - ahead as i64) == ahead);
+            match (held(before), held(after)) {
+                // In chrono's order.
+                (Some(a), Some(b)) if a != b => if a.local_minus_utc() < b.local_minus_utc() { MappedLocalTime::Ambiguous(a, b) } else { MappedLocalTime::Ambiguous(b, a) },
+                (Some(a), _) | (_, Some(a)) => MappedLocalTime::Single(a),
+                _ => MappedLocalTime::None,
+            }
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn zone() -> &'static Zone {
+        static ZONE: std::sync::OnceLock<Zone> = std::sync::OnceLock::new();
+        ZONE.get_or_init(|| Zone::read(&crate::host::ask("zone", &[]).unwrap_or_default()))
+    }
+
+    /// chrono's `Local`, for an app that is run.
+    #[cfg(target_family = "wasm")]
+    #[derive(Clone, Copy, Debug)]
+    pub struct Local;
+
+    #[cfg(target_family = "wasm")]
+    impl TimeZone for Local {
+        type Offset = FixedOffset;
+        fn from_offset(_: &FixedOffset) -> Self { Local }
+        fn offset_from_local_date(&self, d: &NaiveDate) -> MappedLocalTime<FixedOffset> { self.offset_from_local_datetime(&d.and_time(Default::default())) }
+        fn offset_from_local_datetime(&self, d: &NaiveDateTime) -> MappedLocalTime<FixedOffset> { zone().of_local(d.and_utc().timestamp()) }
+        fn offset_from_utc_date(&self, d: &NaiveDate) -> FixedOffset { self.offset_from_utc_datetime(&d.and_time(Default::default())) }
+        fn offset_from_utc_datetime(&self, d: &NaiveDateTime) -> FixedOffset { zone().of_utc(d.and_utc().timestamp()) }
+    }
+}
 
 /// The local day of a moment, as days since 1970 (for streaks and activity).
 pub fn day(ms: i64) -> i64 { local(ms).date_naive().num_days_from_ce() as i64 }
@@ -166,6 +250,24 @@ mod tests {
         assert_eq!(super::parse("2026-11-22 10:04:05.250"), Some(1_795_341_845_250));
         assert_eq!(super::parse("2026-11-22T12:04:05.000+02:00"), Some(1_795_341_845_000));
         for wrong in ["", "yesterday", "2026-02-30T10:04:05.000Z", "2026-13-01T10:04:05.000Z", "2026-11-22T10:04:0x.000Z"] { assert_eq!(super::parse(wrong), None, "{wrong}") }
+    }
+
+    /// The zone as the host tells it says what chrono does of this device's, hour by hour over a year of clocks moved.
+    #[test]
+    fn the_zone_told_is_the_device_s() {
+        use chrono::{MappedLocalTime, TimeZone};
+        let zone = super::zoned::Zone::read(&super::zone());
+        for at in (1_790_000_000..1_822_000_000).step_by(1800) {
+            let utc = chrono::Utc.timestamp_opt(at, 0).unwrap().naive_utc();
+            assert_eq!(zone.of_utc(at), super::Local.offset_from_utc_datetime(&utc), "{utc}");
+            let same = match (zone.of_local(at), super::Local.offset_from_local_datetime(&utc)) {
+                (MappedLocalTime::Single(a), MappedLocalTime::Single(b)) => a == b,
+                (MappedLocalTime::Ambiguous(a, b), MappedLocalTime::Ambiguous(c, d)) => (a, b) == (c, d),
+                (MappedLocalTime::None, MappedLocalTime::None) => true,
+                _ => false,
+            };
+            assert!(same, "{utc} as a local time");
+        }
     }
 
     /// By hand or by chrono, the same dates, on both sides of 1970 and of the leap years.

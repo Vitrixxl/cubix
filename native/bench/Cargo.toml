@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 qbix-core = { path = "../core" }
 qbix-ui = { path = "../ui" }
+qbix-vm = { path = "../vm" }
 egui = { version = "0.38", default-features = false }
 egui-wgpu = "0.38"
 image = { version = "0.25", default-features = false, features = ["png"] }

@@ -11,12 +11,15 @@ pub mod clock;
 pub mod cube;
 pub mod daily;
 pub mod date;
+pub mod heavy;
+pub mod host;
 pub mod i18n;
 pub mod import;
 pub mod keep;
 pub mod live;
 pub mod methods;
 pub mod modules;
+pub mod net;
 pub mod pack;
 pub mod png;
 pub mod puzzles;
@@ -29,6 +32,7 @@ pub mod store;
 pub mod sync;
 pub mod time;
 pub mod training;
+pub mod wire;
 pub mod wrapped;
 pub mod timer;
 
@@ -37,9 +41,7 @@ pub use scrambler::Rng;
 
 /// A competition scramble of `event`, drawn with `seed`.
 pub fn scramble(event: &str, seed: u64) -> String {
-    let mut out = String::new();
-    scrambler::event(event, &mut scrambler::Rng::new(seed), &mut out);
-    out.trim().to_string()
+    heavy::event(event, &mut scrambler::Rng::new(seed)).unwrap_or_default().trim().to_string()
 }
 
 #[cfg(test)]

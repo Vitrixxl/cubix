@@ -552,7 +552,7 @@ impl Page {
                 let Some((held, value, who)) = held else { continue };
                 let cell = Rect::from_min_size(pos2(rect.left() + first + each * i as f32 - 8.0, rect.top() + 6.0), vec2(each - 4.0, rect.height() - 12.0));
                 let response = ui.interact(cell, ui.make_persistent_id(("record", &ev, i)), Sense::click());
-                let (h, p) = crate::press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
+                let (h, p) = crate::press::springs(ui, response.id, response.hovered() && !crate::system::android(), response.is_pointer_button_down_on());
                 crate::shape::pebble(ui.painter(), cell, fade(mix(track(), line2(), p), h.max(p) * 0.7));
                 // The two times of an event on one line, whatever their holders take.
                 let top = cell.center().y - (tall + 2.0) / 2.0;
@@ -695,7 +695,7 @@ impl Page {
                     kit::line(t("Records")).value(format!("{} WR · {} CR · {} NR", n(set, "world"), n(set, "continental"), n(set, "national"))).show(ui);
                 });
                 // Over what comes later under it, which would push it away.
-                if kit::button(Look::Soft, Some(icon::EXTERNAL_LINK), t("Open on the WCA's site"), false).show(ui).clicked() { crate::ctx::open_url(&format!("{WCA}/persons/{id}")); }
+                if kit::button(Look::Soft, Some(icon::EXTERNAL_LINK), t("Open on the WCA's site"), false).show(ui).clicked() { crate::system::open_url(&format!("{WCA}/persons/{id}")); }
                 kit::sec(ui, t("Personal records"), None, |ui| table(ui, |ui| personal(ui, phone, v)));
                 let history = self.loaded.get(&format!("wca/persons/{id}/results")).and_then(|r| r.as_ref().ok());
                 fold(ui, ("wca-history", id), history.is_some(), |ui| {
@@ -734,9 +734,9 @@ impl Page {
                     if n(v, "limit") > 0 { kit::line(t("Competitors")).value(tf("{0} at most", &[&n(v, "limit")])).show(ui); }
                 });
                 kit::row(ui, 8.0, |ui| {
-                    if kit::button(Look::Primary, Some(icon::EXTERNAL_LINK), t("Open on the WCA's site"), false).show(ui).clicked() { crate::ctx::open_url(&s(v, "url")); }
+                    if kit::button(Look::Primary, Some(icon::EXTERNAL_LINK), t("Open on the WCA's site"), false).show(ui).clicked() { crate::system::open_url(&s(v, "url")); }
                     let map = s(v, "map");
-                    if !map.is_empty() && kit::button(Look::Soft, Some(icon::MAP_PIN), t("Map"), false).show(ui).clicked() { crate::ctx::open_url(&map); }
+                    if !map.is_empty() && kit::button(Look::Soft, Some(icon::MAP_PIN), t("Map"), false).show(ui).clicked() { crate::system::open_url(&map); }
                 });
                 let Some(event) = self.results_event(id) else { return };
                 kit::sec(ui, t("Results"), None, |ui| {
@@ -942,7 +942,7 @@ fn row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, height: f32, on:
     between(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let response = ui.interact(rect, ui.make_persistent_id(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let (h, p) = crate::press::springs(ui, response.id, response.hovered() && !crate::ctx::android(), response.is_pointer_button_down_on());
+    let (h, p) = crate::press::springs(ui, response.id, response.hovered() && !crate::system::android(), response.is_pointer_button_down_on());
     let fill = if on { acc_tint() } else { fade(mix(track(), line2(), p), h.max(p) * 0.7) };
     ui.painter().rect_filled(rect, 0.0, fill);
     (rect, response)

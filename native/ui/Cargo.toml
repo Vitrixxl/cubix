@@ -6,17 +6,15 @@ version.workspace = true
 # The app in egui: every page, the shell, the widgets. The host (native/host) gives it a window.
 [dependencies]
 qbix-core = { path = "../core" }
-egui = { version = "0.38", default-features = false }
-egui-wgpu = { version = "0.38", default-features = false }
+egui = { version = "0.38", default-features = false, features = ["bytemuck"] }
 serde.workspace = true
 serde_json.workspace = true
-tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
-futures-util = "0.3"
-bytemuck = { version = "1", features = ["derive"] }
 # Draws the catalogue's pictures of the other puzzles' cases (pictures.rs).
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_family = "wasm")))'.dependencies]
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+futures-util = "0.3"
 btleplug = "0.11"
 webbrowser = "1"
 # The system's file explorer (the desktop portal on Linux), to pick a file to import.

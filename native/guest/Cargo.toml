@@ -1,0 +1,16 @@
+[package]
+name = "qbix-guest"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+# The app (native/ui) as WebAssembly: what a phone downloads and runs (native/vm) until its next build from the store. Built
+# by build.sh, for wasm32-wasip1-threads.
+[lib]
+name = "qbixguest"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+qbix-core = { path = "../core" }
+qbix-ui = { path = "../ui" }
+egui = { version = "0.38", default-features = false }

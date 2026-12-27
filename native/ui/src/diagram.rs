@@ -19,7 +19,7 @@ fn picture(ui: &Ui, c: &Case) -> Option<egui::TextureHandle> {
     let wanted = name(&cases[0])?;
     TEXTURES.with_borrow_mut(|t| {
         if let Some(known) = t.get(wanted) { return known.clone() }
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let cores = qbix_core::host::cores();
         let names: Vec<_> = cases.iter().take_while(|k| k.set == c.set).filter_map(name).filter(|n| !t.contains_key(n)).take(cores).collect();
         let drawn: Vec<_> = std::thread::scope(|s| names.iter().map(|n| s.spawn(|| crate::pictures::picture(n))).collect::<Vec<_>>().into_iter().map(|w| w.join().ok().flatten()).collect());
         t.extend(names.iter().zip(drawn).map(|(n, image)| (*n, image.map(|image| ui.ctx().load_texture(*n, image, egui::TextureOptions::LINEAR)))));

@@ -343,7 +343,7 @@ pub fn worn(ui: &Ui, id: egui::Id, look: Look, fill: Color, inks: Inks) -> (Colo
 fn paint(ui: &Ui, id: egui::Id, look: Look, enabled: bool, opacity: f32, rect: Rect, response: &Response, layout: RowLayout, padding: Vec2) {
     if !ui.is_rect_visible(rect) { return }
     // No hover on a phone: a finger leaves its pointer where it lifted, lighting what is there.
-    let hover = enabled && response.hovered() && !crate::ctx::android() && !ui.input(|i| i.any_touches());
+    let hover = enabled && response.hovered() && !crate::system::android() && !ui.input(|i| i.any_touches());
     let down = enabled && response.is_pointer_button_down_on();
     let (h, p) = springs(ui, id, hover, down);
     // Pressed, the button sinks: 3% smaller around its centre.

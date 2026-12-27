@@ -5,6 +5,7 @@ mod count;
 mod film;
 mod gpu;
 mod stage;
+mod twin;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -23,6 +24,7 @@ Options
   --lang fr           the interface's language (default: en)
   --pref key=value    a setting of `prefs`, as many as wanted ("theme.mode=light", "theme.pair=ink")
   --env KEY=value     a variable of the app's own ("QBIX_SECTION=algs"), as many as wanted
+  --wasm FILE         runs that build of the app (guest/build.sh) beside the one compiled in: `time` and `shot` give both
   --intro             lets the app's first second play (skipped otherwise)
 
 Steps
@@ -84,6 +86,9 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
+/// The folder of the app run as WebAssembly, in the other's.
+const TWIN: &str = "twin";
+
 /// What the command line asked.
 pub struct Options {
     pub size: egui::Vec2,
@@ -102,6 +107,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let (mut size, mut scale, mut fps, mut out, mut data, mut lang) = (egui::vec2(1440.0, 900.0), 1.0, 60.0, ".".to_string(), None, "en".to_string());
     let (mut android, mut mouse, mut intro, mut bars, mut prefs, mut script) = (false, false, false, None, vec![], String::new());
+    let mut wasm = None;
     while let Some(a) = args.next() {
         let mut next = || args.next().unwrap_or_else(|| fail(&format!("{a}: a value is missing")));
         match a.as_str() {
@@ -118,6 +124,7 @@ fn main() {
                 None => fail("--bars 0,24,0,48"),
             },
             "--intro" => intro = true,
+            "--wasm" => wasm = Some(next()),
             "--pref" => prefs.push(next()),
             "--env" => {
                 let v = next();
@@ -131,12 +138,16 @@ fn main() {
     }
     if script.trim().is_empty() && std::io::IsTerminal::is_terminal(&std::io::stdin()) { return print!("{HELP}") }
     let touch = (android || size.x < 720.0) && !mouse;
-    if touch { qbix_ui::as_android() }
-    if let Some(bars) = bars { qbix_ui::set_bars(bars.map(|b| (b * scale) as u32)) }
+    if touch { qbix_ui::system::as_android() }
+    if let Some(bars) = bars { qbix_ui::system::set_bars(bars.map(|b| (b * scale) as u32)) }
     // A folder of its own: the app writes in it, never in the one it was given.
     let folder = std::env::temp_dir().join(format!("qbix-bench-{}", std::process::id()));
     if std::env::var_os("QBIX_BENCH_FOLDER").is_none_or(|f| f != folder) {
         prepare(&folder, data, &lang, prefs);
+        if wasm.is_some() {
+            let _ = std::fs::create_dir_all(folder.join(TWIN));
+            for f in ["qbix.json", "letters"] { let _ = std::fs::copy(folder.join(f), folder.join(TWIN).join(f)); }
+        }
         // SAFETY: before any other thread starts.
         unsafe {
             std::env::set_var("QBIX_BENCH_FOLDER", &folder);
@@ -149,7 +160,9 @@ fn main() {
     }
     if script.trim().is_empty() { let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut script); }
     let _ = std::fs::create_dir_all(&out);
-    let result = stage::Stage::new(Options { size, scale, touch, fps, out: out.into() }).play(&script);
+    qbix_core::clock::hold();
+    let twin = wasm.map(|w| twin::Twin::new(&w, &folder.join(TWIN)));
+    let result = stage::Stage::new(Options { size, scale, touch, fps, out: out.into() }, twin).play(&script);
     let _ = std::fs::remove_dir_all(&folder);
     if let Err(e) = result { fail(&e) }
 }

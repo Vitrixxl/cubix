@@ -295,13 +295,13 @@ impl Page {
                 return Task::perform(spawn(move || {
                     let Ok(image) = rx.recv_timeout(std::time::Duration::from_secs(5)) else { return Some(false) };
                     let cut = whole(image.region(&card, Some(scale)));
-                    crate::ctx::keep_picture(&name, &qbix_core::png::encode(cut.width() as u32, cut.as_raw()))
+                    crate::system::keep_picture(&name, &qbix_core::png::encode(cut.width() as u32, cut.as_raw()))
                 }), Msg::Kept);
             }
             Msg::Kept(done) => {
                 self.keeping = false;
                 match done {
-                    Some(true) if !crate::ctx::android() => ctx.toast(t("Picture saved")),
+                    Some(true) if !crate::system::android() => ctx.toast(t("Picture saved")),
                     Some(false) => ctx.toast(t("The picture could not be saved")),
                     _ => {}
                 }
@@ -462,7 +462,7 @@ impl Page {
         });
         let wide = if s.phone { (foot.width() - 8.0) / 2.0 } else { 200.0 };
         let place = if s.low { Rect::from_center_size(pos2(s.room.right() - wide / 2.0, s.room.center().y), vec2(wide, 108.0)) } else { Rect::from_center_size(foot.center(), vec2(wide * 2.0 + 8.0, 50.0)) };
-        let buttons = [(Look::Soft, None, t("Done"), Msg::Close), (Look::Primary, Some(icon::SHARE), t(if crate::ctx::android() { "Share" } else { "Save the picture" }), Msg::Keep)];
+        let buttons = [(Look::Soft, None, t("Done"), Msg::Close), (Look::Primary, Some(icon::SHARE), t(if crate::system::android() { "Share" } else { "Save the picture" }), Msg::Keep)];
         for (i, (look, glyph, name, m)) in buttons.into_iter().enumerate() {
             let at = Rect::from_min_size(place.min + if s.low { vec2(0.0, 58.0 * i as f32) } else { vec2((wide + 8.0) * i as f32, 0.0) }, vec2(wide, 50.0));
             kit::place(ui, at, Align::Min, |ui| if kit::button(look, glyph, name, false).width(W::Fixed(wide)).height(50.0).show(ui).clicked() { out.push(m) });
@@ -547,7 +547,7 @@ fn opening(ui: &mut Ui, s: &Stage, y: &Year) {
     let large = if s.low { 32.0 } else if s.phone { 36.0 } else { 68.0 };
     say(ui, pos2(s.room.left(), s.top()), Align2::LEFT_TOP, &t("Your year"), large, 600, ink, row.at(n as f32 - 2.0).0 - s.room.left() - 12.0);
     let foot = (s.edge + s.room.bottom()) / 2.0;
-    let hint = t(if crate::ctx::android() { "Tap to go on" } else { "Space, or a click, to go on" });
+    let hint = t(if crate::system::android() { "Tap to go on" } else { "Space, or a click, to go on" });
     say(ui, pos2(s.room.left(), foot), Align2::LEFT_CENTER, &hint, if s.phone { 17.0 } else { 20.0 }, 600, ink, s.room.width());
 }
 

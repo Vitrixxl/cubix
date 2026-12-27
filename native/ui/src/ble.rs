@@ -1,23 +1,26 @@
 //! The radio of smart cubes: Bluetooth Low Energy through the system (btleplug: BlueZ on Linux, the platform's API
 //! elsewhere), in a thread of its own. The app asks it to scan, connect and disconnect; it answers with the cubes it
 //! sees and, once one is connected, its decoded events (core's `smart`).
-#[cfg(not(target_os = "android"))]
+#[cfg(radio)]
 use btleplug::api::{Central, CentralEvent, Manager as _, Peripheral as _, ScanFilter, WriteType};
-#[cfg(not(target_os = "android"))]
+#[cfg(radio)]
 use btleplug::platform::{Manager, Peripheral, PeripheralId};
-#[cfg(not(target_os = "android"))]
+#[cfg(radio)]
 use futures_util::StreamExt;
-#[cfg(not(target_os = "android"))]
+#[cfg(radio)]
 use qbix_core::smart;
 use qbix_core::smart::Event;
-#[cfg(not(target_os = "android"))]
+#[cfg(radio)]
 use std::collections::HashMap;
-#[cfg(not(target_os = "android"))]
+#[cfg(radio)]
 use std::time::Duration;
-use tokio::sync::mpsc;
+#[cfg(radio)]
+use tokio::sync::mpsc::{UnboundedReceiver as Receiver, UnboundedSender as Sender, unbounded_channel as channel};
+#[cfg(not(radio))]
+use std::sync::mpsc::{Sender, channel};
 
 #[derive(Clone, Debug)]
-#[cfg_attr(target_os = "android", allow(dead_code))]
+#[cfg_attr(not(radio), allow(dead_code))]
 pub enum Command {
     Scan,
     Connect(String),
@@ -27,7 +30,7 @@ pub enum Command {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(target_os = "android", allow(dead_code))]
+#[cfg_attr(not(radio), allow(dead_code))]
 pub enum Report {
     /// The radio is unavailable (no adapter, Bluetooth off).
     Unavailable(String),
@@ -41,7 +44,7 @@ pub enum Report {
 }
 
 #[derive(Clone, Debug)]
-pub struct Handle(mpsc::UnboundedSender<Command>);
+pub struct Handle(Sender<Command>);
 
 impl Handle {
     pub fn send(&self, c: Command) { let _ = self.0.send(c); }
@@ -49,17 +52,17 @@ impl Handle {
 
 /// Starts the radio's thread; `report` hears it until it returns false.
 pub fn start(report: impl Fn(Report) -> bool + Send + 'static) -> Handle {
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = channel();
     std::thread::spawn(move || {
-        #[cfg(not(target_os = "android"))]
+        #[cfg(radio)]
         if let Ok(kind) = std::env::var("QBIX_RADIO") { return pretend(rx, report, &kind) }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(radio)]
         let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-        #[cfg(not(target_os = "android"))]
+        #[cfg(radio)]
         rt.block_on(run(rx, report));
         // ponytail: the Android radio needs btleplug's Java side (droidplug) packaged in the app; until then the
-        // smart cubes are the desktop's.
-        #[cfg(target_os = "android")]
+        // smart cubes are the desktop's (`radio`, build.rs).
+        #[cfg(not(radio))]
         {
             let _ = rx;
             report(Report::Unavailable(qbix_core::t("Smart cubes connect from the desktop app for now")));
@@ -71,8 +74,8 @@ pub fn start(report: impl Fn(Report) -> bool + Send + 'static) -> Handle {
 /// A radio without cubes, for the captures (QBIX_RADIO): it finds three, connects the first, asks the second's
 /// identifier, never hears from the third. `lost`: the cube connected goes out of reach after a few turns; `off`: there
 /// is no radio.
-#[cfg(not(target_os = "android"))]
-fn pretend(mut rx: mpsc::UnboundedReceiver<Command>, report: impl Fn(Report) -> bool, kind: &str) {
+#[cfg(radio)]
+fn pretend(mut rx: Receiver<Command>, report: impl Fn(Report) -> bool, kind: &str) {
     if kind == "off" {
         report(Report::Unavailable(qbix_core::t("No Bluetooth adapter on this device")));
         return;
@@ -120,8 +123,8 @@ fn pretend(mut rx: mpsc::UnboundedReceiver<Command>, report: impl Fn(Report) -> 
     }
 }
 
-#[cfg(not(target_os = "android"))]
-async fn run(mut rx: mpsc::UnboundedReceiver<Command>, report: impl Fn(Report) -> bool + Send + 'static) {
+#[cfg(radio)]
+async fn run(mut rx: Receiver<Command>, report: impl Fn(Report) -> bool + Send + 'static) {
     let adapter = match Manager::new().await {
         Ok(m) => match m.adapters().await.ok().and_then(|a| a.into_iter().next()) {
             Some(a) => a,
@@ -241,13 +244,13 @@ async fn run(mut rx: mpsc::UnboundedReceiver<Command>, report: impl Fn(Report) -
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(radio)]
 enum Opened {
     Ready(Session),
     NeedMac(Option<String>),
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(radio)]
 struct Session {
     peripheral: Peripheral,
     channels: Vec<smart::Channel>,
@@ -256,7 +259,7 @@ struct Session {
     first: Vec<Event>,
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(radio)]
 impl Session {
     /// Connects, finds the protocol, listens and says hello; Ready once the cube's first state came.
     async fn open(p: Peripheral, name: &str, mac: Option<Vec<u8>>, advert: Option<&HashMap<u16, Vec<u8>>>) -> Result<Opened, String> {

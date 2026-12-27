@@ -1115,7 +1115,7 @@ pub struct Stage<'a> {
 
 
 /// How tall the small buttons of a stage are: a finger's where it is touched.
-pub fn fix_height() -> f32 { if kit::phone() || crate::ctx::android() { 40.0 } else { 32.0 } }
+pub fn fix_height() -> f32 { if kit::phone() || crate::system::android() { 40.0 } else { 32.0 } }
 
 pub fn time_colour(focus: &Spring, hold: &Spring, ready: &Spring) -> Color {
     let base = if is_dark() { mix(ink(), acc(), focus.value) } else { ink() };

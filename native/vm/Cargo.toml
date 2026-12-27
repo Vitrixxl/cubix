@@ -1,0 +1,19 @@
+[package]
+name = "qbix-vm"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+# Runs the app compiled to WebAssembly (native/guest) in place of the one compiled into the host: how a phone has a newer
+# build without its store. wasmtime compiles it for the phone's processor once, as it arrives.
+[dependencies]
+qbix-core = { path = "../core" }
+qbix-ui = { path = "../ui" }
+egui = { version = "0.38", default-features = false }
+wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "parallel-compilation", "threads", "std"] }
+serde = { workspace = true }
+serde_json.workspace = true
+flate2 = "1"
+# Already there for HTTPS and for wasmtime: what a build is signed with, and the threads that compile it.
+ring = "0.17"
+rayon = "1"

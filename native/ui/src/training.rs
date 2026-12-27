@@ -2372,7 +2372,7 @@ impl Page {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
         let r = ui.interact(rect, egui::Id::unique(("part", m)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, routine::name(store, m)));
-        let (over, down) = crate::press::springs(ui, r.id, r.hovered() && !crate::ctx::android(), r.is_pointer_button_down_on());
+        let (over, down) = crate::press::springs(ui, r.id, r.hovered() && !crate::system::android(), r.is_pointer_button_down_on());
         let mut pressed = r.clicked();
         let shade = follow(ui, ("part-tone", m), tone.map_or(0.0, |i| TONES[i]));
         let next = tone == Some(0) && !all;

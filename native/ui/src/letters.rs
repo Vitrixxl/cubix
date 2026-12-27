@@ -149,7 +149,7 @@ pub fn ready(ctx: &Context) -> bool {
             let text = written(&l.used, scale);
             std::thread::spawn(move || {
                 // Whole or not at all; lost, it is learnt again.
-                let (file, new) = (file(), file().with_extension(std::process::id().to_string()));
+                let (file, new) = (file(), file().with_extension(qbix_core::store::now_ms().to_string()));
                 if std::fs::write(&new, text).is_ok() { let _ = std::fs::rename(new, file); }
             });
         }

@@ -13,8 +13,15 @@ crate-type = ["rlib", "cdylib"]
 name = "qbix"
 path = "src/main.rs"
 
+# `vm`: a newer build is run as it comes from the site, without the system's installer (native/vm). Android's; the desktop's
+# app is built where it runs, and has it to try one (QBIX_WASM=target/app.wasm).
+[features]
+vm = ["dep:qbix-vm", "dep:qbix-core"]
+
 [dependencies]
 qbix-ui = { path = "../ui" }
+qbix-vm = { path = "../vm", optional = true }
+qbix-core = { path = "../core", optional = true }
 egui = { version = "0.38", default-features = false }
 egui-wgpu = { version = "0.38", features = ["winit"] }
 winit = { version = "0.30", default-features = false }

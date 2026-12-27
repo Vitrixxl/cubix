@@ -4,6 +4,9 @@ pub struct Rng(u64);
 impl Rng {
     pub const fn new(seed: u64) -> Rng { Rng(seed) }
 
+    /// Where it is: `new` with it goes on from there.
+    pub const fn state(&self) -> u64 { self.0 }
+
     pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0xa0761d6478bd642f);
         let t = (self.0 as u128) * ((self.0 ^ 0xe7037ed1a0b428db) as u128);
