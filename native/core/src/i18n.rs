@@ -10,22 +10,17 @@ pub const LANGUAGES: [(&str, &str); 5] = [("en", "English"), ("fr", "Français")
 /// The interface's language, by its place in `LANGUAGES`: every text of every frame asks for it.
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
 
-fn table(language: &str) -> Option<&'static HashMap<String, String>> {
-    // The texts shared with the web, then those only this app has (core/data/i18n); each language read the first time
-    // it is asked for, the others left unread.
-    static TABLES: [OnceLock<HashMap<String, String>>; 4] = [const { OnceLock::new() }; 4];
-    let sources: [(&str, &str, &str); 4] = [
-        ("fr", include_str!("../../../src/client/i18n/fr.json"), include_str!("../data/i18n/fr.json")),
-        ("es", include_str!("../../../src/client/i18n/es.json"), include_str!("../data/i18n/es.json")),
-        ("it", include_str!("../../../src/client/i18n/it.json"), include_str!("../data/i18n/it.json")),
-        ("de", include_str!("../../../src/client/i18n/de.json"), include_str!("../data/i18n/de.json")),
-    ];
+fn table(language: &str) -> Option<&'static HashMap<&'static str, &'static str>> {
+    // Both files of a language as build.rs packed them: the English texts, then theirs in the same order. Each language is
+    // read the first time it is asked for, the others left as they are.
+    static ENGLISH: OnceLock<String> = OnceLock::new();
+    static TABLES: [OnceLock<HashMap<&str, &str>>; 4] = [const { OnceLock::new() }; 4];
+    macro_rules! packed { ($name:literal) => { include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".z")) as &[u8] }; }
+    let sources = [("fr", packed!("fr")), ("es", packed!("es")), ("it", packed!("it")), ("de", packed!("de"))];
     let i = sources.iter().position(|s| s.0 == language)?;
     Some(TABLES[i].get_or_init(|| {
-        let (_, shared, own) = sources[i];
-        let mut table = serde_json::from_str::<HashMap<String, String>>(shared).unwrap_or_default();
-        table.extend(serde_json::from_str::<HashMap<String, String>>(own).unwrap_or_default());
-        table
+        let english = ENGLISH.get_or_init(|| crate::packed::text(packed!("english")));
+        english.split('\0').zip(crate::packed::text(sources[i].1).leak().split('\0')).filter(|(_, theirs)| !theirs.is_empty()).collect()
     }))
 }
 
@@ -44,7 +39,7 @@ fn said_by(var: impl Fn(&str) -> Option<String>) -> &'static str {
     LANGUAGES.iter().find(|l| lang.starts_with(l.0)).map_or("en", |l| l.0)
 }
 
-fn translated(text: &str) -> &str { table(language()).and_then(|t| t.get(text)).map_or(text, String::as_str) }
+fn translated(text: &str) -> &str { table(language()).and_then(|t| t.get(text)).map_or(text, |theirs| theirs) }
 
 /// `text` in the interface's language.
 pub fn t(text: &str) -> String { translated(text).to_string() }
@@ -79,10 +74,10 @@ pub fn tf(text: &str, values: &[&dyn std::fmt::Display]) -> String {
 /// A name of the catalogue in the interface's language: one with a number may be known without it ("Case {0}a").
 pub fn said(name: &str) -> String {
     let Some(table) = table(language()) else { return name.into() };
-    if let Some(x) = table.get(name) { return x.clone() }
+    if let Some(x) = table.get(name) { return x.to_string() }
     let Some(from) = name.find(|c: char| c.is_ascii_digit()) else { return name.into() };
     let to = name[from..].find(|c: char| !c.is_ascii_digit()).map_or(name.len(), |n| from + n);
-    table.get(&format!("{}{{0}}{}", &name[..from], &name[to..])).map_or_else(|| name.into(), |x| x.replace("{0}", &name[from..to]))
+    table.get(&*format!("{}{{0}}{}", &name[..from], &name[to..])).map_or_else(|| name.into(), |x| x.replace("{0}", &name[from..to]))
 }
 
 /// "1 solve" or "{n} solves", translated.
@@ -97,6 +92,18 @@ mod tests {
         assert_eq!(said(&[("LC_ALL", "de_DE"), ("LANG", "fr_FR.UTF-8")]), "de");
         assert_eq!(said(&[("LANG", "C")]), "en");
         assert_eq!(said(&[]), "en");
+    }
+
+    /// Every text of the files is there once unpacked, the app's own over the one it shares with the web.
+    #[test]
+    fn what_is_packed_is_what_the_files_say() {
+        for l in super::LANGUAGES.iter().map(|l| l.0).filter(|l| *l != "en") {
+            let read = |path: String| serde_json::from_str::<super::HashMap<String, String>>(&std::fs::read_to_string(format!("{}/{path}/{l}.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
+            let mut said = read("../../src/client/i18n".into());
+            said.extend(read("data/i18n".into()));
+            let table = super::table(l).unwrap();
+            assert!(said.len() > 4000 && said.len() == table.len() && said.iter().all(|(k, v)| table.get(k.as_str()) == Some(&v.as_str())), "{l}");
+        }
     }
 
     #[test]

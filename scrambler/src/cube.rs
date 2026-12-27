@@ -193,23 +193,25 @@ fn move_table(moves: &[Cube; 18], size: usize, list: &[usize], coord: fn(&Cube) 
     table
 }
 
-/// Breadth-first distances over two coordinates at once: the search's lower bounds.
+/// Breadth-first distances over two coordinates at once: the search's lower bounds. Each depth is looked for in the table
+/// itself: a list of what is left to visit would weigh four times as much, for a moment, on each of the threads.
 fn prune_table(na: usize, nb: usize, a: &[u16], b: &[u16], moves: usize) -> Vec<u8> {
     let mut dist = vec![255u8; na * nb];
     dist[0] = 0;
-    let mut queue = vec![0u32];
-    let mut i = 0;
-    while i < queue.len() {
-        let q = queue[i] as usize;
-        let (x, y, d) = (q / nb, q % nb, dist[q]);
-        for m in 0..moves {
-            let j = a[x * moves + m] as usize * nb + b[y * moves + m] as usize;
-            if dist[j] == 255 {
-                dist[j] = d + 1;
-                queue.push(j as u32);
+    for d in 0.. {
+        let mut further = false;
+        for q in 0..na * nb {
+            if dist[q] != d { continue }
+            let (x, y) = (q / nb, q % nb);
+            for m in 0..moves {
+                let j = a[x * moves + m] as usize * nb + b[y * moves + m] as usize;
+                if dist[j] == 255 {
+                    dist[j] = d + 1;
+                    further = true;
+                }
             }
         }
-        i += 1;
+        if !further { break }
     }
     dist
 }

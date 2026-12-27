@@ -24,8 +24,10 @@ impl Shapes<'_> {
 
 /// A case's picture by its file's name, at its size in pixels.
 pub fn picture(name: &str) -> Option<egui::ColorImage> {
-    static PLACES: OnceLock<HashMap<&'static str, &'static [u8]>> = OnceLock::new();
-    let shapes = PLACES.get_or_init(|| CASES.iter().map(|(name, at)| (*name, &BYTES[at.clone()])).collect()).get(name)?;
+    static PLACES: OnceLock<HashMap<&'static str, usize>> = OnceLock::new();
+    let (_, group, at) = &CASES[*PLACES.get_or_init(|| CASES.iter().enumerate().map(|(i, case)| (case.0, i)).collect()).get(name)?];
+    let group = qbix_core::packed::bytes(&BYTES[GROUPS[*group].clone()]);
+    let shapes = &group[at.clone()];
     // Milliseconds of work each: the host's own code does it for an app that is run (`qbix_core::host`), from the shapes it
     // is given.
     #[cfg(target_family = "wasm")]

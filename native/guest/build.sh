@@ -20,7 +20,14 @@ cp "$tgt/wasm/wasm32-wasip1-threads/release/qbixguest.wasm" "$tgt/app.wasm"
 key=$T/ota.pem
 [ -f "$key" ] || { echo "$key is missing: the phones run nothing that is not signed with it." >&2; exit 1; }
 [ "$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')" = "$(cat vm/ota.pub)" ] || { echo "$key is not the key of vm/ota.pub." >&2; exit 1; }
-gzip -9 -n -c "$tgt/app.wasm" > "$out/app.bin"
+# Zopfli takes a minute to pack it 4 % closer than gzip, for the same unpacking: every phone downloads it.
+[ -x "$T/zopfli/bin/zopfli" ] || cargo install --quiet --locked zopfli --version 0.8.4 --root "$T/zopfli" || echo "No zopfli: packed by gzip." >&2
+if [ -x "$T/zopfli/bin/zopfli" ]; then
+  "$T/zopfli/bin/zopfli" "$tgt/app.wasm"
+  mv "$tgt/app.wasm.gz" "$out/app.bin"
+else
+  gzip -9 -n -c "$tgt/app.wasm" > "$out/app.bin"
+fi
 version=$(sed -n 's/^pub const VERSION: u32 = \([0-9]*\);/\1/p' ui/src/frame.rs)
 sum=$(sha256sum "$out/app.bin" | cut -d' ' -f1)
 said=$(mktemp)

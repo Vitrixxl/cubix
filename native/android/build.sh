@@ -66,19 +66,21 @@ fi
 key=$T/debug.keystore
 [ -f $key ] || keytool -genkeypair -keystore $key -storepass android -keypass android -alias qbix -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Qbix debug" >/dev/null 2>&1
 pack() { # file, abis…
-  apk=$tgt/$1; shift
-  "$BT/aapt2" link -o $out/base.apk --manifest $out/AndroidManifest.xml --version-code $QBIX_BUILD -I "$JAR" $out/res.zip
+  apk=$tgt/$1 base=$out/$1; shift
+  "$BT/aapt2" link -o $base --manifest $out/AndroidManifest.xml --version-code $QBIX_BUILD -I "$JAR" $out/res.zip
   python3 -c "
 import sys, zipfile
 z = zipfile.ZipFile(sys.argv[1], 'a', zipfile.ZIP_DEFLATED, compresslevel=9)
 for abi in sys.argv[4:]: z.write(f'{sys.argv[2]}/{abi}/lib$lib.so', f'lib/{abi}/lib$lib.so')
 z.write(sys.argv[3], 'classes.dex')
-z.close()" $out/base.apk $out/lib $out/dex/classes.dex "$@"
-  "$BT/zipalign" -f -p 4 $out/base.apk $out/aligned.apk
-  "$BT/apksigner" sign --ks $key --ks-pass pass:android --key-pass pass:android --out $apk $out/aligned.apk
+z.close()" $base $out/lib $out/dex/classes.dex "$@"
+  # -z: packed again by Zopfli, two minutes a library for 3 % less to download, unpacked by the phone as before.
+  "$BT/zipalign" -z -f -p 4 $base $base.aligned
+  "$BT/apksigner" sign --ks $key --ks-pass pass:android --key-pass pass:android --out $apk $base.aligned
   echo "$apk ($(du -h $apk | cut -f1))"
 }
+arm64=; [ $abis != all ] || { pack qbix-arm64.apk arm64-v8a & arm64=$!; }
 pack qbix.apk $(ls $out/lib)
-[ $abis != all ] || pack qbix-arm64.apk arm64-v8a
+[ -z "$arm64" ] || wait $arm64
 # What the installed app reads to know a newer build is served.
 echo "{\"build\": $QBIX_BUILD}" > $tgt/qbix.json

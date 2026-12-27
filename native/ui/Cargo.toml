@@ -32,3 +32,4 @@ ndk-context = "0.1"
 [build-dependencies]
 # Reads them (build.rs).
 usvg = { version = "0.45", default-features = false }
+flate2 = "1"

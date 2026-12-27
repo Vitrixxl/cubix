@@ -97,6 +97,18 @@ The site's Android app has `vm`; the Play Store's does not for now (its rules al
 the desktop's, built where it runs. An iPhone lets no app compile: wasmtime's interpreter (Pulley) would run it there, far
 slower.
 
+## What it weighs
+
+- **A WebAssembly memory never shrinks**: what the app takes for a moment, it holds until it closes. Nothing large is copied
+  to be handed over, and nothing large grows by being copied.
+- **What it carries is packed** (`core/build.rs`, `ui/build.rs`, made again by `core/src/packed.rs`): as it is, it would be
+  held whole for as long as the app runs, and a new catalogue or language would weigh ten times as much there.
+- **The picture of all letters** is the largest thing it holds, twice (the graphics card has it too): `vendor/epaint` packs the
+  letters close (`src/skyline.rs`) and has it grow by a few rows. Another version of egui needs these changes again: they are
+  marked `Qbix`.
+- `memory` in `qbix-bench` says what the app holds; the letters a phone remembers are not a desktop's, and count for much: give
+  it a folder with a phone's `letters`.
+
 ## Android
 
 ```sh

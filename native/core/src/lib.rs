@@ -21,6 +21,7 @@ pub mod methods;
 pub mod modules;
 pub mod net;
 pub mod pack;
+pub mod packed;
 pub mod png;
 pub mod puzzles;
 pub mod routine;

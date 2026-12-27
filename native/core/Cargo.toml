@@ -12,6 +12,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 flate2 = "1"
 aes = "0.8"
 
+[build-dependencies]
+serde_json.workspace = true
+flate2 = "1"
+
 # The network (net.rs), which the app run as WebAssembly has from its host.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 ureq = "3"

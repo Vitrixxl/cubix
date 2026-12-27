@@ -1,10 +1,14 @@
 //! Embeds the catalogue's pictures of the cases of other puzzles (assets/cases/*.svg) as the shapes they are made of, which
 //! src/pictures.rs draws: a hundredth of what the same pictures weigh in pixels, in an app downloaded over a phone's line.
+//! They are packed a few at a time, those of a set side by side, which say much the same: qbix_core::packed makes them again.
+use flate2::{Compression, write::DeflateEncoder};
 use std::io::Write;
 use usvg::{FillRule, LineCap, LineJoin, Node, Paint, Transform, tiny_skia_path::PathSegment};
 
 /// The longest side of a picture, in pixels.
 const SIDE: f32 = 480.0;
+/// How many are packed together: with more of them they weigh little less, and one takes longer to have.
+const TOGETHER: usize = 16;
 
 /// A picture's shapes, as src/pictures.rs reads them: its size, its transforms, then each shape, in its own coordinates.
 #[derive(Default)]
@@ -66,19 +70,31 @@ fn main() {
     let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "svg")).collect();
     files.sort();
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let (mut bytes, mut table) = (Vec::new(), std::fs::File::create(out.join("cases.rs")).unwrap());
-    writeln!(table, "static BYTES: &[u8] = include_bytes!({:?});\nstatic CASES: &[(&str, std::ops::Range<usize>)] = &[", out.join("cases.bin")).unwrap();
-    for file in files {
-        let tree = usvg::Tree::from_data(&std::fs::read(&file).unwrap(), &usvg::Options::default()).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-        let (w, h) = (tree.size().width(), tree.size().height());
-        let (scale, start, mut picture) = (SIDE / w.max(h), bytes.len(), Picture::default());
-        picture.group(tree.root(), Transform::from_scale(scale, scale));
-        bytes.extend([w, h].iter().flat_map(|v| ((v * scale).round() as u16).to_le_bytes()));
-        bytes.push(u8::try_from(picture.transforms.len()).unwrap());
-        bytes.extend(picture.transforms.iter().flatten().flat_map(|v| v.to_le_bytes()));
-        bytes.extend(picture.shapes);
-        writeln!(table, "    ({:?}, {start}..{}),", file.file_stem().unwrap().to_str().unwrap(), bytes.len()).unwrap();
+    let (mut packed, mut groups, mut table) = (Vec::new(), Vec::new(), std::fs::File::create(out.join("cases.rs")).unwrap());
+    writeln!(table, "static CASES: &[(&str, usize, std::ops::Range<usize>)] = &[").unwrap();
+    for files in files.chunks(TOGETHER) {
+        let mut bytes = Vec::new();
+        for file in files { case(file, groups.len(), &mut bytes, &mut table) }
+        let start = packed.len();
+        packed.extend((bytes.len() as u32).to_le_bytes());
+        let mut into = DeflateEncoder::new(&mut packed, Compression::best());
+        into.write_all(&bytes).unwrap();
+        into.finish().unwrap();
+        groups.push(start..packed.len());
     }
-    writeln!(table, "];").unwrap();
-    std::fs::write(out.join("cases.bin"), bytes).unwrap();
+    writeln!(table, "];\nstatic GROUPS: &[std::ops::Range<usize>] = &{groups:?};\nstatic BYTES: &[u8] = include_bytes!({:?});", out.join("cases.bin")).unwrap();
+    std::fs::write(out.join("cases.bin"), packed).unwrap();
+}
+
+/// A case's picture, added to those of its group, and where it is there to the table.
+fn case(file: &std::path::Path, group: usize, bytes: &mut Vec<u8>, table: &mut std::fs::File) {
+    let tree = usvg::Tree::from_data(&std::fs::read(file).unwrap(), &usvg::Options::default()).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let (w, h) = (tree.size().width(), tree.size().height());
+    let (scale, start, mut picture) = (SIDE / w.max(h), bytes.len(), Picture::default());
+    picture.group(tree.root(), Transform::from_scale(scale, scale));
+    bytes.extend([w, h].iter().flat_map(|v| ((v * scale).round() as u16).to_le_bytes()));
+    bytes.push(u8::try_from(picture.transforms.len()).unwrap());
+    bytes.extend(picture.transforms.iter().flatten().flat_map(|v| v.to_le_bytes()));
+    bytes.extend(picture.shapes);
+    writeln!(table, "    ({:?}, {group}, {start}..{}),", file.file_stem().unwrap().to_str().unwrap(), bytes.len()).unwrap();
 }

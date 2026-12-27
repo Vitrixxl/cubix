@@ -180,6 +180,33 @@ mod tests {
         full.textures_delta.clear();
     }
 
+    /// What vendor/epaint changes: small letters go between large ones, none over another, and room is made before it lacks.
+    #[test]
+    fn the_letters_are_packed_close_and_never_one_over_another() {
+        let ctx = Context::default();
+        ctx.set_fonts(crate::theme::fonts());
+        let mut places = std::collections::BTreeSet::new();
+        for frame in 0..5 {
+            let mut full = ctx.run_ui(egui::RawInput { max_texture_side: Some(4096), ..Default::default() }, |ui| ui.ctx().fonts_mut(|f| {
+                // On a phone: a page's letters, and the digits of its times.
+                for (size, said) in [(14.0, "The quick brown fox jumps over"), (169.0, "0123456789:."), (34.0, "the lazy dog"), (12.0, "PACK MY BOX WITH"), (98.0, "0123456789"), (21.0, "five dozen jugs")] {
+                    let galley = f.layout_no_wrap(said.into(), FontId::new(size * 2.75 + frame as f32, crate::theme::text(600)), Color32::WHITE);
+                    places.extend(galley.rows.iter().flat_map(|r| &r.glyphs).map(|g| (g.uv_rect.min, g.uv_rect.max)).filter(|(a, b)| a != b));
+                }
+                f.make_room(64);
+            }));
+            full.textures_delta.clear();
+        }
+        let [w, h] = ctx.fonts(|f| f.font_image_resolution());
+        let area: usize = places.iter().map(|(a, b)| (b[0] - a[0]) as usize * (b[1] - a[1]) as usize).sum();
+        assert!(places.len() > 300 && places.iter().all(|(_, b)| b[0] as usize <= w && b[1] as usize + 64 <= h), "{} letters, {w}x{h}", places.len());
+        assert!(area * 2 > w * h, "{area} pixels of letters in {w}x{h}");
+        let places: Vec<_> = places.into_iter().collect();
+        for (i, (a, b)) in places.iter().enumerate() {
+            assert!(places[..i].iter().all(|(c, d)| a[0] > d[0] || c[0] > b[0] || a[1] > d[1] || c[1] > b[1]), "two letters touch: {a:?} {b:?}");
+        }
+    }
+
     #[test]
     fn what_is_written_is_read_the_same_and_the_oldest_leave_first() {
         let mut all = read("16 500 abc\n13.5 400 é ü\nnot a size\n9000 400 x\n");

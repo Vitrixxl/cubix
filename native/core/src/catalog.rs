@@ -5,6 +5,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+/// What else data/catalog.json says of it is left out as the app is built (build.rs).
 #[derive(Clone, Debug, Deserialize)]
 pub struct Alg {
     pub alg: String,
@@ -142,7 +143,7 @@ pub struct Catalog {
 pub fn catalog() -> &'static Catalog {
     static C: OnceLock<Catalog> = OnceLock::new();
     C.get_or_init(|| {
-        let raw: Raw = serde_json::from_str(include_str!("../../../data/catalog.json")).expect("data/catalog.json");
+        let raw: Raw = serde_json::from_str(&crate::packed::text(include_bytes!(concat!(env!("OUT_DIR"), "/catalog.z")))).expect("data/catalog.json");
         let by_id = raw.cases.iter().enumerate().map(|(i, c)| (c.id.clone(), i)).collect();
         let mut by_set: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, c) in raw.cases.iter().enumerate() {

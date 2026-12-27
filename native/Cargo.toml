@@ -15,6 +15,27 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 
+# What no frame waits for is made small rather than quick: what reads a newer build and the shaders, the network's
+# protocols, Java's calls. What makes the machine code stays quick (cranelift-codegen, regalloc2): small, all of a phone's
+# cores would be at it a quarter longer. "z" makes less of them, that packs worse.
+[profile.release.package]
+codespan-reporting = { opt-level = "s" }
+gimli = { opt-level = "s" }
+http = { opt-level = "s" }
+"jni@0.21.1" = { opt-level = "s" }
+"jni@0.22.4" = { opt-level = "s" }
+naga = { opt-level = "s" }
+object = { opt-level = "s" }
+postcard = { opt-level = "s" }
+rustls = { opt-level = "s" }
+rustls-webpki = { opt-level = "s" }
+tungstenite = { opt-level = "s" }
+ureq = { opt-level = "s" }
+ureq-proto = { opt-level = "s" }
+wasmparser = { opt-level = "s" }
+wasmtime-environ = { opt-level = "s" }
+wasmtime-internal-cranelift = { opt-level = "s" }
+
 # The workshop's (native/bench, a page tried): nearly as quick as what ships, built again in seconds.
 [profile.quick]
 inherits = "release"
@@ -33,3 +54,7 @@ android-activity = { path = "vendor/android-activity" }
 # parking_lot_core kept here (vendor/parking_lot_core, 0.9.12) for one: egui's locks wait for one another in the app run as
 # WebAssembly too (src/thread_parker/wasm_threads.rs), where it would end instead.
 parking_lot_core = { path = "vendor/parking_lot_core" }
+# epaint kept here (vendor/epaint, 0.38.0) for the picture of all letters, the largest thing the app holds: its letters are
+# packed closer (src/skyline.rs), it is made no larger than they need (`grow_to_min_height` in src/image.rs), and it is
+# handed over without being copied (src/texture_atlas.rs).
+epaint = { path = "vendor/epaint" }
