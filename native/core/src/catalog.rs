@@ -82,6 +82,12 @@ impl Case {
         holds(&self.id, &q) || holds(&self.name, &q) || (moves.len() > 2 && self.algorithms.iter().any(|a| holds(&a.alg, &moves))) || (crate::i18n::language() != "en" && said(&self.name).to_lowercase().contains(&q))
     }
 
+    /// The algorithm whose video is shown beside `alg`: itself, or the first of the case's that has one, when it has none.
+    pub fn video(&self, alg: &str) -> Option<&Alg> {
+        let filmed = || self.algorithms.iter().filter(|a| a.youtube.is_some());
+        filmed().find(|a| a.executable() == alg).or_else(|| filmed().next())
+    }
+
     pub fn puzzle(&self) -> &str { self.puzzle_id.as_deref().unwrap_or_else(|| cube(self.cube_size)) }
     pub fn size(&self) -> Option<usize> { if self.puzzle_id.is_some() { None } else { Some(self.cube_size.unwrap_or(3)) } }
 
@@ -191,6 +197,11 @@ mod tests {
         assert_eq!(sune.set, "oll");
         assert!(sune.matches("oll 27") && sune.matches("r u r' u r u2 r'") && !sune.matches("pll"));
         assert!(sune.matches("(R U R') [U] R U2") && sune.matches(" OLL 27 ") && sune.matches("") && !sune.matches("r u r' u r u2 r' u"));
+        // Only the third of this case's algorithms is filmed: the first shows its video, the case's.
+        let line = c.case("OLL 55").unwrap();
+        let video = |i: usize| line.video(&line.algorithms[i].executable()).unwrap().executable();
+        assert!(line.algorithms[0].youtube.is_none() && video(0) == line.algorithms[2].executable() && video(2) == video(0));
+        assert!(sune.video("nobody's").is_some());
         assert!(c.sets_of("333").any(|s| s.id == "pll"));
         assert!(c.sets_of("444").any(|s| s.id == "4x4-parity"));
         for case in c.cases.iter().filter(|c| c.size().is_some()) {

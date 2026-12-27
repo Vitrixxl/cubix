@@ -1270,9 +1270,9 @@ impl Page {
     fn algorithm_view(&self, ui: &mut Ui, ctx: &Ctx, c: &Case, out: &mut Vec<Msg>) {
         let current = chosen(ctx, c).unwrap_or_default();
         // The algorithm in full, its moves wrapping: the one just played on the accent, those before it muted.
-        // Its video, where there is one, at the end of its line.
-        let video = c.algorithms.iter().find(|a| a.executable() == current).and_then(|a| a.youtube.as_deref());
-        let mut watch = |ui: &mut Ui| if let Some(url) = video && kit::button(Look::Soft, Some(icon::YOUTUBE), t("Video"), true).height(if ctx.phone { 40.0 } else { 32.0 }).show(ui).clicked() { crate::system::open_url(url); };
+        // Its video at the end of its line, or the case's, which says what it shows.
+        let video = c.video(&current);
+        let mut watch = |ui: &mut Ui| if let Some(url) = video.and_then(|a| a.youtube.as_deref()) && kit::button(Look::Soft, Some(icon::YOUTUBE), t("Video"), true).height(if ctx.phone { 40.0 } else { 32.0 }).show(ui).clicked() { crate::system::open_url(url); };
         kit::sec(ui, t("Algorithm"), Some(&mut watch), |ui| {
             // As it is written, its brackets kept: the move being played on the accent, those before it muted.
             let written = c.algorithms.iter().find(|a| a.executable() == current).map_or_else(|| qbix_core::alg::triggers(&current), |a| a.display());
@@ -1305,6 +1305,7 @@ impl Page {
                 if response.clicked() && let Some(m) = response.interact_pointer_pos().and_then(move_at) { out.push(Msg::Seek(m + 1)) }
             }
             if let Some(p) = &c.probability { kit::small(ui, tf("Probability {0}", &[p])); }
+            if let Some(other) = video.filter(|a| a.executable() != current) { kit::small(ui, tf("The video shows {0}", &[&other.display()])); }
             if let Some(n) = &c.notes { kit::small(ui, t(n)); }
         });
     }
