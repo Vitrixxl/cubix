@@ -1445,8 +1445,9 @@ mod tests {
         }
 
         /// A finger, which the window tells as a mouse too.
-        fn touch(&mut self, pressed: bool) {
-            let pos = pos2(self.size.x / 2.0, self.size.y * 0.5);
+        fn touch(&mut self, pressed: bool) { self.touch_at(pos2(self.size.x / 2.0, self.size.y * 0.5), pressed) }
+
+        fn touch_at(&mut self, pos: egui::Pos2, pressed: bool) {
             let phase = if pressed { egui::TouchPhase::Start } else { egui::TouchPhase::End };
             self.frame([Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase, pos, force: None }, Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }])
         }
@@ -1465,6 +1466,35 @@ mod tests {
             w.key(key, modifiers);
             assert!(!w.app.timer.running() && w.app.palette.is_none() && w.egui.memory(|m| m.focused()).is_none(), "after {key:?}");
         }
+    }
+
+    /// A time on the timer's curve is a button: a finger that stays on it opens its solve, and starts nothing; beside it, one
+    /// that stays starts the timer.
+    #[test]
+    fn a_time_on_the_curve_is_a_button() {
+        let mut w = Window::new(Section::Timer, WIDE);
+        for ms in [12_000, 14_000, 11_000, 13_000] { let c = w.app.ctx.store.settings.context.clone(); w.app.ctx.store.add(None, &c, qbix_core::store::NewSolve { time_ms: ms, ..Default::default() }); }
+        w.app.ctx.changed();
+        for _ in 0..90 { w.frame([]) }
+        let (mut opened, mut started) = (0, 0);
+        // Down the column of the last one, from under the scramble to the digits.
+        for y in (130..340).step_by(20) {
+            let at = pos2(w.size.x - 82.0, y as f32);
+            w.touch_at(at, true);
+            std::thread::sleep(Duration::from_millis(150));
+            for _ in 0..2 { w.frame([]) }
+            let holds = w.app.timing();
+            if holds { w.frame([Event::PointerGone]); started += 1; } else { w.touch_at(at, false); }
+            for _ in 0..40 { w.frame([]) }
+            assert!(!w.running());
+            if !holds {
+                assert!(w.app.timer.is_open(), "nothing opened at {y}");
+                opened += 1;
+                w.press(Key::Escape);
+                for _ in 0..60 { w.frame([]) }
+            }
+        }
+        assert!(opened >= 2 && started >= 2, "{opened} opened, {started} started");
     }
 
     /// The timer, its inspection, the day's challenge and a training, each on its page: a mouse starts none of them, nor

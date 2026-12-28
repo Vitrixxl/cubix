@@ -7,6 +7,8 @@ use egui::{Align2, Painter, Pos2, Rangef, Rect, pos2, vec2};
 
 /// How far over the edge, or under it, what is written of a time is.
 const AWAY: f32 = 11.0;
+/// The room around it when it is a button.
+const PAD: egui::Vec2 = vec2(9.0, 3.0);
 
 pub struct Curve {
     at: Vec<Pos2>,
@@ -95,6 +97,8 @@ pub struct Tag<'a> {
     pub alpha: f32,
     /// Both sides of the curve are the same: it is a line on what is there.
     pub alone: bool,
+    /// It can be pressed, and how much it is about to be: a button, faint, then in full.
+    pub button: Option<f32>,
 }
 
 impl Tag<'_> {
@@ -104,27 +108,37 @@ impl Tag<'_> {
         let half = self.size * 1.3;
         let x = (self.at.x + self.lean * self.size * 1.4).clamp(room.left() + half, (room.right() - half).max(room.left() + half));
         let weight = if self.lit > 0.5 { 700 } else { 600 };
-        let (y, side) = if under { (self.at.y + AWAY, Align2::CENTER_TOP) } else { (self.at.y - AWAY - self.lean.abs() * 2.0, Align2::CENTER_BOTTOM) };
+        // A button keeps its round ends off the curve.
+        let away = AWAY + if self.button.is_some() { PAD.y } else { 0.0 };
+        let (y, side) = if under { (self.at.y + away, Align2::CENTER_TOP) } else { (self.at.y - away - self.lean.abs() * 2.0, Align2::CENTER_BOTTOM) };
         // On what it lies on: the colour under the edge, the ground over it.
-        let said = || if under && !self.alone { ink() } else { mix(ink3(), ink(), self.lit) };
-        let colour = if self.alone { said() } else { on_block_if(under, said) };
-        crate::press::label_at(p, pos2(x, y), side, self.text, self.size, weight, fade(colour, k * self.alpha));
-        Rect::from_center_size(pos2(x, if under { y + self.size * 0.5 } else { y - self.size * 0.5 }), vec2(2.0 * half, self.size * 1.2))
+        let near = self.button.unwrap_or(0.0).clamp(0.0, 1.0);
+        let shades = || (if under && !self.alone { ink() } else { mix(ink3(), ink(), self.lit.max(near * 0.5)) }, mix(track(), ink(), near), if under { shade_of(1.0) } else { ground() });
+        let (said, fill, cut) = if self.alone { shades() } else { on_block_if(under, shades) };
+        let rect = side.anchor_size(pos2(x, y), crate::words::laid(p.ctx(), self.text, self.size, weight, crate::words::Fit::Line).size());
+        let a = k * self.alpha;
+        if self.button.is_some() { crate::surface::fill(p, rect.expand2(PAD * (1.0 + 0.12 * near)), rect.height(), fade(fill, a)) }
+        crate::press::label_at(p, pos2(x, y), side, self.text, self.size, weight, fade(mix(said, cut, near), a));
+        rect.expand2(PAD)
     }
 }
 
 /// Writes `text` beside every point of the curve, or beside the one told (`lit`) alone where they would not all hold; `k`
-/// of each is there.
+/// of each is there, `button` when one can be pressed.
 #[allow(clippy::too_many_arguments)]
-pub fn tell(p: &Painter, room: Rect, curve: &Curve, at: &[Pos2], lit: usize, size: f32, alone: bool, text: impl Fn(usize) -> String, k: impl Fn(usize) -> f32) {
+pub fn tell(p: &Painter, room: Rect, curve: &Curve, at: &[Pos2], lit: usize, size: f32, alone: bool, text: impl Fn(usize) -> String, k: impl Fn(usize) -> f32, button: impl Fn(usize) -> Option<f32>) {
     let step = at.windows(2).map(|w| w[1].x - w[0].x).fold(f32::INFINITY, f32::min);
     let all = step > size * 2.5;
     for (i, at) in at.iter().enumerate().filter(|(i, _)| all || *i == lit) {
         let ((lean, under), text) = (curve.beside(i), text(i));
         // The one told is over the curve, under its ball's light.
-        Tag { at: *at, lean, under: under as u8 as f32, text: &text, size, lit: (i == lit) as u8 as f32, alpha: k(i), alone }.draw(p, room);
+        Tag { at: *at, lean, under: under as u8 as f32, text: &text, size, lit: (i == lit) as u8 as f32, alpha: k(i), alone, button: button(i) }.draw(p, room);
+        if let Some(near) = button(i) { point(p, *at, near, k(i)) }
     }
 }
+
+/// The point of a time that can be pressed, `near` as it is about to be.
+pub fn point(p: &Painter, at: Pos2, near: f32, k: f32) { if k > 0.02 { p.circle_filled(at, (4.5 + 3.5 * near) * k, on_block_if(false, ink)); } }
 
 /// The ball on the time told, where the curve is.
 pub fn ball(p: &Painter, at: Pos2, k: f32) { if k > 0.02 { p.circle_filled(at, if crate::kit::phone() { 7.0 } else { 9.0 } * k, on_block_if(false, ink)); } }

@@ -575,21 +575,24 @@ impl Page {
         let room = rect.shrink2(vec2(kit::margin(), 0.0));
         let (slow, fast) = (climb[0].0, climb[last].0);
         // The lowest has room for its month under it.
-        let (low, top) = (46.0, high - size - 20.0);
+        let (low, top) = (48.0, high - size - 26.0);
         let (from, to) = (room.left() + size * 1.5, room.right() - size * 2.4);
         let points: Vec<egui::Pos2> = climb.iter().enumerate().map(|(i, c)| pos2(from + (to - from) * i as f32 / last as f32, rect.bottom() - low - (top - low) * ((c.0 - fast) / (slow - fast).max(1.0)) as f32)).collect();
         let curve = Curve::through(points.iter().copied());
         // A hair further than its room: it is one with what comes under it.
         let p = ui.painter();
         curve.fill(p, rect.x_range(), rect.bottom() + 1.0, shade_of(1.0));
-        crate::curve::tell(p, room, &curve, &points, at, size, false, |i| fmt_time(Some(climb[i].0)), |_| 1.0);
+        let near = |q: egui::Pos2| (0..=last).min_by(|&i, &j| (points[i].x - q.x).abs().total_cmp(&(points[j].x - q.x).abs()));
+        // Each is a button, as large as its column; the one told is in full.
+        let over = r.hover_pos().and_then(near);
+        let lit = |i: usize| kit::glide(ui.ctx(), id.with(("near", i)), 0.0, Some((over == Some(i)) as u8 as f32), Spring::quick).clamp(0.0, 1.0);
+        crate::curve::tell(p, room, &curve, &points, at, size, false, |i| fmt_time(Some(climb[i].0)), |_| 1.0, |i| Some(lit(i)));
         let named = (to - from) / last as f32 > 44.0;
-        for (q, (_, month, _)) in points.iter().zip(climb).filter(|_| named) { on_block_if(true, || crate::press::label_at(p, *q + vec2(0.0, 18.0), egui::Align2::CENTER_TOP, month, 13.0, 500, ink3())); }
+        for (q, (_, month, _)) in points.iter().zip(climb).filter(|_| named) { on_block_if(true, || crate::press::label_at(p, *q + vec2(0.0, 20.0), egui::Align2::CENTER_TOP, month, 13.0, 500, ink3())); }
         // Whose record is told: a ball that rolls along to it.
         let x = kit::glide(ui.ctx(), id.with("x"), at as f32, Some(at as f32), Spring::smooth).clamp(0.0, last as f32);
         let x = from + (to - from) * x / last as f32;
         crate::curve::ball(p, pos2(x, curve.y(x).unwrap_or(rect.bottom())), 1.0);
-        let near = |q: egui::Pos2| (0..=last).min_by(|&i, &j| (points[i].x - q.x).abs().total_cmp(&(points[j].x - q.x).abs()));
         if r.clicked() && let Some(i) = r.interact_pointer_pos().and_then(near) { ui.data_mut(|d| { d.insert_temp(id, i); }) }
         r.on_hover_cursor(egui::CursorIcon::PointingHand);
     }

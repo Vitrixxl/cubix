@@ -137,7 +137,7 @@ fn course(ui: &Ui, s: &Stage, shares: &[f32], lit: usize, over: impl Fn(usize) -
     let curve = Curve::through(points.iter().copied());
     curve.fill(&p, s.window.x_range(), crate::curve::floor(), shade_of(1.0));
     let k = |i: usize| s.risen(i as f32 / n);
-    crate::curve::tell(&p, s.window.shrink(8.0), &curve, &points, lit, size, false, over, k);
+    crate::curve::tell(&p, s.window.shrink(8.0), &curve, &points, lit, size, false, over, k, |_| None);
     if let Some(at) = points.get(lit) { crate::curve::ball(&p, *at, k(lit)) }
     for (i, at) in points.iter().enumerate() {
         let name = names(i);

@@ -1,4 +1,4 @@
-//! The timer: the scramble; the last solves, each a step as tall as its time; and on the page's colour the last one's
+//! The timer: the scramble; the last solves, the curve the colour's edge draws, each a button on it; and on the page's colour the last one's
 //! time, what it is worth, its verdict, the averages. Held, the colour runs out with all that lies on it, and the time goes
 //! where it will run: once it does, nothing moves but its digits. It all comes back as it stops. The session, every solve, one solve's detail and the sessions wait in the drawer. Blindfolded solves split the memorisation, Fewest Moves gets its hour and its
 //! written solution, Multi-Blind its cubes. Every motion is a spring.
@@ -166,6 +166,8 @@ struct Step {
     at: Spring,
     tall: Spring,
     under: Spring,
+    /// How much it is pointed at, or pressed.
+    near: Spring,
     /// Its solve is not among the last any more.
     gone: bool,
 }
@@ -757,7 +759,7 @@ impl Page {
         self.fmc.map(|_| Duration::from_millis(250))
     }
 
-    fn is_open(&self) -> bool { self.open.unwrap_or(false) }
+    pub fn is_open(&self) -> bool { self.open.unwrap_or(false) }
 
     fn chrome(&self) -> f32 { 1.0 - self.focus.value.clamp(0.0, 1.0) }
 
@@ -983,8 +985,6 @@ impl Page {
         }
         // Laid first: the buttons over it take their own presses.
         let (began, ended) = kit::hold(ui, room, "timer-pad");
-        if began { out.push(Msg::Press) }
-        if ended { out.push(Msg::Release) }
         let a = self.chrome();
         let l = Self::rest(ctx);
         // Where the colour rests, and where it is now: what lies on it goes with it.
@@ -1006,12 +1006,20 @@ impl Page {
         // Under two lines of scramble on a phone, one on the desktop: the steps need not make room when it comes.
         let used = used.y.max(top + if phone { 60.0 } else { 39.0 });
         let steps = Rect::from_min_max(pos2(room.left(), room.top() + used + 26.0), pos2(room.right(), edge));
-        // A tap on a step, too short to be a hold, opens its solve, as a click does: the one it began on, the steps sinking
-        // with the colour.
-        let (tapped, touched) = (egui::Id::unique("step-tapped"), self.steps(ui, ctx, steps));
+        // A time on the curve is a button: pressed for however long, it opens its solve and starts nothing. Beside it, a tap
+        // too short to be a hold opens the nearest.
+        let (pressed, touched) = (egui::Id::unique("step-pressed"), self.steps(ui, ctx, steps));
         let still = matches!(self.timer.phase, Phase::Idle | Phase::Stopped);
-        if began { ui.data_mut(|d| { d.insert_temp(tapped, touched.filter(|_| still)); }) }
-        if ended && (still || self.timer.phase == Phase::Holding && self.timer.inspection_elapsed(self.now).is_none()) && let Some(id) = ui.data(|d| d.get_temp::<Option<i64>>(tapped)).flatten() { out.push(Msg::Drawer(Some(Pane::Solve(id)))) }
+        if began { ui.data_mut(|d| { d.insert_temp(pressed, touched.filter(|_| still)); }) }
+        let (id, button) = ui.data(|d| d.get_temp::<Option<(i64, bool)>>(pressed)).flatten().unzip();
+        let button = button == Some(true);
+        if began && !button { out.push(Msg::Press) }
+        if ended {
+            if !button { out.push(Msg::Release) }
+            // Let go, not taken by the system.
+            if let Some(id) = id && ui.input(|i| i.pointer.any_released()) && (still || self.timer.phase == Phase::Holding && self.timer.inspection_elapsed(self.now).is_none()) { out.push(Msg::Drawer(Some(Pane::Solve(id)))) }
+            ui.data_mut(|d| { d.remove::<Option<(i64, bool)>>(pressed); });
+        }
         // The verdict and the averages lie on the colour, and come and go with it.
         let (by, k) = (block::edge() - edge, self.aside.value.clamp(0.0, 1.0));
         if k > 0.01 && self.risen.get() > 0.02 && self.timer.phase != Phase::Running {
@@ -1039,22 +1047,22 @@ impl Page {
         block::split(&block::painter(ui), |p| { p.galley_with_override_text_color(pos2(x, at.bottom() + l.under), words.clone(), fade(colour(), k).into()); });
     }
 
-    /// The last solves, seven on a phone, twelve on the desktop: the colour's own edge goes through them, high where one was
+    /// The last solves, six on a phone, twelve on the desktop: the colour's own edge goes through them, high where one was
     /// slow, low where it was fast, the last one under a ball; those before go on past the window's side. It sinks flat as
     /// the colour runs out and rises with it; one that comes, goes or is judged moves the others to their places. Answers
-    /// the one under the pointer.
-    fn steps(&self, ui: &Ui, ctx: &Ctx, room: Rect) -> Option<i64> {
-        let most = if ctx.phone { 7 } else { 12 };
+    /// the one pointed at, and whether it is on its button.
+    fn steps(&self, ui: &Ui, ctx: &Ctx, room: Rect) -> Option<(i64, bool)> {
+        let most = if ctx.phone { 6 } else { 12 };
         // The last there were, whatever the session: only a competition's round counts its own. Two more than are written:
         // where the curve comes from.
         let mut list: Vec<&Solve> = match self.round {
             Some((s, _)) => ctx.store.solves_of(s).rev().take(most + 2).collect(),
             None => ctx.store.solves_in(Self::context(ctx)).rev().filter(|s| s.case_id.is_none()).take(most + 2).collect(),
         };
-        let size = if ctx.phone { 14.0 } else { (room.width() * 0.0175).clamp(15.0, 24.0) };
+        let size = if ctx.phone { 15.5 } else { (room.width() * 0.0175).clamp(16.0, 26.0) };
         // Fewer where their times are longer.
         let long = list.iter().map(|s| fmt_solve_of(s).len()).max().unwrap_or(0) as f32;
-        let n = most.min(((room.width() - 4.4 * size) / (long * size * 0.56 + 6.0)) as usize + 1).max(3);
+        let n = most.min(((room.width() - 4.4 * size) / (long * size * 0.52 + 12.0)) as usize + 1).max(3);
         list.truncate(n + 2);
         // The first ones share the room, until there are enough of them to fill it.
         let n = n.min(list.len().max(4));
@@ -1108,7 +1116,7 @@ impl Page {
                 Some(j) => &mut row[j],
                 None => {
                     let (at, from) = if fresh { (place, tall) } else if i < first { (place - first as f32, level.unwrap_or(0.0)) } else if i > last { (place + (list.len() - 1 - last) as f32, tall) } else { (place, tall) };
-                    row.push(Step { id: s.id, label: String::new(), at: Spring::smooth(at), tall: Spring::smooth(from), under: Spring::smooth(-1.0), gone: false });
+                    row.push(Step { id: s.id, label: String::new(), at: Spring::smooth(at), tall: Spring::smooth(from), under: Spring::smooth(-1.0), near: Spring::quick(0.0), gone: false });
                     row.last_mut().unwrap()
                 }
             };
@@ -1118,13 +1126,13 @@ impl Page {
             w.tall.to(tall);
         }
         let dt = ui.input(|i| i.stable_dt).min(1.0 / 20.0);
-        if row.iter_mut().fold(false, |moving, w| w.at.step(dt) | w.tall.step(dt) | w.under.step(dt) | moving) { ui.ctx().request_repaint() }
+        if row.iter_mut().fold(false, |moving, w| w.at.step(dt) | w.tall.step(dt) | w.under.step(dt) | w.near.step(dt) | moving) { ui.ctx().request_repaint() }
         row.retain(|w| !w.gone || !(w.at.settled() && w.tall.settled()));
         // A scramble of more lines leaves them less room.
         let key = egui::Id::unique("steps-room");
         if fresh { ui.data_mut(|d| { d.remove::<Spring>(key); }) }
         // What is written over the highest has its place too.
-        let height = (room.height() - size - 14.0).max(20.0);
+        let height = (room.height() - size - 20.0).max(20.0);
         let risen = self.risen.get();
         // It swells once the colour has passed the digits, and lies down before it goes back over them.
         let swell = ((risen - 0.8) * 5.0).clamp(0.0, 1.0);
@@ -1140,29 +1148,41 @@ impl Page {
         // It stays a line to follow with the eyes: never steeper than that where the window is narrow.
         let height = height.min((each * STEEP * swell).max(height * 0.5));
         row.sort_by(|a, b| b.at.value.total_cmp(&a.at.value));
-        let points = |tall: fn(&Step) -> f32, at: fn(&Step) -> f32| row.iter().map(|w| pos2(ends.1 - each * at(w), floor - height * tall(w).max(0.0))).collect::<Vec<_>>();
+        // What is written under the lowest keeps off the digits; the others stand over it as far apart as their times.
+        let low = (height * LOW).max(18.0 * swell).min(height);
+        let points = |tall: fn(&Step) -> f32, at: fn(&Step) -> f32| row.iter().map(|w| pos2(ends.1 - each * at(w), floor - (low + (height - low) * (tall(w) - LOW) / (1.0 - LOW)).max(0.0))).collect::<Vec<_>>();
         let now = points(|w| w.tall.value, |w| w.at.value);
         let curve = Curve::through(now.iter().copied());
         curve.fill(&p, window.x_range(), crate::curve::floor(), shade_of(1.0));
         // Where each will be written once all of them are in their places.
         let rest: Vec<usize> = (0..row.len()).filter(|&i| !row[i].gone).collect();
         let aims = Curve::through({ let all = points(|w| w.tall.target, |w| w.at.target); rest.iter().map(move |&i| all[i]).collect::<Vec<_>>() });
-        let mut over = None;
-        let pointer = ui.input(|i| i.pointer.interact_pos());
+        // The one pointed at is the nearest of all there is between the scramble and the digits: a whole column to press. A
+        // finger that rests over the curve starts the timer: only one that touches it points at a solve.
+        let still = matches!(self.timer.phase, Phase::Idle | Phase::Stopped);
+        let pointer = ui.input(|i| i.pointer.interact_pos()).filter(|q| still && swell > 0.9 && ui.ctx().layer_id_at(*q).is_none_or(|l| l == ui.layer_id()));
+        let pointer = pointer.filter(|q| q.y > room.top() - 12.0 && q.y < floor + 8.0 && curve.y(q.x).is_some_and(|y| !kit::touched(ui) || q.y > y - size - 48.0));
+        let over = pointer.and_then(|q| rest.iter().copied().filter(|&i| (-0.5..n as f32 - 0.5).contains(&row[i].at.value)).min_by(|&i, &j| (now[i].x - q.x).abs().total_cmp(&(now[j].x - q.x).abs())));
+        if over.is_some() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand) }
+        let mut button = false;
         for (k, &i) in rest.iter().enumerate() {
             let (lean, under) = aims.beside(k);
             let (w, at) = (&mut row[i], now[i]);
             if w.under.value < 0.0 { w.under.set(under as u8 as f32) } else { w.under.to(under as u8 as f32) }
+            // The one opened stays shown while it is.
+            w.near.to((over == Some(i) || self.is_open() && self.pane == Pane::Solve(w.id)) as u8 as f32);
+            if !w.near.settled() { ui.ctx().request_repaint() }
             // Those past the window's side are not written.
             let there = (w.at.value + 1.0).clamp(0.0, 1.0) * (n as f32 - w.at.value).clamp(0.0, 1.0);
             let lit = (1.0 - w.at.value).clamp(0.0, 1.0);
+            let near = w.near.value.clamp(0.0, 1.0);
             let (label, shown) = kit::relay(ui.ctx(), egui::Id::unique(("step", w.id)), w.label.clone(), w.label.clone(), risen < 0.02);
-            let alpha = there * shown * swell * if label.starts_with('(') { 0.7 } else { 1.0 };
-            Tag { at, lean, under: w.under.value.clamp(0.0, 1.0), text: &label, size, lit, alpha, alone: false }.draw(&p, room);
-            if lit > 0.0 && w.at.value > -0.5 { crate::curve::ball(&p, at, lit * swell) }
-            if there > 0.5 && pointer.is_some_and(|q| (q.x - at.x).abs() < each / 2.0 && q.y > at.y - size - 24.0 && q.y < floor) { over = Some(w.id) }
+            let drawn = Tag { at, lean, under: w.under.value.clamp(0.0, 1.0), text: &label, size, lit, alpha: there * shown * swell, alone: false, button: Some(near) }.draw(&p, room);
+            // As large as a finger, its point with it.
+            button |= over == Some(i) && pointer.is_some_and(|q| drawn.union(Rect::from_center_size(at, egui::Vec2::splat(12.0))).expand2(vec2(6.0, 10.0)).contains(q));
+            if w.at.value > -0.5 { if lit > 0.5 { crate::curve::ball(&p, at, lit * swell * (1.0 + 0.25 * near)) } else { crate::curve::point(&p, at, near, there * swell) } }
         }
-        over
+        over.map(|i| (row[i].id, button))
     }
 
     /// The session's averages and its best; before its first solve, those of the last ones there were.

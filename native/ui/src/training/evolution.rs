@@ -86,7 +86,7 @@ impl Page {
         let at = points.len() - 1;
         if told { curve.line(&p, egui::Rangef::new(points[0].x, points[at].x), 3.0, fade(mix(shade_of(1.0), ink(), 0.7), a)) } else { curve.fill(&p, r.x_range(), crate::curve::floor(), fade(shade_of(1.0), a)) }
         let k = |i: usize| a * if i == at { g.clamp(0.0, 1.0) } else { 1.0 };
-        crate::curve::tell(&p, r.shrink2(vec2(if told { 0.0 } else { kit::margin() }, 0.0)), &curve, &points, at, size, told, |i| tries[from + i].1.map_or_else(|| "DNF".into(), |v| fmt_time(Some(v))), k);
+        crate::curve::tell(&p, r.shrink2(vec2(if told { 0.0 } else { kit::margin() }, 0.0)), &curve, &points, at, size, told, |i| tries[from + i].1.map_or_else(|| "DNF".into(), |v| fmt_time(Some(v))), k, |_| None);
         if told { p.circle_filled(points[at], 7.0, fade(ink(), a)); } else { crate::curve::ball(&p, points[at], a) }
     }
 }
