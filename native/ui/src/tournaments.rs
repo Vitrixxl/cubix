@@ -1,6 +1,7 @@
 //! The tournaments (open, running, finished: registering, the bracket's matches) and a match played live on the app's
 //! socket (channel "match"): both players solve the same scrambles, each solve won takes a point, points take sets,
 //! sets the match. The match view is shared by the tournaments and the groups' battles.
+use crate::challenges::{Facing, Player, facing, facing_block, fixes, puzzle_of};
 use crate::ctx::{Ctx, spawn};
 use crate::icon;
 use crate::kit::{self, tx1};
@@ -13,7 +14,7 @@ use crate::swap;
 use crate::task::Task;
 use crate::task::keyboard::{self, Key, key::Named};
 use crate::theme::*;
-use egui::{Margin, Ui, vec2};
+use egui::{Margin, Ui};
 use qbix_core::api::ApiError;
 use qbix_core::time::{Penalty, fmt_solve, fmt_time};
 use qbix_core::timer::{Phase, Stop, Timer};
@@ -239,7 +240,17 @@ impl Play {
     /// Who plays it, once known.
     fn title(&self) -> String { self.state.as_ref().map_or_else(|| t("Match"), |m| format!("{} vs {}", m["players"][0]["username"].as_str().unwrap_or("?"), m["players"][1]["username"].as_str().unwrap_or("?"))) }
 
-    /// The match: the score, the stage (the pad to solve on), the solves played. The messages of the pad and the fixes are
+    fn puzzle(&self) -> String { puzzle_of(self.state.as_ref().and_then(|m| m["event"].as_str()).unwrap_or("333")) }
+
+    /// How many points one's own side is ahead.
+    fn lead(&self) -> f32 {
+        let Some(m) = &self.state else { return 0.0 };
+        let points = |i: usize| if matches!(m["status"].as_str(), Some("done" | "cancelled")) { tally(m)[i] } else { m["score"]["points"][i].as_i64().unwrap_or(0) };
+        let mine = self.seat.unwrap_or(0).min(1);
+        (points(mine) - points(1 - mine)) as f32
+    }
+
+    /// The match: the two sides, one's own the pad to solve on, the solves played. The messages of the pad and the fixes are
     /// the caller's.
     pub fn view<M: Clone>(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<M>, press_m: M, release_m: M, penalty_m: impl Fn(Penalty) -> M, forfeit: M, close: M) {
         swap::fold(ui, "match", self.state.is_some(), |ui| {
@@ -263,73 +274,54 @@ impl Play {
         let points = |i: usize| if matches!(status, "done" | "cancelled") { tally(m)[i] } else { score["points"][i].as_i64().unwrap_or(0) };
         let solves = self.solves();
         let current = self.current();
-        let running = self.timing();
         let time = |r: &Value| r.as_object().map(|r| fmt_solve(r.get("ms").and_then(Value::as_f64).unwrap_or(0.0) as u64, serde_json::from_value(r.get("penalty").cloned().unwrap_or(json!("none"))).unwrap_or_default()));
         let result = |x: &Value, k: usize| time(&x["results"][k]).unwrap_or_else(|| "–".into());
         let (over, watching) = (matches!(status, "done" | "cancelled"), self.seat.is_none());
         // One's own side first, on the page's colour: the points of the set being played, the last times.
         let mine_first = self.seat.unwrap_or(0).min(1);
         let from = solves.len().saturating_sub(5);
-        let sides = [mine_first, 1 - mine_first].map(|p| {
-            let state = if Some(p) == self.seat { String::new() } else if m["present"][p].as_bool() == Some(false) && !over { t("Away") } else if self.other == "running" { t("solving") } else { String::new() };
-            let mut times: Vec<(String, bool)> = solves[from..].iter().map(|x| (result(x, p), x["winner"].as_i64() == Some(p as i64))).collect();
-            times.resize(5, ("–".into(), false));
-            (players[p].clone(), state, points(p).max(0) as usize, times)
-        });
         let mut rules = format!("{} · {}", crate::challenges::label_of(&s(m, "event")), tf("first to {0}", &[&n(m, "points")]));
         if n(m, "sets") > 1 { rules += &format!(" · {} {} – {}", t("Sets"), sets(mine_first), sets(1 - mine_first)) }
-        crate::challenges::race(
-            ui,
-            out,
-            |ui, small| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                crate::challenges::score(ui, "match", sides, small);
-                kit::small(ui, rules);
-            },
-            |ui, out| swap::swap(ui, "match-stage", (over, watching), Some(vec2(1.0, 0.0)), |ui| {
-                if over {
-                    let me = ctx.store.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
-                    let won = s(m, "winner") == me;
-                    let (verdict, colour) = if status == "cancelled" { (t("Match cancelled"), ink()) } else if watching { (t("Match over"), ink()) } else if won { (t("You won the match"), ok()) } else { (t("You lost the match"), bad()) };
-                    return crate::challenges::ending(ui, "match-over", verdict, colour, format!("{} {} – {} {}", players[mine_first], points(mine_first), points(1 - mine_first), players[1 - mine_first]), String::new(), |ui| if kit::button(Look::Soft, None, t("Back"), false).show(ui).clicked() { out.push(close) });
-                }
-                if watching {
-                    return crate::challenges::ending(ui, "match-watch", t("You are watching this match."), ink(), t("Both timers and the score follow live."), String::new(), |_| {});
-                }
-                let hint = match self.timer.phase {
-                    Phase::Idle | Phase::Stopped if current.is_none_or(|c| c.1) || self.sent.is_some() => t("Waiting for the next scramble…"),
-                    phase => kit::pad_hint(ui, phase),
-                };
-                // One's last time stays until the next begins; it is corrected while its solve is not over.
-                let last = self.seat.and_then(|seat| solves.iter().rev().find_map(|l| time(&l["results"][seat])));
-                let shown = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { self.sent.map(|x| fmt_solve(x.1.ms, x.1.penalty)).or(last).unwrap_or_else(|| "0.00".into()) };
-                let fixable = current.is_some_and(|c| c.1) && !running;
-                let scramble = solves.last().map(|l| s(l, "scramble")).unwrap_or_default();
-                let mut fixed = vec![];
-                let stage = crate::challenges::Stage { all: std::slice::from_ref(&scramble), scramble: scramble.clone(), time: shown, running, colour: crate::challenges::time_colour(&self.focus, &self.hold, &self.ready), hint };
-                let pressed = crate::challenges::stage(ui, "match-pad", stage, self.chrome(), |ui| {
-                    for (name, p) in [("+2", Penalty::Plus2), ("DNF", Penalty::Dnf)] { if kit::button(Look::Soft, None, name, true).height(crate::challenges::fix_height()).enabled(fixable).show(ui).clicked() { fixed.push(penalty_m(p)) } }
-                    if kit::button(Look::Danger, None, t("Forfeit"), true).height(crate::challenges::fix_height()).show(ui).clicked() { fixed.push(forfeit.clone()) }
-                });
-                crate::challenges::pad_presses(pressed, fixed, press_m, release_m, out);
-            }),
-            |ui, _| {
-                let mut aside = |ui: &mut Ui| kit::aside(ui, format!("{} · {}", players[mine_first], players[1 - mine_first]));
-                // The solves played, the latest first: each player's time, the point's winner in green.
-                kit::sec(ui, t("Solves"), Some(&mut aside), |ui| kit::scroll(ui, "match-solves", |ui| {
-                    let keys: Vec<usize> = (0..solves.len()).rev().take(40).collect();
-                    lines(ui, "match-solves", 0.0, &keys, |ui, k| {
-                        let x = &solves[keys[k]];
-                        let w = x["winner"].as_i64();
-                        kit::cells(ui, 42.0, &[0.2, 1.0, 1.0], |c, ui| {
-                            if c == 0 { tx1(ui, (keys[k] + 1).to_string(), 14.0, 400, ink3()); return }
-                            let p = if c == 1 { mine_first } else { 1 - mine_first };
-                            tx1(ui, result(x, p), 15.0, 500, if w == Some(p as i64) { ok() } else { ink() });
-                        });
+        let sides = [mine_first, 1 - mine_first].map(|p| {
+            let state = if Some(p) == self.seat { String::new() } else if m["present"][p].as_bool() == Some(false) && !over { t("Away") } else if self.other == "running" { t("solving") } else { String::new() };
+            let mut times: Vec<(String, String, bool)> = solves.iter().enumerate().skip(from).map(|(i, x)| ((i + 1).to_string(), result(x, p), x["winner"].as_i64() == Some(p as i64))).collect();
+            for i in times.len()..5 { times.push(((from + i + 1).to_string(), "–".into(), false)) }
+            Player { name: players[p].clone(), state, won: points(p).max(0) as usize, times }
+        });
+        let verdict = over.then(|| {
+            let me = ctx.store.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+            if status == "cancelled" { (t("Match cancelled"), ink as fn() -> Color) } else if watching { (t("Match over"), ink as fn() -> Color) } else if s(m, "winner") == me { (t("You won"), ok as fn() -> Color) } else { (t("You lost"), bad as fn() -> Color) }
+        });
+        let hint = match self.timer.phase {
+            _ if over || watching => String::new(),
+            Phase::Idle | Phase::Stopped if current.is_none_or(|c| c.1) || self.sent.is_some() => t("Waiting for the next scramble…"),
+            phase => kit::pad_hint(ui, phase),
+        };
+        // One's last time stays until the next begins; it is corrected while its solve is not over.
+        let made = Some(mine_first).and_then(|seat| solves.iter().rev().find(|l| !l["results"][seat].is_null()).map(|l| &l["results"][seat]));
+        let shown = if self.timing() { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { self.sent.map(|x| fmt_solve(x.1.ms, x.1.penalty)).or(made.and_then(time)).unwrap_or_else(|| "0.00".into()) };
+        let fixable = made.filter(|_| current.is_some_and(|c| c.1) && !self.timing()).map(|r| serde_json::from_value(r["penalty"].clone()).unwrap_or_default());
+        let said = if over { String::new() } else { solves.last().map(|l| s(l, "scramble")).unwrap_or_default() };
+        let a = self.chrome();
+        let f = Facing { id: "match", lead: self.lead(), sides, scramble: !said.is_empty(), said, puzzle: self.puzzle(), hint, time: shown, verdict, phase: self.timer.phase, focus: self.focus.value, hold: self.hold.value, ready: self.ready.value };
+        facing(ui, ctx, f, (!over && !watching).then_some((press_m, release_m)), out, |ui, hint, out| {
+            if over { if kit::button(Look::Soft, None, t("Back"), false).height(44.0).show(ui).clicked() { out.push(close) } } else if watching { tx1(ui, t("You are watching this match."), 16.0, 500, ink2()); } else { fixes(ui, "match", hint, fixable, a, penalty_m, (Look::Danger, t("Forfeit"), forfeit), out) }
+        }, |ui, foot, _| {
+            // The solves played before the last five, the latest first: each player's time, the point's winner in full ink.
+            kit::scroll(ui, "match-solves", |ui| {
+                let keys: Vec<usize> = (0..from).rev().take(40).collect();
+                lines(ui, "match-solves", 0.0, &keys, |ui, k| {
+                    let x = &solves[keys[k]];
+                    let w = x["winner"].as_i64();
+                    kit::cells(ui, 40.0, &[0.3, 1.0, 1.0], |c, ui| {
+                        if c == 0 { tx1(ui, (keys[k] + 1).to_string(), 14.0, 500, ink3()); return }
+                        let p = if c == 1 { mine_first } else { 1 - mine_first };
+                        tx1(ui, result(x, p), 16.0, 600, if w == Some(p as i64) { ink() } else { ink3() });
                     });
-                }));
-            },
-        );
+                });
+            });
+            crate::press::label_at(ui.painter(), foot.left_center(), egui::Align2::LEFT_CENTER, rules, 15.0, 500, ink3());
+        });
         if let Some(e) = &self.error { ctx_error(ui, e) }
     }
 }
@@ -458,7 +450,7 @@ impl Page {
         if let Some(p) = &self.play {
             let mut view = View::new(p.title(), move |ui: &mut Ui, out: &mut Vec<Msg>| p.view(ui, ctx, out, Msg::Press, Msg::Release, Msg::Penalty, Msg::Forfeit, Msg::CloseMatch));
             view.depth = 1;
-            view.block = crate::block::Block::default();
+            if p.state.is_some() { view.block = facing_block(ctx, p.lead(), &p.puzzle()) }
             view.chrome = p.chrome();
             view.lead = Some(piece(move |ui: &mut Ui, out: &mut Vec<Msg>| {
                 ui.multiply_opacity(p.chrome());
@@ -526,20 +518,18 @@ impl Page {
                 let sub = format!("{} · {} · {}", crate::challenges::label_of(&s(x, "event")), qbix_core::i18n::plural(n(x, "players") as usize, "{0} player", "{0} players"), if status == "open" { tf("starts {0}", &[&date::with_time(n(x, "startsAt"))]) } else if status == "running" { tf("round {0} of {1}", &[&n(x, "round"), &n(x, "rounds")]) } else { x["winner"]["username"].as_str().map_or_else(|| t("Finished"), |w| tf("won by {0}", &[&w])) });
                 let registered = x["registered"].as_bool() == Some(true);
                 let mine = x["myMatch"].as_i64();
+                if let Some(m) = mine { return to_play(ui, id, m, &s(x, "name"), &sub, out) }
                 let mut pressed = false;
                 let mut line = kit::line(s(x, "name")).sub(sub).on(true);
-                if mine.is_some() {
-                    line = line.right(|ui| pressed = kit::button(Look::Primary, None, t("Play your match"), true).show(ui).clicked());
-                } else if status == "open" {
+                if status == "open" {
                     line = line.right(|ui| pressed = register(ui, ("register", id), registered, true, self.busy == Some(id)).show(ui).clicked());
                 } else if registered {
                     line = line.right(|ui| { tx1(ui, t("Registered"), 13.0, 500, ok()); });
                 }
                 let opened = line.show(ui);
-                match (pressed, mine) {
-                    (true, Some(m)) => out.push(Msg::Play(m)),
-                    (true, None) if registered && kit::phone() => out.push(Msg::Open(id)),
-                    (true, None) => out.push(Msg::Register(id, !registered)),
+                match pressed {
+                    true if registered && kit::phone() => out.push(Msg::Open(id)),
+                    true => out.push(Msg::Register(id, !registered)),
                     _ if opened => out.push(Msg::Open(id)),
                     _ => {}
                 }
@@ -591,6 +581,22 @@ impl Page {
             }));
         }));
     }
+}
+
+/// A tournament that waits for one's match, on the page's colour: what is yours there.
+fn to_play(ui: &mut Ui, id: i64, m: i64, name: &str, sub: &str, out: &mut Vec<Msg>) {
+    kit::on_colour(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        kit::tx(ui, name, 24.0, 600, ink());
+        kit::tx(ui, sub, 15.0, 500, ink3());
+        ui.add_space(18.0);
+        kit::row(ui, 8.0, |ui| {
+            let wide = if kit::phone() { W::Fixed(ui.available_width() - 52.0) } else { W::Fixed(220.0) };
+            if kit::button(Look::Primary, None, t("Play your match"), false).height(44.0).width(wide).show(ui).clicked() { out.push(Msg::Play(m)) }
+            let more = press(Look::Soft, vec![Bit::Icon(icon::CHEVRON_RIGHT, 18.0, ink2())]).width(W::Fixed(44.0)).height(44.0).padding(0.0, 0.0).id(("tournament-more", id)).show(ui);
+            if kit::hint(more, t("Tournament")).clicked() { out.push(Msg::Open(id)) }
+        });
+    });
 }
 
 /// Whether one is still in a tournament: registered, neither gone from it nor beaten.

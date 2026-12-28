@@ -1155,23 +1155,6 @@ pub fn hold(ui: &mut Ui, rect: Rect, id: &str) -> (bool, bool) {
     (down && !was || tapped, was && !down || tapped)
 }
 
-/// A card that is a timer's pad: drawn with its content centred, the presses on it reported as (began, ended). The
-/// pad is laid under its content (where the card was the frame before), so a button in it takes its own presses.
-pub fn pad_card(ui: &mut Ui, id: &str, margin: Margin, add: impl FnOnce(&mut Ui)) -> (bool, bool) {
-    let key = egui::Id::unique(id).with("rect");
-    let last: Option<Rect> = ui.data(|d| d.get_temp(key));
-    let presses = last.map_or((false, false), |r| hold(ui, r, id));
-    let r = Frame::new().fill(sunken().into()).corner_radius(CARD).inner_margin(margin).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.vertical_centered(add);
-    });
-    if last != Some(r.response.rect) {
-        ui.data_mut(|d| d.insert_temp(key, r.response.rect));
-        ui.ctx().request_discard("a pad was placed");
-    }
-    presses
-}
-
 /// Things side by side, the row centred across the room (by its width the frame before).
 pub fn centre_row<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, spacing: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let key = egui::Id::unique(id).with("centre-row");

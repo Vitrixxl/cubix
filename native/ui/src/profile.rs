@@ -1467,11 +1467,6 @@ fn halves(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) 
     });
 }
 
-/// The records of an event, as `bests` works them out.
-pub fn records(ui: &mut Ui, c: &Context, [single, ao5, ao12]: [Option<f64>; 3]) {
-    kit::sec(ui, format!("{} · {}", t("Records"), c.label()), None, |ui| kit::stats(ui, vec![(t("Single"), fmt_time(single)), ("Ao5".into(), fmt_time(ao5)), ("Ao12".into(), fmt_time(ao12))]));
-}
-
 /// How a line of the solves shares its width: the date, the time, its Ao5, its Ao12.
 const PORTIONS: &[f32] = &[3.0, 2.0, 2.0, 2.0];
 
