@@ -66,6 +66,8 @@ pub enum Msg {
     Phases(u8),
     Inspection,
     HideRunning,
+    /// The curve of the last times, there or not.
+    Curve,
     Hold(u64),
     /// The ways to the cross and some pairs: a solve's shown, then a scramble's found for that many pairs.
     Cross(String),
@@ -162,6 +164,9 @@ const STEEP: f32 = 3.2;
 const OF: usize = 12;
 /// How high the buttons of the last times are, where they have a line of their own.
 const TIMES: f32 = 42.0;
+/// There, how far under the colour's edge they begin, after the averages, and how high these are.
+const HEAD: f32 = 18.0;
+const FIGURES: f32 = 52.0;
 
 /// A solve's place on the curve: how far it is from the right end (one coming in or going out is past an end), how high, as
 /// a share of the room.
@@ -542,6 +547,11 @@ impl Page {
                 ctx.store.settings.hide_running = !ctx.store.settings.hide_running;
                 ctx.changed();
             }
+            Msg::Curve => {
+                let to = if Self::curved(ctx) { "off" } else { "on" };
+                ctx.store.settings.set_pref("timer.curve", to);
+                ctx.changed();
+            }
             Msg::Hold(ms) => {
                 ctx.store.settings.hold_ms = ms;
                 self.timer.hold = Duration::from_millis(ms);
@@ -865,15 +875,16 @@ impl Page {
     /// The page's measures, its digits as large as the window lets them be.
     fn rest(&self, ctx: &Ctx) -> Rest {
         let of = |big: f32, over, under, foot, slack, beside| Rest { big, high: big * 0.74 + over + under + foot + slack, over, under, foot, beside };
-        // Upright, what is said of the time has the last ones under it.
-        let row = if self.lists(ctx) { TIMES + 10.0 } else { 0.0 };
-        if ctx.phone { return of((ctx.height * if ctx.height < 720.0 { 0.155 } else { 0.176 }).clamp(88.0, 152.0), 26.0, 14.0, 120.0 + row, 38.0, false) }
+        // Upright, all that is pressed is over the time, which has the foot of the page to itself: where a thumb rests, and
+        // starts it.
+        let head = HEAD + FIGURES + if self.lists(ctx) { TIMES + 10.0 } else { 0.0 } + 12.0 + 44.0;
+        if ctx.phone { return of((ctx.height * if ctx.height < 720.0 { 0.155 } else { 0.176 }).clamp(88.0, 152.0), head + if ctx.height < 720.0 { 18.0 } else { 28.0 }, 12.0, 0.0, if ctx.height < 720.0 { 34.0 } else { 48.0 }, false) }
         // Little height is shared with the scramble, the longest ones having more of it.
         let long = matches!(Self::context(ctx).puzzle.as_str(), "666" | "777" | "minx");
         if Self::low(ctx) { return of((ctx.height * 0.215).clamp(72.0, 130.0) * if long { 0.66 } else { 1.0 }, 20.0, 10.0, 44.0, 36.0, true) }
         // Upright, a tablet has no room beside the time.
         let beside = ctx.width >= 1000.0 || ctx.width > ctx.height;
-        of((ctx.height * 0.26).clamp(130.0, 260.0), 28.0, 18.0, if beside { 52.0 } else { 124.0 + row }, 44.0, beside)
+        of((ctx.height * 0.26).clamp(130.0, 260.0), if beside { 28.0 } else { head + 40.0 }, 18.0, if beside { 52.0 } else { 0.0 }, if beside { 44.0 } else { 90.0 }, beside)
     }
 
     /// How wide the averages are beside the time, which leaves them their room.
@@ -1032,28 +1043,30 @@ impl Page {
         // Under two lines of scramble on a phone, one on the desktop: the steps need not make room when it comes.
         let used = used.y.max(top + if phone { 60.0 } else { 39.0 });
         let steps = Rect::from_min_max(pos2(room.left(), room.top() + used + 26.0), pos2(room.right(), edge));
-        self.course(ui, ctx, steps);
+        let fresh = self.trace(ui, ctx);
+        if Self::curved(ctx) { self.course(ui, steps, fresh) }
         // The verdict and the averages lie on the colour, and come and go with it.
         let (by, k) = (block::edge() - edge, self.aside.value.clamp(0.0, 1.0));
+        // Over the time, they are gone before they would come down on it.
+        let k = if l.beside { k } else { k * (1.0 - by.max(0.0) / 24.0).clamp(0.0, 1.0) };
         if k > 0.01 && self.risen.get() > 0.02 && self.timer.phase != Phase::Running {
-            let foot = Rect::from_min_max(pos2(room.left(), room.bottom() - l.foot), room.max).translate(vec2(0.0, by));
-            let top = edge + if Self::low(ctx) { 14.0 } else { 34.0 };
-            let aside = Rect::from_min_size(pos2(room.right() - Self::aside_width(room), top), vec2(Self::aside_width(room), (room.bottom() - top).min(290.0))).translate(vec2(0.0, by));
+            let at = |y: f32, h: f32| Rect::from_min_size(pos2(room.left(), y + by), vec2(room.width(), h));
+            // Beside the time and on a line under it, or one under the other over it.
+            let lists = self.lists(ctx);
+            let (averages, row, verdict) = if l.beside {
+                let (top, foot) = (edge + if Self::low(ctx) { 14.0 } else { 34.0 }, room.bottom() - l.foot);
+                let end = if lists { foot - if Self::low(ctx) { 6.0 } else { 16.0 } } else { room.bottom().min(top + 290.0) };
+                let aside = |y: f32, h: f32| at(y, h).with_min_x(room.right() - Self::aside_width(room));
+                (aside(top, end - top), aside(foot, 44.0), at(foot, 44.0))
+            } else {
+                let row = edge + HEAD + FIGURES + 12.0;
+                (at(edge + HEAD, FIGURES), at(row, TIMES), at(row + if lists { TIMES + 10.0 } else { 0.0 }, 44.0))
+            };
             on_block_if(true, || ui.scope(|ui| {
                 ui.multiply_opacity(k);
-                kit::place(ui, foot, Align::Min, |ui| {
-                    ui.spacing_mut().item_spacing.y = 10.0;
-                    self.verdict(ui, ctx, out);
-                });
-                // The last times on the line of the verdict, or under it where the window stands up.
-                let row = self.lists(ctx).then(|| if l.beside { Rect::from_min_size(pos2(aside.left(), foot.top()), vec2(aside.width(), 44.0)) } else { Rect::from_min_size(foot.min + vec2(0.0, 54.0), vec2(foot.width(), TIMES)) });
-                let averages = match (l.beside, row) {
-                    (true, Some(row)) => aside.with_max_y(row.top() - if Self::low(ctx) { 6.0 } else { 16.0 }),
-                    (true, None) => aside,
-                    (false, row) => foot.with_min_y(row.map_or(foot.top() + 56.0, |r| r.bottom() + 12.0)),
-                };
+                kit::place(ui, verdict, Align::Min, |ui| self.verdict(ui, ctx, out));
                 self.averages(ui, ctx, averages, out);
-                if let Some(row) = row { self.last_times(ui, ctx, row, out) }
+                if lists { self.last_times(ui, ctx, row, out) }
             }));
         }
         let at = self.time(ui, ctx, room, edge, &l);
@@ -1132,11 +1145,13 @@ impl Page {
         fresh
     }
 
+    /// Whether the last solves draw a curve, as they do unless the settings say no.
+    fn curved(ctx: &Ctx) -> bool { ctx.store.settings.pref("timer.curve") != Some("off") }
+
     /// The colour's own edge, through the last solves: high where one was slow, low where it was fast; those before go on
     /// past the window's side. It lies down as the colour runs out, and swells once it is back. Nothing is written on it:
     /// the one pointed at among the last times has its ball there.
-    fn course(&self, ui: &Ui, ctx: &Ctx, room: Rect) {
-        let fresh = self.trace(ui, ctx);
+    fn course(&self, ui: &Ui, room: Rect, fresh: bool) {
         let row = self.steps.borrow();
         // No room for it under a long scramble.
         if room.height() < 30.0 || row.is_empty() { return }
@@ -1533,6 +1548,7 @@ impl Page {
             kit::label(ui, t("Solve"));
             if kit::option(ui, t("WCA inspection"), t("15 s, +2 after 15 s, DNF after 17 s, beeps at 8 and 12 s"), s.inspection) { out.push(Msg::Inspection) }
             if kit::option(ui, t("Hide the time while solving"), t("The time shows once the solve is over"), s.hide_running) { out.push(Msg::HideRunning) }
+            if kit::option(ui, t("Curve of the last times"), t("High when slow, low when fast"), Self::curved(ctx)) { out.push(Msg::Curve) }
             ui.add_space(12.0);
             kit::label(ui, t("Hold before start"));
             let holds = [0u64, 150, 300, 550];

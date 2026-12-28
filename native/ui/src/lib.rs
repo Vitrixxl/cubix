@@ -1489,8 +1489,15 @@ mod tests {
                 w.press(Key::Escape);
                 for _ in 0..40 { w.frame([]) }
             }
-            w.touch_at(pos2(size.x / 2.0, size.y * 0.42), true);
-            assert!(w.app.timing(), "the curve is no pad at {size}");
+            // Where the thumb rests on a phone: the last quarter of it, over the controls, starts the timer.
+            for y in if size == WIDE { [0.3, 0.42] } else { [0.7, 0.83] } {
+                w.touch_at(pos2(size.x / 2.0, size.y * y), true);
+                assert!(w.app.timing(), "no pad at {y} of {size}");
+                w.frame([Event::PointerGone]);
+                for _ in 0..10 { w.frame([]) }
+                w.touch_at(pos2(size.x / 2.0, size.y * y), false);
+                for _ in 0..40 { w.frame([]) }
+            }
         }
     }
 
