@@ -4,9 +4,10 @@ edition.workspace = true
 version.workspace = true
 publish = false
 
-# Runs the app compiled to WebAssembly (native/guest) in place of the one compiled into the host: how a phone has a newer
-# build without its store. wasmtime compiles it for the phone's processor once, as it arrives.
+# Runs the app compiled to WebAssembly (native/guest): all a phone has of it, and how it has a newer build without its store.
+# wasmtime compiles that one for the phone's processor once, as it arrives; the one the APK carries is compiled already.
 [dependencies]
+qbix-compile = { path = "../compile" }
 qbix-core = { path = "../core" }
 qbix-ui = { path = "../ui" }
 egui = { version = "0.38", default-features = false }

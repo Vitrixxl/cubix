@@ -1,8 +1,8 @@
-//! Runs the app compiled to WebAssembly (native/guest) as the host would its own: the same frames, asked for in the same
-//! way (`Vm::frame`), in the same window.
+//! Runs the app compiled to WebAssembly (native/guest) as a host would one compiled into it: the same frames, asked for in
+//! the same way (`Vm::frame`), in the same window.
 //!
 //! It is compiled for the processor before it runs (`compile`), once: what a frame takes is close to what the app compiled
-//! into the host takes, and what keeps a processor busy for long is the host's own (`qbix_core::heavy`). It has a memory of
+//! into a host takes, and what keeps a processor busy for long is the host's own (`qbix_core::heavy`). It has a memory of
 //! its own and nothing of the device but what `qbix_core::host` and `wasi` give it. Its threads are the system's, each with
 //! an instance of the module over that one memory (wasi-threads).
 mod memory;
@@ -17,10 +17,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use wasmtime::{Caller, Config, Engine, Error, InstancePre, Linker, Module, OptLevel, Result, SharedMemory, Store, TypedFunc};
+use wasmtime::{Caller, Engine, Error, InstancePre, Linker, Module, Result, SharedMemory, Store, TypedFunc};
 
-/// What a thread of the app may stack, and what its host's thread has for it and for what it asks.
-const STACK: usize = 1 << 20;
+/// What a thread of the host's has, for what the app's stacks on it (`qbix_compile`) and for what it asks.
 const THREAD: usize = 4 << 20;
 
 type Wake = dyn Fn(Duration) + Send + Sync;
@@ -67,16 +66,11 @@ fn fault(e: memory::Errno) -> Error { Error::msg(format!("an address that is not
 
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
-    ENGINE.get_or_init(|| {
-        let mut config = Config::new();
-        config.cranelift_opt_level(OptLevel::Speed).wasm_threads(true).shared_memory(true).max_wasm_stack(STACK);
-        // Where an instruction came from is looked at by nobody here.
-        config.generate_address_map(false).native_unwind_info(false).wasm_backtrace_max_frames(None);
-        Engine::new(&config).expect("wasmtime runs here")
-    })
+    ENGINE.get_or_init(qbix_compile::engine)
 }
 
-/// Compiles an app for this processor: seconds of all its cores. What it gives is read by `Vm::open` alone, on this device.
+/// Compiles an app for this processor: seconds of all its cores. What it gives is read by `Vm::open` alone, on this device
+/// (`qbix_compile::compile_for`: on any).
 pub fn compile(wasm: &[u8]) -> Result<Vec<u8>> { engine().precompile_module(wasm) }
 
 fn spawn(shared: &Arc<Shared>, start: i32) -> Option<i32> {

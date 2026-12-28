@@ -1,6 +1,8 @@
 #!/bin/sh
 # Builds the Android app (NativeActivity, and a class of Java for the file explorer): ./build.sh [x86_64|arm64|all] → target/qbix.apk, the site's APK,
 # which installs its own updates; all of them also give target/qbix-arm64.apk, half the weight, for the phones; ./build.sh play → target/qbix.aab, for the Play Store, which brings them instead.
+# The site's APKs are a host (host/, vm/) and the app as WebAssembly, compiled for the phone's processor (compile/): QBIX_WASM,
+# or what guest/build.sh makes now. The Play Store's has the app compiled into its host.
 # The Rust toolchain with the Android targets and a JDK live in ~/.local/share/qbix-toolchain, apart from the system's.
 set -e
 cd "$(dirname "$0")/.."
@@ -21,9 +23,14 @@ out=$tgt/android
 code=${QBIX_BUILD:-$(( $(git log -1 --format=%ct -- .) / 60 ))}
 if [ $play ]; then unset QBIX_BUILD; else export QBIX_BUILD=$code; fi
 lib=qbixhost
-# The site's app runs the builds that come after it as WebAssembly (vm/), without the system's installer; Play brings its own.
-vm="--features vm"; [ $play ] && vm=
 rm -rf $out && mkdir -p $out/lib
+vm=
+if [ -z $play ]; then
+  vm="--features vm"
+  wasm=${QBIX_WASM:-}
+  [ "$wasm" ] || { ./guest/build.sh; wasm=$tgt/app.wasm; }
+  cargo build --profile quick -p qbix-compile --features cross
+fi
 sed "s/android:value=\"qbix\"/android:value=\"$lib\"/" android/AndroidManifest.xml | if [ $play ]; then grep -v REQUEST_INSTALL_PACKAGES; else cat; fi > $out/AndroidManifest.xml
 build() { # target abi clang
   t=$1; up=$(echo "$t" | tr a-z- A-Z_)
@@ -31,6 +38,8 @@ build() { # target abi clang
   cargo build --release -p qbix-host --lib $vm --target "$t"
   mkdir -p $out/lib/$2 && cp $tgt/$t/release/lib$lib.so $out/lib/$2/
   "$NDK/llvm-strip" $out/lib/$2/lib$lib.so
+  # Named as a library, for the installer to unpack it beside the host's.
+  [ $play ] || $tgt/quick/qbix-compile "$wasm" "$t" $out/lib/$2/libqbixapp.so
 }
 case $abis in x86_64|all) build x86_64-linux-android x86_64 x86_64-linux-android ;; esac
 case $abis in arm64|all) build aarch64-linux-android arm64-v8a aarch64-linux-android ;; esac
@@ -71,7 +80,8 @@ pack() { # file, abis…
   python3 -c "
 import sys, zipfile
 z = zipfile.ZipFile(sys.argv[1], 'a', zipfile.ZIP_DEFLATED, compresslevel=9)
-for abi in sys.argv[4:]: z.write(f'{sys.argv[2]}/{abi}/lib$lib.so', f'lib/{abi}/lib$lib.so')
+for abi in sys.argv[4:]:
+    for lib in ('$lib', 'qbixapp'): z.write(f'{sys.argv[2]}/{abi}/lib{lib}.so', f'lib/{abi}/lib{lib}.so')
 z.write(sys.argv[3], 'classes.dex')
 z.close()" $base $out/lib $out/dex/classes.dex "$@"
   # -z: packed again by Zopfli, two minutes a library for 3 % less to download, unpacked by the phone as before.

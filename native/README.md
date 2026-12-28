@@ -24,8 +24,8 @@ on wgpu, drawn by the app itself, no web view. It talks to the same API as the w
   have no box; Figtree, `bun desktop/scripts/cut-letters.ts`, no glow), the 3D cube and the case diagrams (the other puzzles', `assets/cases`, embedded by `build.rs` as shapes, a hundredth of
   their pixels' weight), the icons (Lucide's font cut to those of `icon.rs`, `bun desktop/scripts/cut-icons.ts`), the Bluetooth radio (btleplug, desktop only).
 - `bench/`: the workshop's tool, in nothing that ships (below).
-- `guest/`: the app (`ui/`, `core/`) as WebAssembly, which a phone downloads instead of an APK; `vm/`: what runs it there
-  (« Updates without the installer », below).
+- `guest/`: the app (`ui/`, `core/`) as WebAssembly, the only one a phone has; `vm/`: what runs it there; `compile/`: what
+  compiles it for the phone's processor (« Updates without the installer », below).
 - `host/`: the app in a window of its own (winit, egui-winit, egui-wgpu), on the desktop and as Android's
   NativeActivity; the desktop binary is `qbix`.
 - `core/data/`: the methods and the guides exported from `src/` (`bun native/core/data/export-methods.ts`,
@@ -69,9 +69,9 @@ can play a slow line. Point a copy of a `qbix.json` at its port.
 
 ## Updates without the installer
 
-The app is compiled twice from the same code: into the host, for the processor, which is what is installed; and to
-WebAssembly (`guest/build.sh`), which the site offers beside the APK. An installed app that finds a newer one there fetches
-it (4 MB), checks its signature, has wasmtime compile it for the phone's processor while the person goes on, and says so: a
+On a phone the app is WebAssembly (`guest/build.sh`) and nothing else. The APK is a host without an app of its own, and the
+WebAssembly of the day it was made, compiled already for the processor (`compile/`): the first opening waits for nothing.
+The site offers the latest one beside the APK. An installed app that finds a newer one there fetches it (4 MB), checks its signature, has wasmtime compile it for the phone's processor while the person goes on, and says so: a
 press, and it is in the other's place, in the same window; left alone, it is the one that opens the next time. No installer,
 no question of the system's.
 
@@ -84,7 +84,7 @@ no question of the system's.
   target/app.wasm "…"` runs both side by side, times them and compares them. Run it after a change of either file.
 - **Its threads** are the system's (wasm32-wasip1-threads), over one shared memory; its files are its folder's, and nothing
   else's (`vm/src/wasi.rs`).
-- **When it fails** (a panic, a file that does not open, three starts that did not last), the app compiled in takes its place
+- **When it fails** (a panic, a file that does not open, three starts that did not last), the one of the APK takes its place
   back in the same window, and that build is neither run nor fetched again (`vm/src/updates.rs`).
 - **Which one is newer**: the app asks for both, `download/app.json` (what it runs) and `download/qbix.json` (the APK), and
   only sends to the installer for an APK newer than what it can run (`Offered`, `ui/src/lib.rs`).
@@ -92,17 +92,17 @@ no question of the system's.
   two say to each other: raise `VERSION` in `ui/src/frame.rs`, and the apps installed before go back to the APK for that build.
   A deployment only makes the APKs again when something of the host changed since those the site has (the list is in
   `package.sh`); a new phone starts on them, and runs the newest at its next opening. `bun run deploy:bg --apk` makes them
-  anyway: now and then, as the app compiled in is the faster one.
+  anyway: now and then, for that first opening not to be of an old app.
 - **The key** is `~/.local/share/qbix-toolchain/ota.pem`; its public half, `vm/ota.pub`, is in every installed app. Copy it to
   each machine that deploys and keep it safe: without it a deployment only offers the APK.
 
 ```sh
 guest/build.sh                       # → target/app.wasm (rustup target add wasm32-wasip1-threads, in ~/.local/share/qbix-toolchain)
-QBIX_WASM=target/app.wasm cargo run --release -p qbix-host --features vm    # the desktop's window on it
+QBIX_WASM=target/app.wasm cargo run --release -p qbix-host --features vm    # a phone's host, in a desktop's window
 ```
 
-The site's Android app has `vm`; the Play Store's does not for now (its rules allow code run by a virtual machine), nor does
-the desktop's, built where it runs. An iPhone lets no app compile: wasmtime's interpreter (Pulley) would run it there, far
+The site's Android app is that host; the Play Store's has the app compiled into it for now (its rules allow code run by a
+virtual machine), as has the desktop's, built where it runs. An iPhone lets no app compile: wasmtime's interpreter (Pulley) would run it there, far
 slower.
 
 ## What it weighs

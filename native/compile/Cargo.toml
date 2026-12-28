@@ -1,0 +1,19 @@
+[package]
+name = "qbix-compile"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+# The app as WebAssembly (native/guest) compiled for a processor: on the phone, for a build that came from the site
+# (native/vm), and here, for the one the APK carries (android/build.sh, `cross`). Apart from native/vm, which needs all the
+# app does of the device.
+[features]
+cross = ["wasmtime/all-arch"]
+
+[[bin]]
+name = "qbix-compile"
+path = "src/main.rs"
+required-features = ["cross"]
+
+[dependencies]
+wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "parallel-compilation", "threads", "std"] }

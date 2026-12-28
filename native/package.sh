@@ -12,7 +12,7 @@ dest=$(realpath -m "$1")
 cd "$(dirname "$0")"
 mkdir -p "$dest"
 # What the installed app does itself, whatever it runs: its window, Android's side, the engine and what the app asks of it.
-host="host vm android vendor Cargo.toml Cargo.lock core/Cargo.toml ui/Cargo.toml ui/src/engine.rs ui/src/frame.rs ui/src/pictures.rs ui/src/system.rs ui/src/system
+host="host vm compile android vendor Cargo.toml Cargo.lock core/Cargo.toml ui/Cargo.toml ui/src/engine.rs ui/src/frame.rs ui/src/pictures.rs ui/src/system.rs ui/src/system
   core/src/heavy.rs core/src/host.rs core/src/net.rs core/src/steps.rs core/src/wire.rs ../scrambler"
 # Whether the APKs of a build still do: its number is the minute of its commit.
 still() {

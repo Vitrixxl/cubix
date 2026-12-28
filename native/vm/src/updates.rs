@@ -1,7 +1,6 @@
 //! How a newer build of the app comes to a phone: fetched from the site as WebAssembly (native/guest), compiled for the
-//! phone's processor while the app is used, kept, and run in place of the one compiled into the host, at once if the person
-//! asks for it, else the next time the app is opened. The host's own comes back as soon as it is as new, or if that one
-//! fails.
+//! phone's processor while the app is used, kept, and run in place of the one that came with the host, at once if the person
+//! asks for it, else the next time the app is opened. The host's comes back as soon as it is as new, or if that one fails.
 //!
 //! The site's `download/app.json` says which build `download/app.bin` is, gzipped, with its signature: only what is made
 //! with the key of `ota.pub` is run, whoever holds the site.

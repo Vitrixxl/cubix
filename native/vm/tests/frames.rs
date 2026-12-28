@@ -1,6 +1,7 @@
 //! The app run as WebAssembly beside the one compiled in, neither with a window nor a card: opened on the same empty folder,
 //! pressed at the same places, they draw the same triangles. On another processor than this one (a phone's), built for it
-//! and run by qemu, it is what says that wasmtime's code for it is right.
+//! and run by qemu, it is what says that wasmtime's code for it is right. `QBIX_WASM` may be what the APK carries, compiled
+//! already (qbix-compile, a file .so).
 //!
 //!   guest/build.sh && QBIX_WASM=$PWD/target/app.wasm cargo test --profile quick -p qbix-vm --test frames -- --ignored --nocapture
 use egui::epaint::Primitive;
@@ -42,7 +43,8 @@ fn the_app_draws_as_the_one_compiled_in() {
     qbix_core::clock::hold();
     qbix_ui::system::as_android();
     let begun = Instant::now();
-    let compiled = qbix_vm::compile(&std::fs::read(wasm).unwrap()).unwrap();
+    let app = std::fs::read(&wasm).unwrap();
+    let compiled = if wasm.ends_with(".so") { app } else { qbix_vm::compile(&app).unwrap() };
     println!("compiled in {:.1} s, {:.1} MB", begun.elapsed().as_secs_f64(), compiled.len() as f64 / 1e6);
     let file = folder.join("app.run");
     std::fs::write(&file, compiled).unwrap();
