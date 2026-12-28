@@ -1351,11 +1351,14 @@ impl Page {
                         let mut made = false;
                         // As wide whether it is the main one or can be: the words beside it stay where they are.
                         let (main, make, phone) = (t("Main"), t("Make main"), kit::phone());
-                        let (w, h) = (width_of(ui, make.clone(), 13.0) + 24.0, if phone { 40.0 } else { 32.0 });
+                        // A narrow column (a tablet standing up) has icons alone beside the moves.
+                        let narrow = !phone && ui.available_width() < 470.0;
+                        let h = if phone { 40.0 } else { 32.0 };
+                        let w = if narrow { h + 6.0 } else { width_of(ui, make.clone(), 13.0) + 24.0 };
                         kit::alg_line(a.display()).sub(meta.join(" · ")).right(|ui| {
                             // Its video, said where there is room for it.
                             if let Some(url) = &a.youtube {
-                                let watch = if phone { press(Look::Soft, vec![Bit::Icon(icon::YOUTUBE, 18.0, ink2())]).padding(0.0, 0.0).width(W::Fixed(h + 6.0)) } else { kit::button(Look::Soft, Some(icon::YOUTUBE), t("Video"), true) };
+                                let watch = if phone || narrow { press(Look::Soft, vec![Bit::Icon(icon::YOUTUBE, 18.0, ink2())]).padding(0.0, 0.0).width(W::Fixed(h + 6.0)) } else { kit::button(Look::Soft, Some(icon::YOUTUBE), t("Video"), true) };
                                 if watch.height(h).id(("video", &c.id, &a.alg)).show(ui).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { crate::system::open_url(url); }
                             }
                             let (on, shown) = kit::changed(ui.ctx(), egui::Id::unique(("main", &c.id, &a.alg)), on, on);
@@ -1363,6 +1366,8 @@ impl Page {
                                 ui.set_min_size(ui.max_rect().size());
                                 if on {
                                     tx1(ui, main, 13.0, 500, fade(ink3(), shown));
+                                } else if narrow {
+                                    made = kit::hint(press(Look::Soft, vec![Bit::Icon(icon::STAR, 16.0, ink2())]).padding(0.0, 0.0).width(W::Fixed(w)).height(h).opacity(shown).show(ui), make).clicked();
                                 } else {
                                     made = kit::button(Look::Soft, None, make, true).height(h).opacity(shown).show(ui).clicked();
                                 }

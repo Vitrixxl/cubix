@@ -679,6 +679,14 @@ pub fn bar(ui: &mut Ui, ratio: f32, colour: Color, height: f32) -> Response {
 /// down: egui does it for a finger, `coast` for a touchpad (whose system sends no momentum of its own, but on a Mac).
 pub fn scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R { scroll_of(ui, id, false, add) }
 
+thread_local! {
+    /// Where the page's floor is in the window drawn.
+    static FLOOR: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::INFINITY) };
+}
+
+/// Says where the page's floor is: what is scrolled down to it goes on under it.
+pub fn set_floor(y: f32) { FLOOR.set(y) }
+
 /// A scroll as tall as what it holds, up to `max`.
 pub fn scroll_upto<R>(ui: &mut Ui, id: &str, max: f32, add: impl FnOnce(&mut Ui) -> R) -> R { area(ui, id, beside(), egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]), add) }
 
@@ -743,6 +751,11 @@ fn area<R>(ui: &mut Ui, id: &str, past: f32, scroll: egui::ScrollArea, add: impl
             add(ui)
         });
         ui.data_mut(|d| d.insert_temp(key, (o.id, o.content_size.y - o.inner_rect.height())));
+        // What goes on under the page's floor goes out softly, there.
+        let seen = o.inner_rect;
+        if (seen.bottom() - FLOOR.get()).abs() < 3.0 && !IN_MODAL.load(std::sync::atomic::Ordering::Relaxed) && !lies_on_block() {
+            crate::shape::dim(ui.painter(), seen, seen.top() - o.state.clamped_offset().y + o.content_size.y, ground())
+        }
         o.inner
     }).inner
 }
@@ -923,13 +936,10 @@ pub fn bar_room() -> i8 { if phone() { 0 } else { 10 } }
 pub fn margin() -> f32 { if phone() { 20.0 } else { 40.0 } }
 
 /// A page's scroll as wide as what holds it: what is in it keeps the page's margins (`inset`), its bands reach the sides.
-/// What goes on under its end goes out softly where nothing of the page's colour is there to hide it.
 pub fn wide_scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let room = rest(ui).expand2(vec2(margin(), 0.0));
     place(ui, room, Align::Min, |ui| {
-        let (r, end) = area(ui, id, 0.0, egui::ScrollArea::vertical().auto_shrink([false, false]), |ui| (add(ui), ui.min_rect().bottom()));
-        if !crate::block::covers(room.bottom() + 20.0) { crate::shape::dim(ui.painter(), room, end, ground()) }
-        r
+        area(ui, id, 0.0, egui::ScrollArea::vertical().auto_shrink([false, false]), add)
     }).0
 }
 
@@ -994,7 +1004,10 @@ pub fn share_at(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug,
     if !ui.is_rect_visible(rect) { return }
     // Round at its end, however little there is of it.
     let at = if k > 0.001 { rect.left() + (rect.width() * k).max(rect.height()) } else { rect.left() };
+    // Short of the count, or past it once it is whole: never ending under what is written.
     let name = name.into();
+    let (words, room) = (rect.left() + pad + press::width(ui, &name, 16.0, 600) + 12.0, rect.right() - pad - press::width(ui, &count, 15.0, 600) - 10.0);
+    let at = if ratio <= 0.0 || ratio >= 1.0 || k < ratio * 0.5 { at } else { at.max(words).min(room) };
     let full = Rect::from_min_max(rect.min, egui::pos2(at, rect.bottom()));
     crate::shape::pebble(ui.painter(), rect, shade_of(TONES[3]));
     if k > 0.001 { crate::shape::pebble(ui.painter(), full, shade_of(TONES[0])) }

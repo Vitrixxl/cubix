@@ -212,6 +212,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         let room = if phone { window } else { clear(ui, window) };
         let rect = Rect::from_min_max(room.min + vec2(sides, top), room.max - vec2(sides, foot + pad.y));
         stand.draw(ui.painter(), window, &block, Lies { left: rect.left(), right: rect.right(), floor: rect.bottom(), foot: rect.bottom() + pad.y }, low, turn.fresh());
+        kit::set_floor(rect.bottom());
         show(ui, rect, out);
         pen.end(Part::Tabs);
         // A training on its own has no navigation: at the end of its top line, what was there covered by the ground.
@@ -226,6 +227,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         let l = lay(window, true, bottom, &block, !up && (!tools.is_empty() || !tabs.is_empty()));
         stand.draw(ui.painter(), window, &block, l.lies(), false, turn.fresh());
         block::set_start_room(ui, l.start);
+        kit::set_floor(l.floor);
         let page = Rect::from_min_max(window.min + vec2(20.0, top), pos2(window.right() - 20.0, l.floor));
         let said = words(ui, if lead.is_some() { "" } else { &title }, say.as_deref(), page.width(), TITLE, told);
         let head = if lead.is_some() { if up { 40.0 } else { 54.0 } } else if said.is_empty() { 0.0 } else { said.iter().map(|g| g.size().y + 4.0).sum::<f32>() + 16.0 };
@@ -273,6 +275,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         let clear = clear(ui, window);
         let l = lay(clear, false, 0.0, &block, false);
         stand.draw(ui.painter(), window, &block, l.lies(), low(clear), turn.fresh());
+        kit::set_floor(l.floor);
         block::set_start_room(ui, l.start);
         let top = clear.top() + if low(window) { 8.0 } else { 26.0 };
         let head = Rect::from_min_max(pos2(clear.left() + 40.0, top), pos2(clear.right() - 40.0, top + 40.0));
