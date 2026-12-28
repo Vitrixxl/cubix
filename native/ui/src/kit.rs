@@ -1020,6 +1020,62 @@ pub fn share_at(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug,
     }
 }
 
+/// How far apart two moves are at the least, and at the most, for the size they are written in; how high a line of them is.
+const APART: (f32, f32) = (0.5, 2.4);
+const LINE: f32 = 1.45;
+
+/// A scramble's moves in `room`: as many on each line, each line from one side of it to the other, as large as `most` or as
+/// they fit. Where it comes in lines of its own (a Megaminx's), they are kept if they fill the room, else a wider gap says
+/// where each ends.
+pub fn moves(ui: &Ui, scramble: &str, most: f32, room: Vec2) -> std::sync::Arc<egui::Galley> {
+    use egui::text::{LayoutJob, TextFormat};
+    let key = egui::Id::unique("moves").with((scramble, most.to_bits(), room.x.round() as i32, room.y.round() as i32, ui.pixels_per_point().to_bits()));
+    let job = ui.data(|d| d.get_temp::<std::sync::Arc<LayoutJob>>(key)).unwrap_or_else(|| {
+        const OF: f32 = 40.0;
+        // Each with its width, for a size of 1, and whether a line of its own ends there.
+        let mut all: Vec<(&str, f32, bool)> = vec![];
+        for line in scramble.lines() {
+            all.extend(line.split_whitespace().map(|m| (m, press::width(ui, m, OF, 500) / OF, false)));
+            if let Some(last) = all.last_mut() { last.2 = true }
+        }
+        let gaps = |line: &[(&str, f32, bool)]| line.iter().take(line.len().saturating_sub(1)).map(|m| if m.2 { 2.0 } else { 1.0 }).sum::<f32>();
+        let ink = |line: &[(&str, f32, bool)]| line.iter().map(|m| m.1).sum::<f32>();
+        // The size lines allow: across, then down.
+        let size = |lines: &[&[(&str, f32, bool)]]| {
+            let wide = lines.iter().map(|l| ink(l) + APART.0 * gaps(l)).fold(0.01, f32::max);
+            most.min(room.x / wide).min(room.y / (LINE * lines.len() as f32))
+        };
+        let even = |n: usize| -> Vec<&[(&str, f32, bool)]> {
+            let (each, more) = (all.len() / n, all.len() % n);
+            let mut at = 0;
+            (0..n).map(|i| { let from = at; at += each + (i < more) as usize; &all[from..at] }).collect()
+        };
+        let mut best = even(1);
+        for n in 2..=all.len().min(14) { let lines = even(n); if size(&lines) > size(&best) + 0.4 { best = lines } }
+        let own: Vec<&[(&str, f32, bool)]> = all.split_inclusive(|m| m.2).collect();
+        if own.len() > 1 {
+            let s = size(&own);
+            if s >= 12.0 && own.iter().all(|l| ink(l) * s + 1.6 * s * gaps(l) >= room.x) { best = own }
+        }
+        let s = size(&best).max(9.0);
+        let format = TextFormat { font_id: egui::FontId::new(s, crate::theme::text(500)), color: egui::Color32::PLACEHOLDER, line_height: Some(s * LINE), ..Default::default() };
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        for (i, line) in best.iter().enumerate() {
+            let gap = ((room.x - ink(line) * s) / gaps(line).max(1.0)).clamp(0.0, APART.1 * s);
+            for (k, m) in line.iter().enumerate() {
+                let before = if k == 0 { 0.0 } else if line[k - 1].2 { 2.0 * gap } else { gap };
+                let last = k + 1 == line.len() && i + 1 < best.len();
+                job.append(&if last { format!("{}\n", m.0) } else { m.0.to_string() }, before, format.clone());
+            }
+        }
+        let job = std::sync::Arc::new(job);
+        ui.data_mut(|d| d.insert_temp(key, job.clone()));
+        job
+    });
+    ui.fonts_mut(|f| f.layout_job((*job).clone()))
+}
+
 /// The room left, taken whole: what is drawn in it is placed by hand.
 pub fn rest(ui: &mut Ui) -> Rect {
     let room = ui.available_rect_before_wrap();
