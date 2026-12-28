@@ -35,6 +35,10 @@ pub struct Shown {
     pub hints: bool,
     /// Where the hidden stickers can be asked for: the cube keeps their room, so that it stays as large with them.
     pub room: bool,
+    /// As large as its cube fills the room it has, nothing left around it.
+    pub close: bool,
+    /// The case is not to be told yet: its cube, without its colours.
+    pub untold: bool,
 }
 
 /// The square of a picture that reaches `reach` of it, as large as `room` lets that reach be; only the reach is taken.
@@ -47,7 +51,7 @@ fn fit(ui: &mut Ui, room: egui::Vec2, reach: egui::Vec2, sense: Sense) -> (Rect,
 /// What a case's picture reaches of its square: all of it, but for a cube in 3D keeping the hidden stickers' room.
 fn reach(c: &Case, shown: Shown) -> egui::Vec2 {
     let solid = c.size().is_some() && (shown.solid || !cube3d::top_view(&c.stage));
-    if solid && shown.room { cube3d::REACH_ROOM } else { vec2(1.0, 1.0) }
+    if solid && (shown.room || shown.hints) { cube3d::REACH_ROOM } else if solid && shown.close { cube3d::REACH } else { vec2(1.0, 1.0) }
 }
 
 /// A case's picture at `size`.
@@ -69,6 +73,7 @@ pub fn draw_case_in(ui: &Ui, rect: Rect, c: &Case, shown: Shown) {
     let size = rect.width().min(rect.height());
     match c.size() {
         Some(_) => scrambled_in(ui, rect, c, &c.setup, shown),
+        None if shown.untold => {}
         None => match picture(ui, c) {
             Some(t) => {
                 let s = t.resolution_vec2();
@@ -96,7 +101,7 @@ fn case_cube(n: usize, moves: &str) -> Cube {
 }
 
 fn scrambled_in(ui: &Ui, rect: Rect, c: &Case, moves: &str, shown: Shown) {
-    let mask = Mask::for_stage(&c.stage);
+    let mask = if shown.untold { Mask::Untold } else { Mask::for_stage(&c.stage) };
     let top = cube3d::top_view(&c.stage) && !shown.solid;
     crate::drawn::paint(ui, rect.center(), ("case", &c.id, sides(rect), shown), moves, || {
         let (cube, rect) = (case_cube(c.size().unwrap_or(3), moves), around(rect));

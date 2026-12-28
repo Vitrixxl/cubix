@@ -20,7 +20,8 @@ on wgpu, drawn by the app itself, no web view. It talks to the same API as the w
   the ground, over the navigation, one with a tab of what it tells: the timer's last solves, the months a record was beaten
   in, a round's attempts, beside it on a wide window, over it on one that stands up; the one pressed takes the colour. One
   gap between all that belongs together, hollows concentric with what they go around, what lies on the panel keeping the
-  page's margins; half of a wide window at the most, so that nothing is left empty beside its figure; on a phone it is the
+  page's margins; `board.rs`: what a time is told on there, the timer's as a training's, its measures, its averages, its verdict, the last
+  times' tabs; half of a wide window at the most, so that nothing is left empty beside its figure; on a phone it is the
   time's and the thumb's, the time as low as it goes with its verdict under it. A scramble goes from one side of the page to
   the other (`kit::moves`); `shape.rs`: the buttons and the cards, pebbles; figures
   have no box; Figtree, `bun desktop/scripts/cut-letters.ts`, no glow), the 3D cube and the case diagrams (the other puzzles', `assets/cases`, embedded by `build.rs` as shapes, a hundredth of

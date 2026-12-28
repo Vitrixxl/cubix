@@ -26,6 +26,8 @@ pub enum Mask {
     F2l,
     /// The first two layers' colours and the top's orientation.
     LastSlot,
+    /// None of them.
+    Untold,
 }
 
 impl Mask {
@@ -83,6 +85,7 @@ fn shows(mask: Mask, piece: Piece, face: u8) -> Shows {
     let oriented = if face == 0 { Full } else { Hidden };
     match mask {
         Mask::Full => Full,
+        Mask::Untold => Hidden,
         Mask::Pll => if piece.last { Full } else { Lost },
         Mask::Oll => if piece.last { oriented } else { Lost },
         Mask::LastSlot => if piece.last { oriented } else if piece.subject { Full } else { Faded },

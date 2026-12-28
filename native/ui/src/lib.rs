@@ -7,10 +7,10 @@
 mod algs;
 mod ble;
 mod block;
+mod board;
 mod challenges;
 mod charts;
 mod ctx;
-mod curve;
 mod cube3d;
 mod devices;
 mod diagram;
@@ -1391,7 +1391,7 @@ fn deletion(m: &Message) -> Option<[&'static str; 3]> {
     Some(match m {
         Message::Timer(timer::Msg::Delete(_)) => ["Delete this solve?", "It leaves its session and your statistics, on every device.", "Delete"],
         Message::Timer(timer::Msg::DeleteSession(_)) => ["Delete this session and its solves?", "Its solves leave your statistics, on every device.", "Delete"],
-        Message::Training(training::Msg::Delete | training::Msg::AvgDelete) => ["Delete the last try?", "It leaves the training's figures.", "Delete"],
+        Message::Training(training::Msg::Delete(_)) => ["Delete this try?", "It leaves the training's figures.", "Delete"],
         Message::Training(training::Msg::ModuleDelete(_)) => ["Delete this module?", "What you trained with it stays in your figures.", "Delete"],
         Message::Social(social::Msg::Unfriend(_)) => ["Remove this friend?", "You will no longer see each other's times. You can ask again later.", "Remove"],
         _ => return None,

@@ -1,5 +1,5 @@
-//! The app's shapes: everything is a pebble (a bar, a button, a card), full-round when it is small, and two that belong
-//! together melt into each other. egui fills a rounded box by itself; what is hollow (a neck) is a mesh here.
+//! The app's shapes: everything is a pebble (a bar, a button, a card), full-round when it is small. egui fills
+//! a rounded box by itself; what is hollow (where a tab meets the panel) is a mesh here.
 use crate::block::{Side, Tab};
 use crate::theme::Color;
 use egui::epaint::{Color32, CornerRadius, Mesh, Vertex, WHITE_UV};
@@ -118,35 +118,6 @@ pub fn dim(painter: &Painter, room: Rect, end: f32, colour: Color) {
     }
     mesh.indices.extend([0, 1, 2, 2, 1, 3]);
     painter.add(mesh);
-}
-
-/// What joins two pebbles standing side by side, grown by `k`.
-pub fn neck(ctx: &egui::Context, left: Rect, right: Rect, k: f32, colour: Color) -> egui::Shape {
-    let (k, r) = (k.clamp(0.0, 1.0), round(left.height().min(left.width())));
-    if k < 0.02 { return egui::Shape::Noop }
-    let (gap, mid, middle) = (right.left() - left.right(), (left.right() + right.left()) / 2.0, left.center().y);
-    let f = 0.7 * r;
-    let across = r + gap / 2.0;
-    let down = ((r + f).powi(2) - across * across).max(0.0).sqrt();
-    let feather = 1.0 / ctx.pixels_per_point();
-    let colour: Color32 = colour.into();
-    let mut mesh = Mesh::default();
-    // Half of it, then the other upside down: the arc that lies in the hollow, down to the middle.
-    for up in [1.0f32, -1.0] {
-        let y = middle - up * (left.height() / 2.0 - r);
-        let centre = pos2(mid, y - up * down);
-        let half = (across / (r + f)).asin();
-        let line = |radius: f32| -> Vec<Pos2> { arc(Pos2::ZERO, radius, FRAC_PI_2 - half, 2.0 * half).into_iter().map(|p| centre + vec2(p.x, p.y * up)).collect() };
-        // Grown: from the middle out to its place.
-        let grown = |p: Pos2| pos2(p.x, middle + (p.y - middle) * k);
-        let near: Vec<Pos2> = line(f + feather / 2.0);
-        let far: Vec<Pos2> = near.iter().map(|p| *p - vec2(0.0, up * feather)).map(grown).collect();
-        let near: Vec<Pos2> = near.into_iter().map(grown).collect();
-        let deep: Vec<Pos2> = near.iter().map(|p| pos2(p.x, middle)).collect();
-        strip(&mut mesh, &near, &deep, colour, false);
-        strip(&mut mesh, &near, &far, colour, true);
-    }
-    mesh.into()
 }
 
 #[cfg(test)]

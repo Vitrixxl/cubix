@@ -5,6 +5,7 @@ use crate::icon;
 use crate::kit::{self, tx, tx1};
 use crate::page::{View, piece};
 use crate::block::{self, Block};
+use crate::board::{self, APART};
 use crate::press::{Bit, Look, W, press};
 use crate::shell;
 use crate::spring::Spring;
@@ -869,14 +870,14 @@ impl Page {
 
     /// The sides of the lobby as the window lets them be.
     fn sides(&self, ctx: &Ctx) -> Sides {
-        let (upright, low) = (upright(ctx), ctx.height < 480.0);
+        let (upright, low) = (board::upright(ctx), ctx.height < 480.0);
         let pad = block::pad(low);
         // The arm under the other's side holds the button, as far from its foot as from its sides.
         let button = if low { 46.0 } else { 54.0 };
         let arm = button + 2.0 * pad.y;
         let told = Self::records(ctx).is_empty() || !upright;
         // On the desktop, up to the page's top.
-        let tall = if upright { ctx.height * if told { 0.56 } else { 0.38 } } else { let (over, under) = shell_room(ctx, true); ctx.height - over - under };
+        let tall = if upright { ctx.height * if told { 0.56 } else { 0.38 } } else { let (over, under) = board::shell(ctx, true); ctx.height - over - under };
         let by = if let Duel::Searching { since, .. } = &self.duel { ((self.now - *since).as_secs_f32() * 1.9).sin() * 0.03 } else { 0.0 };
         let whole = ctx.width - 2.0 * (kit::margin() - block::pad(false).x);
         // Two halves on the desktop; on a phone one's own has room for a time.
@@ -884,8 +885,8 @@ impl Page {
         let mine = still + whole * by;
         // One's level is whole on one's side, wherever the search has its edge.
         let wide: f32 = fmt_time(Self::level(ctx)).chars().map(|c| if c.is_ascii_digit() { 0.54 } else { 0.26 }).sum();
-        let figures = if !told { 0.0 } else if low { 44.0 } else { 62.0 * grown(ctx) };
-        let left = tall - arm - pad.y - 48.0 * grown(ctx) - figures - if low { 20.0 } else { 40.0 };
+        let figures = if !told { 0.0 } else if low { 44.0 } else { 62.0 * board::grown(ctx) };
+        let left = tall - arm - pad.y - 48.0 * board::grown(ctx) - figures - if low { 20.0 } else { 40.0 };
         let size = (left / 0.8).min((whole * if ctx.phone { 0.59 } else { 0.47 } - 2.0 * pad.x) / wide).min(ctx.height * 0.36).max(40.0);
         Sides { upright, low, tall, arm, still, mine, size, figures, lists: !upright && tall - arm > 300.0 }
     }
@@ -927,10 +928,10 @@ impl Page {
         let seen = (tab.height() / (l.tall - l.arm).max(1.0) * 2.0 - 1.0).clamp(0.0, 1.0);
         on_block_if(true, || {
             let p = ui.painter().clone();
-            let name = if ctx.phone { 18.0 } else { 20.0 * grown(ctx) };
+            let name = if ctx.phone { 18.0 } else { 20.0 * board::grown(ctx) };
             crate::press::label_at(&p, all.left_top() + vec2(0.0, clear() - (ASCENT - CAPITAL) * name), Align2::LEFT_TOP, t("You"), name, 600, fade(ink(), seen));
             let foot = all.bottom() - l.figures;
-            let under = crate::press::galley(ui, if level.is_some() { t("your level") } else { t("Five solves make your level.") }, 16.0 * grown(ctx), 500, fade(ink3(), seen), all.width());
+            let under = crate::press::galley(ui, if level.is_some() { t("your level") } else { t("Five solves make your level.") }, 16.0 * board::grown(ctx), 500, fade(ink3(), seen), all.width());
             let (digits, gap) = (l.size * 0.74, if l.low { 6.0 } else { 12.0 });
             // In the middle of what the name and the records leave.
             let y = (all.top() + 24.0 + foot - digits - gap - under.size().y) / 2.0;
@@ -1026,40 +1027,34 @@ impl Page {
     /// The daily's measures, the timer's own (`timer.rs`, `rest`): the panel as high, the time as large and in its place, the
     /// figures and the line at the foot. What the field stands on is where the last solves are there.
     fn rest(&self, ctx: &Ctx) -> Rest {
-        let (upright, low) = (upright(ctx), !ctx.phone && ctx.height < 560.0);
-        let (pad, gap) = (block::pad(ctx.height < 480.0), block::gap());
+        let (low, pad, gap) = (board::low(ctx), block::pad(ctx.height < 480.0), block::gap());
         let room = ctx.width - 2.0 * kit::margin();
         let there = self.peopled();
-        // The longest scrambles have more of the height.
         let puzzle = Self::daily_event(ctx);
-        let long = matches!(puzzle.as_str(), "666" | "777" | "minx");
         // As many as fit where they stand, sharing what is left of it.
         let share = |whole: f32, about: f32| {
             let of = ((whole + gap) / (about + gap)).round().clamp(3.0, 12.0);
             (of as usize, (whole + gap) / of - gap)
         };
-        if upright {
-            let (over, under) = shell_room(ctx, true);
-            let big = (room / 2.08).min(ctx.height * 0.21);
-            let least = big * 0.74 + FOOT + 18.0 + pad.y + 8.0;
+        let (over, under) = board::shell(ctx, true);
+        if board::upright(ctx) {
+            let (on, least) = (board::Rest::standing(ctx, false, None), board::Rest::standing(ctx, true, None).high);
             let (of, each) = share(room + 2.0 * pad.x, if ctx.phone { 40.0 } else { 58.0 });
             // The scramble's lines, the figures: the columns have what they leave, some of it the panel's in a small window.
-            let left = ctx.height - over - under - pad.y - gap - 10.0 - if long { 132.0 } else if ctx.phone { 96.0 } else { 108.0 } - 16.0 - 50.0 - 20.0;
-            let high = (ctx.height * if ctx.phone { 0.36 } else { 0.42 }).min(if there { left - 84.0 } else { f32::INFINITY }).max(least);
-            return Rest { big, high, beside: false, low, wide: room, figures: 50.0, there, of, each, least: 34.0, most: (left - high).clamp(34.0, 190.0), apart: false };
+            let left = ctx.height - over - under - pad.y - gap - 10.0 - if board::is_long(&puzzle) { 132.0 } else if ctx.phone { 96.0 } else { 108.0 } - 16.0 - 50.0 - 20.0;
+            let high = on.high.min(if there { left - 84.0 } else { f32::INFINITY }).max(least);
+            return Rest { on: board::Rest { high, ..on }, there, of, each, least: 34.0, most: (left - high).clamp(34.0, 190.0), apart: false };
         }
-        let (over, under) = shell_room(ctx, true);
-        let figures = 54.0 * grown(ctx);
-        let high = (ctx.height - over - under - pad.y - moves_room(ctx, &puzzle)).max(150.0);
+        let high = (ctx.height - over - under - pad.y - board::over(ctx, &puzzle)).max(150.0);
         // The time fills the panel's width, and the field has the other half.
-        let aside = if low { (room * 0.38).max(290.0) } else { (room - gap) * 0.5 };
-        let (of, each) = share(high + pad.y, if low { 46.0 } else { 70.0 * grown(ctx) });
-        let wide = room - if there { aside + gap } else { 0.0 };
+        let aside = board::side(ctx);
+        let (of, each) = share(high + pad.y, if low { 46.0 } else { 70.0 * board::grown(ctx) });
+        let tabs = board::Row { beside: true, of, size: vec2(aside, each), round: false };
+        let mut on = board::Rest::lying(ctx, high, room - if there { aside + gap } else { 0.0 }, tabs);
         // Without a field, the figures have that half of the panel.
         let apart = !there && !low;
-        let free = high - FOOT - if low { 14.0 } else if apart { APART } else { figures + APART };
-        let big = if low { (free * 0.86).min(wide * 0.26) } else { (free * 0.68).min(ctx.height * 0.36).min(if apart { room * 0.5 - 24.0 } else { wide } / 2.24) };
-        Rest { big: big.max(60.0), high, beside: true, low, wide, figures, there, of, each, least: aside, most: aside, apart }
+        if apart { on.big = ((high - FOOT - APART) * 0.68).min(ctx.height * 0.36).min((room * 0.5 - 24.0) / 2.24).max(60.0) }
+        Rest { on, there, of, each, least: aside, most: aside, apart }
     }
 
     /// Whether the field has its room: someone is in it, or may be, for as long as it is on its way.
@@ -1088,7 +1083,7 @@ impl Page {
     /// The field in columns; the one before while a day's is on its way.
     fn field(&self, told: &Told, l: &Rest) -> Field {
         let mut kept = self.field.borrow_mut();
-        if told.board.is_some() || self.look.is_none() || kept.columns.len() != l.of { *kept = field(told, l.of, if l.beside { " s" } else { "" }) }
+        if told.board.is_some() || self.look.is_none() || kept.columns.len() != l.of { *kept = field(told, l.of, if l.on.lies { " s" } else { "" }) }
         kept.clone()
     }
 
@@ -1103,9 +1098,9 @@ impl Page {
         let f = self.field(&self.tells(), &l);
         let tab = f.mine.filter(|_| l.there).map(|i| {
             let slot = self.slot.get().value.clamp(0.0, l.of as f32 - 1.0);
-            block::Tab { side: if l.beside { block::Side::Right } else { block::Side::Top }, from: slot * (l.each + gap), size: l.each, out: (l.long(f.columns[i].share) + gap) * self.chrome(), round: l.round() }
+            block::Tab { side: if l.on.lies { block::Side::Right } else { block::Side::Top }, from: slot * (l.each + gap), size: l.each, out: (l.long(f.columns[i].share) + gap) * self.chrome(), round: l.round() }
         });
-        Block { live, tab, aside: if l.beside && l.there { l.most + gap } else { 0.0 }, ..Block::tall(l.high) }
+        Block { live, tab, aside: if l.on.lies && l.there { l.most + gap } else { 0.0 }, ..Block::tall(l.on.high) }
     }
 
     /// The daily is the timer's page: the day's scramble on the ground, the panel with one's time, one's place as the averages
@@ -1125,15 +1120,15 @@ impl Page {
         let (began, ended) = kit::hold(ui, room, "daily-pad");
         if began { out.push(Msg::Press) }
         if ended { out.push(Msg::Release) }
-        let (edge, upright) = (room.bottom() - l.high, !l.beside);
-        let risen = (block::panel().height() / (l.high + pad.y)).clamp(0.0, 1.0);
+        let (edge, upright) = (room.bottom() - l.on.high, !l.on.lies);
+        let risen = (block::panel().height() / (l.on.high + pad.y)).clamp(0.0, 1.0);
         // Where the window stands up the figures are on the ground, over the columns.
         let over = edge - if l.there { gap + l.most } else { 0.0 };
         let figures = Rect::from_min_max(pos2(room.left(), over - 20.0 - 50.0), pos2(room.right(), over - 20.0));
         let top = room.top() + if ctx.phone { 10.0 } else { 6.0 };
         moves(ui, ctx, "daily-moves", Rect::from_min_max(pos2(room.left(), top), pos2(room.right(), if upright { figures.top() - 16.0 } else { edge - pad.y + 6.0 })), scramble, true, a * came, a < 0.5);
         self.columns(ui, &l, &told, room, a);
-        let foot = Rect::from_min_size(pos2(room.left(), room.bottom() - FOOT), vec2(l.wide, FOOT));
+        let foot = Rect::from_min_size(pos2(room.left(), room.bottom() - FOOT), vec2(l.on.wide, FOOT));
         if upright && a > 0.01 { ui.scope(|ui| {
             ui.multiply_opacity(a);
             self.figures(ui, &told, figures, 3, risen);
@@ -1145,22 +1140,16 @@ impl Page {
             ui.set_clip_rect(foot.expand(8.0).with_min_y(edge));
             left = self.days(ui, ctx, foot, upright, out);
             if upright { return }
-            if l.low {
-                let from = room.left() + l.big * 2.35;
-                self.figures(ui, &told, Rect::from_min_max(pos2(from, edge + 4.0), pos2(foot.right().min(from + 420.0), foot.top() - 12.0)), 2, risen)
-            } else if l.apart {
-                self.figures(ui, &told, Rect::from_min_max(pos2(room.center().x + gap / 2.0, edge), pos2(foot.right(), foot.top() - APART)), 2, risen)
-            } else {
-                self.figures(ui, &told, Rect::from_min_size(pos2(foot.left(), foot.top() - APART - l.figures), vec2(l.wide, l.figures)), 4, risen)
-            }
+            let (rect, per) = if l.apart { (Rect::from_min_max(pos2(room.center().x + gap / 2.0, edge), pos2(foot.right(), foot.top() - APART)), 2) } else { l.on.averages(foot, edge) };
+            self.figures(ui, &told, rect, per, risen)
         })); }
         let digits = self.time_shown(told.place.as_ref().map(|p| fmt_solve(p.time_ms as u64, p.penalty)).or(self.daily_last.filter(|_| self.look.is_none()).map(|s| fmt_solve(s.ms, s.penalty))));
-        let at = if l.beside {
-            let under = foot.top() - if l.low { 14.0 } else if l.apart { APART } else { l.figures + APART };
-            Timed { big: l.big, rest: pos2(room.left(), (edge + under) / 2.0), wide: if l.low { l.big * 2.2 } else if l.apart { room.width() * 0.5 - 24.0 } else { l.wide }, run: pos2(ui.ctx().viewport_rect().center().x, (edge + room.bottom()) / 2.0), most: room.width(), foot: false }
+        let at = if l.on.lies {
+            let under = foot.top() - if l.on.low { 14.0 } else if l.apart { APART } else { l.on.figures + APART };
+            Timed { big: l.on.big, rest: pos2(room.left(), (edge + under) / 2.0), wide: if l.on.low { l.on.big * 2.2 } else if l.apart { room.width() * 0.5 - 24.0 } else { l.on.wide }, run: pos2(ui.ctx().viewport_rect().center().x, (edge + room.bottom()) / 2.0), most: room.width(), foot: false }
         } else {
             let y = foot.top() - 18.0;
-            Timed { big: l.big, rest: pos2(room.left(), y), wide: room.width(), run: pos2(ui.ctx().viewport_rect().center().x, y), most: room.width(), foot: true }
+            Timed { big: l.on.big, rest: pos2(room.left(), y), wide: room.width(), run: pos2(ui.ctx().viewport_rect().center().x, y), most: room.width(), foot: true }
         };
         let under = timed(ui, "daily-time", digits, phase, self.focus.value, at, || mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value));
         // What is said of it is on the line at the foot: before the days where the window stands up, after them else. While a
@@ -1204,15 +1193,7 @@ impl Page {
         let place = told.place.as_ref();
         let mut all = vec![(t("Rank"), place.map_or_else(none, |p| format!("#{}", p.rank))), (t("Players"), told.total.map_or_else(none, |n| n.max(place.map_or(0, |p| p.rank)).to_string())), (t("Beaten"), place.map_or_else(none, |p| format!("{:.0} %", p.beats))), (t("Best"), fmt_time(best))];
         all.truncate(if per == 3 { 3 } else { 4 });
-        let rows = all.len().div_ceil(per);
-        let each = vec2(rect.width() / per as f32, rect.height() / rows as f32);
-        let size = (each.y * if rows > 1 { 0.46 } else { 0.6 }).min(54.0);
-        let long = all.iter().map(|(_, v)| crate::press::width(ui, v, size, 600)).fold(1.0, f32::max);
-        let size = size * ((each.x - 20.0) / long).min(1.0);
-        for (i, (name, v)) in all.into_iter().enumerate() {
-            let (v, seen) = kit::relay(ui.ctx(), egui::Id::unique(("daily-figure", i)), v.clone(), v, risen < 0.1);
-            kit::figure_of(ui, Rect::from_min_size(rect.min + vec2(each.x * (i % per) as f32, each.y * (i / per) as f32), each), &name, &v, size, seen);
-        }
+        board::figures(ui, rect, &all, per, risen < 0.1);
     }
 
     /// The days on the line at the foot, a round button each: the one pressed is told in today's place. Today is at its end,
@@ -1275,28 +1256,28 @@ impl Page {
         if a < 0.01 || !some { return }
         let (all, tab, pad) = (block::painter(ui), block::tab(), block::pad(false).x);
         let (clear, clip) = (tab.expand(gap - 0.5), all.clip_rect());
-        let edge = room.bottom() - l.high;
+        let edge = room.bottom() - l.on.high;
         // As the last solves are written there.
-        let size = if l.beside { (l.each * 0.33).clamp(17.0, 34.0) } else if kit::phone() { 13.0 } else { 16.0 };
+        let size = if l.on.lies { (l.each * 0.33).clamp(17.0, 34.0) } else if kit::phone() { 13.0 } else { 16.0 };
         let long = f.columns.iter().map(|c| crate::press::width(ui, &c.label, size, 600)).fold(1.0, f32::max);
-        let size = size * ((l.each - 6.0) / long).min(1.0).max(if l.beside { 1.0 } else { 0.0 });
+        let size = size * ((l.each - 6.0) / long).min(1.0).max(if l.on.lies { 1.0 } else { 0.0 });
         for (i, (c, s)) in f.columns.iter().zip(&lengths).enumerate() {
             let (at, long) = ((l.each + gap) * i as f32, l.long(s.value.max(0.0)));
-            let r = if l.beside { Rect::from_min_size(pos2(room.right() + pad - l.most, edge + at), vec2(long, l.each)) } else { Rect::from_min_size(pos2(room.left() - pad + at, edge - gap - long), vec2(l.each, long)) };
+            let r = if l.on.lies { Rect::from_min_size(pos2(room.right() + pad - l.most, edge + at), vec2(long, l.each)) } else { Rect::from_min_size(pos2(room.left() - pad + at, edge - gap - long), vec2(l.each, long)) };
             let mine = if shown && f.mine.is_some() { (1.0 - (slot.value - i as f32).abs()).clamp(0.0, 1.0) } else { 0.0 };
             // Those slower than one's own are beaten.
             let tone = if c.count == 0 { 0.06 } else if f.mine.is_none_or(|m| i > m) { TONES[2] } else { 0.18 };
             let tone = kit::glide(&ctx, id.with(("tone", i)), tone, Some(tone), Spring::smooth);
-            let colour = fade(shade_of(if l.beside { 0.1 } else { tone }), a);
+            let colour = fade(shade_of(if l.on.lies { 0.1 } else { tone }), a);
             let round = l.round();
             let pebble = |r: Rect, colour: Color| {
                 if !tab.is_positive() || !clear.intersects(r) { return crate::surface::fill(&all, r, round, colour) }
-                let parts = if l.beside { [clip.with_max_y(clear.top()), clip.with_min_y(clear.bottom()), Rect::NOTHING] } else { [clip.with_max_x(clear.left()), clip.with_min_x(clear.right()), Rect::from_min_max(pos2(clear.left(), clip.top()), pos2(clear.right(), clear.top()))] };
+                let parts = if l.on.lies { [clip.with_max_y(clear.top()), clip.with_min_y(clear.bottom()), Rect::NOTHING] } else { [clip.with_max_x(clear.left()), clip.with_min_x(clear.right()), Rect::from_min_max(pos2(clear.left(), clip.top()), pos2(clear.right(), clear.top()))] };
                 for part in parts { if part.intersects(r) { crate::surface::fill(&all.with_clip_rect(part), r, round, colour) } }
             };
             pebble(r, colour);
             // Lying down, it is as long as the panel's half and filled by how many they are.
-            if l.beside && mine < 1.0 && s.value > 0.002 {
+            if l.on.lies && mine < 1.0 && s.value > 0.002 {
                 // Never ending under what is written: past the time, short of how many they are, or whole.
                 let (from, to) = (l.round() * 0.8 + crate::press::width(ui, &c.label, size, 600) + size * 0.8, r.width() - pad - crate::press::width(ui, &many(c.count), size * 0.74, 500) - size * 0.8);
                 let full = r.with_max_x(r.left() + if s.value > 0.995 { r.width() } else { from + (to - from).max(0.0) * s.value });
@@ -1305,7 +1286,7 @@ impl Page {
             // What time it is of, and, where it lies down, how many they are.
             let ink = |k: f32| fade(mix(mix(shade_of(tone), on_shade(tone), if c.count == 0 { 0.5 } else { k }), on_block_if(true, if k < 1.0 { ink2 } else { ink }), mine), a);
             let ((label, count), k) = kit::changed(&ctx, id.with(("said", i)), c.label.clone(), (c.label.clone(), c.count));
-            if l.beside {
+            if l.on.lies {
                 let side = l.round() * 0.8;
                 crate::press::label_at(&all, pos2(r.left() + side, r.center().y), Align2::LEFT_CENTER, label, size, 600, fade(ink(1.0), k));
                 crate::press::label_at(&all, pos2(r.right() - pad, r.center().y), Align2::RIGHT_CENTER, many(count), size * 0.74, 500, fade(ink(0.72), k));
@@ -1331,18 +1312,10 @@ struct Sides {
     lists: bool,
 }
 
-/// What is left between what lies on the panel, as in the timer.
-const APART: f32 = 30.0;
-
-/// The daily's measures: the first ones are the timer's. `there`: the field has its room; how many columns it has, how
-/// wide each is, how long the least and the most of them are. `apart`: without a field, the figures have its half.
+/// The daily's measures, `on` the timer's board. `there`: the field has its room; how many columns it has, how wide each is,
+/// how long the least and the most of them are. `apart`: without a field, the figures have its half.
 struct Rest {
-    big: f32,
-    high: f32,
-    beside: bool,
-    low: bool,
-    wide: f32,
-    figures: f32,
+    on: board::Rest,
     there: bool,
     of: usize,
     each: f32,
@@ -1419,35 +1392,11 @@ fn seconds(ms: f64, unit: &str) -> String {
     if whole >= 60 { format!("{}:{:02}{part}", whole / 60, whole % 60) } else { format!("{whole}{part}{unit}") }
 }
 
-/// Whether the window stands up: a phone, or a tablet with no room for two sides beside each other.
-fn upright(ctx: &Ctx) -> bool { ctx.phone || ctx.height >= 560.0 && ctx.width < 1000.0 && ctx.width <= ctx.height }
-
-/// What the shell has over a page and under its panel (`tabs`: the section's pages have a line of their own on a tablet
-/// that stands up).
-fn shell_room(ctx: &Ctx, tabs: bool) -> (f32, f32) {
-    if ctx.phone { return (40.0, 134.0) }
-    if ctx.height < 480.0 { return (56.0, 60.0) }
-    (80.0 + if tabs && ctx.width < 900.0 && ctx.height > ctx.width { 54.0 } else { 0.0 }, 76.0)
-}
-
 /// Whether a race has its chat on the other's side; else it is in a sheet.
 fn talks(ctx: &Ctx) -> bool { !ctx.phone && ctx.height >= 480.0 }
 
 /// The puzzle of an event (the 3×3 of its blindfolded one).
 pub fn puzzle_of(event: &str) -> String { qbix_core::puzzles::event(event).map_or_else(|| event.into(), |e| e.puzzle.clone()) }
-
-/// How much larger than in a usual window the words of a page are in a tall one, as in the timer.
-fn grown(ctx: &Ctx) -> f32 { if upright(ctx) { 1.0 } else { (ctx.height / 900.0).clamp(1.0, 1.6) } }
-
-/// How much of a wide page's height a puzzle's scramble has, over the panel, as in the timer.
-fn moves_room(ctx: &Ctx, puzzle: &str) -> f32 {
-    if matches!(puzzle, "666" | "777" | "minx") { return ctx.height * if puzzle == "777" { 0.3 } else { 0.26 } }
-    let (low, grown) = (ctx.height < 480.0, grown(ctx));
-    // About how long it is on one line.
-    let length = match puzzle { "444" => 2300.0, "555" => 3000.0, "sq1" => 1300.0, "clock" => 1200.0, _ => 1040.0 };
-    let lines = (length * 0.8 * grown / (ctx.width - 2.0 * kit::margin())).ceil().clamp(1.0, 3.0);
-    lines * if low { 34.0 } else { 46.0 } * grown + 6.0 + block::pad(low).y
-}
 
 /// A scramble on the ground, from side to side of `room` as the timer has it, or what is `said` in its place. `at_once`:
 /// another takes its place unseen. Answers how low it goes.
@@ -1455,8 +1404,7 @@ fn moves_room(ctx: &Ctx, puzzle: &str) -> f32 {
 fn moves(ui: &Ui, ctx: &Ctx, id: &str, room: Rect, said: String, scramble: bool, a: f32, at_once: bool) -> f32 {
     let ((said, scramble), k) = kit::relay(ui.ctx(), egui::Id::unique(id), said.clone(), (said, scramble), at_once);
     if said.is_empty() { return room.top() }
-    let long = said.len() > 180;
-    let most = if ctx.phone { if long { 17.0 } else { 27.0 } } else if long { 26.0 } else if upright(ctx) { 38.0 } else { 32.0 } * grown(ctx);
+    let most = board::moves_size(ctx, &said);
     let g = if scramble { kit::moves(ui, &said, most, vec2(room.width(), room.height().max(20.0))) } else { crate::press::galley(ui, said, most * 0.8, 500, Color::WHITE, room.width()) };
     let y = room.top() + g.size().y;
     ui.painter().galley_with_override_text_color(room.min, g, fade(ink2(), a * k).into());
@@ -1557,16 +1505,16 @@ const CAPITAL: f32 = 0.7;
 fn clear() -> f32 { if kit::phone() { 8.0 } else { 0.0 } }
 
 /// How tall the buttons at a side's foot are.
-const FOOT: f32 = 44.0;
+const FOOT: f32 = board::VERDICT;
 
 fn faced(ctx: &Ctx, lead: f32, puzzle: &str) -> Faced {
-    let (upright, low) = (upright(ctx), ctx.height < 480.0);
+    let (upright, low) = (board::upright(ctx), ctx.height < 480.0);
     let (pad, gap, room) = (block::pad(low), block::gap(), ctx.width - 2.0 * kit::margin());
     let tight = ctx.phone && ctx.height < 720.0;
-    let grown = grown(ctx);
+    let grown = board::grown(ctx);
     let (head, figures, between) = if low { (30.0, 40.0, 8.0) } else if tight { (34.0, 42.0, 10.0) } else if ctx.phone { (42.0, 50.0, 16.0) } else { (48.0 * grown, 62.0 * grown, 20.0 * grown) };
     let parts = 2.0 * pad.y + head + figures + FOOT + 3.0 * between;
-    let (over, under) = shell_room(ctx, false);
+    let (over, under) = board::shell(ctx, false);
     if upright {
         // The longest scrambles take some of the time's height.
         let long = matches!(puzzle, "555" | "666" | "777" | "minx");
@@ -1577,7 +1525,7 @@ fn faced(ctx: &Ctx, lead: f32, puzzle: &str) -> Faced {
         return Faced { upright, low, pad, head, figures, between, big, mine, theirs };
     }
     let whole = room + 2.0 * pad.x;
-    let mine = ctx.height - over - under - moves_room(ctx, puzzle);
+    let mine = ctx.height - over - under - board::over(ctx, puzzle);
     // Two halves; one's own gains ground as one leads.
     let theirs = whole * if low { 0.4 } else { 0.47 } - lead.clamp(-3.0, 3.0) * whole * 0.012;
     // In a low window the time has the line of one's name too, which goes to its end.

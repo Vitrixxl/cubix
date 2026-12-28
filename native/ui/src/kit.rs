@@ -502,10 +502,8 @@ pub fn digits_width_even(ui: &Ui, s: &str, size: f32, even: f32) -> f32 { places
 pub fn change_colour(order: std::cmp::Ordering) -> fn() -> Color { match order { std::cmp::Ordering::Less => ok, std::cmp::Ordering::Equal => ink3, std::cmp::Ordering::Greater => bad } }
 
 /// A time in large digits, its left and its middle at `at`, whatever the page's colour covers of it: over the edge in
-/// the ground's ink, under it in the colour's (`colour` is asked on each side).
-pub fn digits(ui: &Ui, at: egui::Pos2, s: &str, size: f32, running: bool, colour: impl Fn() -> Color) { digits_from(ui, at, s, size, 1.0, running as u8 as f32, colour) }
-
-/// The digits of a size drawn at another, `scale` times as large: a picture is kept of every digit at every size, and a
+/// the ground's ink, under it in the colour's (`colour` is asked on each side). Its size is drawn at another, `scale` times
+/// as large: a picture is kept of every digit at every size, and a
 /// time that grows would have each of its frames make new ones, until the texture that holds them all is full.
 pub fn digits_from(ui: &Ui, at: egui::Pos2, s: &str, size: f32, scale: f32, even: f32, colour: impl Fn() -> Color) {
     let glyphs = spaced(ui, s, size, even).1;
