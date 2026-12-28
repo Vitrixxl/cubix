@@ -1,7 +1,7 @@
 /**
  * The landing page at the site's root, in the native app's own look: two flat colours, a deep ground and the one that
- * stands on it, across the whole window; no card, no outline (html.landing in globals.css). Its title is its first
- * picture, the times from a first solve to a next record along a curve; its timer is the app's, to try; and it wears any of
+ * stands on it, a rounded panel (html.landing in globals.css). Its title is on one, whose tabs are the times from a first
+ * solve to a next record, that one with the panel (Fused.tsx); its timer is the app's, to try; and it wears any of
  * the app's mixes of colours (mixes.ts). A ball goes down it with its reader (moves.tsx). It offers the app to download (native/package.sh builds it into the site's
  * download/ at each deployment) and shows it by its own screenshots (desktop/assets/landing).
  * The build renders it to HTML (desktop/web.ts), so search engines and language models read it whole without JavaScript.
@@ -14,11 +14,11 @@ import { Logo } from "../logo";
 import { FAQ, FEATURES, IMPORTS, NAME, SOURCE, type Feature } from "./content";
 import { CaseCube } from "./CaseCube";
 import { HeroCube, useInView } from "./HeroCube";
-import { Ball, Letters, Spot, burst, call, clamp, put, reduced, useMoves, useScrub } from "./moves";
+import { Fused, useSlot, type FusedTab } from "./Fused";
+import { Ball, Letters, Spot, burst, clamp, put, reduced, useMoves, useScrub } from "./moves";
 import { LanguagePicker } from "./LanguagePicker";
 import { TimerDemo } from "./TimerDemo";
 import { MIXES, slice, theme, type Mix } from "./mixes";
-import { under } from "./curve";
 import { EVENTS } from "../../../src/shared/puzzles";
 import { useLanguage } from "../language";
 import { language, locale, preferred, said, setLanguage, tr } from "../../../src/client/i18n";
@@ -38,7 +38,7 @@ const STUDY = { pdf: "/repeter-ou-melanger.pdf", survey: "/enquete" };
 const SHOT = "/assets/landing/";
 
 /** A part's title, as large as the page's words go under the first one. */
-const TITLE = "max-w-[14ch] text-[clamp(2.4rem,5.6vw,5rem)] leading-[1] font-semibold tracking-[-0.04em] text-balance";
+const TITLE = "max-w-[14ch] text-[clamp(2.4rem,min(5.6vw,9.5svh),5rem)] leading-[1] font-semibold tracking-[-0.04em] text-balance";
 const TEXT = "max-w-[52ch] text-lg leading-relaxed text-muted-foreground text-pretty";
 /** A part's room around what it says. */
 const PART = "px-(--side) py-20 md:py-32";
@@ -52,15 +52,15 @@ const Title = ({ children, className = TITLE, end }: { children: string; classNa
   <h2 data-enter aria-label={children} className={className}><Letters end={end}>{children}</Letters></h2>
 );
 
-/** A part whose top edge is a slope as it comes in, level once it is there (globals.css, `.rising`). */
+/** A part on a panel of its own, narrower as it comes in, at its whole width once it is there (globals.css, `.rising`). */
 function Rising({ children, className, ...rest }: React.ComponentProps<"section">) {
   const part = useRef<HTMLElement>(null);
   useScrub(part, ({ top }) => {
-    // Level by a quarter of the window from its top, or where the page ends short of it.
+    // There by a quarter of the window from its top, or where the page ends short of it.
     const left = document.documentElement.scrollHeight - innerHeight - scrollY, way = Math.min(innerHeight * 0.75, innerHeight - top + left);
     put(part.current!, "--rise", (1 - clamp((innerHeight - top) / way)).toFixed(4));
   });
-  return <section ref={part} className={cn("rising", className)} {...rest}>{children}</section>;
+  return <section ref={part} className={cn("panel rising", className)} {...rest}>{children}</section>;
 }
 
 /** The app's mark: its 3×3 grid, one sticker in the colour. */
@@ -95,86 +95,55 @@ const Points = ({ of, className }: { of: Feature; className?: string }) => (
   </ul>
 );
 
-/** The way the title tells: a cuber's times, each at what they learned; the last one is still to come. */
+/** The way the title tells: a cuber's times, each at what they learned; the last one is still to come. A phone has no room
+ * for one of them. */
 const CLIMB = [
-  { time: "2:41", label: "First solve", high: 20 },
-  { time: "1:08", label: "Beginner method", high: 29 },
-  { time: "38.20", label: "F2L", high: 40 },
-  { time: "24.65", label: "PLL", high: 55 },
-  { time: "17.92", label: "OLL", high: 71 },
-  { time: "", label: "Next PB", high: 86 },
+  { time: "2:41", label: "First solve" },
+  { time: "1:08", label: "Beginner method" },
+  { time: "38.20", label: "F2L" },
+  { time: "24.65", label: "PLL", wide: true },
+  { time: "17.92", label: "OLL" },
+  { time: "", label: "Next PB" },
 ];
-/** Level over what is written of each, a slope from one to the next. */
-const WAY = under(CLIMB.flatMap(({ high }, i) => [-4.6, 4.6].map((side) => [((i + 0.5) * 100) / 6 + side, 100 - high] as const)), 100, 100);
-/** When the ball lands on each as the page opens, in seconds, and when it lies still on the last. */
-const LANDS = CLIMB.map((_, i) => 0.6 + i * 0.25), STILL = LANDS.at(-1)! + 0.7;
-/** The ball's way up the curve, one bounce on each: across on one element, up and down on the other, in shares of the
- * curve's own size. Written in the page, so it plays before any script has come. */
-const OPENING = (() => {
-  const when = (t: number) => `${((t / STILL) * 100).toFixed(2)}%`, last = LANDS.length - 1;
-  const across = LANDS.map((t, i) => `${when(t)}{translate:${((i + 0.5) * 100) / 6}cqw}`).join("");
-  const up = LANDS.map((t, i) => {
-    const { high } = CLIMB[i]!, next = CLIMB[i + 1]?.high ?? high;
-    const over = i < last ? Math.max(high, next) + 13 : high + 5;
-    return `${when(t)}{translate:0 -${high}cqh;scale:1.3 0.7;animation-timing-function:cubic-bezier(0.2,0.6,0.5,1)}${when(t + (i < last ? 0.125 : 0.2))}{translate:0 -${over}cqh;scale:1;animation-timing-function:cubic-bezier(0.5,0,0.8,0.4)}`;
-  }).join("");
-  return `@keyframes climb-across{0%,${when(0.2)}{translate:-6cqw}${across}100%{translate:${(5.5 * 100) / 6}cqw}}@keyframes climb-up{0%,${when(0.2)}{translate:0 -70cqh;scale:0.9 1.1;animation-timing-function:cubic-bezier(0.5,0,0.8,0.4)}${up}100%{translate:0 -${CLIMB[last]!.high}cqh;scale:1}}`;
-})();
-function Climb() {
-  const opened = useRef(0);
-  useEffect(() => void (opened.current = performance.now() + STILL * 1000), []);
-  return (
-    <div aria-hidden="true" className="climb pointer-events-none relative flex h-full items-end">
-      <style>{OPENING}</style>
-      <div className="tide absolute inset-0">
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 size-full"><path d={WAY} /></svg>
-      </div>
-      {CLIMB.map(({ time, label, high }, i) => {
-        const last = i === CLIMB.length - 1;
-        const step = (
-          <div
-            key={label}
-            data-give
-            className={cn("stair pointer-events-auto text-(--deep)", last ? "stair-last absolute right-0 bottom-0" : "relative flex-1")}
-            style={{ height: last ? undefined : `${high}%`, "--i": i, "--lands": `${LANDS[i]}s`, "--high": `${high}%` } as React.CSSProperties}
-            // The ball goes to the time pointed at, once the page has opened.
-            onPointerEnter={(e) => e.pointerType === "mouse" && performance.now() > opened.current && call(`climb-${i}`)}
-            onPointerLeave={() => call(null)}
-          >
-            <Spot id={`climb-${i}`} from={last ? 1 : 0} className={cn("bottom-full left-1/2 -translate-x-1/2", last && "home")} />
-            <div className="stair-words flex flex-col items-center gap-0.5 px-1 pt-3 text-center md:pt-5">
-              {time && <span className="text-[clamp(0.95rem,2.5vw,2.4rem)] leading-tight font-semibold tracking-[-0.03em]">{time}</span>}
-              <span className={cn("text-balance", last ? "stair-next leading-tight font-semibold tracking-[-0.03em]" : "text-[clamp(0.66rem,1.1vw,1rem)] font-medium opacity-85")}>{tr(label)}</span>
-            </div>
-          </div>
-        );
-        return last ? [<span key="room" className="flex-1" />, step] : step;
-      })}
-      <span className="climber absolute bottom-0 left-0" style={{ "--still": `${STILL}s` } as React.CSSProperties}><span className="block size-7 -translate-x-1/2 rounded-full bg-foreground md:size-10" /></span>
-    </div>
-  );
-}
-/** The page's top, held in the window while its colour rises over it all: what comes next is on it. */
+/** The page's top: the title on the colour, and the way it tells beside it, the next record one with the panel. The colour
+ * goes to the time pointed at, the ball with it, and back. */
 function Opening({ children }: { children: ReactNode }) {
-  const track = useRef<HTMLElement>(null), pin = useRef<HTMLDivElement>(null);
-  useScrub(track, (box) => {
-    const held = pin.current!, last = held.querySelector<HTMLElement>(".climb")!, top = Math.min(64, innerHeight - held.offsetHeight), way = box.height - held.offsetHeight;
-    held.style.top = `${top}px`;
-    put(last, "--under", `${64 - top}px`);
-    put(last, "--p", (way > 1 ? clamp((top - box.top) / way / 0.9) : 0).toFixed(4));
-    put(last, "--over", `${last.parentElement!.offsetTop}px`);
-  });
+  const box = useRef<HTMLDivElement>(null), slot = useSlot(box, CLIMB.length);
+  const tabs = CLIMB.map(({ time, label, wide }, i): FusedTab => ({
+    id: label,
+    at: CLIMB.length - 1 - i,
+    low: wide ? null : CLIMB.slice(i + 1).filter((step) => !step.wide).length,
+    face: time ? (
+      <span className="flex w-full flex-col text-center lg:px-(--tab-side) lg:text-left">
+        <span className="text-[clamp(0.9rem,2.3vw,2.1rem)] leading-tight font-semibold tracking-[-0.03em]">{time}</span>
+        <span className="hidden text-[clamp(0.62rem,1.5vw,0.75rem)] leading-tight font-medium md:block lg:text-base xl:text-lg xl:leading-tight">{tr(label)}</span>
+      </span>
+    ) : <span className="w-full px-1.5 text-center text-[clamp(0.75rem,2.3vw,2.1rem)] leading-tight font-semibold tracking-[-0.03em] lg:px-(--tab-side) lg:text-left">{tr(label)}</span>,
+  }));
   return (
-    <section ref={track} className="opening">
-      <div ref={pin} className="sticky top-16 flex min-h-[calc(100svh-4rem)] flex-col">
-        <div className="relative flex flex-1 flex-col justify-between gap-10 pt-8 md:min-h-[29rem] md:pt-10">
-          <h1 aria-label={tr("From your first solve to your next PB.")} className="mx-(--side) max-w-[11ch] text-[clamp(2.9rem,min(7.4vw,11.6svh),7.6rem)] leading-[0.95] font-semibold tracking-[-0.05em]"><Letters>{tr("From your first solve to your next PB.")}</Letters></h1>
-          <div className="max-md:h-[21rem] md:absolute md:inset-x-0 md:top-0 md:-bottom-px">
-            <Climb />
-          </div>
+    <section className="opening pt-11 md:pt-14 lg:pt-0">
+      <Fused
+        box={box}
+        className="lg:[--high:clamp(34rem,calc(100svh_-_4rem_-_var(--gutter)),56rem)]"
+        tabs={tabs}
+        tab={(tab, { children, ...props }) => (
+          <span
+            key={tab.id}
+            aria-hidden="true"
+            {...props}
+            onPointerEnter={(e) => slot(Number(getComputedStyle(e.currentTarget).getPropertyValue("--n")))}
+            onPointerLeave={(e) => e.pointerType === "mouse" && slot(0)}
+          >
+            {children}
+          </span>
+        )}
+        rides={<Spot id="climb" from={1} ink="text-foreground lg:text-(--deep)" className="home bottom-full left-1/2 -translate-x-1/2 lg:top-1/2 lg:right-(--tab-side) lg:bottom-auto lg:left-auto lg:translate-x-0 lg:-translate-y-1/2" />}
+      >
+        <div className="flex h-full flex-col justify-between gap-7 md:gap-9">
+          <h1 aria-label={tr("From your first solve to your next PB.")} className="max-w-[11ch] text-[clamp(2.7rem,min(8.2vw,12.5svh),8.5rem)] leading-[0.95] font-semibold tracking-[-0.05em]"><Letters>{tr("From your first solve to your next PB.")}</Letters></h1>
+          {children}
         </div>
-        {children}
-      </div>
+      </Fused>
     </section>
   );
 }
@@ -184,7 +153,7 @@ function Opening({ children }: { children: ReactNode }) {
 type Wear = (mix: Mix, from: Element) => void;
 function Mixes({ mix, onMix, large, onLook }: { mix: Mix; onMix: Wear; large?: boolean; onLook?: (mix: Mix | null) => void }) {
   return (
-    <div role="group" aria-label={tr("Colours")} data-enter={large || undefined} className={large ? "grid w-full grid-cols-3 gap-3 sm:grid-cols-6 lg:grid-cols-12" : "grid grid-cols-6 justify-items-center gap-1.5 max-sm:w-full lg:grid-cols-12"}>
+    <div role="group" aria-label={tr("Colours")} data-enter={large || undefined} className={large ? "grid w-full grid-cols-3 gap-3 sm:grid-cols-6 lg:grid-cols-12" : "grid grid-cols-[repeat(6,auto)] justify-between gap-1.5 sm:grid-cols-[repeat(12,auto)] sm:justify-start sm:gap-2"}>
       {MIXES.map((m, i) => {
         const on = m.id === mix.id;
         return (
@@ -209,8 +178,8 @@ function Mixes({ mix, onMix, large, onLook }: { mix: Mix; onMix: Wear; large?: b
  * one before from its slice's left edge on, so that they part without a gap. Only the slices are fetched: a mix's whole
  * picture is once it is looked at, its ground standing for it meanwhile. */
 const SCREENS = [
-  { name: "desk", alt: "Qbix on a computer: the F2L cases", width: 2160, height: 1350, className: "min-w-0 flex-1 rounded-t-3xl max-sm:hidden" },
-  { name: "phone", alt: "Qbix on a phone: the timer", width: 588, height: 1266, className: "w-[24%] max-w-72 rounded-t-3xl max-sm:mx-auto max-sm:w-3/4 md:rounded-t-[2rem]" },
+  { name: "desk", alt: "Qbix on a computer: the F2L cases", width: 2160, height: 1350, className: "min-w-0 flex-1 rounded-3xl max-sm:hidden" },
+  { name: "phone", alt: "Qbix on a phone: the timer", width: 588, height: 1266, className: "w-[24%] max-w-72 rounded-3xl max-sm:mx-auto max-sm:w-3/4 md:rounded-[2rem]" },
 ];
 function Screens({ mix, show }: { mix: Mix; show: Mix | null }) {
   const box = useRef<HTMLDivElement>(null), seen = useInView(box), [parted, setParted] = useState(false);
@@ -220,7 +189,7 @@ function Screens({ mix, show }: { mix: Mix; show: Mix | null }) {
   const whole = MIXES.indexOf(show ?? mix), looked = useRef(new Set([0]));
   if (show) looked.current.add(whole);
   return (
-    <div ref={box} className="flex items-end gap-4 px-(--side) pt-14 md:gap-10 md:pt-20">
+    <div ref={box} className="flex items-end gap-4 pt-10 md:gap-10 md:pt-14">
       {SCREENS.map(({ name, alt, width, height, className }) => (
         <div key={name} className={cn("relative overflow-hidden", className)}>
           {MIXES.map((m, i) => {
@@ -258,18 +227,18 @@ function Cases() {
   return GROUPS.map(({ name, cases }, g) => {
     const list = Object.entries(cases).map(([id, setup]) => ({ id: Number(id), setup })), count = list.filter((c) => learned.has(c.id)).length, full = `${(count / list.length) * 100}%`;
     const words = (
-      <span className="flex h-14 items-center justify-between gap-4 px-(--side) text-lg font-semibold">
+      <span className="flex h-14 items-center justify-between gap-4 px-[max(var(--pad),1.25rem)] text-lg font-semibold">
         <span>{tr(name)}</span>
         <span>{tr("{0} of {1} learned", { 0: count, 1: list.length })}</span>
       </span>
     );
     return (
       <div key={name} data-enter>
-        <div data-give className="relative" style={{ background: "var(--shade-3)", color: "var(--on-shade-3)" }}>
+        <div data-give className="relative mx-(--gutter) rounded-full" style={{ background: "var(--shade-3)", color: "var(--on-shade-3)" }}>
           {words}
-          <div aria-hidden="true" className="fills absolute inset-0 bg-(--colour) text-(--deep) transition-[clip-path] duration-700 ease-(--settle)" style={{ clipPath: `inset(0 calc(100% - var(--share)) 0 0)`, "--share": full } as React.CSSProperties}>{words}</div>
+          <div aria-hidden="true" className="fills absolute inset-0 bg-(--colour) text-(--deep) transition-[clip-path] duration-700 ease-(--settle)" style={{ clipPath: `inset(0 calc(100% - var(--share)) 0 0 round 1.75rem)`, "--share": full } as React.CSSProperties}>{words}</div>
           {/* The ball stands where the first band's colour ends, pushed on as cases are learned. */}
-          {g === 0 && <span aria-hidden="true" className="absolute bottom-full transition-[left] duration-700 ease-(--settle)" style={{ left: full }}><Spot id="cases" className="right-0 bottom-0" /></span>}
+          {g === 0 && <span aria-hidden="true" className="absolute bottom-full transition-[left] duration-700 ease-(--settle)" style={{ left: full }}><Spot id="cases" className="right-4 bottom-0" /></span>}
         </div>
         <ul className="grid grid-cols-4 gap-x-2 gap-y-5 px-(--side) pt-7 pb-10 sm:grid-cols-6 lg:grid-cols-8">
           {list.map(({ id, setup }, i) => {
@@ -293,14 +262,14 @@ function Cases() {
   });
 }
 
-/** A day's training as the app shows it: each part a band, the next one in the colour, each after it a shade less. */
+/** A day's training as the app shows it: each part a panel, the next one in the colour, each after it a shade less. */
 const DAY = [
   { name: "Learn new cases", what: "Two new cases a day" },
   { name: "Recognition", what: "Name the case before the time runs out" },
   { name: "Average", what: "Full solves, apart from the timer's" },
   { name: "Cross + 1", what: "Plan the cross and a first pair" },
 ];
-/** The bands fill the window and the scroll goes through the day: the part it is at takes the room and the colour, those
+/** The panels fill the window and the scroll goes through the day: the part it is at takes the room and the colour, those
  * behind are done (globals.css, `.day`). At rest, the day's list with its first part next. */
 function Training() {
   const track = useRef<HTMLDivElement>(null), [part, setPart] = useState(0);
@@ -310,17 +279,17 @@ function Training() {
   });
   return (
     <div ref={track} className="day">
-      <ol>
+      <ol className="flex flex-col gap-(--gap) px-(--gutter) pb-(--gutter)">
         {DAY.map(({ name, what }, i) => {
           const now = i === part, done = i < part, shade = i - part;
           return (
-            <li key={name} data-now={now || undefined} data-give className="relative flex flex-col justify-center overflow-hidden px-(--side) py-8" style={now ? { background: "var(--colour)", color: "var(--deep)" } : done ? { background: "var(--stair-1)", color: "var(--on-stair-1)" } : { background: `var(--shade-${shade})`, color: `var(--on-shade-${shade})` }}>
+            <li key={name} data-now={now || undefined} data-give className="relative flex flex-col justify-center overflow-hidden rounded-(--round) px-(--pad) py-8" style={now ? { background: "var(--colour)", color: "var(--deep)" } : done ? { background: "var(--stair-1)", color: "var(--on-stair-1)" } : { background: `var(--shade-${shade})`, color: `var(--on-shade-${shade})` }}>
               <span className={cn("day-name flex items-center gap-[0.35em] text-balance font-semibold tracking-[-0.04em]", now ? "text-[clamp(2.6rem,8.4vw,8.4rem)]" : "text-[clamp(1.35rem,2.4vw,2.2rem)]", "leading-none")}>
                 {tr(name)}
                 {done && <Check className="stands size-[1em] shrink-0" strokeWidth={3} aria-hidden="true" />}
               </span>
               <span className="day-what"><span className="block overflow-hidden text-xl font-medium md:text-3xl"><span className="block pt-3 md:pt-6">{tr(what)}</span></span></span>
-              {now && <Spot id={`day-${i}`} from={1} ink="text-(--deep)" className="right-(--side) bottom-0" />}
+              {now && <Spot id={`day-${i}`} from={1} ink="text-(--deep)" className="right-(--pad) bottom-(--pad)" />}
             </li>
           );
         })}
@@ -329,7 +298,7 @@ function Training() {
   );
 }
 
-/** A duel as the app keeps its score: two sides, one's own on the colour, which gains ground as one leads. */
+/** A duel as the app keeps its score: two panels, one's own the colour's, which gains ground as one leads. */
 const DUEL = { mine: ["11.92", "12.18", "12.05", "11.35"], theirs: ["12.44", "11.70", "12.92", "13.05"] };
 function Duel() {
   const won = DUEL.mine.map((time, i) => Number(time) < Number(DUEL.theirs[i]));
@@ -349,16 +318,16 @@ function Duel() {
       <span className="text-lg font-semibold md:text-xl">{name}</span>
       <span key={score(mine)} className="stands text-[clamp(7rem,19vw,17rem)] leading-[0.76] font-semibold tracking-[-0.05em]">{score(mine)}</span>
       <ul className="flex flex-col gap-1 pt-2 text-xl font-semibold md:text-2xl">
-        {times.map((time, i) => <li key={`${time}-${i < round}`} className={cn("origin-bottom-left", i < round ? "stands" : "invisible", won[i] !== mine && "text-muted-foreground opacity-70")}>{time}</li>)}
+        {times.map((time, i) => <li key={`${time}-${i < round}`} className={cn("origin-bottom-left", i < round ? "stands" : "invisible", won[i] !== mine && "opacity-60")}>{time}</li>)}
       </ul>
     </div>
   );
   return (
-    <div ref={box} data-give aria-hidden="true" className="relative grid transition-[grid-template-columns] duration-700 ease-(--settle)" style={{ gridTemplateColumns: `${share}fr ${100 - share}fr` }}>
-      <div className="on-colour relative px-(--side) py-10 md:py-16 md:[clip-path:polygon(0_0,100%_0,calc(100%-5rem)_100%,0_100%)]">{side(tr("You"), DUEL.mine, true)}</div>
-      <div className="px-6 py-10 md:py-16">{side("alex_cubes", DUEL.theirs, false)}</div>
-      {/* The ball stands on the edge between the two, and goes where it is pushed. */}
-      <span className="absolute bottom-full transition-[left] duration-700 ease-(--settle)" style={{ left: `${share}%` }}><Spot id="duel" className="right-0 bottom-0" /></span>
+    <div ref={box} data-give aria-hidden="true" className="relative mx-(--gutter) grid gap-(--gap) transition-[grid-template-columns] duration-700 ease-(--settle)" style={{ gridTemplateColumns: `${share}fr ${100 - share}fr` }}>
+      <div className="on-colour min-w-0 rounded-(--round) p-(--pad)">{side(tr("You"), DUEL.mine, true)}</div>
+      <div className="min-w-0 rounded-(--round) p-(--pad)" style={{ background: "var(--shade-3)", color: "var(--on-shade-3)" }}>{side("alex_cubes", DUEL.theirs, false)}</div>
+      {/* The ball stands on the end of one's own, and goes where it is pushed. */}
+      <span className="absolute bottom-full transition-[left] duration-700 ease-(--settle)" style={{ left: `${share}%` }}><Spot id="duel" className="right-(--round) bottom-0" /></span>
     </div>
   );
 }
@@ -434,7 +403,7 @@ export function Landing() {
   const nav = "rounded-lg px-3 py-2 text-base font-medium text-muted-foreground transition-colors hover:text-foreground";
   const [timer, algorithms, training, learn, duel, stats, challenges] = ["timer", "algorithms", "training", "learn", "duel", "stats", "challenges"].map(feature) as [Feature, Feature, Feature, Feature, Feature, Feature, Feature];
   return (
-    <div className="flex min-h-svh flex-col overflow-x-clip text-foreground [--side:clamp(1.25rem,4.2vw,5rem)]">
+    <div className="flex min-h-svh flex-col overflow-x-clip text-foreground">
       <header className="sticky top-0 z-40 w-full bg-background transition-colors duration-300">
         <div className="flex h-16 items-center gap-3 px-(--side) md:gap-6">
           <a href={localePath(language(), "/")} className="flex items-center gap-2.5 rounded-xl" aria-label={tr("{0} home", { 0: NAME })}>
@@ -453,20 +422,20 @@ export function Landing() {
       </header>
 
       <main>
-        {/* The title over its curve, the edge of the colour the app is offered from. */}
+        {/* The title, and what the app is offered with, on its panel. */}
         <Opening>
-          <div className="on-colour flex flex-wrap items-end justify-between gap-x-10 gap-y-6 px-(--side) pt-6 pb-8 md:pt-7 md:pb-9">
-            <p className="w-full text-xl leading-snug font-medium text-pretty xl:text-2xl xl:tracking-[-0.01em]">{tr("The free speedcubing app: time your solves, learn the algorithms, drill what you learned.")}</p>
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-4 max-sm:w-full max-sm:flex-col max-sm:items-stretch">
+          <div data-offer className="flex flex-col gap-6 md:gap-7">
+            <p className="max-w-[46ch] text-xl leading-snug font-medium text-pretty xl:text-2xl xl:tracking-[-0.01em]">{tr("The free speedcubing app: time your solves, learn the algorithms, drill what you learned.")}</p>
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-4 max-sm:flex-col max-sm:items-stretch">
               <Get />
-              <p className="text-base font-medium text-muted-foreground lg:max-[84rem]:hidden">{tr("No account needed, works offline")}</p>
+              <p className="text-base font-medium text-muted-foreground">{tr("No account needed, works offline")}</p>
             </div>
             <Mixes mix={mix} onMix={wear} />
           </div>
         </Opening>
 
         <TimerDemo title={<><Title>{said(timer.hook)}</Title><p className={TEXT}>{said(timer.summary)}</p></>}>
-          <Points of={timer} className="ml-auto min-w-0 flex-1 max-w-[34rem] max-lg:hidden" />
+          <Points of={timer} className="hidden max-w-[34rem] self-end lg:flex" />
         </TimerDemo>
 
         <section id="algorithms" className="scroll-mt-16 pt-20 md:pt-32">
@@ -509,8 +478,8 @@ export function Landing() {
         </section>
 
         {/* The app itself, in the mix the page wears. */}
-        <Rising id="colours" className="scroll-mt-16 pt-20 md:pt-28" style={{ background: "var(--shade-3)", color: "var(--on-shade-3)" }}>
-          <div className="flex flex-col gap-6 px-(--side)">
+        <Rising id="colours" className="scroll-mt-20" style={{ background: "var(--shade-3)", color: "var(--on-shade-3)" }}>
+          <div className="flex flex-col gap-6">
             <Title>{tr("Twelve pairs of colours. Pick yours.")}</Title>
             <p className={TEXT}>{tr("The whole app wears it, by night and by day. So does this page.")}</p>
             <div className="pt-10"><Mixes large mix={mix} onMix={wear} onLook={look} /></div>
@@ -541,8 +510,8 @@ export function Landing() {
           </div>
         </section>
 
-        <Rising id="download" className="on-colour scroll-mt-16">
-          <div className={cn(PART, "flex flex-col gap-14 md:gap-20")}>
+        <Rising id="download" className="on-colour scroll-mt-20">
+          <div className="flex flex-col gap-12 md:gap-16">
             <div className="flex flex-col gap-6">
               <Title>{tr("Take Qbix with you")}</Title>
               <p className={TEXT}>{tr("The app, drawn by your graphics card: the timer, the algorithms and the training, even without a connection.")}</p>
@@ -580,7 +549,7 @@ export function Landing() {
           </dl>
         </section>
 
-        <Rising className="on-colour flex flex-col items-start gap-10 px-(--side) py-20 md:py-28">
+        <Rising className="on-colour flex flex-col items-start gap-10 max-sm:items-stretch md:gap-16">
           <Title className={HUGE} end={<Spot id="end" size="relative ml-[0.22em] inline-block size-[0.46em]" onLand={(spot) => { const { x, y, width } = spot.getBoundingClientRect(); burst(x + width / 2, y); }} />}>{tr("Ready for your next PB?")}</Title>
           <Get />
         </Rising>

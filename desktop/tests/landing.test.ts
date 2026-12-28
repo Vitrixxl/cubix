@@ -9,7 +9,6 @@ import { CubeStill } from "../renderer/landing/CubeStill";
 import { Landing } from "../renderer/landing/Landing";
 import { FAQ, FEATURES, LANDING_CHARACTERS, SITE } from "../renderer/landing/content";
 import { MIXES, contrast, theme } from "../renderer/landing/mixes";
-import { under } from "../renderer/landing/curve";
 import { landingDocument, llms, llmsFull, robots, sitemap, structuredData } from "../renderer/landing/document";
 import { applyAlg, colorOf, solved, type CubeState } from "../../src/shared/cube";
 import { INSPECTION, SCRAMBLE, SOLUTION, TURN_BACK, TURNS, loopScene, solveScene } from "../renderer/landing/solve";
@@ -128,16 +127,16 @@ describe("the landing page", () => {
     }
   });
 
-  test("the curve goes through its points, and never past two of them", () => {
-    const path = under([[0, 40], [10, 90], [20, 60], [30, 62], [40, 10]], 50, 100);
-    expect(path).toStartWith("M0 40L0 40C");
-    expect(path).toEndWith("L50 10V100H0Z");
-    // Each piece's two handles stay between its ends.
-    let from = 40;
-    for (const [, a, b, to] of path.matchAll(/C[\d.]+ ([\d.]+) [\d.]+ ([\d.]+) [\d.]+ ([\d.]+)/g)) {
-      for (const y of [Number(a), Number(b)]) expect(y >= Math.min(from, Number(to)) && y <= Math.max(from, Number(to))).toBe(true);
-      from = Number(to);
-    }
+  test("the timer to try is whole before any script: its last times, their averages, its verdict", () => {
+    const html = renderToString(createElement(Landing)), timer = html.slice(html.indexOf('id="timer"'), html.indexOf('id="algorithms"'));
+    const text = timer.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, "|");
+    // The last times, the newest told, with how far it is from the one before.
+    for (const part of ["12.64", "−1.59 s", "14.23", "13.76", "12.99", "OK", "+2", "DNF"]) expect(text).toContain(part);
+    // The five of them without the best and the worst.
+    expect(text).toMatch(/Ao5\|+13\.66/);
+    expect(timer.match(/<button/g)).toHaveLength(1 + 5 + 3);
+    // The colour is at the newest one, which alone is told.
+    expect(timer.match(/aria-pressed="true"/g)).toHaveLength(2);
   });
 
   test("what the page writes reads on each mix of colours, by night and by day", () => {
@@ -146,6 +145,7 @@ describe("the landing page", () => {
         const c = theme(mix, dark), on = (ink: string, ground: string, least: number) => expect(`${mix.id} ${dark} ${ink}/${ground} ${contrast(c[ink]!, c[ground]!) >= least}`).toEndWith("true");
         for (const [ink, ground] of [["foreground", "background"], ["muted-foreground", "background"], ["deep", "colour"], ["on-colour-quiet", "colour"], ["primary-foreground", "primary"]]) on(ink!, ground!, 4.5);
         for (const i of [1, 2, 3]) on(`on-shade-${i}`, `shade-${i}`, 4.5);
+        for (const i of [1, 2, 3, 4, 5, 6]) on(`on-tab-${i}`, `tab-${i}`, 4.5);
         // What is done of the day is written large.
         on("on-stair-1", "stair-1", 3);
       }

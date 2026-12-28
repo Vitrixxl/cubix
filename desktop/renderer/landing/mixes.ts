@@ -53,8 +53,9 @@ export function between(ground: string, colour: string, k: number): string {
   return k >= 0.2 ? at(k) : mix(ground, at(0.2), k / 0.2);
 }
 
-/** The steps from the ground to the colour, the nearest to the colour first; then that of what is done. */
-const SHADES = [0.45, 0.32, 0.2], STAIRS = [0.16];
+/** The steps from the ground to the colour, the nearest to the colour first; then that of what is done; then those of the tabs
+ * beside a panel, brighter as they are nearer to its own (native/ui/src/timer.rs). */
+const SHADES = [0.45, 0.32, 0.2], STAIRS = [0.16], TABS = [0.36, 0.31, 0.26, 0.21, 0.16, 0.12];
 /** The page's variables for a mix, by night (`dark`) or by day: those of its components, then its own (globals.css html.landing). */
 export function theme({ deep, colour }: Mix, dark: boolean): Record<string, string> {
   const pale = mix("#ffffff", colour, 0.13),
@@ -97,6 +98,7 @@ export function theme({ deep, colour }: Mix, dark: boolean): Record<string, stri
     "on-colour-fill": mix(colour, deep, 0.1),
     ...shaded("shade", SHADES),
     ...shaded("stair", STAIRS),
+    ...shaded("tab", TABS),
     // A cube's body and its hidden pieces, in the deep colour's own hue: it always lies on that one.
     "cube-body": mix(deep, "#000000", 0.45),
     "cube-hidden": mix(deep, "#ffffff", 0.26),
