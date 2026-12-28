@@ -313,7 +313,10 @@ fn mixes(ui: &mut Ui, pair: &str, out: &mut Vec<Msg>) {
             }
             let own = crate::block::Tab { side: crate::block::Side::Top, from: room.width() - tab.x, size: tab.x, out: tab.y + gap, round };
             crate::shape::panel(p, panel, (r_at - inset).max(6.0), Some(own), gap, colour);
-            let words = crate::press::galley1(ui, t(one.name), 13.0, 600, written, panel.width() - 8.0);
+            // A long name a little smaller.
+            let (name, room) = (t(one.name), panel.width() - 10.0);
+            let size = 13.0 * (room / crate::press::width(ui, &name, 13.0, 600)).min(1.0);
+            let words = crate::press::galley(ui, name, size, 600, written, f32::INFINITY);
             p.galley(panel.center() - words.size() / 2.0, words, egui::Color32::WHITE);
             if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::Pair(one.id)) }
         });
