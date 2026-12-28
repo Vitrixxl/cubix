@@ -298,7 +298,7 @@ fn from_lab([l, a, b]: [f32; 3]) -> Color {
 
 /// `k` of the way from a ground to a colour. Two hues across the wheel from each other would meet in grey: there the
 /// colour keeps its own, darker, as it nears the ground.
-fn between(ground: Color, colour: Color, k: f32) -> Color {
+pub fn between(ground: Color, colour: Color, k: f32) -> Color {
     let (g, c) = (lab(ground), lab(colour));
     let far = g[1] * c[1] + g[2] * c[2] < -0.0004;
     if !far { return mix(ground, colour, k) }

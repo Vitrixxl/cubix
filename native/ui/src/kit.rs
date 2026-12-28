@@ -49,6 +49,25 @@ pub fn chip(ui: &mut Ui, s: impl AsRef<str>, fg: Color, bg: Color) -> Response {
     Frame::new().fill(bg.into()).corner_radius(11).inner_margin(Margin::symmetric(9, 2)).show(ui, |ui| tx1(ui, s, 12.5, 700, fg)).response
 }
 
+/// Chips one after the other, on as many lines as they take.
+pub fn chips(ui: &mut Ui, names: &[&str]) {
+    const GAP: f32 = 6.0;
+    let mut lines: Vec<(f32, Vec<&str>)> = vec![];
+    for name in names {
+        let w = press::width(ui, name, 12.5, 700) + 18.0;
+        match lines.last_mut() {
+            Some((taken, line)) if *taken + GAP + w <= ui.available_width() => { *taken += GAP + w; line.push(name) }
+            _ => lines.push((w, vec![name])),
+        }
+    }
+    column(ui, GAP, |ui| for (_, line) in lines {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for name in line { chip(ui, name, ink2(), sunken()); }
+        });
+    });
+}
+
 /// How round a card is, whatever it holds.
 pub const CARD: u8 = 32;
 
