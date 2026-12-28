@@ -162,12 +162,12 @@ const LOW: f32 = 0.14;
 const STEEP: f32 = 3.2;
 /// How many solves the curve goes through.
 const OF: usize = 12;
-/// In a window that stands up: how high the buttons of the last times are, then the averages under them, and what is over
+/// In a window that stands up: how high the buttons of the last times are, then the averages under them, and what is under
 /// the time with its gap: what is said of it, its verdict.
 const TIMES: f32 = 42.0;
 const FIGURES: f32 = 50.0;
-const ASIDE: f32 = 56.0;
-/// How far under the page's room the time stands there: as low as the controls let it.
+const ASIDE: f32 = 58.0;
+/// How far under the page's room they stand there: as low as the controls let them.
 const SINK: f32 = 6.0;
 
 /// A solve's place on the curve: how far it is from the right end (one coming in or going out is past an end), how high, as
@@ -1082,12 +1082,14 @@ impl Page {
         }
         let at = self.time(ui, ctx, room, edge, &l);
         if let Some(p) = self.party { kit::confetti(ui.ctx(), at, p, if phone { 0.7 } else { 1.0 }) }
-        // Over the time, on one line: what is said of it, and what may be said of it, there while the colour is under them.
-        let line = Rect::from_min_size(pos2(room.left(), room.bottom() + SINK - l.big * 0.74 - ASIDE), vec2(room.width(), 44.0));
+        // Under the time, on one line: what is said of it, and what may be said of it, there while the colour is under them.
+        let line = Rect::from_min_size(pos2(room.left(), room.bottom() + SINK - 44.0), vec2(room.width(), 44.0));
         if upright {
             let there = ((line.top() - 4.0 - block::edge()) / 28.0).clamp(0.0, 1.0) * k;
             if there > 0.01 && self.timer.phase != Phase::Running { on_block_if(true, || ui.scope(|ui| {
                 ui.multiply_opacity(there);
+                // It goes a little past the page's room.
+                ui.set_clip_rect(line.expand(6.0));
                 self.judge(ui, ctx, line, out);
             })); }
         }
@@ -1406,8 +1408,8 @@ impl Page {
         let size = (l.big * (1.0 + (GROWN - 1.0) * f)).min(100.0 * most / w.max(1.0));
         // As tall as the digits: the line's room above and below them is not the time's.
         let s = vec2(w * size / 100.0, size * 0.74);
-        // At the page's foot where it stands up, and there it stays: only its width changes as it runs.
-        let foot = room.bottom() + SINK - s.y;
+        // At the page's foot where it stands up, over the line of its verdict, and there it stays: only its width changes as it runs.
+        let foot = room.bottom() + SINK - ASIDE - s.y;
         let rest = pos2(room.left(), if l.beside { edge + l.over } else { foot });
         let run = pos2(window.center().x - s.x / 2.0, if l.beside { (edge + window.bottom() - s.y) / 2.0 } else { foot });
         let rect = Rect::from_min_size(rest + (run - rest) * f, s);

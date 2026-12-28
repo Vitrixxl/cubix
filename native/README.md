@@ -20,7 +20,7 @@ on wgpu, drawn by the app itself, no web view. It talks to the same API as the w
   on, flat from side to side; `curve.rs`: its edge where there are times to tell, which goes through each of them, high where
   it was slow, low where it was fast, a ball on the one told: no bars, and nothing written on the timer's, whose last times are
   buttons apart; on a phone all the timer has to read is over the colour, and the colour is the time's and the thumb's: the
-  time stands at its foot, on the navigation; `shape.rs`: the buttons and the cards, pebbles; figures
+  time stands at its foot, with its verdict under it; `shape.rs`: the buttons and the cards, pebbles; figures
   have no box; Figtree, `bun desktop/scripts/cut-letters.ts`, no glow), the 3D cube and the case diagrams (the other puzzles', `assets/cases`, embedded by `build.rs` as shapes, a hundredth of
   their pixels' weight), the icons (Lucide's font cut to those of `icon.rs`, `bun desktop/scripts/cut-icons.ts`), the Bluetooth radio (btleplug, desktop only).
 - `bench/`: the workshop's tool, in nothing that ships (below).
