@@ -7,6 +7,7 @@
  *
  *   bun scripts/deploy.ts              full deployment
  *   bun scripts/deploy.ts --no-push    main is pushed already (scripts/deploy-background.ts deploys a copy of it)
+ *   bun scripts/deploy.ts --apk        the APKs are made again even if the phones do not need it (native/package.sh)
  *
  * `CUBIX_PI` (ssh target) and `CUBIX_ORIGIN` (public API) override the defaults.
  */
@@ -75,8 +76,10 @@ const WEB = resolve(root, "dist/deploy");
 rmSync(WEB, { recursive: true, force: true });
 run("bun", ["desktop/web.ts", "--landing", WEB]);
 // The native apps the landing page offers (native/package.sh), built into the main checkout's target so that only what
-// changed since the last deployment is compiled again.
-run("sh", ["native/package.sh", join(WEB, "download")], { ...process.env, CARGO_TARGET_DIR: resolve(process.env.ROOT ?? root, "native/target") });
+// changed since the last deployment is compiled again. The APKs the site has stay as long as they run this build.
+const offered = async (file: string) => fetch(`${ORIGIN}/download/${file}`, { signal: AbortSignal.timeout(10000) }).then((r) => (r.ok ? r.text() : null)).catch(() => null);
+const apk = process.argv.includes("--apk") ? null : await offered("qbix.json");
+run("sh", ["native/package.sh", join(WEB, "download"), ...(apk ? [String(JSON.parse(apk).build)] : [])], { ...process.env, CARGO_TARGET_DIR: resolve(process.env.ROOT ?? root, "native/target") });
 // Unpacked in a directory of its own beside the one served. Only what differs from the build served goes: the rest is
 // hard-linked from it (the case diagrams and the phone app seldom change; the pages change with the app's scripts).
 // Each build's list of files and their hashes is kept beside it, in files/, outside what the server serves.
@@ -117,8 +120,8 @@ if (api) {
   }
   console.log(`Server runs ${head.slice(0, 7)}.`);
 }
-// The server must give this build's app.
-const mine = readFileSync(resolve(WEB, "download/qbix.json"), "utf8");
-const theirs = await fetch(ORIGIN + "/download/qbix.json", { signal: AbortSignal.timeout(10000) }).then((r) => (r.ok ? r.text() : null)).catch(() => null);
-if (theirs !== mine) { console.error(`${ORIGIN}/download/qbix.json is not this build's.`); process.exit(1); }
+// The server must give this build's app: what runs without being installed, the APK, or both.
+for (const file of ["app.json", "qbix.json"].filter((name) => sums.has(`download/${name}`))) {
+  if ((await offered(file)) !== readFileSync(resolve(WEB, "download", file), "utf8")) { console.error(`${ORIGIN}/download/${file} is not this build's.`); process.exit(1); }
+}
 console.log("App served.");

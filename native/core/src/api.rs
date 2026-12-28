@@ -42,11 +42,21 @@ pub struct Body {
     pub bytes: Vec<u8>,
 }
 
-/// The build of the Android app the server offers (download/qbix.json, written beside the APK), if it says.
-pub fn latest_build(server: &str) -> Option<u64> {
-    let response = net::fetch(&Request { method: "GET", url: &format!("{}/download/qbix.json", server.trim_end_matches('/')), token: None, body: None, seconds: 15 }).ok()?;
-    serde_json::from_slice::<Value>(&response.body.ok()?).ok()?.get("build")?.as_u64()
+/// What the site says of a build it offers, in a file of its download/.
+fn said(server: &str, file: &str) -> Option<Value> {
+    let response = net::fetch(&Request { method: "GET", url: &format!("{}/download/{file}", server.trim_end_matches('/')), token: None, body: None, seconds: 15 }).ok()?;
+    serde_json::from_slice(&response.body.ok()?).ok()
 }
+
+/// The build of the Android app the server offers to install (download/qbix.json, written beside the APK), if it says.
+pub fn latest_build(server: &str) -> Option<u64> { said(server, "qbix.json")?.get("build")?.as_u64() }
+
+/// The build it offers to run in place of the one installed (download/app.json), by a host of this `version`: often newer
+/// than the APK, which is only made again when the host itself changes.
+pub fn run_build(server: &str, version: u32) -> Option<u64> { said(server, "app.json").and_then(|offer| runs(&offer, version)) }
+
+/// The build of an offer, if a host of `version` runs it.
+fn runs(offer: &Value, version: u32) -> Option<u64> { (offer["version"].as_u64() == Some(version.into())).then(|| offer["build"].as_u64()).flatten() }
 
 /// Where the Android app is downloaded: a phone's own build, or the one for every processor (twice the weight) from a server without it.
 pub fn apk(server: &str) -> String {
@@ -134,5 +144,11 @@ mod tests {
         assert!(!refused(404, b"404 page not found\n") && !refused(403, b"<html>") && !refused(502, b""));
         assert!(refused(404, br#"{"error":"Unknown solve"}"#) && refused(422, br#"{"error":"Invalid request"}"#) && refused(413, b"too large"));
         assert!(Api::checked(401, Body { packed: false, bytes: vec![] }).err().unwrap().expired());
+    }
+
+    #[test]
+    fn a_build_made_for_another_host_is_not_run() {
+        let offer = serde_json::json!({"build": 9, "version": 2, "sha256": "", "signature": ""});
+        assert_eq!((runs(&offer, 2), runs(&offer, 1), runs(&serde_json::json!({"build": 9}), 1)), (Some(9), None, None));
     }
 }

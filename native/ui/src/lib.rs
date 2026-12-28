@@ -71,6 +71,21 @@ enum BleIn {
     Report(ble::Report),
 }
 
+/// The builds the site offers: the one this app's host runs in its place, and the one to install.
+#[derive(Clone, Copy, Debug)]
+struct Offered {
+    run: Option<u64>,
+    installed: Option<u64>,
+}
+
+impl Offered {
+    /// What is newer than `build`. An APK newer than the build to run is for what only it brings, a change of the host.
+    fn over(self, build: u64) -> Self {
+        let installed = self.installed.filter(|b| *b > build);
+        Self { run: self.run.filter(|b| *b > build && Some(*b) >= installed), installed }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     /// The system's dark mode, at start and whenever it changes.
@@ -92,10 +107,10 @@ enum Message {
     At(Instant, Box<Message>),
     Toast(ToastAction),
     ToastClose,
-    /// The build the server offers.
-    Latest(Option<u64>),
-    /// It came by itself, or could not: it is offered.
-    Came(u64),
+    /// What the server offers.
+    Latest(Offered),
+    /// The build that came by itself, or the one to install since it could not, if any: it is offered.
+    Came(Option<u64>),
     /// How far its download is, in hundredths.
     Fetched(u8),
     Installed(bool),
@@ -895,20 +910,21 @@ impl App {
                 self.toast_until = Some(qbix_core::clock::now());
                 Task::none()
             }
-            Message::Latest(build) => {
-                let Some(build) = build.filter(|b| *b > system::build()) else { return Task::none() };
+            Message::Latest(offered) => {
+                let Offered { run, installed } = offered.over(system::build());
                 // One that this app's host runs comes by itself, and is offered once it is here: a press, and it is in this
                 // one's place. Left alone, it is there the next time.
-                if system::quiet() && system::downloaded(build).is_none_or(|here| here < 100) {
+                if let Some(build) = run && system::downloaded(build).is_none_or(|here| here < 100) {
                     let server = self.ctx.store.settings.server.clone();
-                    return Task::perform(ctx::spawn(move || system::come(&server, build)), move |_| Message::Came(build));
+                    return Task::perform(ctx::spawn(move || system::come(&server, build)), move |here| Message::Came(if here { run } else { installed }));
                 }
+                let Some(build) = run.or(installed) else { return Task::none() };
                 self.offer(build);
                 // The app was left while it came: it is followed again.
                 if self.ctx.update.is_some_and(|u| u.coming().is_some()) { self.install() } else { Task::none() }
             }
             Message::Came(build) => {
-                self.offer(build);
+                if let Some(build) = build { self.offer(build) }
                 Task::none()
             }
             Message::Unsaved(e) => {
@@ -985,11 +1001,7 @@ impl App {
                 if self.section == Section::Challenges { self.challenges.watch(&self.ctx) }
                 // The pages that follow what it says read again after a fall.
                 let page = if std::mem::take(&mut self.fell) && matches!(self.section, Section::Challenges | Section::Social) { self.enter_section() } else { Task::none() };
-                let build = match v["build"].as_u64() {
-                    Some(b) if std::mem::take(&mut self.build_due) => Task::done(Message::Latest(Some(b))),
-                    _ => self.ask_build(),
-                };
-                Task::batch([page, build])
+                Task::batch([page, self.ask_build(v["build"].as_u64())])
             }
             Message::Live(LiveIn::Event(qbix_core::live::Event::Closed)) => {
                 let up = std::mem::take(&mut self.ctx.online);
@@ -997,7 +1009,7 @@ impl App {
                 // The first beat will not wait for a socket that does not open.
                 self.pull_due |= self.ctx.sync == SyncState::Syncing && !self.syncing;
                 let duel = if up { self.challenges.down(&mut self.ctx).map(Message::Challenges) } else { Task::none() };
-                Task::batch([duel, self.ask_build()])
+                Task::batch([duel, self.ask_build(None)])
             }
             Message::Live(LiveIn::Event(qbix_core::live::Event::Message(v))) => match v["channel"].as_str().unwrap_or("") {
                 "duel" => self.challenges.live(&v, &mut self.ctx).map(Message::Challenges),
@@ -1141,11 +1153,14 @@ impl App {
         Task::perform(ctx::spawn(move || sync::exchange(&api, cursor, push.as_ref())), move |r| Message::Synced(session, ids, r))
     }
 
-    /// Asks the site whether it offers a newer build, once, when the socket did not say.
-    fn ask_build(&mut self) -> Task<Message> {
+    /// Asks the site whether it offers a newer build, once; `installed` is the one to install, when the socket said it.
+    fn ask_build(&mut self, installed: Option<u64>) -> Task<Message> {
         if !std::mem::take(&mut self.build_due) { return Task::none() }
-        let server = self.ctx.store.settings.server.clone();
-        Task::perform(ctx::spawn(move || qbix_core::api::latest_build(&server)), Message::Latest)
+        let (server, quiet) = (self.ctx.store.settings.server.clone(), system::quiet());
+        Task::perform(ctx::spawn(move || Offered {
+            run: if quiet { qbix_core::api::run_build(&server, frame::VERSION) } else { None },
+            installed: installed.or_else(|| qbix_core::api::latest_build(&server)),
+        }), Message::Latest)
     }
 
     /// Says that a newer build is served, and how much of it is here.
@@ -1603,8 +1618,9 @@ mod tests {
     #[test]
     fn an_update_is_downloaded_once() {
         let mut app = Window::new(Section::Settings, vec2(392.0, 844.0)).app;
-        assert!(app.update(Message::Latest(Some(0))).0.is_empty() && app.ctx.update.is_none());
-        assert!(app.update(Message::Latest(Some(7))).0.is_empty());
+        let installed = |build| Message::Latest(Offered { run: None, installed: Some(build) });
+        assert!(app.update(installed(0)).0.is_empty() && app.ctx.update.is_none());
+        assert!(app.update(installed(7)).0.is_empty());
         assert_eq!(app.ctx.update, Some(ctx::Update { build: 7, here: None }));
         assert_eq!(app.update(Message::Toast(ToastAction::Update)).0.len(), 1);
         let _ = app.update(Message::Fetched(42));
@@ -1615,6 +1631,23 @@ mod tests {
         assert_eq!(app.ctx.update, Some(ctx::Update { build: 7, here: None }));
         assert_eq!(app.toast_text.as_ref().and_then(|t| t.1), Some(ToastAction::Update), "it can be asked for again");
         assert!(app.toast_until.is_some());
+    }
+
+    /// A build that is run comes by itself, whether or not the APK is as new; the installer is for what it does not bring.
+    #[test]
+    fn a_build_that_runs_comes_before_one_to_install() {
+        let over = |run, installed| { let o = Offered { run, installed }.over(5); (o.run, o.installed) };
+        assert_eq!(over(Some(7), Some(5)), (Some(7), None), "an APK as old as this build is nothing new");
+        assert_eq!(over(Some(7), Some(7)), (Some(7), Some(7)));
+        assert_eq!(over(Some(6), Some(7)), (None, Some(7)), "the host itself changed: it is installed");
+        assert_eq!(over(Some(5), Some(4)), (None, None));
+        let mut app = Window::new(Section::Settings, vec2(392.0, 844.0)).app;
+        assert_eq!(app.update(Message::Latest(Offered { run: Some(7), installed: None })).0.len(), 1);
+        assert!(app.ctx.update.is_none(), "not a word before it is here");
+        // It could not come, and there is no newer APK: nothing is offered that would bring nothing.
+        assert!(app.update(Message::Came(None)).0.is_empty() && app.ctx.update.is_none());
+        let _ = app.update(Message::Came(Some(7)));
+        assert_eq!(app.ctx.update.map(|u| u.build), Some(7));
     }
 
     #[test]

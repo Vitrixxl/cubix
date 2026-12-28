@@ -86,9 +86,13 @@ no question of the system's.
   else's (`vm/src/wasi.rs`).
 - **When it fails** (a panic, a file that does not open, three starts that did not last), the app compiled in takes its place
   back in the same window, and that build is neither run nor fetched again (`vm/src/updates.rs`).
+- **Which one is newer**: the app asks for both, `download/app.json` (what it runs) and `download/qbix.json` (the APK), and
+  only sends to the installer for an APK newer than what it can run (`Offered`, `ui/src/lib.rs`).
 - **When an APK is needed all the same**: a change of the host itself (`host/`, `vm/`, the Java, a permission), or of what the
   two say to each other: raise `VERSION` in `ui/src/frame.rs`, and the apps installed before go back to the APK for that build.
-  Every deployment ships both, so a new phone starts on the compiled one.
+  A deployment only makes the APKs again when something of the host changed since those the site has (the list is in
+  `package.sh`); a new phone starts on them, and runs the newest at its next opening. `bun run deploy:bg --apk` makes them
+  anyway: now and then, as the app compiled in is the faster one.
 - **The key** is `~/.local/share/qbix-toolchain/ota.pem`; its public half, `vm/ota.pub`, is in every installed app. Copy it to
   each machine that deploys and keep it safe: without it a deployment only offers the APK.
 

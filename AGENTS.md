@@ -11,7 +11,7 @@ bun run deploy:bg --status   # le déploiement en cours et le dernier log
 `scripts/deploy-background.ts` pousse `main`, extrait le commit dans un worktree
 sous `~/.cache/cubix-deploy`, puis y lance `bun run deploy` (`scripts/deploy.ts`,
 avec `--no-push`) détaché : la landing page (`dist/deploy`) et l’app native
-(`dist/deploy/download` : APK, et l’app en WebAssembly que les téléphones prennent sans installateur, voir `native/README.md`) sont construites ici et envoyées dans le repo du Pi (hors
+(`dist/deploy/download` : l’app en WebAssembly que les téléphones prennent sans installateur, et l’APK seulement si la partie installée a changé, ou avec `--apk`, voir `native/README.md`) sont construites ici et envoyées dans le repo du Pi (hors
 git), où `dist/web` pointe vers elles (l’app web n’est plus construite ni
 déployée : celle du serveur reste telle quelle), puis
 quand l'API a changé, son image arm64 est construite ici aussi (`rdock`, jamais sur le
