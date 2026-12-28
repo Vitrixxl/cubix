@@ -1532,7 +1532,9 @@ impl Page {
             return view;
         }
         let wide = Self::wide(ctx);
-        view.block = if wide && kind == Kind::Modules && !editing && !setting_up { Block::default() } else { Block { start: true, ..Block::tall(if wide && (setting_up || editing || kind != Kind::Daily || routine::chosen(&ctx.store).is_empty()) { Self::sum_rest(ctx) } else if !setting_up && !editing && kind == Kind::Review { Self::review_rest(ctx) } else { 0.0 }) } };
+        // What is told large over the button stands on the panel; a page of settings is all on the ground.
+        let high = if wide && (setting_up || editing || !matches!(kind, Kind::Daily | Kind::Modules) || kind == Kind::Daily && routine::chosen(&ctx.store).is_empty()) { Self::sum_rest(ctx) } else if !setting_up && !editing && kind == Kind::Review { Self::review_rest(ctx) } else { 0.0 };
+        view.block = Block { height: (high > 0.0).then_some(high), start: !(wide && kind == Kind::Modules && !editing && !setting_up), ..Block::default() };
         // The setup before the training there is not yet, a step after the other; opened again, it is a page of it. So are a
         // training edited, then a module made for it.
         view.depth = if setting_up {

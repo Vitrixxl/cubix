@@ -458,7 +458,7 @@ impl Page {
         if let Some(p) = &self.play {
             let mut view = View::new(p.title(), move |ui: &mut Ui, out: &mut Vec<Msg>| p.view(ui, ctx, out, Msg::Press, Msg::Release, Msg::Penalty, Msg::Forfeit, Msg::CloseMatch));
             view.depth = 1;
-            view.block = crate::block::Block::none();
+            view.block = crate::block::Block::default();
             view.chrome = p.chrome();
             view.lead = Some(piece(move |ui: &mut Ui, out: &mut Vec<Msg>| {
                 ui.multiply_opacity(p.chrome());

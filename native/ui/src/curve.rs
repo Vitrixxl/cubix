@@ -144,10 +144,6 @@ pub fn point(p: &Painter, at: Pos2, near: f32, k: f32) { if k > 0.02 { p.circle_
 /// The ball on the time told, where the curve is.
 pub fn ball(p: &Painter, at: Pos2, k: f32) { if k > 0.02 { p.circle_filled(at, if crate::kit::phone() { 7.0 } else { 9.0 } * k, on_block_if(false, ink)); } }
 
-/// A step down from `from` to `to`, its middle at `x`, as gentle as `wide`.
-pub fn slope(window: Rangef, x: f32, wide: f32, from: f32, to: f32) -> Curve {
-    Curve::through([pos2(window.min.min(x - wide) - 1.0, from), pos2(x - wide / 2.0, from), pos2(x + wide / 2.0, to), pos2(window.max.max(x + wide) + 1.0, to)])
-}
 
 /// How far down what stands on the block goes, to hide its edge.
 pub fn floor() -> f32 { block::edge() + 60.0 }

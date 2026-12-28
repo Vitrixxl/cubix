@@ -1,7 +1,8 @@
 //! The app's shapes: everything is a pebble (a bar, a button, a card), full-round when it is small, and two that belong
 //! together melt into each other. egui fills a rounded box by itself; what is hollow (a neck) is a mesh here.
+use crate::block::{Side, Tab};
 use crate::theme::Color;
-use egui::epaint::{Color32, Mesh, Vertex, WHITE_UV};
+use egui::epaint::{Color32, CornerRadius, Mesh, Vertex, WHITE_UV};
 use egui::{Painter, Pos2, Rect, Vec2, pos2, vec2};
 use std::f32::consts::FRAC_PI_2;
 
@@ -28,6 +29,65 @@ fn strip(mesh: &mut Mesh, near: &[Pos2], far: &[Pos2], colour: Color32, soft: bo
 fn arc(centre: Pos2, r: f32, from: f32, by: f32) -> Vec<Pos2> {
     let n = (r * by.abs() / 3.0).ceil().clamp(4.0, 48.0) as usize;
     (0..=n).map(|i| centre + r * Vec2::angled(from + by * i as f32 / n as f32)).collect()
+}
+
+/// The page's panel, one with its `tab`. All that is hollow or round there follows one line: where the tab meets the side it
+/// goes out of, the hollow is as round as the tab beside it and the `gap` between the two, so that what is left between them
+/// is as wide everywhere. Near an end of that side, the corner and the hollow share what is left of it, down to none where the
+/// tab is flush with the end.
+pub fn panel(painter: &Painter, rect: Rect, round: f32, tab: Option<Tab>, gap: f32, colour: Color) {
+    let r = round.min(rect.height() / 2.0).min(rect.width() / 2.0);
+    let ink: Color32 = colour.into();
+    let Some(tab) = tab else {
+        painter.rect_filled(rect, CornerRadius::same(r.round() as u8), ink);
+        return;
+    };
+    let long = match tab.side { Side::Right => rect.height(), Side::Top => rect.width() };
+    // A side drained under its tab has none: it is only one with a panel as tall as it.
+    let (from, to) = (tab.from.clamp(0.0, long), (tab.from + tab.size).clamp(0.0, long));
+    let own = tab.round.min(tab.size / 2.0).min(tab.out / 2.0);
+    let hollow = (tab.round + gap).min(tab.out - own).max(0.0);
+    // What is left of the side before the tab, and after it, against what its corner and the hollow ask for.
+    let share = |left: f32| (left / (r + hollow).max(1.0)).clamp(0.0, 1.0);
+    let (a, b) = (share(from), share(long - to));
+    let whole = r.round() as u8;
+    let part = |k: f32| (r * k).round() as u8;
+    let corners = match tab.side {
+        Side::Right => CornerRadius { nw: whole, sw: whole, ne: part(a), se: part(b) },
+        Side::Top => CornerRadius { sw: whole, se: whole, nw: part(a), ne: part(b) },
+    };
+    painter.rect_filled(rect, corners, ink);
+    let out = own.round() as u8;
+    // It begins well inside the panel: nothing shows of where one ends and the other begins.
+    let (body, corners) = match tab.side {
+        Side::Right => (Rect::from_min_max(pos2(rect.right() - r.max(2.0), rect.top() + from), pos2(rect.right() + tab.out, rect.top() + to)), CornerRadius { nw: 0, sw: 0, ne: out, se: out }),
+        Side::Top => (Rect::from_min_max(pos2(rect.left() + from, rect.top() - tab.out), pos2(rect.left() + to, rect.top() + r.max(2.0))), CornerRadius { nw: out, ne: out, sw: 0, se: 0 }),
+    };
+    if body.width() < 0.5 || body.height() < 0.5 { return }
+    painter.rect_filled(body, corners, ink);
+    let ends = match tab.side {
+        Side::Right => [(pos2(rect.right(), body.top()), vec2(1.0, -1.0)), (pos2(rect.right(), body.bottom()), vec2(1.0, 1.0))],
+        Side::Top => [(pos2(body.left(), rect.top()), vec2(-1.0, -1.0)), (pos2(body.right(), rect.top()), vec2(1.0, -1.0))],
+    };
+    let mut mesh = Mesh::default();
+    let feather = 1.0 / painter.ctx().pixels_per_point();
+    for ((at, way), k) in ends.into_iter().zip([a, b]) { if hollow * k > 1.0 { fillet(&mut mesh, at, way, hollow * k, feather, ink) } }
+    painter.add(mesh);
+}
+
+/// Fills the corner two sides make at `at`, open towards `way`, up to a circle of `r` that touches both.
+fn fillet(mesh: &mut Mesh, at: Pos2, way: Vec2, r: f32, feather: f32, colour: Color32) {
+    let centre = at + way * r;
+    // From one side to the other, on the quarter that faces the corner.
+    let from = if way.x > 0.0 { std::f32::consts::PI } else { 0.0 };
+    let by = if (way.x > 0.0) == (way.y > 0.0) { FRAC_PI_2 } else { -FRAC_PI_2 };
+    let edge = arc(centre, r, from, by);
+    let toward = |p: &Pos2, d: f32| *p + (*p - centre).normalized() * d;
+    let near: Vec<Pos2> = edge.iter().map(|p| toward(p, feather / 2.0)).collect();
+    let far: Vec<Pos2> = edge.iter().map(|p| toward(p, -feather / 2.0)).collect();
+    // From a little past the corner, under both sides.
+    strip(mesh, &near, &vec![at - way; near.len()], colour, false);
+    strip(mesh, &near, &far, colour, true);
 }
 
 /// Lets what goes on under the end of `room`, down to `end`, go out softly in `colour`.

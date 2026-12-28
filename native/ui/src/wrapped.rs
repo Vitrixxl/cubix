@@ -361,7 +361,7 @@ impl Page {
         view.solo = true;
         // Each page is one deeper than the one before: it comes in from the right, whole.
         view.depth = 1 + at as i32;
-        view.block = high.map_or_else(Block::none, Block::tall);
+        view.block = high.map_or_else(Block::default, Block::tall);
         Some(view)
     }
 

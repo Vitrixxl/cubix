@@ -4,7 +4,7 @@ use crate::ctx::{Ctx, spawn};
 use crate::icon;
 use crate::kit::{self, tx, tx1};
 use crate::page::{View, piece};
-use crate::block::{self, Block};
+use crate::block::{self, Block, Side};
 use crate::curve::Curve;
 use crate::press::{Bit, Look, W, press};
 use crate::shell;
@@ -660,12 +660,12 @@ impl Page {
             // other to the one, while an opponent is looked for.
             (Tab::Duel, Duel::Lobby | Duel::Searching { .. }) => {
                 view.title = t("Duel");
-                view.block = if Self::low(ctx) { Block { start: true, ..Block::tall(Self::side(ctx)) } } else { Block { start: true, hill: (Self::side(ctx) - Self::shore(ctx), self.border(ctx)), ..Block::tall(Self::shore(ctx)) } };
+                view.block = if Self::low(ctx) { Block { start: true, ..Block::tall(Self::side(ctx)) } } else { Block { start: true, tab: Some(block::Tab { side: Side::Top, from: 0.0, size: ctx.width * self.border(ctx) - kit::margin() + block::pad(false).x, out: Self::side(ctx) - Self::shore(ctx), round: block::round() }), ..Block::tall(Self::shore(ctx)) } };
             }
             // A duel being played has its score in its own two halves.
             (Tab::Duel, Duel::Racing(r)) => {
                 view.title = if r.over() { t("Finished") } else { tf("Solve {0} of 5", &[&(r.round() + 1).min(5)]) };
-                view.block = Block::none();
+                view.block = Block::default();
                 // It is a step deeper than the lobby, which is left by ending it.
                 view.depth = 1;
                 view.tabs.clear();
@@ -934,19 +934,14 @@ impl Page {
         size.min(side / wide)
     }
 
-    /// The other's side of the lobby, whoever that will be: it rises to the right behind one's own, which comes down there.
-    /// On the desktop it goes up to the top. Answers the room in it.
+    /// The other's side of the lobby, whoever that will be: a panel in the hollow one's own leaves at its right, as far from it
+    /// everywhere. On the desktop it goes up to the page's top. Answers the room in it.
     fn other_side(&self, ui: &Ui, ctx: &Ctx, floor: f32, up: bool) -> Rect {
-        let window = ui.ctx().viewport_rect();
-        let (low, high) = (floor - Self::shore(ctx), floor - Self::side(ctx));
-        let (across, wide) = (window.left() + window.width() * self.border(ctx), block::slope_wide(window));
-        let (p, x) = (block::painter(ui), window.x_range());
-        let top = if ctx.phone { if up { high - 96.0 } else { high } } else { window.top() - 60.0 };
-        // They cross halfway down one's own.
-        let middle = across + wide * if ctx.phone { 0.3 } else { 0.45 };
-        crate::curve::slope(x, middle, wide * 1.15, low + 2.0, top).fill(&p, x, low + 1.0, shade_of(TONES[2]));
-        crate::curve::slope(x, across, wide, high, low).fill(&p, x, low + 2.0, shade_of(1.0));
-        Rect::from_min_max(pos2(middle + wide * 0.3, top.max(window.top())), pos2(window.right(), low))
+        let (low, high, room) = (floor - Self::shore(ctx), floor - Self::side(ctx), ui.max_rect());
+        let top = if ctx.phone { if up { high - 96.0 } else { high } } else { room.top() };
+        let side = Rect::from_min_max(pos2(ctx.width * self.border(ctx) + block::gap(), top), pos2(room.right() + block::pad(false).x, low - block::gap()));
+        crate::surface::fill(&block::painter(ui), side, block::round(), shade_of(TONES[2]));
+        side
     }
 
     /// One's own side in the lobby: one's level, large.
