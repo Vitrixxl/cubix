@@ -1013,8 +1013,9 @@ pub fn share_at(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug,
     }
 }
 
-/// How far apart two moves are at the least, and at the most, for the size they are written in; how high a line of them is.
-const APART: (f32, f32) = (0.5, 2.4);
+/// How far apart two moves are for the size they are written in: at the least; at the most, a few more than that being left
+/// near each other. How high a line of them is.
+const APART: (f32, f32, f32) = (0.5, 5.0, 1.0);
 const LINE: f32 = 1.45;
 
 /// A scramble's moves in `room`: as many on each line, each line from one side of it to the other, as large as `most` or as
@@ -1055,7 +1056,8 @@ pub fn moves(ui: &Ui, scramble: &str, most: f32, room: Vec2) -> std::sync::Arc<e
         let mut job = LayoutJob::default();
         job.wrap.max_width = f32::INFINITY;
         for (i, line) in best.iter().enumerate() {
-            let gap = ((room.x - ink(line) * s) / gaps(line).max(1.0)).clamp(0.0, APART.1 * s);
+            let gap = ((room.x - ink(line) * s) / gaps(line).max(1.0)).max(0.0);
+            let gap = if gap > APART.1 * s { APART.2 * s } else { gap };
             for (k, m) in line.iter().enumerate() {
                 let before = if k == 0 { 0.0 } else if line[k - 1].2 { 2.0 * gap } else { gap };
                 let last = k + 1 == line.len() && i + 1 < best.len();

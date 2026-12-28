@@ -1658,7 +1658,7 @@ mod tests {
     fn a_scramble_fills_its_room() {
         let w = Window::new(Section::Timer, WIDE);
         let minx = ["R++ D-- R++ D++ R-- D-- R++ D++ R-- D++ U'"; 7].join("\n");
-        for (scramble, most) in [("R2 D2 R U F2 L B2 U' L U2 R2 F2 D2 B U2 F' R2 B' D2", 32.0), (&minx, 26.0), (&"3Bw2 3Rw' Uw F2 ".repeat(25), 26.0)] {
+        for (scramble, most) in [("R2 D2 R U F2 L B2 U' L U2 R2 F2 D2 B U2 F' R2 B' D2", 32.0), ("U R2 F U' R2 U F' U2 R", 32.0), (&minx, 26.0), (&"3Bw2 3Rw' Uw F2 ".repeat(25), 26.0)] {
             for room in [vec2(1200.0, 180.0), vec2(840.0, 150.0), vec2(352.0, 260.0), vec2(320.0, 170.0)] {
                 let _ = w.egui.clone().run_ui(Default::default(), |ui| {
                     let g = kit::moves(ui, scramble, most, room);
