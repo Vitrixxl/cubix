@@ -180,7 +180,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     let window = ui.ctx().viewport_rect();
     fill(ui.painter(), window, 0.0, ground());
     SHEET.set(false);
-    let View { title, lead, tabs, tools, body, drawer, overlay, more: about, solo, say, block, .. } = view;
+    let View { title, lead, tabs, tools, body, drawer, overlay, more: about, solo, say, block, up, .. } = view;
     let e = motion.enter.clamp(0.0, 1.0);
     let mut pen = turn.frame(ui, window, e);
     // The colour under the controls goes from the page left's to this one's, in their place, as the two slide over it.
@@ -215,12 +215,12 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         }
     } else if phone {
         let (top, bottom) = bars(ui);
-        let l = lay(window, true, bottom, block.start, !tools.is_empty() || !tabs.is_empty());
+        let l = lay(window, true, bottom, block.start, !up && (!tools.is_empty() || !tabs.is_empty()));
         stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh());
         block::set_start_room(ui, l.start);
         let page = Rect::from_min_max(window.min + vec2(20.0, top), pos2(window.right() - 20.0, l.floor));
         let said = words(ui, if lead.is_some() { "" } else { &title }, say.as_deref(), page.width(), TITLE, told);
-        let head = if lead.is_some() { 54.0 } else if said.is_empty() { 0.0 } else { said.iter().map(|g| g.size().y + 4.0).sum::<f32>() + 16.0 };
+        let head = if lead.is_some() { if up { 40.0 } else { 54.0 } } else if said.is_empty() { 0.0 } else { said.iter().map(|g| g.size().y + 4.0).sum::<f32>() + 16.0 };
         show(ui, Rect::from_min_max(page.min + vec2(0.0, head), page.max), out);
         pen.end(Part::Body);
         // The row stays with the section's pages, and goes with another section's.
@@ -234,7 +234,16 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             ui.painter().galley(at, g, egui::Color32::WHITE);
             at.y += h + 4.0;
         }
-        if let Some(lead) = lead { area(ui, Rect::from_min_size(page.min, vec2(page.width(), 40.0)), window, |ui| ui.horizontal_centered(|ui| lead(ui, out))); }
+        let line = Rect::from_min_size(page.min, vec2(page.width(), 40.0));
+        if let Some(lead) = lead { area(ui, line, window, |ui| ui.horizontal_centered(|ui| lead(ui, out))); }
+        let tools = if up {
+            // Their icons, not their room, end on the page's margin.
+            area(ui, line.with_max_x(line.right() + 10.0), window, |ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for tool in tools.into_iter().rev() { tool(ui, out) }
+            }));
+            vec![]
+        } else { tools };
         pen.end(Part::Title);
         // The row leaves with the navigation while a solve runs: nothing there takes a touch meant for the pad.
         if let Some(row) = l.row.filter(|_| a > 0.02) { pages_list = on_controls(row.center().y, (changing && stays).then_some(tone), || phone_row(ui, row, tabs, tools, a, menu, on_menu, &mut pen, out)).map(|t| (t, Vec2::ZERO, 0.0)) }

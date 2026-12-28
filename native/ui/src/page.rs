@@ -58,10 +58,12 @@ pub struct View<'a, M> {
     pub say: Option<String>,
     /// The colour the page stands on its ground.
     pub block: crate::block::Block,
+    /// A phone has its tools at the top too, on the line of what stands in the title's place: the foot is the page's.
+    pub up: bool,
 }
 
 impl<'a, M: 'a> View<'a, M> {
-    pub fn new(title: String, body: impl FnOnce(&mut Ui, &mut Vec<M>) + 'a) -> Self { Self { title, lead: None, tabs: vec![], tools: vec![], body: Box::new(body), drawer: None, overlay: None, chrome: 1.0, more: None, solo: false, depth: 0, page: 0, say: None, block: Default::default() } }
+    pub fn new(title: String, body: impl FnOnce(&mut Ui, &mut Vec<M>) + 'a) -> Self { Self { title, lead: None, tabs: vec![], tools: vec![], body: Box::new(body), drawer: None, overlay: None, chrome: 1.0, more: None, solo: false, depth: 0, page: 0, say: None, block: Default::default(), up: false } }
 
     pub fn map<N: 'a>(self, f: impl Fn(M) -> N + Clone + 'a) -> View<'a, N> {
         View {
@@ -79,6 +81,7 @@ impl<'a, M: 'a> View<'a, M> {
             page: self.page,
             say: self.say,
             block: self.block,
+            up: self.up,
         }
     }
 }

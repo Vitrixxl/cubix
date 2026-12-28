@@ -1,6 +1,6 @@
 //! The puzzle menu: the puzzle, how it is solved and what scrambles it gets.
 use crate::icon;
-use crate::kit::{self, phone, tool_look, tool_size};
+use crate::kit::{self, phone, tool_size};
 use crate::press::{Bit, Look, W, press};
 use crate::theme::*;
 use egui::Ui;
@@ -8,11 +8,15 @@ use qbix_core::puzzles::{self, Context};
 use qbix_core::t;
 
 /// The button that opens the menu, naming what is chosen; true when pressed.
-pub fn button(ui: &mut Ui, label: String, open: bool, a: f32) -> bool {
+pub fn button(ui: &mut Ui, label: String, open: bool, a: f32) -> bool { button_of(ui, label, open, a, phone()) }
+
+/// The same in the title's place, on a phone too.
+pub fn title(ui: &mut Ui, label: String, open: bool, a: f32) -> bool { button_of(ui, label, open, a, false) }
+
+fn button_of(ui: &mut Ui, label: String, open: bool, a: f32, phone: bool) -> bool {
     // On a phone it sits under the thumb and its menu rises: a filled chip, its chevron pointing up.
-    let phone = phone();
     let bits = vec![Bit::Text(label, if phone { 14.0 } else { 16.0 }, 600, fade(ink(), a)), Bit::Icon(if open != phone { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 15.0, fade(ink3(), a))];
-    press(tool_look(), bits).height(tool_size()).padding(if phone { 16.0 } else { 8.0 }, 0.0).spacing(6.0).opacity(a).show(ui).clicked()
+    press(if phone { Look::Soft } else { Look::Ghost }, bits).height(tool_size().min(if phone { 44.0 } else { 40.0 })).padding(if phone { 16.0 } else { 8.0 }, 0.0).spacing(6.0).opacity(a).show(ui).clicked()
 }
 
 /// The menu, `width` wide (all the room given when `None`); the context chosen, if one was.
