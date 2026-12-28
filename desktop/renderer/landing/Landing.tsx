@@ -160,10 +160,16 @@ function Mixes({ mix, onMix, large, onLook }: { mix: Mix; onMix: Wear; large?: b
           <div key={m.id} data-give className={cn("relative", large && "pops")} style={{ "--i": i } as React.CSSProperties}>
             <button type="button" aria-pressed={on} aria-label={tr(m.name)} title={tr(m.name)} onClick={(e) => onMix(m, e.currentTarget)} onPointerEnter={(e) => e.pointerType === "mouse" && onLook?.(m)} onPointerLeave={() => onLook?.(null)} className={cn("cursor-pointer transition-transform duration-200 ease-(--settle) active:scale-95", large ? "flex w-full flex-col overflow-hidden rounded-2xl text-center ring-offset-3 hover:-translate-y-1.5" : "block size-9 rounded-full p-1 hover:scale-120", on ? "ring-2 ring-foreground" : "hover:ring-2 hover:ring-border")}>
               {large ? (
-                <>
-                  <span className="block h-14" style={{ background: m.deep }} />
-                  <span className="py-2.5 text-sm font-semibold" style={{ background: m.colour, color: m.deep }}>{tr(m.name)}</span>
-                </>
+                // The page it makes in small, as the app's settings show it: its ground, the panel of its colour one with a tab.
+                <span className="flex flex-col gap-[3px] p-1.5 pt-6" style={{ background: m.deep }}>
+                  <span className="grid h-3 grid-cols-3 gap-[3px]">
+                    {[20, 34].map((part) => <span key={part} className="rounded-full" style={{ background: `color-mix(in oklab, ${m.colour} ${part}%, ${m.deep})` }} />)}
+                    <span className="relative -mb-1 rounded-t-md" style={{ background: m.colour }}>
+                      <span className="absolute right-full bottom-px size-[9px]" style={{ background: `radial-gradient(circle at 0 0, transparent 8.5px, ${m.colour} 9px)` }} />
+                    </span>
+                  </span>
+                  <span className="rounded-[0.7rem] rounded-tr-none py-2.5 text-sm font-semibold" style={{ background: m.colour, color: m.deep }}>{tr(m.name)}</span>
+                </span>
               ) : <span className="block size-full rounded-full" style={{ background: `linear-gradient(${m.deep} 50%, ${m.colour} 50%)` }} />}
             </button>
             {large && on && <Spot id={`mix-${m.id}`} ink="text-(--on-shade-3)" className="bottom-full left-1/2 -translate-x-1/2" />}
