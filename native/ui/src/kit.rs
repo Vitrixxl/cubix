@@ -655,11 +655,9 @@ fn figure_size(ui: &Ui, r: Rect, value: &str) -> f32 {
     size * ((r.width() - 8.0) / press::width(ui, value, size, 600).max(1.0)).min(1.0)
 }
 
-/// A figure, its name over it, from the left of its cell.
-pub fn figure(ui: &Ui, r: Rect, name: &str, value: &str, seen: f32) { figure_of(ui, r, name, value, figure_size(ui, r, value), seen) }
-
-fn figure_of(ui: &Ui, r: Rect, name: &str, value: &str, size: f32, seen: f32) {
-    let small = (size * 0.4).clamp(13.0, 17.0);
+/// A figure as large as `size`, its name over it, from the left of its cell.
+pub fn figure_of(ui: &Ui, r: Rect, name: &str, value: &str, size: f32, seen: f32) {
+    let small = (size * 0.4).clamp(13.0, 22.0);
     let at = |y: f32| egui::pos2(r.left(), r.center().y + y);
     press::label_at(ui.painter(), at(-size * 0.56), egui::Align2::LEFT_CENTER, name, small, 500, ink3());
     press::label_at(ui.painter(), at(small * 0.62), egui::Align2::LEFT_CENTER, value, size, 600, fade(ink(), seen));

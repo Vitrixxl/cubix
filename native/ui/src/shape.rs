@@ -43,18 +43,19 @@ pub fn panel(painter: &Painter, rect: Rect, round: f32, tab: Option<Tab>, gap: f
         return;
     };
     let long = match tab.side { Side::Right => rect.height(), Side::Top => rect.width() };
-    // A side drained under its tab has none: it is only one with a panel as tall as it.
+    // It goes with what drains of the side it goes out of.
     let (from, to) = (tab.from.clamp(0.0, long), (tab.from + tab.size).clamp(0.0, long));
+    let gone = 1.0 - (to - from) / tab.size.max(1.0);
     let own = tab.round.min(tab.size / 2.0).min(tab.out / 2.0);
     let hollow = (tab.round + gap).min(tab.out - own).max(0.0);
     // What is left of the side before the tab, and after it, against what its corner and the hollow ask for.
     let share = |left: f32| (left / (r + hollow).max(1.0)).clamp(0.0, 1.0);
     let (a, b) = (share(from), share(long - to));
+    let corner = |k: f32| (r * k.max(gone)).round() as u8;
     let whole = r.round() as u8;
-    let part = |k: f32| (r * k).round() as u8;
     let corners = match tab.side {
-        Side::Right => CornerRadius { nw: whole, sw: whole, ne: part(a), se: part(b) },
-        Side::Top => CornerRadius { sw: whole, se: whole, nw: part(a), ne: part(b) },
+        Side::Right => CornerRadius { nw: whole, sw: whole, ne: corner(a), se: corner(b) },
+        Side::Top => CornerRadius { sw: whole, se: whole, nw: corner(a), ne: corner(b) },
     };
     painter.rect_filled(rect, corners, ink);
     let out = own.round() as u8;

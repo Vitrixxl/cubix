@@ -1483,10 +1483,10 @@ mod tests {
         }
     }
 
-    /// The last times under the page are buttons: one pressed opens its solve and starts nothing, on a phone as on the
-    /// desktop; the curve over them is the timer's pad, as all the rest.
+    /// The last times are buttons: one pressed has the panel tell its solve, pressed again it opens it, and starts nothing, on
+    /// a phone as on the desktop; all the rest is the timer's pad.
     #[test]
-    fn a_last_time_opens_its_solve() {
+    fn a_last_time_is_told_then_opens() {
         for size in [WIDE, vec2(392.0, 844.0)] {
             let mut w = Window::new(Section::Timer, size);
             let ids = [12_000, 14_000, 11_000].map(|ms| { let c = w.app.ctx.store.settings.context.clone(); w.app.ctx.store.add(None, &c, qbix_core::store::NewSolve { time_ms: ms, ..Default::default() }) });
@@ -1495,12 +1495,15 @@ mod tests {
             for (i, id) in ids.into_iter().rev().enumerate() {
                 let at = w.egui.read_response(egui::Id::unique(("last", id))).unwrap_or_else(|| panic!("no button for the time {i} from the last, at {size}")).rect;
                 assert!(at.height() >= 40.0 && at.width() >= 44.0, "{at}");
-                w.touch_at(at.center(), true);
-                w.frame([]);
-                assert!(!w.app.timing(), "pressed, it is a hold");
-                w.touch_at(at.center(), false);
-                for _ in 0..40 { w.frame([]) }
-                assert!(w.app.timer.is_open() && !w.running(), "the time {i} from the last, at {size}");
+                // The last one is told already.
+                for told in if i == 0 { vec![true] } else { vec![false, true] } {
+                    w.touch_at(at.center(), true);
+                    w.frame([]);
+                    assert!(!w.app.timing(), "pressed, it is a hold");
+                    w.touch_at(at.center(), false);
+                    for _ in 0..40 { w.frame([]) }
+                    assert!(w.app.timer.is_open() == told && !w.running(), "the time {i} from the last, at {size}");
+                }
                 w.press(Key::Escape);
                 for _ in 0..40 { w.frame([]) }
             }

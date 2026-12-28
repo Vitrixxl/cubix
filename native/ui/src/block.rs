@@ -102,6 +102,7 @@ impl Standing {
         if block.tab.is_some() { self.tab.set(block.tab) }
         // One that goes, goes where it is: down into its own foot.
         let keep = |i: usize, v: f32| if there { v } else { at[i].target };
+        let whole = tall;
         let aims = [tall * block.live.unwrap_or(1.0), keep(1, window.bottom() - lies.foot), keep(2, block.aside), block.tab.map_or(0.0, |t| t.out), keep(4, block.tone)];
         // One that comes where there was none has its foot in its place.
         let new = at[0].value < 1.0;
@@ -117,8 +118,14 @@ impl Standing {
         PANEL.set(panel);
         TAB.set(Rect::NOTHING);
         if tall < 0.5 { return }
-        let tab = self.tab.get().filter(|_| out > 0.5).map(|t| Tab { out, ..t });
-        if let Some(t) = tab { TAB.set(t.rect(panel)) }
+        // Draining, or on its way up, the panel moves and the tab at its side stays by what it tells.
+        let sunk = if there { (whole - tall).max(0.0) } else { 0.0 };
+        let tab = self.tab.get().filter(|_| out > 0.5).map(|t| Tab { out, from: if t.side == Side::Right { t.from - sunk } else { t.from }, ..t });
+        if let Some(t) = tab {
+            let r = t.rect(panel);
+            // What is left of it beside what is left of the panel.
+            TAB.set(if t.side == Side::Right { r.with_min_y(r.top().max(panel.top())).with_max_y(r.bottom().min(panel.bottom())) } else { r })
+        }
         crate::shape::panel(painter, panel, round(), tab, gap(), shade_of(tone));
     }
 }

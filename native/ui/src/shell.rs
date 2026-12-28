@@ -301,7 +301,9 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         };
         for g in said { ui.painter().galley(pos2(head.left(), head.bottom() + 2.0), g, egui::Color32::WHITE); }
         pen.end(Part::Title);
-        let used = area(ui, head, head, |ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Bare icons end on the page's margin, not their room.
+        let line = if up { head.with_max_x(head.right() + 11.0) } else { head };
+        let used = area(ui, line, line, |ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let right = ui.cursor().right();
             for tool in tools.into_iter().rev() { tool(ui, out) }
