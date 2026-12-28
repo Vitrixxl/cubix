@@ -1,27 +1,15 @@
 //! The app's shapes: everything is a pebble (a bar, a button, a card), full-round when it is small, and two that belong
-//! together melt into each other. egui fills a rounded box by itself; what is hollow (a fillet, a neck) is a mesh here.
+//! together melt into each other. egui fills a rounded box by itself; what is hollow (a neck) is a mesh here.
 use crate::theme::Color;
-use egui::epaint::{Color32, CornerRadius, Mesh, Vertex, WHITE_UV};
+use egui::epaint::{Color32, Mesh, Vertex, WHITE_UV};
 use egui::{Painter, Pos2, Rect, Vec2, pos2, vec2};
 use std::f32::consts::FRAC_PI_2;
 
 /// How round the corners of something `h` tall are: its ends whole while it is small, softer as it grows.
 pub fn round(h: f32) -> f32 { (h / 2.0).min(14.0 + 0.29 * h).min(if crate::kit::phone() { 44.0 } else { 52.0 }) }
 
-/// Corners apart: those of the top, then those of the bottom.
-pub fn corners(top: f32, bottom: f32) -> CornerRadius {
-    let q = |r: f32| r.round().clamp(0.0, 255.0) as u8;
-    CornerRadius { nw: q(top), ne: q(top), sw: q(bottom), se: q(bottom) }
-}
-
 /// A pebble: `rect` with the corners its size asks for.
 pub fn pebble(painter: &Painter, rect: Rect, colour: Color) { crate::surface::fill(painter, rect, round(rect.height().min(rect.width())), colour) }
-
-/// The same, its corners of `r`, cut off by the window at its right.
-pub fn pebble_of(painter: &Painter, rect: Rect, r: f32, colour: Color) {
-    let q = r.min(rect.height() / 2.0) as u8;
-    painter.rect_filled(rect, CornerRadius { nw: q, sw: q, ne: 0, se: q }, colour);
-}
 
 /// Adds to a mesh what lies between two lines of points, `far` left out of the colour when `soft`.
 fn strip(mesh: &mut Mesh, near: &[Pos2], far: &[Pos2], colour: Color32, soft: bool) {
@@ -42,22 +30,6 @@ fn arc(centre: Pos2, r: f32, from: f32, by: f32) -> Vec<Pos2> {
     (0..=n).map(|i| centre + r * Vec2::angled(from + by * i as f32 / n as f32)).collect()
 }
 
-/// Fills the hollow corner two edges make at `corner`, as rounded as `r`; the hollow opens to `side` (its signs).
-pub fn fillet(painter: &Painter, corner: Pos2, r: f32, side: Vec2, colour: Color) {
-    if r < 0.5 || colour.a <= 0.001 { return }
-    let side = vec2(side.x.signum(), side.y.signum());
-    let feather = 1.0 / painter.ctx().pixels_per_point();
-    let centre = corner + side * r;
-    let turn = |radius: f32| -> Vec<Pos2> { arc(Pos2::ZERO, r, 0.0, FRAC_PI_2).into_iter().map(|p| centre - vec2(p.x * side.x, p.y * side.y) * (radius / r)).collect() };
-    let (near, far) = (turn(r + feather / 2.0), turn(r - feather / 2.0));
-    let colour: Color32 = colour.into();
-    let mut mesh = Mesh::default();
-    // A fan from the corner, a hair under the two edges, which are soft themselves.
-    strip(&mut mesh, &near, &vec![corner - side * feather; near.len()], colour, false);
-    strip(&mut mesh, &near, &far, colour, true);
-    painter.add(mesh);
-}
-
 /// Lets what goes on under the end of `room`, down to `end`, go out softly in `colour`.
 pub fn dim(painter: &Painter, room: Rect, end: f32, colour: Color) {
     let h = (end - room.bottom()).clamp(0.0, 32.0);
@@ -69,85 +41,6 @@ pub fn dim(painter: &Painter, room: Rect, end: f32, colour: Color) {
     }
     mesh.indices.extend([0, 1, 2, 2, 1, 3]);
     painter.add(mesh);
-}
-
-/// How far over what they stand near the pebbles of a row float.
-pub fn lift() -> f32 { if crate::kit::phone() { 12.0 } else { 22.0 } }
-
-/// A row of bars over the page's colour, the last one belonging to it: where each stands, across `from` to `to`.
-#[derive(Clone, Copy)]
-pub struct Row {
-    from: f32,
-    to: f32,
-    wide: f32,
-    step: f32,
-    n: f32,
-}
-
-impl Row {
-    /// `n` of them, the last one against the window's side at `to`.
-    pub fn new(from: f32, to: f32, n: usize) -> Self {
-        let gap = if crate::kit::phone() { 8.0 } else { 14.0 };
-        // The hollow at the foot of the last one keeps it a little farther.
-        let wide = ((to - from) - gap * n as f32 - gap * 0.6) / (n as f32 + 0.2);
-        Self { from, to, wide, step: wide + gap, n: n as f32 }
-    }
-
-    /// The width of one.
-    pub fn wide(&self) -> f32 { self.wide }
-
-    /// The two sides of the one at `place` from the left, which may be on its way, or past an end.
-    pub fn at(&self, place: f32) -> (f32, f32) {
-        let last = self.n - 1.0;
-        let own = |place: f32| (self.from + self.step * place, self.from + self.step * place + self.wide);
-        let end = (self.to - self.wide * 1.2, self.to);
-        if place >= last { return (end.0 + (place - last) * (self.to - end.0), end.1 + (place - last) * (self.to - end.0)) }
-        let k = (place - last + 1.0).clamp(0.0, 1.0);
-        let one = own(place.min(last - 1.0).max(-9.0));
-        (one.0 + (end.0 - one.0) * k, one.1 + (end.1 - one.1) * k)
-    }
-
-    /// The bar at `place`, its top at `top`: floating over `floor`, or melting into what is there as it comes to the end.
-    /// Answers the room it takes.
-    pub fn bar(&self, painter: &Painter, place: f32, top: f32, floor: f32, colour: Color) -> Rect {
-        let (left, right) = self.at(place);
-        let melts = (place - self.n + 2.0).clamp(0.0, 1.0);
-        // Coming off, its hollow closes, then its foot rounds as it rises.
-        let (joined, free) = ((melts * 2.0 - 1.0).max(0.0), (1.0 - melts * 2.0).max(0.0));
-        let bottom = floor - lift() * free;
-        let rect = Rect::from_min_max(pos2(left, top), pos2(right, bottom.max(top)));
-        if melts > 0.0 && free <= 0.0 {
-            // Down over the corner of what it stands on.
-            let under = if right >= self.to - 1.0 { 60.0 } else { 1.0 };
-            melted(painter, Rect::from_min_max(rect.min, pos2(right, floor + under)), floor, joined, colour);
-        } else {
-            let r = (rect.width() / 2.0).min(64.0).min(rect.height() / 2.0);
-            painter.rect_filled(rect, corners(r, r * free), colour);
-        }
-        rect
-    }
-
-    /// Where what is written on a bar begins: the middle of its round top.
-    pub fn head(rect: Rect) -> f32 { rect.top() + (rect.width() * 0.44).clamp(24.0, 46.0).min(rect.height() / 2.0) }
-}
-
-/// The higher left side of a block, `rect` over its edge: round at its right, hollow where it comes down to the rest.
-pub fn hill(painter: &Painter, rect: Rect, colour: Color) {
-    let r = soft().min(rect.height() / 2.0);
-    painter.rect_filled(Rect::from_min_max(rect.min, rect.max + vec2(0.0, 60.0)), corners(r, 0.0), colour);
-    fillet(painter, rect.right_bottom(), r, vec2(1.0, -1.0), colour);
-}
-
-/// How round the largest shapes are.
-pub fn soft() -> f32 { if crate::kit::phone() { 36.0 } else { 64.0 } }
-
-/// What stands on something it belongs to: `rect`, round at its top, going down into what it lies on at `floor`, hollow
-/// where it meets it at its left (`melts` of the hollow, from none to all).
-fn melted(painter: &Painter, rect: Rect, floor: f32, melts: f32, colour: Color) {
-    let (r, tall) = ((rect.width() / 2.0).min(56.0), (floor - rect.top()).max(0.0));
-    let hollow = r.min(tall / 2.0) * melts;
-    painter.rect_filled(rect, corners(r.min(tall - hollow), 0.0), colour);
-    fillet(painter, pos2(rect.left(), floor), hollow, vec2(-1.0, -1.0), colour);
 }
 
 /// What joins two pebbles standing side by side, grown by `k`.

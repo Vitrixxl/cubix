@@ -5,6 +5,7 @@ use crate::icon;
 use crate::kit::{self, tx, tx1};
 use crate::page::{View, piece};
 use crate::block::{self, Block};
+use crate::curve::Curve;
 use crate::press::{Bit, Look, W, press};
 use crate::shell;
 use crate::spring::Spring;
@@ -793,8 +794,8 @@ impl Page {
         let alone = records.is_empty() && (!phone || edge - room.top() > 290.0);
         let mut there = Rect::NOTHING;
         if !Self::low(ctx) {
-            Self::my_side(ui, ctx, edge);
             there = self.other_side(ui, ctx, room.bottom(), alone);
+            Self::my_side(ui, ctx, edge);
             let size = if phone { there.height().min(there.width() * 1.5) * 0.62 } else if alone { there.height() * 0.46 } else { (Self::side(ctx) - Self::shore(ctx)) * 0.72 };
             let at = if phone || alone { there.center() } else { pos2(there.right() - 90.0, room.bottom() - Self::shore(ctx) - 24.0 - (Self::side(ctx) - Self::shore(ctx)) / 2.0) };
             crate::press::label_at(&block::painter(ui), at, egui::Align2::CENTER_CENTER, "?", size.min(300.0), 700, shade_of(1.0));
@@ -923,33 +924,29 @@ impl Page {
     /// How far across the window one's side goes: to and fro while an opponent is looked for.
     fn border(&self, ctx: &Ctx) -> f32 {
         let by = if let Duel::Searching { since, .. } = &self.duel { ((self.now - *since).as_secs_f32() * 1.9).sin() * 0.03 } else { 0.0 };
-        by + if ctx.phone { 0.72 } else { 0.5 }
+        by + if ctx.phone { 0.62 } else { 0.5 }
     }
 
     /// How large one's level is written there: whole on one's side.
     fn level_size(ctx: &Ctx) -> f32 {
-        let (size, side) = if ctx.phone { ((ctx.height * 0.125).clamp(70.0, 110.0), ctx.width * 0.69 - 32.0) } else { ((ctx.height * 0.2).clamp(72.0, 190.0), ctx.width * 0.47 - 80.0) };
+        let (size, side) = if ctx.phone { ((ctx.height * 0.125).clamp(70.0, 110.0), ctx.width * 0.62 - 32.0) } else { ((ctx.height * 0.2).clamp(72.0, 190.0), ctx.width * 0.47 - 80.0) };
         let wide: f32 = fmt_time(Self::level(ctx)).chars().map(|c| if c.is_ascii_digit() { 0.54 } else { 0.26 }).sum();
         size.min(side / wide)
     }
 
-    /// The other's side of the lobby, whoever that will be: what one's own leaves of the window, against its right. On the
-    /// desktop it goes up to the top, narrower over one's own. Answers the room in it.
+    /// The other's side of the lobby, whoever that will be: it rises to the right behind one's own, which comes down there.
+    /// On the desktop it goes up to the top. Answers the room in it.
     fn other_side(&self, ui: &Ui, ctx: &Ctx, floor: f32, up: bool) -> Rect {
         let window = ui.ctx().viewport_rect();
-        let gap = if ctx.phone { 12.0 } else { 24.0 };
-        let (low, high) = (floor - Self::shore(ctx) - gap, floor - Self::side(ctx) - gap);
-        let (p, r, c) = (block::painter(ui), crate::shape::soft(), shade_of(TONES[2]));
-        let from = window.left() + window.width() * self.border(ctx) + gap;
-        let top = if ctx.phone { if up { high - 96.0 } else { high + gap } } else { high };
-        let body = Rect::from_min_max(pos2(from, top), pos2(window.right(), low));
-        crate::shape::pebble_of(&p, body, r, c);
-        if ctx.phone { return body }
-        // Its way up, narrower: hollow where it widens.
-        let up = Rect::from_min_max(pos2(from + (window.right() - from) * 0.31, window.top()), pos2(window.right(), top + r + 1.0));
-        p.rect_filled(up, egui::CornerRadius { sw: 0, se: 0, ne: 0, nw: r as u8 }, c);
-        crate::shape::fillet(&p, pos2(up.left(), top), r, vec2(-1.0, -1.0), c);
-        Rect::from_min_max(up.min, body.max)
+        let (low, high) = (floor - Self::shore(ctx), floor - Self::side(ctx));
+        let (across, wide) = (window.left() + window.width() * self.border(ctx), block::slope_wide(window));
+        let (p, x) = (block::painter(ui), window.x_range());
+        let top = if ctx.phone { if up { high - 96.0 } else { high } } else { window.top() - 60.0 };
+        // They cross halfway down one's own.
+        let middle = across + wide * if ctx.phone { 0.3 } else { 0.45 };
+        crate::curve::slope(x, middle, wide * 1.15, low + 2.0, top).fill(&p, x, low + 1.0, shade_of(TONES[2]));
+        crate::curve::slope(x, across, wide, high, low).fill(&p, x, low + 2.0, shade_of(1.0));
+        Rect::from_min_max(pos2(middle + wide * 0.3, top.max(window.top())), pos2(window.right(), low))
     }
 
     /// One's own side in the lobby: one's level, large.
@@ -981,8 +978,8 @@ impl Page {
         }
     }
 
-    /// The daily, laid out as the timer: the day's scramble; its field as steps on the colour's edge, one's
-    /// own the full colour; one's time and place on it, then the days before.
+    /// The daily, laid out as the timer: the day's scramble; its field as the colour's edge, a ball where
+    /// one is in it; one's time and place on it, then the days before.
     fn daily_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let (day, phone, low) = (self.day.clone(), ctx.phone, Self::low(ctx));
         let key = (day.clone(), Self::daily_event(ctx));
@@ -1226,9 +1223,9 @@ pub fn score(ui: &mut Ui, id: &str, sides: [(String, String, usize, Vec<(String,
     }
 }
 
-/// The day's field as steps on the colour's edge, across the window: how many made each time, the one of `mine` of the
-/// full colour. They rise as the field comes, and go down with it.
-fn field_steps(ui: &Ui, b: Option<&Board>, mine: Option<f64>, room: f32, a: f32) {
+/// The day's field, the colour's own edge: how many made each time, a ball on `mine`. It rises as the field comes, and
+/// goes down with it.
+fn field_steps(ui: &Ui, b: Option<&Board>, mine: Option<f64>, high: f32, a: f32) {
     let id = egui::Id::unique("field-steps");
     let b = b.filter(|b| b.buckets.counts.iter().any(|c| *c > 0));
     let (mut steps, mut ends): (Vec<Spring>, (f64, f64)) = ui.data(|d| d.get_temp(id)).unwrap_or_default();
@@ -1250,23 +1247,32 @@ fn field_steps(ui: &Ui, b: Option<&Board>, mine: Option<f64>, room: f32, a: f32)
     let there = kit::glide(ui.ctx(), id.with("there"), b.is_some() as u8 as f32, Some(b.is_some() as u8 as f32), Spring::smooth).clamp(0.0, 1.0);
     if steps.is_empty() || there <= 0.0 { return }
     let n = steps.len();
-    let at = mine.map(|m| (((m - ends.0) / ends.1.max(1.0)).floor().max(0.0) as usize).min(n - 1));
-    // Pebbles floating over the colour, from margin to margin.
-    let window = ui.max_rect();
-    let gap = if window.width() / n as f32 > 40.0 { 10.0 } else { 4.0 };
-    let (p, floor, wide) = (block::painter(ui), block::edge(), (window.width() + gap) / n as f32);
-    for (i, s) in steps.iter().enumerate() {
-        let foot = floor - crate::shape::lift() * 0.6;
-        let tall = 4.0 * there + (room - 24.0 - crate::shape::lift()).max(0.0) * s.value.max(0.0);
-        let r = Rect::from_min_max(pos2(window.left() + wide * i as f32, foot - tall), pos2(window.left() + wide * (i as f32 + 1.0) - gap, foot));
-        let own = kit::glide(ui.ctx(), id.with(i), 0.0, Some((at == Some(i)) as u8 as f32), Spring::smooth).clamp(0.0, 1.0);
-        crate::surface::fill(&p, r, (r.width() / 2.0).min(28.0), fade(mix(shade_of(0.3), shade_of(1.0), own), a));
+    let at = mine.map(|m| ((m - ends.0) / ends.1.max(1.0)).clamp(0.0, n as f64) as f32);
+    // From side to side of the window, coming down to the colour at both.
+    let (window, p, floor) = (ui.ctx().viewport_rect(), block::painter(ui), block::edge());
+    let room = ui.max_rect();
+    let (wide, size) = (room.width() / n as f32, if kit::phone() { 14.0 } else { 17.0 });
+    let high = (room_high(high, size)) * there;
+    let points = steps.iter().enumerate().map(|(i, s)| pos2(room.left() + wide * (i as f32 + 0.5), floor - high * s.value.max(0.0)));
+    let curve = Curve::through([pos2(room.left() - wide * 0.5, floor)].into_iter().chain(points).chain([pos2(room.right() + wide * 0.5, floor)]));
+    curve.fill(&p, window.x_range(), crate::curve::floor(), fade(shade_of(1.0), a));
+    let y = |x: f32| curve.y(x).unwrap_or(floor);
+    // From how much to how much, at its two ends.
+    for (x, side, v) in [(room.left(), egui::Align2::LEFT_BOTTOM, ends.0), (room.right(), egui::Align2::RIGHT_BOTTOM, ends.0 + ends.1 * n as f64)] {
+        let top = (0..=4).map(|i| y(if side == egui::Align2::LEFT_BOTTOM { x + 14.0 * i as f32 } else { x - 14.0 * i as f32 })).fold(floor, f32::min);
+        crate::press::label_at(&p, pos2(x, top - 8.0), side, fmt_time(Some(v)), size, 600, fade(ink3(), a * there));
     }
-    // From how much to how much, at the two ends.
-    for (x, side, v, i) in [(window.left() + 10.0, egui::Align2::LEFT_BOTTOM, ends.0, 0), (window.right() - 10.0, egui::Align2::RIGHT_BOTTOM, ends.0 + ends.1 * n as f64, n - 1)] {
-        crate::press::label_at(&p, pos2(x, floor - 8.0), side, fmt_time(Some(v)), 13.0, 600, fade(if at == Some(i) { on_shade(1.0) } else { ink2() }, a * there));
+    // One's own among them.
+    let k = kit::glide(ui.ctx(), id.with("mine"), 0.0, Some(at.is_some() as u8 as f32), Spring::smooth).clamp(0.0, 1.0);
+    let x = kit::glide(ui.ctx(), id.with("mine-at"), at.unwrap_or(0.0), at, Spring::smooth);
+    if k > 0.02 {
+        let x = room.left() + wide * x;
+        crate::curve::ball(&p, pos2(x, y(x)), k * a * there);
     }
 }
+
+/// How high the curve may stand in `room`, under what is written over it.
+fn room_high(room: f32, size: f32) -> f32 { (room - 24.0 - size).max(0.0) }
 
 #[cfg(test)]
 mod tests {

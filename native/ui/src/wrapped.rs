@@ -7,7 +7,7 @@ use crate::icon;
 use crate::kit;
 use crate::page::View;
 use crate::press::{Bit, Look, W, label_at, press, width};
-use crate::shape::Row;
+use crate::curve::Curve;
 use crate::task::Task;
 use crate::task::keyboard::{Event, Key, key::Named};
 use crate::theme::*;
@@ -121,63 +121,27 @@ fn sum(ui: &Ui, s: &Stage, under: f32, figure: &str, counted: Option<(&str, f32)
     }
 }
 
-/// How high what is written under the edge, at the foot of the bars, is.
+/// How high what is written under the edge, at the foot of the curve, is.
 fn names_high(s: &Stage) -> f32 { if s.phone || s.low { 30.0 } else { 44.0 } }
 
-/// Bars over the colour, from their `shares` of the room: the one told (`lit`) is of the colour and stands in it, the others
-/// float over it. `over` is what is written over a bar, `names` what is under it.
-fn bars(ui: &Ui, s: &Stage, shares: &[f32], lit: usize, over: impl Fn(usize) -> String, names: impl Fn(usize) -> String) {
+/// The colour's edge through the year, from its `shares` of the room: a ball on the one told (`lit`). `over` is what is written
+/// beside each, `names` what is under them on the colour.
+fn course(ui: &Ui, s: &Stage, shares: &[f32], lit: usize, over: impl Fn(usize) -> String, names: impl Fn(usize) -> String) {
     let p = block::painter(ui);
     let n = shares.len().max(1) as f32;
     let step = s.room.width() / n;
-    let gap = (step * 0.2).clamp(3.0, 18.0);
-    let wide = (step - gap).min(180.0);
-    let write = (wide * 0.26).clamp(13.0, 22.0);
-    let high = s.edge - s.top() - write - 14.0;
-    // Written over every bar, or over the one told alone where one of them would not hold.
-    let texts: Vec<String> = (0..shares.len()).map(over).collect();
-    let all = texts.iter().all(|x| width(ui, x, write, 600) < step - 5.0);
-    for (i, share) in shares.iter().enumerate() {
-        let x = s.room.left() + step * (i as f32 + 0.5);
-        let k = s.risen(i as f32 / n);
-        let rect = |tall: f32, foot: f32| Rect::from_min_max(pos2(x - wide / 2.0, s.edge - tall), pos2(x + wide / 2.0, s.edge - foot));
-        let r = (wide / 2.0).min(56.0);
-        let top = if *share <= 0.0 {
-            // Nothing there: its place alone.
-            let dot = (wide / 2.0).min(5.0);
-            p.circle_filled(pos2(x, s.edge - gap.max(8.0) - dot), dot, track());
-            continue;
-        } else if i == lit {
-            let tall = (share * high).max(wide.min(40.0)) * k;
-            let mut bar = rect(tall, -1.0);
-            // The first or the last goes to the window's side, down over the round corner there.
-            let ends = [i == 0, i + 1 == shares.len()];
-            if ends[0] { bar.min.x = s.window.left() }
-            if ends[1] { bar.max.x = s.window.right() }
-            if ends[0] || ends[1] { bar.max.y = s.edge + 60.0 }
-            p.rect_filled(bar, crate::shape::corners(r.min(tall), 0.0), shade_of(1.0));
-            // Hollow where it meets what it stands in.
-            let hollow = gap.min(tall / 2.0).min(14.0);
-            for (corner, side, end) in [(bar.left(), -1.0, ends[0]), (bar.right(), 1.0, ends[1])] { if !end { crate::shape::fillet(&p, pos2(corner, s.edge), hollow, vec2(side, -1.0), shade_of(1.0)) } }
-            bar.top()
-        } else {
-            let foot = gap.max(8.0);
-            let bar = rect((share * high).max(foot + wide.min(24.0)) * k, foot * k);
-            crate::surface::fill(&p, bar, r, shade_of(0.2 + 0.3 * share));
-            bar.top()
-        };
-        let text = &texts[i];
-        if !text.is_empty() && (i == lit || all) {
-            // Within the window, whatever bar it is of.
-            let half = width(ui, text, write, 600) / 2.0;
-            let x = x.clamp(s.window.left() + half + 8.0, s.window.right() - half - 8.0);
-            label_at(&p, pos2(x, top - 6.0), Align2::CENTER_BOTTOM, text, write, 600, fade(if i == lit { ink() } else { ink2() }, k));
-        }
-    }
-    for i in 0..shares.len() {
-        let x = s.room.left() + step * (i as f32 + 0.5);
+    let size = (step * 0.24).clamp(if s.phone { 13.0 } else { 15.0 }, 24.0);
+    // What is over the highest has its place.
+    let high = (s.edge - s.top() - size - 20.0).max(20.0);
+    let points: Vec<egui::Pos2> = shares.iter().enumerate().map(|(i, share)| pos2(s.room.left() + step * (i as f32 + 0.5), s.edge - share * high * s.risen(i as f32 / n))).collect();
+    let curve = Curve::through(points.iter().copied());
+    curve.fill(&p, s.window.x_range(), crate::curve::floor(), shade_of(1.0));
+    let k = |i: usize| s.risen(i as f32 / n);
+    crate::curve::tell(&p, s.window.shrink(8.0), &curve, &points, lit, size, false, over, k);
+    if let Some(at) = points.get(lit) { crate::curve::ball(&p, *at, k(lit)) }
+    for (i, at) in points.iter().enumerate() {
         let name = names(i);
-        if !name.is_empty() { say(ui, pos2(x, s.edge + names_high(s) * 0.62), Align2::CENTER_CENTER, &name, if s.phone { 12.0 } else { 14.0 }, 600, if i == lit { ink } else { ink3 }, step * 3.0); }
+        if !name.is_empty() { say(ui, pos2(at.x, s.edge + names_high(s) * 0.62), Align2::CENTER_CENTER, &name, if s.phone { 12.0 } else { 14.0 }, 600, if i == lit { ink } else { ink3 }, step * 3.0); }
     }
 }
 
@@ -354,7 +318,7 @@ impl Page {
                 Told::Solves => {
                     let most = y.months.iter().copied().max().unwrap_or(1).max(1);
                     let lit = y.months.iter().position(|n| *n == most).unwrap_or(0);
-                    bars(ui, &s, &y.months.map(|n| n as f32 / most as f32), lit, |i| grouped(y.months[i] as i64), |i| if s.phone { initial(i) } else { date::month_name(i) });
+                    course(ui, &s, &y.months.map(|n| n as f32 / most as f32), lit, |i| grouped(y.months[i] as i64), |i| if s.phone { initial(i) } else { date::month_name(i) });
                     // It is counted as the months come up, its digits all as wide until it stands.
                     let k = s.risen(0.35);
                     let counted = (y.solves as f32 * k).round() as i64;
@@ -369,7 +333,7 @@ impl Page {
                 Told::Hours => {
                     let (hour, every) = (y.hour(), if s.phone { 6 } else { 3 });
                     let most = y.hours[hour].max(1) as f32;
-                    bars(ui, &s, &y.hours.map(|n| n as f32 / most), hour, |i| if i == hour { solves(y.hours[i]) } else { String::new() }, |i| if i % every == 0 { format!("{i} h") } else { String::new() });
+                    course(ui, &s, &y.hours.map(|n| n as f32 / most), hour, |i| if i == hour { solves(y.hours[i]) } else { String::new() }, |i| if i % every == 0 { format!("{i} h") } else { String::new() });
                     let (day, n) = y.fullest();
                     sum(ui, &s, names_high(&s), &format!("{hour}:00"), None, &t("is your hour"), &tf("Your biggest day: {0}, {1}", &[&date::of_day(day), &solves(n)]));
                 }
@@ -380,14 +344,14 @@ impl Page {
                     let span = (hi - lo).max(hi * 0.06);
                     let shares: Vec<f32> = e.steps.iter().map(|v| 1.0 - 0.66 * ((hi - v) / span) as f32).collect();
                     let last = shares.len() - 1;
-                    bars(ui, &s, &shares, last, |i| fmt_time(Some(e.steps[i])), |_| String::new());
+                    course(ui, &s, &shares, last, |i| fmt_time(Some(e.steps[i])), |_| String::new());
                     sum(ui, &s, 20.0, change(by, 0.0).0.trim_end_matches(" s"), None, &tf("seconds, {0}", &[&e.context.label()]), &tf("Usually {0} at the start, {1} at the end", &[&fmt_time(e.steps.first().copied()), &fmt_time(e.steps.last().copied())]));
                 },
                 Told::Cases => cases(ui, &s, y),
                 Told::Puzzles => {
                     let list = &y.puzzles[..y.puzzles.len().min(if s.phone { 5 } else { 9 })];
                     let most = list[0].1.max(1) as f32;
-                    bars(ui, &s, &list.iter().map(|p| p.1 as f32 / most).collect::<Vec<_>>(), 0, |i| grouped(list[i].1 as i64), |i| puzzle_name(&list[i].0));
+                    course(ui, &s, &list.iter().map(|p| p.1 as f32 / most).collect::<Vec<_>>(), 0, |i| grouped(list[i].1 as i64), |i| puzzle_name(&list[i].0));
                     sum(ui, &s, names_high(&s), &y.puzzles.len().to_string(), None, &t("puzzles"), &tf("Most of all, {0}", &[&puzzle_name(&list[0].0)]));
                 }
                 Told::Card => self.card(ui, &s, y, ctx, out),
@@ -517,35 +481,34 @@ fn line(ui: &mut Ui, s: &Stage, at: usize, n: usize, out: &mut Vec<Msg>) {
     }
 }
 
-/// How high the first step of the year stands, of the last one.
+/// How high the first digit of the year stands, of the last one.
 const LOWEST: f32 = 0.42;
 
-/// The year itself, a step to a digit, each higher than the one before; the last is one with the colour.
+/// The year itself, in the colour whose edge climbs over its digits.
 fn opening(ui: &mut Ui, s: &Stage, y: &Year) {
     let p = block::painter(ui);
     let digits = y.year.to_string();
     let n = digits.len();
-    let row = Row::new(s.room.left(), s.window.right(), n);
+    let step = s.room.width() / n as f32;
     let high = s.edge - s.top() - if s.low { 0.0 } else { 40.0 };
-    // The lowest step holds its digit whole, and what is over it.
-    let over = |wide: f32| if s.low { 8.0 } else { (wide * 0.2).clamp(18.0, 60.0) };
-    let size = (row.wide() * 1.05).min((high * LOWEST - crate::shape::lift() - over(row.wide()) - 10.0) / 0.74);
+    // The lowest holds its digit whole, and what is over it.
+    let over = if s.low { 8.0 } else { (step * 0.16).clamp(16.0, 56.0) };
+    let size = (step * 1.1).min((high * LOWEST - over) / 0.74);
+    // Level over each digit, a slope from one to the next.
+    let level = |i: usize| s.edge - high * (LOWEST + (1.0 - LOWEST) * i as f32 / (n - 1).max(1) as f32) * s.risen(i as f32 * 0.4);
+    let middle = |i: usize| s.room.left() + step * (i as f32 + 0.5);
+    let flat = (size * 0.3).min(step * 0.32);
+    Curve::through((0..n).flat_map(|i| [pos2(middle(i) - flat, level(i)), pos2(middle(i) + flat, level(i))])).fill(&p, s.window.x_range(), crate::curve::floor(), shade_of(1.0));
     for (i, c) in digits.chars().enumerate() {
-        let tone = [SHADES[2], SHADES[1], SHADES[0], 1.0][(i + 4 - n.min(4)).min(3)];
-        let share = LOWEST + (1.0 - LOWEST) * i as f32 / (n - 1).max(1) as f32;
-        let k = s.risen(i as f32 * 0.4);
-        let bar = row.bar(&p, i as f32, s.edge - high * share * k, s.edge, shade_of(tone));
-        // It goes up with its step, under its round top.
         let c = c.to_string();
-        let at = pos2(bar.center().x - kit::digits_width(ui, &c, size, false) / 2.0, bar.top() + size * 0.37 + over(row.wide()));
-        // Nothing of it is seen out of its step.
-        kit::place(ui, bar, Align::Min, |ui| {
-            ui.set_clip_rect(bar);
-            kit::digits_on(ui, at, &c, size, on_shade(tone));
-        });
+        // It goes up with the colour, which it never leaves.
+        kit::place(ui, Rect::from_min_max(pos2(s.window.left(), level(i)), s.window.max), Align::Min, |ui| on_block_if(true, || {
+            ui.set_clip_rect(Rect::from_min_max(pos2(s.window.left(), level(i)), s.window.max));
+            kit::digits_on(ui, pos2(middle(i) - kit::digits_width(ui, &c, size, false) / 2.0, level(i) + over + size * 0.37), &c, size, ink());
+        }));
     }
     let large = if s.low { 32.0 } else if s.phone { 36.0 } else { 68.0 };
-    say(ui, pos2(s.room.left(), s.top()), Align2::LEFT_TOP, &t("Your year"), large, 600, ink, row.at(n as f32 - 2.0).0 - s.room.left() - 12.0);
+    say(ui, pos2(s.room.left(), s.top()), Align2::LEFT_TOP, &t("Your year"), large, 600, ink, middle(n - 1) - step - s.room.left());
     let foot = (s.edge + s.room.bottom()) / 2.0;
     let hint = t(if crate::system::android() { "Tap to go on" } else { "Space, or a click, to go on" });
     say(ui, pos2(s.room.left(), foot), Align2::LEFT_CENTER, &hint, if s.phone { 17.0 } else { 20.0 }, 600, ink, s.room.width());

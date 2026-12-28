@@ -8,7 +8,7 @@ use crate::page::{Drawer, View, piece};
 use crate::picker;
 use crate::press::{Bit, Look, W, press};
 use crate::shell;
-use crate::shape::Row;
+use crate::curve::Curve;
 use crate::spring::Spring;
 use crate::swap::{Closing, fold, swap};
 use crate::task::Task;
@@ -566,38 +566,30 @@ impl Page {
         });
     }
 
-    /// The records of `climb`, a step each, the ball on the one told.
+    /// The records of `climb`: the colour's edge comes down through them to the last one, the ball on the one told. What
+    /// is under it is the rest of the page's colour (`kit::shore`).
     fn climbed(ui: &mut Ui, climb: &[Climbed], at: usize, high: f32) {
         let (id, last) = (egui::Id::unique("record-step"), climb.len() - 1);
-        let n = climb.len();
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), high), egui::Sense::click());
-        // From the page's margin to the window's side, where the last one stands.
-        let places = Row::new(rect.left() + kit::margin(), rect.right(), n);
-        let of = |i: usize| { let (a, b) = places.at(i as f32); (a + b) / 2.0 };
-        // The lowest has room for its two lines.
-        let low = (62.0 / (high - 34.0)).max(0.3);
-        let tall_of = |i: f32| (high - 34.0) * (low + (1.0 - low) * i / last as f32);
+        let size = if kit::phone() { 15.0 } else { 20.0 };
+        let room = rect.shrink2(vec2(kit::margin(), 0.0));
+        let (slow, fast) = (climb[0].0, climb[last].0);
+        // The lowest has room for its month under it.
+        let (low, top) = (46.0, high - size - 20.0);
+        let (from, to) = (room.left() + size * 1.5, room.right() - size * 2.4);
+        let points: Vec<egui::Pos2> = climb.iter().enumerate().map(|(i, c)| pos2(from + (to - from) * i as f32 / last as f32, rect.bottom() - low - (top - low) * ((c.0 - fast) / (slow - fast).max(1.0)) as f32)).collect();
+        let curve = Curve::through(points.iter().copied());
+        // A hair further than its room: it is one with what comes under it.
         let p = ui.painter();
-        for (i, (v, month, _)) in climb.iter().enumerate() {
-            let k = 0.26 + 0.74 * (i as f32 / last as f32).powf(1.25);
-            let tall = tall_of(i as f32);
-            let step = places.bar(p, i as f32, rect.bottom() - tall, rect.bottom(), shade_of(k));
-            let y = Row::head(step);
-            crate::press::label_at(p, pos2(step.center().x, y - 4.0), egui::Align2::CENTER_CENTER, fmt_time(Some(*v)), (places.wide() * 0.24).clamp(13.0, 22.0), 600, on_shade(k));
-            crate::press::label_at(p, pos2(step.center().x, y + 16.0), egui::Align2::CENTER_CENTER, month, 13.0, 500, fade(on_shade(k), 0.8));
-        }
-        // Going on under the controls, the last one fills their round corner.
-        let (seen, end) = (ui.clip_rect().bottom(), places.at(last as f32));
-        if rect.bottom() >= seen && rect.bottom() - tall_of(last as f32) < seen {
-            crate::block::painter(ui).rect_filled(egui::Rect::from_min_max(pos2(end.0, seen - 1.0), pos2(end.1, seen + 60.0)), 0.0, shade_of(1.0));
-        }
-        // Whose record is told: a ball on its step.
-        let x = kit::glide(ui.ctx(), id.with("x"), at as f32, Some(at as f32), |v| Spring::with(v, 300.0, 0.7));
-        let y = rect.bottom() - tall_of(x);
-        let hop = (std::f32::consts::PI * (x - x.floor())).sin() * 12.0;
-        let (a, b) = (of(x as usize), of((x as usize + 1).min(last)));
-        p.circle_filled(pos2(a + (b - a) * x.fract(), y - 15.0 - hop), 9.0, ink());
-        let near = |q: egui::Pos2| (0..n).min_by(|&i, &j| (of(i) - q.x).abs().total_cmp(&(of(j) - q.x).abs()));
+        curve.fill(p, rect.x_range(), rect.bottom() + 1.0, shade_of(1.0));
+        crate::curve::tell(p, room, &curve, &points, at, size, false, |i| fmt_time(Some(climb[i].0)), |_| 1.0);
+        let named = (to - from) / last as f32 > 44.0;
+        for (q, (_, month, _)) in points.iter().zip(climb).filter(|_| named) { on_block_if(true, || crate::press::label_at(p, *q + vec2(0.0, 18.0), egui::Align2::CENTER_TOP, month, 13.0, 500, ink3())); }
+        // Whose record is told: a ball that rolls along to it.
+        let x = kit::glide(ui.ctx(), id.with("x"), at as f32, Some(at as f32), Spring::smooth).clamp(0.0, last as f32);
+        let x = from + (to - from) * x / last as f32;
+        crate::curve::ball(p, pos2(x, curve.y(x).unwrap_or(rect.bottom())), 1.0);
+        let near = |q: egui::Pos2| (0..=last).min_by(|&i, &j| (points[i].x - q.x).abs().total_cmp(&(points[j].x - q.x).abs()));
         if r.clicked() && let Some(i) = r.interact_pointer_pos().and_then(near) { ui.data_mut(|d| { d.insert_temp(id, i); }) }
         r.on_hover_cursor(egui::CursorIcon::PointingHand);
     }

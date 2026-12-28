@@ -10,6 +10,7 @@ mod block;
 mod challenges;
 mod charts;
 mod ctx;
+mod curve;
 mod cube3d;
 mod devices;
 mod diagram;

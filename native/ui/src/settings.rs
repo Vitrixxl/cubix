@@ -265,7 +265,7 @@ impl Page {
     fn about(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         kit::sec(ui, t("About"), None, |ui| {
             kit::rows(ui, |ui| {
-                kit::line(t("Licences")).sub("Onest, Noto Emoji (OFL) · Lucide (ISC)").show(ui);
+                kit::line(t("Licences")).sub("Figtree, Onest, Noto Emoji (OFL) · Lucide (ISC)").show(ui);
                 if let Some(coming) = ctx.update.and_then(|u| u.coming()) {
                     kit::line(t("Version")).sub(t("Downloading the update…")).value(format!("{coming} %")).show(ui);
                 } else if let Some(u) = ctx.update {

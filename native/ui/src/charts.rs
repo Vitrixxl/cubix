@@ -1,6 +1,7 @@
 //! The charts: a line of times, the days practised, how the times spread. Drawn where the `Ui` puts the next widget, as
 //! wide as it is. One whose times change goes from what it showed to what it shows; each says what is under the pointer
 //! or the finger.
+use crate::curve::Curve;
 use crate::spring::Spring;
 use crate::theme::*;
 use egui::epaint::{PathShape, PathStroke};
@@ -248,7 +249,7 @@ pub fn heat(ui: &mut Ui, days: &std::collections::HashMap<i64, usize>, today: i6
     tell(ui, id, told.map(|(rect, n, day)| (rect, format!("{} · {}", qbix_core::i18n::plural(n, "{0} solve", "{0} solves"), qbix_core::date::of_day(day)))));
 }
 
-/// Times in order, for the chart of how they spread and what is read off it.
+/// Times in order, for the curve of how they spread and what is read off it.
 #[derive(Default)]
 pub struct Spread {
     sorted: Vec<f64>,
@@ -269,25 +270,27 @@ impl Spread {
     pub fn ends(&self) -> (Option<f64>, Option<f64>) { (self.sorted.first().copied(), self.sorted.last().copied()) }
 }
 
-/// What it draws: a bar for each slice of time.
+/// What it draws: how high the curve is over each slice of time.
 #[derive(Clone, PartialEq)]
-struct Bars {
-    /// How tall each is, from 0 to 1, how much of the accent it has.
-    bars: Vec<(f32, f32)>,
+struct Swell {
+    /// From 0 to 1, a slice each.
+    high: Vec<f32>,
+    /// Where the mean is, in slices.
+    mean: f32,
     /// The fastest, the middle and the slowest time shown.
     scale: Vec<Word>,
 }
 
-impl Drawing for Bars {
+impl Drawing for Swell {
     fn between(&self, to: &Self, k: f32) -> Self {
-        let bars = to.bars.iter().enumerate().map(|(i, b)| self.bars.get(i).map_or(*b, |a| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k))).collect();
-        Self { bars, scale: Word::across(&self.scale, &to.scale, k) }
+        let high = to.high.iter().enumerate().map(|(i, b)| self.high.get(i).map_or(*b, |a| a + (b - a) * k)).collect();
+        Self { high, mean: self.mean + (to.mean - self.mean) * k, scale: Word::across(&self.scale, &to.scale, k) }
     }
 }
 
-/// How the times spread: a bar for each slice of time between the best and the slowest kept (the slowest twentieth
-/// left out, as one bad solve would flatten the rest), the slice of the mean in the accent. `said` is how many
-/// they are in a slice, where it is read.
+/// How the times spread: a curve over the slices of time between the best and the slowest kept (the slowest twentieth
+/// left out, as one bad solve would flatten the rest), a ball on the mean. `said` is how many they are in a slice, where
+/// it is read.
 pub fn spread(ui: &mut Ui, Spread { sorted, mean }: &Spread, height: f32, said: impl Fn(usize) -> String) {
     let r = room(ui, height);
     if sorted.len() < 2 { return }
@@ -295,30 +298,30 @@ pub fn spread(ui: &mut Ui, Spread { sorted, mean }: &Spread, height: f32, said: 
     let lo = sorted[sorted.len() / 50];
     let hi = sorted[((sorted.len() as f64 * 0.95) as usize).min(sorted.len() - 1)].max(lo + 1.0);
     let (w, h) = (r.width(), r.height() - 20.0);
-    let bins = ((w / 22.0) as usize).clamp(6, 28);
+    let bins = ((w / 26.0) as usize).clamp(6, 24);
     // Where each slice begins among the times, and where the last one ends.
     let edge = |i: usize| lo + (hi - lo) * i as f64 / bins as f64;
     let starts: Vec<usize> = (0..=bins).map(|i| if i == 0 { 0 } else if i == bins { sorted.partition_point(|t| *t <= hi) } else { sorted.partition_point(|t| *t < edge(i)) }).collect();
     let count = |i: usize| starts[i + 1] - starts[i];
     let most = (0..bins).map(count).max().unwrap_or(1).max(1) as f32;
-    let middle = (((mean.max(lo) - lo) / (hi - lo) * bins as f64) as usize).min(bins - 1);
     let fmt = |v: f64| qbix_core::time::fmt_time(Some(v));
-    let now = Bars { bars: (0..bins).map(|i| (count(i) as f32 / most, if i == middle { 1.0 } else { 0.38 })).collect(), scale: [lo, (lo + hi) / 2.0, hi].iter().enumerate().map(|(i, v)| Word(i, fmt(*v), 1.0)).collect() };
+    let now = Swell { high: (0..bins).map(|i| count(i) as f32 / most).collect(), mean: ((mean.clamp(lo, hi) - lo) / (hi - lo) * bins as f64) as f32, scale: [lo, (lo + hi) / 2.0, hi].iter().enumerate().map(|(i, v)| Word(i, fmt(*v), 1.0)).collect() };
     let shown = moving(ui, id, w, &now).unwrap_or(now);
-    let wide = (w - 3.0 * (bins as f32 - 1.0)) / bins as f32;
-    let read = reading(ui, id, r).map(|p| (((p.x - r.left()) / (wide + 3.0)).max(0.0) as usize).min(bins - 1));
-    let mut told = None;
-    for (i, (share, tint)) in shown.bars.iter().enumerate() {
-        let tall = if *share <= 0.0 { 2.0 } else { (h * share).max(3.0) };
-        let on = crate::kit::glide(ui.ctx(), id.with(i), 0.0, Some((read == Some(i)) as u8 as f32), Spring::quick).clamp(0.0, 1.0);
-        let colour = if count(i) == 0 && *share <= 0.01 { track() } else { fade(acc(), *tint) };
-        let bar = Rect::from_min_size(pos2(r.left() + i as f32 * (wide + 3.0), r.top() + h - tall), vec2(wide, tall));
-        crate::surface::fill(ui.painter(), bar, wide / 2.0, mix(colour, ink(), on));
-        if read == Some(i) { told = Some((bar, format!("{} – {} · {}", fmt(edge(i)), fmt(edge(i + 1)), said(count(i))))) }
-    }
-    let under = r.top() + h + 6.0;
-    for word in &shown.scale { word.draw(ui, pos2([r.left(), r.center().x, r.right()][word.0], under), [Align2::LEFT_TOP, Align2::CENTER_TOP, Align2::RIGHT_TOP][word.0]) }
-    tell(ui, id, told);
+    let wide = w / bins as f32;
+    let foot = r.top() + h;
+    let at = |i: f32, high: f32| pos2(r.left() + wide * i, foot - (h - 10.0) * high);
+    let curve = Curve::through(shown.high.iter().enumerate().map(|(i, k)| at(i as f32 + 0.5, *k)));
+    let p = ui.painter();
+    curve.fill(p, r.x_range(), foot, mix(ground(), acc(), 0.42));
+    curve.line(p, r.x_range(), 2.5, acc());
+    let read = reading(ui, id, r).map(|p| (((p.x - r.left()) / wide).max(0.0) as usize).min(bins - 1));
+    // The ball goes where it is read.
+    let x = read.map_or(shown.mean, |i| i as f32 + 0.5);
+    let x = r.left() + wide * crate::kit::glide(ui.ctx(), id.with("ball"), x, Some(x), Spring::quick);
+    let on = pos2(x, curve.y(x).unwrap_or(foot));
+    p.circle_filled(on, 5.0, ink());
+    for word in &shown.scale { word.draw(ui, pos2([r.left(), r.center().x, r.right()][word.0], foot + 6.0), [Align2::LEFT_TOP, Align2::CENTER_TOP, Align2::RIGHT_TOP][word.0]) }
+    tell(ui, id, read.map(|i| (Rect::from_center_size(on, vec2(10.0, 10.0)), format!("{} – {} · {}", fmt(edge(i)), fmt(edge(i + 1)), said(count(i))))));
 }
 
 #[cfg(test)]

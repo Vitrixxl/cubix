@@ -32,11 +32,8 @@ impl Block {
     pub fn tall(height: f32) -> Self { Self { height: Some(height), ..Self::default() } }
 }
 
-/// How round its two top corners are, its edge at `edge`: less where it is low, and none once it fills the window.
-pub fn corner(window: Rect, edge: f32) -> f32 {
-    let r: f32 = if window.width() < 700.0 { 36.0 } else { 56.0 };
-    r.min((window.bottom() - edge) * 0.46).min((edge - window.top()) * 0.6).max(0.0)
-}
+/// How wide the slope from a block's higher left side to the rest of it is.
+pub fn slope_wide(window: Rect) -> f32 { window.width() * if window.width() < 700.0 { 0.3 } else { 0.22 } }
 
 /// It as it stands, on its way to the page's: how high its edge is over the window's bottom, its left side's over
 /// it, its tone.
@@ -76,9 +73,9 @@ impl Standing {
         let edge = window.bottom() - top;
         EDGE.set(edge);
         if top <= -4.0 + 0.5 { return }
-        let (c, r) = (shade_of(tone), corner(window, edge));
-        painter.rect_filled(Rect::from_min_max(pos2(window.left(), edge), window.max + vec2(0.0, 2.0)), crate::shape::corners(r, 0.0), c);
-        if hill > 0.5 { crate::shape::hill(painter, Rect::from_min_max(pos2(window.left(), edge - hill), pos2(window.left() + window.width() * block.hill.1, edge)), c) }
+        let c = shade_of(tone);
+        painter.rect_filled(Rect::from_min_max(pos2(window.left(), edge), window.max + vec2(0.0, 2.0)), 0.0, c);
+        if hill > 0.5 { crate::curve::slope(window.x_range(), window.left() + window.width() * block.hill.1, slope_wide(window), edge - hill, edge).fill(painter, window.x_range(), edge + 1.0, c) }
     }
 }
 

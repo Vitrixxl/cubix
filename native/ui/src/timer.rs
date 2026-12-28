@@ -10,7 +10,7 @@ use crate::picker;
 use crate::press::{Bit, Look, W, press};
 use crate::block::{self, Block};
 use crate::shell;
-use crate::shape::Row;
+use crate::curve::{Curve, Tag};
 use crate::spring::Spring;
 use crate::task::Task;
 use crate::task::keyboard::{self, Key, key::Named};
@@ -153,13 +153,19 @@ pub struct Page {
     record_of: Memo<(Context, Option<i64>), Option<f64>>,
 }
 
-/// A solve's step: how far it is from the right end (one coming in or going out is past an end), and how tall, as a share of
-/// the room.
+/// How high the fastest of them stands, of the room the slowest fills.
+const LOW: f32 = 0.14;
+/// How high the slowest may stand, for how far apart they are.
+const STEEP: f32 = 3.2;
+
+/// A solve's place on the curve: how far it is from the right end (one coming in or going out is past an end), how high, as
+/// a share of the room, and whether it is written under the curve.
 struct Step {
     id: i64,
     label: String,
     at: Spring,
     tall: Spring,
+    under: Spring,
     /// Its solve is not among the last any more.
     gone: bool,
 }
@@ -1033,30 +1039,39 @@ impl Page {
         block::split(&block::painter(ui), |p| { p.galley_with_override_text_color(pos2(x, at.bottom() + l.under), words.clone(), fade(colour(), k).into()); });
     }
 
-    /// The last solves, five on a phone (the average being made), twelve on the desktop: steps standing on the colour's
-    /// edge, each as tall as its time, the last one of the full colour. They sink into it as it runs out and rise with it;
-    /// one that comes, goes or is judged moves the others to their places. Answers the one under the pointer.
+    /// The last solves, seven on a phone, twelve on the desktop: the colour's own edge goes through them, high where one was
+    /// slow, low where it was fast, the last one under a ball; those before go on past the window's side. It sinks flat as
+    /// the colour runs out and rises with it; one that comes, goes or is judged moves the others to their places. Answers
+    /// the one under the pointer.
     fn steps(&self, ui: &Ui, ctx: &Ctx, room: Rect) -> Option<i64> {
-        let n = if ctx.phone { 5 } else { 12 };
-        // The last there were, whatever the session: only a competition's round counts its own.
-        let list: Vec<&Solve> = match self.round {
-            Some((s, _)) => ctx.store.solves_of(s).rev().take(n).collect(),
-            None => ctx.store.solves_in(Self::context(ctx)).rev().filter(|s| s.case_id.is_none()).take(n).collect(),
+        let most = if ctx.phone { 7 } else { 12 };
+        // The last there were, whatever the session: only a competition's round counts its own. Two more than are written:
+        // where the curve comes from.
+        let mut list: Vec<&Solve> = match self.round {
+            Some((s, _)) => ctx.store.solves_of(s).rev().take(most + 2).collect(),
+            None => ctx.store.solves_in(Self::context(ctx)).rev().filter(|s| s.case_id.is_none()).take(most + 2).collect(),
         };
+        let size = if ctx.phone { 14.0 } else { (room.width() * 0.0175).clamp(15.0, 24.0) };
+        // Fewer where their times are longer.
+        let long = list.iter().map(|s| fmt_solve_of(s).len()).max().unwrap_or(0) as f32;
+        let n = most.min(((room.width() - 4.4 * size) / (long * size * 0.56 + 6.0)) as usize + 1).max(3);
+        list.truncate(n + 2);
+        // The first ones share the room, until there are enough of them to fill it.
+        let n = n.min(list.len().max(4));
         let row = &mut *self.steps.borrow_mut();
-        // No room for them under a long scramble.
-        if room.height() < 84.0 || (list.is_empty() && row.is_empty()) { return None }
-        // From the page's margin to the window's side, where the last one stands.
-        let places = Row::new(room.left(), room.right() + kit::margin(), n);
-        let (lo, hi) = list.iter().filter_map(|s| s.value()).fold((f64::MAX, 0.0f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
-        // How they compare: a fifth between the fastest and the slowest fills the room, less keeps them close.
-        let hi = hi.max(lo * 1.2);
-        // An average leaves out its best and its worst: they are written as competitions do, once they are of one session.
-        let counted = list.len() == n && list.iter().all(|s| s.session_id == list[0].session_id) && qbix_core::puzzles::round_format(&Self::context(ctx).event_id()) == "ao5";
+        // No room for it under a long scramble.
+        if room.height() < 62.0 || (list.is_empty() && row.is_empty()) { return None }
+        let (lo, hi) = list.iter().take(n).filter_map(|s| s.value()).fold((f64::MAX, 0.0f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        // How they compare: a tenth between the fastest and the slowest fills the room, less keeps them close.
+        let hi = hi.max(lo * 1.1);
+        // An average, of twelve or of five, leaves out its best and its worst: they are written as competitions do, once they
+        // are of one session.
+        let last_ones = &list[..list.len().min(if n == 12 { 12 } else { 5 })];
+        let counted = matches!(last_ones.len(), 5 | 12) && last_ones.iter().all(|s| s.session_id == list[0].session_id) && qbix_core::puzzles::round_format(&Self::context(ctx).event_id()) == "ao5";
         let out_of = |s: &Solve| counted && {
             let key = |s: &Solve| s.value().unwrap_or(f64::MAX);
             let by = |x: &&&Solve, y: &&&Solve| key(x).total_cmp(&key(y));
-            list.iter().min_by(by).is_some_and(|b| b.id == s.id) || list.iter().max_by(by).is_some_and(|w| w.id == s.id)
+            last_ones.iter().min_by(by).is_some_and(|b| b.id == s.id) || last_ones.iter().max_by(by).is_some_and(|w| w.id == s.id)
         };
         // Another page, or a window of another shape: they are there at once.
         let shape = (egui::Id::unique("steps-shape"), ui.ctx().viewport_rect().size());
@@ -1068,22 +1083,32 @@ impl Page {
         // Those that were not there come from past an end when all that were are on its other side, else rise where they are.
         let known: Vec<usize> = list.iter().enumerate().filter(|(_, s)| row.iter().any(|w| w.id == s.id && !w.gone)).map(|(i, _)| i).collect();
         let (first, last) = (known.first().copied().unwrap_or(list.len()), known.last().copied().unwrap_or(list.len()));
-        // And those that left go the way the ones left go from.
-        let kept: Vec<f32> = known.iter().filter_map(|&i| row.iter().find(|w| w.id == list[i].id)).map(|w| w.at.target).collect();
+        // And those that left go the way the ones left go from; one from among them sinks into the line they make.
+        let kept: Vec<(f32, f32)> = known.iter().filter_map(|&i| row.iter().find(|w| w.id == list[i].id)).map(|w| (w.at.target, w.tall.target)).collect();
         for w in row.iter_mut().filter(|w| !w.gone && !list.iter().any(|s| s.id == w.id)) {
             w.gone = true;
-            if kept.iter().all(|k| *k < w.at.target) { w.at.to(n as f32) } else if kept.iter().all(|k| *k > w.at.target) { w.at.to(-1.0) } else { w.tall.to(0.0) }
+            let (newer, older) = (kept.iter().rev().find(|k| k.0 < w.at.target), kept.iter().find(|k| k.0 > w.at.target));
+            match (newer, older) {
+                (Some(a), Some(b)) => { w.at.to(w.at.target - 0.5); w.tall.to((a.1 + b.1) / 2.0) }
+                (_, None) => w.at.to((n + 3) as f32),
+                (None, _) => w.at.to(-1.0),
+            }
         }
+        // Without a time to tell them against, all that did not finish are at the same low place.
+        let unfinished = if lo < f64::MAX { 1.0 } else { LOW };
+        let height_of = |s: &Solve| s.value().map_or(unfinished, |v| LOW + (1.0 - LOW) * ((v - lo) / (hi - lo).max(1.0)).clamp(-0.2, 1.0) as f32);
+        // One coming from the right is level with the last there was: the curve bends as it comes, and never jumps.
+        let level = row.iter().filter(|w| !w.gone || w.at.target < 0.0).min_by(|a, b| a.at.value.total_cmp(&b.at.value)).map(|w| w.tall.value);
         for (i, s) in list.iter().enumerate() {
-            let tall = s.value().map_or(1.0, |v| 0.34 + 0.66 * ((v - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0) as f32);
+            let tall = height_of(s);
             let time = fmt_solve_of(s);
             let label = if out_of(s) { format!("({time})") } else { time };
             let place = i as f32;
             let w = match row.iter_mut().position(|w| w.id == s.id) {
                 Some(j) => &mut row[j],
                 None => {
-                    let (at, from) = if fresh { (place, tall) } else if i < first { (place - first as f32, tall * 0.15) } else if i > last { (place + (list.len() - 1 - last) as f32, tall) } else { (place, 0.0) };
-                    row.push(Step { id: s.id, label: String::new(), at: Spring::smooth(at), tall: Spring::smooth(from), gone: false });
+                    let (at, from) = if fresh { (place, tall) } else if i < first { (place - first as f32, level.unwrap_or(0.0)) } else if i > last { (place + (list.len() - 1 - last) as f32, tall) } else { (place, tall) };
+                    row.push(Step { id: s.id, label: String::new(), at: Spring::smooth(at), tall: Spring::smooth(from), under: Spring::smooth(-1.0), gone: false });
                     row.last_mut().unwrap()
                 }
             };
@@ -1093,31 +1118,49 @@ impl Page {
             w.tall.to(tall);
         }
         let dt = ui.input(|i| i.stable_dt).min(1.0 / 20.0);
-        if row.iter_mut().fold(false, |moving, w| w.at.step(dt) | w.tall.step(dt) | moving) { ui.ctx().request_repaint() }
+        if row.iter_mut().fold(false, |moving, w| w.at.step(dt) | w.tall.step(dt) | w.under.step(dt) | moving) { ui.ctx().request_repaint() }
         row.retain(|w| !w.gone || !(w.at.settled() && w.tall.settled()));
         // A scramble of more lines leaves them less room.
         let key = egui::Id::unique("steps-room");
         if fresh { ui.data_mut(|d| { d.remove::<Spring>(key); }) }
-        let height = room.height() - crate::shape::lift();
-        let height = kit::glide(ui.ctx(), key, height, Some(height), Spring::smooth) * self.risen.get();
+        // What is written over the highest has its place too.
+        let height = (room.height() - size - 14.0).max(20.0);
+        let risen = self.risen.get();
+        // It swells once the colour has passed the digits, and lies down before it goes back over them.
+        let swell = ((risen - 0.8) * 5.0).clamp(0.0, 1.0);
+        let swell = swell * swell * (3.0 - 2.0 * swell);
+        let height = kit::glide(ui.ctx(), key, height, Some(height), Spring::smooth) * swell;
         if height < 1.0 { return None }
-        let (floor, p) = (block::edge(), block::painter(ui));
+        let (window, floor, p) = (ui.ctx().viewport_rect(), block::edge(), block::painter(ui));
+        // The first and the last keep room for what is written of them.
+        let ends = (room.left() + size * 2.0, room.right() - size * 2.4);
+        let of = egui::Id::unique("steps-of");
+        if fresh { ui.data_mut(|d| { d.remove::<Spring>(of); }) }
+        let each = (ends.1 - ends.0) / (kit::glide(ui.ctx(), of, n as f32, Some(n as f32), Spring::smooth) - 1.0).max(1.0);
+        // It stays a line to follow with the eyes: never steeper than that where the window is narrow.
+        let height = height.min((each * STEEP * swell).max(height * 0.5));
+        row.sort_by(|a, b| b.at.value.total_cmp(&a.at.value));
+        let points = |tall: fn(&Step) -> f32, at: fn(&Step) -> f32| row.iter().map(|w| pos2(ends.1 - each * at(w), floor - height * tall(w).max(0.0))).collect::<Vec<_>>();
+        let now = points(|w| w.tall.value, |w| w.at.value);
+        let curve = Curve::through(now.iter().copied());
+        curve.fill(&p, window.x_range(), crate::curve::floor(), shade_of(1.0));
+        // Where each will be written once all of them are in their places.
+        let rest: Vec<usize> = (0..row.len()).filter(|&i| !row[i].gone).collect();
+        let aims = Curve::through({ let all = points(|w| w.tall.target, |w| w.at.target); rest.iter().map(move |&i| all[i]).collect::<Vec<_>>() });
         let mut over = None;
-        for w in row.iter() {
-            // From the right end: the newest; the one before last leaves past the left as it comes in.
-            let place = n as f32 - 1.0 - w.at.value;
-            if place <= -1.0 || place >= n as f32 { continue }
-            // From the ground's side to the full colour, what is written going with it.
-            let d = w.at.value.max(0.0);
-            let far = |d: f32| 0.52 - 0.34 * (d - 1.0).max(0.0) / (n - 2) as f32;
-            let k = if d < 1.0 { 1.0 + (far(1.0) - 1.0) * d } else { far(d) };
-            let r = places.bar(&p, place, floor - (height * w.tall.value).max(0.0) - crate::shape::lift() * self.risen.get(), floor, shade_of(k));
-            let on = mix(on_shade(1.0), on_shade(far(d.max(1.0))), d);
-            let size = (places.wide() * 0.2).clamp(13.0, 22.0);
-            let (label, shown) = kit::relay(ui.ctx(), egui::Id::unique(("step", w.id)), w.label.clone(), w.label.clone(), self.risen.get() < 0.02);
-            let a = shown * ((r.height() - 22.0) / 12.0).clamp(0.0, 1.0) * if label.starts_with('(') { 0.7 } else { 1.0 };
-            crate::press::label_at(&p, pos2(r.center().x, Row::head(r)), Align2::CENTER_CENTER, label, size, 600, fade(on, a));
-            if !w.gone && ui.input(|i| i.pointer.interact_pos().is_some_and(|q| r.contains(q))) { over = Some(w.id) }
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        for (k, &i) in rest.iter().enumerate() {
+            let (lean, under) = aims.beside(k);
+            let (w, at) = (&mut row[i], now[i]);
+            if w.under.value < 0.0 { w.under.set(under as u8 as f32) } else { w.under.to(under as u8 as f32) }
+            // Those past the window's side are not written.
+            let there = (w.at.value + 1.0).clamp(0.0, 1.0) * (n as f32 - w.at.value).clamp(0.0, 1.0);
+            let lit = (1.0 - w.at.value).clamp(0.0, 1.0);
+            let (label, shown) = kit::relay(ui.ctx(), egui::Id::unique(("step", w.id)), w.label.clone(), w.label.clone(), risen < 0.02);
+            let alpha = there * shown * swell * if label.starts_with('(') { 0.7 } else { 1.0 };
+            Tag { at, lean, under: w.under.value.clamp(0.0, 1.0), text: &label, size, lit, alpha, alone: false }.draw(&p, room);
+            if lit > 0.0 && w.at.value > -0.5 { crate::curve::ball(&p, at, lit * swell) }
+            if there > 0.5 && pointer.is_some_and(|q| (q.x - at.x).abs() < each / 2.0 && q.y > at.y - size - 24.0 && q.y < floor) { over = Some(w.id) }
         }
         over
     }
@@ -1146,7 +1189,7 @@ impl Page {
         })
     }
 
-    /// The averages, each a pebble; pressed, the session opens.
+    /// The averages; pressed, the session opens.
     fn averages(&self, ui: &mut Ui, ctx: &Ctx, rect: Rect, out: &mut Vec<Msg>) {
         let numbers = self.numbers(ctx);
         let r = ui.interact(rect, egui::Id::unique("averages"), Sense::click());

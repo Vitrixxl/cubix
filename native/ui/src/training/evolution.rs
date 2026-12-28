@@ -1,6 +1,7 @@
-//! What is trained, try after try: its last times as steps, as the timer shows its solves, and how far the one just made
+//! What is trained, try after try: its last times as a curve, as the timer shows its solves, and how far the one just made
 //! is from the one before.
 use super::*;
+use crate::curve::Curve;
 use qbix_core::time::change;
 use std::rc::Rc;
 
@@ -47,8 +48,8 @@ impl Page {
         (!ctx.phone && !Self::low(ctx) && room.right() - w - 40.0 - x >= 280.0).then(|| Rect::from_min_max(pos2(room.right() - w, edge + 24.0), pos2(room.right(), bottom)))
     }
 
-    /// The last tries as steps in `r`, the newest at the right in full, each its time and how far it is from the one
-    /// before; on the page's colour (`told`), what they come to is said over them.
+    /// The last tries as a curve in `r`, the newest at the right under a ball: the colour's own edge, or a line on it
+    /// (`told`), what they come to said over it.
     pub(super) fn evolution(&self, ui: &Ui, r: Rect, tries: &[Try], just: bool, told: bool, a: f32) {
         if a < 0.02 || tries.is_empty() { return }
         let p = if told { ui.painter().clone() } else { block::painter(ui) };
@@ -59,37 +60,34 @@ impl Page {
             let said = if tries.len() < 2 { qbix_core::i18n::plural(1, "{0} try", "{0} tries") } else { format!("{} · {}", tf("mean {0}", &[&fmt_time(qbix_core::time::mean(&values))]), tf("{0} attempts · best {1}", &[&tries.len(), &fmt_time(qbix_core::time::best(&values))])) };
             crate::press::label_at(&p, r.right_top(), egui::Align2::RIGHT_TOP, said, 14.0, 500, fade(ink3(), a));
             r.min.y += 28.0;
+            // It takes two to make a line.
+            if tries.len() < 2 { return }
         }
-        let n = (r.width() / if told { 88.0 } else { 72.0 }).floor().clamp(4.0, 12.0) as usize;
+        let size = if told || kit::phone() { 14.0 } else { 17.0 };
+        let n = (r.width() / if told { 72.0 } else { 62.0 }).floor().clamp(4.0, 12.0) as usize;
         let from = tries.len().saturating_sub(n);
         let (lo, hi) = tries[from..].iter().filter_map(|x| x.1).fold((f64::MAX, 0.0f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
         // How they compare: a fifth between the fastest and the slowest fills the room, less keeps them close.
         let hi = hi.max(lo * 1.2);
-        let wide = r.width() / n as f32;
-        for (i, (id, value)) in tries.iter().enumerate().skip(from) {
-            let age = tries.len() - 1 - i;
-            // The one just made stands up as it comes in.
-            let g = if age == 0 && just { kit::glide(ui.ctx(), egui::Id::unique(("evolution", *id, tries.len())), 0.2, Some(1.0), Spring::smooth) } else { 1.0 };
-            let share = value.map_or(1.0, |v| 0.4 + 0.6 * ((v - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0) as f32);
-            let tall = (r.height() * share).max(44.0) * g;
-            let right = r.right() - wide * age as f32;
-            // Over the colour's edge, not on it.
-            let foot = r.bottom() - if told { 0.0 } else { 12.0 };
-            let step = Rect::from_min_max(pos2(right - wide + 8.0, (r.bottom() - tall).min(foot - 44.0)), pos2(right, foot));
-            // From what they stand on to the full colour, the older the fainter.
-            let k = age as f32 / n as f32;
-            let (fill, ink) = match (told, age) {
-                (true, 0) => (acc(), on_acc()),
-                (true, _) => (mix(shade_of(1.0), ink(), 0.24 - 0.16 * k), ink()),
-                (false, 0) => (shade_of(1.0), on_shade(1.0)),
-                (false, _) => (shade_of(0.52 - 0.34 * k), on_shade(0.52 - 0.34 * k)),
-            };
-            crate::surface::fill(&p, step, step.width() / 2.0, fade(fill, a));
-            let by = since(&tries[..=i]).map(|(now, was)| change(now, was).0.replace(" s", ""));
-            let time = value.map_or_else(|| "DNF".into(), |v| fmt_time(Some(v)));
-            crate::press::label_at(&p, pos2(step.center().x, step.top() + 13.0), egui::Align2::CENTER_TOP, time, (wide * 0.2).clamp(13.0, 17.0), 600, fade(ink, a * g));
-            if let Some(by) = by { crate::press::label_at(&p, pos2(step.center().x, step.top() + 31.0), egui::Align2::CENTER_TOP, by, 12.0, 500, fade(ink, 0.8 * a * g)); }
-        }
+        // The one just made bends the line down, or up, from the one before.
+        let share = |v: Option<f64>| v.map_or(1.0, |v| ((v - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0) as f32);
+        let (last, before) = (tries.len() - 1, tries.len().checked_sub(2).map_or(0.0, |i| share(tries[i].1)));
+        let g = if just { kit::glide(ui.ctx(), egui::Id::unique(("evolution", tries[last].0, tries.len())), 0.0, Some(1.0), Spring::smooth) } else { 1.0 };
+        let (left, right) = (r.left() + size * 1.5 + if told { 0.0 } else { kit::margin() }, r.right() - size * 2.4 - if told { 0.0 } else { kit::margin() });
+        // Under the lowest there is room for what is said of it.
+        let (top, low) = (r.top() + size + 14.0, r.bottom() - if told { size + 18.0 } else { 10.0 });
+        let step = (right - left) / (n - 1) as f32;
+        let points: Vec<egui::Pos2> = (from..tries.len()).map(|i| {
+            let k = share(tries[i].1);
+            let k = if i == last { before + (k - before) * g } else { k };
+            pos2(right - step * (last - i) as f32, low - (low - top).max(0.0) * k)
+        }).collect();
+        let curve = Curve::through(points.iter().copied());
+        let at = points.len() - 1;
+        if told { curve.line(&p, egui::Rangef::new(points[0].x, points[at].x), 3.0, fade(mix(shade_of(1.0), ink(), 0.7), a)) } else { curve.fill(&p, r.x_range(), crate::curve::floor(), fade(shade_of(1.0), a)) }
+        let k = |i: usize| a * if i == at { g.clamp(0.0, 1.0) } else { 1.0 };
+        crate::curve::tell(&p, r.shrink2(vec2(if told { 0.0 } else { kit::margin() }, 0.0)), &curve, &points, at, size, told, |i| tries[from + i].1.map_or_else(|| "DNF".into(), |v| fmt_time(Some(v))), k);
+        if told { p.circle_filled(points[at], 7.0, fade(ink(), a)); } else { crate::curve::ball(&p, points[at], a) }
     }
 }
 

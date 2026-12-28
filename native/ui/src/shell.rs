@@ -402,7 +402,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
 
 /// What is under the controls from `top` down, while its colour changes: `tone` of the page's.
 fn strip(ui: &Ui, window: Rect, top: f32, tone: f32) {
-    ui.painter().rect_filled(Rect::from_min_max(pos2(window.left(), top), window.max + vec2(0.0, 2.0)), crate::shape::corners(block::corner(window, top), 0.0), shade_of(tone));
+    ui.painter().rect_filled(Rect::from_min_max(pos2(window.left(), top), window.max + vec2(0.0, 2.0)), 0.0, shade_of(tone));
 }
 
 /// Draws controls whose middle is at `y`: on what the page stands on there, or on `tone` of its colour while it changes.

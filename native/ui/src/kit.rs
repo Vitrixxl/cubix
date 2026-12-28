@@ -219,7 +219,7 @@ pub fn icon_label(ui: &mut Ui, g: char, size: f32, colour: Color) -> Response {
     response
 }
 
-/// Figures in pebbles `tall`, `per` across; the last line's as wide as they come.
+/// Figures in cells `tall`, `per` across; the last line's as wide as they come.
 pub fn figures(ui: &mut Ui, list: &[(String, String)], per: usize, tall: f32) {
     let gap = if phone() { 6.0 } else { 8.0 };
     column(ui, gap, |ui| for line in list.chunks(per) {
@@ -232,7 +232,7 @@ pub fn figures(ui: &mut Ui, list: &[(String, String)], per: usize, tall: f32) {
     });
 }
 
-/// Numbers three across, each in its pebble.
+/// Numbers three across.
 pub fn stats(ui: &mut Ui, list: Vec<(String, String)>) { figures(ui, &list, 3, 68.0) }
 
 /// The room around what scrolls in a second column, which lies on the ground as the first: its bar's at the right.
@@ -649,26 +649,20 @@ pub fn rule(ui: &mut Ui) {
     ui.painter().rect_filled(rect, 0.0, crate::theme::line());
 }
 
-/// Whether a figure's pebble is a large one, and the room at its sides.
-fn figure_pad(r: Rect) -> (bool, f32) { if r.height() >= 84.0 && r.width() >= 170.0 { (true, 16.0 + r.height() * 0.14) } else { (false, 10.0) } }
-
-/// How large a figure is written in the pebble `r`: smaller where a long one would not hold.
+/// How large a figure is written in its cell `r`: smaller where a long one would not hold.
 fn figure_size(ui: &Ui, r: Rect, value: &str) -> f32 {
-    let (large, pad) = figure_pad(r);
-    let size = (r.height() * if large { 0.36 } else { 0.33 }).clamp(17.0, 46.0);
-    size * ((r.width() - 2.0 * pad) / press::width(ui, value, size, 600).max(1.0)).min(1.0)
+    let size = (r.height() * 0.36).clamp(18.0, 46.0);
+    size * ((r.width() - 8.0) / press::width(ui, value, size, 600).max(1.0)).min(1.0)
 }
 
-/// A figure in a pebble, its name over it: in the middle of a small one, from the left of a large one.
+/// A figure, its name over it, from the left of its cell.
 pub fn figure(ui: &Ui, r: Rect, name: &str, value: &str, seen: f32) { figure_of(ui, r, name, value, figure_size(ui, r, value), seen) }
 
 fn figure_of(ui: &Ui, r: Rect, name: &str, value: &str, size: f32, seen: f32) {
-    crate::shape::pebble(ui.painter(), r, track());
-    let (large, pad) = figure_pad(r);
-    let small = (size * 0.4).clamp(12.5, 17.0);
-    let (x, side) = if large { (r.left() + pad, egui::Align2::LEFT_CENTER) } else { (r.center().x, egui::Align2::CENTER_CENTER) };
-    press::label_at(ui.painter(), egui::pos2(x, r.center().y - size * 0.56), side, name, small, 500, ink3());
-    press::label_at(ui.painter(), egui::pos2(x, r.center().y + small * 0.62), side, value, size, 600, fade(ink(), seen));
+    let small = (size * 0.4).clamp(13.0, 17.0);
+    let at = |y: f32| egui::pos2(r.left(), r.center().y + y);
+    press::label_at(ui.painter(), at(-size * 0.56), egui::Align2::LEFT_CENTER, name, small, 500, ink3());
+    press::label_at(ui.painter(), at(small * 0.62), egui::Align2::LEFT_CENTER, value, size, 600, fade(ink(), seen));
 }
 
 /// A horizontal bar filled to `ratio`.
@@ -962,7 +956,7 @@ pub fn band<R>(ui: &mut Ui, tone: usize, pad: f32, add: impl FnOnce(&mut Ui) -> 
     inner.inner
 }
 
-/// The page's colour across a `wide_scroll`, from side to side, round at its corners: what stands over it may melt in it.
+/// The page's colour across a `wide_scroll`, from side to side: what stands over it is one with it.
 pub fn shore<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let ground = ui.painter().add(egui::Shape::Noop);
     let inner = Frame::new().inner_margin(Margin::symmetric(margin() as i8, if phone() { 24 } else { 32 })).show(ui, |ui| {
@@ -970,8 +964,8 @@ pub fn shore<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         on_tone(0, || add(ui))
     });
     let (rect, seen) = (inner.response.rect, ui.clip_rect());
-    ui.painter().set(ground, egui::epaint::RectShape::filled(rect, crate::surface::radius(if phone() { 36.0 } else { 56.0 }), shade_of(1.0)));
-    // Going on under the controls, it is one with their colour: nothing shows between the two, whose corners are filled.
+    ui.painter().set(ground, egui::epaint::RectShape::filled(rect, 0.0, shade_of(1.0)));
+    // Going on under the controls, it is one with their colour: nothing shows between the two.
     let past = (rect.bottom() - seen.bottom()).clamp(0.0, 60.0);
     if past > 0.0 && rect.top() < seen.bottom() {
         let foot = Rect::from_min_max(egui::pos2(rect.left(), seen.bottom() - 1.0), egui::pos2(rect.right(), seen.bottom() + past));
