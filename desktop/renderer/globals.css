@@ -524,7 +524,7 @@ html.landing .fused-rides {
 @media (width >= 64rem) {
     html.landing .fused {
         --long: calc((var(--high) + var(--gap)) / var(--count) - var(--gap));
-        --out: clamp(290px, 35%, 460px);
+        --out: var(--beside, clamp(290px, 35%, 460px));
         --bend: min(var(--round), var(--long) / 2);
     }
     html.landing .fused-colour {

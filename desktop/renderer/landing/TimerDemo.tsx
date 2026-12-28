@@ -115,7 +115,10 @@ export function TimerDemo({ title, children }: { title: ReactNode; children: Rea
   };
 
   // Up to the time told, as they were then.
-  const upTo = solves.slice(0, last - at + 1).map(worth), average = (of: number) => fmtTime(upTo.length < of ? null : averageOf(upTo.slice(-of)));
+  const average = (of: number, back = at) => {
+    const upTo = solves.slice(0, last - back + 1).map(worth);
+    return fmtTime(upTo.length < of ? null : averageOf(upTo.slice(-of)));
+  };
   const figures = [["Ao5", average(5)], ["Ao12", average(12)], ["Best", fmtTime(best(solves.map(worth)))]] as const;
   const averages = (className: string) => (
     <dl className={cn("grid grid-cols-3 gap-x-3", className)}>
@@ -165,7 +168,7 @@ export function TimerDemo({ title, children }: { title: ReactNode; children: Rea
       {averages("fades px-(--side) pb-9 md:pb-12 lg:hidden")}
       <Fused
         box={box}
-        className="drains [--high:clamp(15rem,36svh,26rem)] [--big:min(calc((100vw_-_2*var(--side))/2.3),calc((var(--high)_-_62px_-_2*var(--pad))*1.2),17rem)] peer-focus-visible:[&_.held]:opacity-100 lg:[--high:clamp(19rem,calc(73svh_-_12rem),30rem)] lg:[--big:calc(var(--high)*0.42)]"
+        className="drains [--high:clamp(15rem,36svh,26rem)] [--big:min(calc((100vw_-_2*var(--side))/2.3),calc((var(--high)_-_62px_-_2*var(--pad))*1.2),17rem)] peer-focus-visible:[&_.held]:opacity-100 lg:[--high:clamp(19rem,calc(73svh_-_12rem),30rem)] lg:[--beside:calc(50%_-_var(--gap)/2)] lg:[--big:min(calc((50vw_-_3*var(--side))/2.35),calc(var(--high)*0.46))]"
         tabs={tabs.map((s, i) => ({
           id: s.id,
           at: i,
@@ -173,7 +176,11 @@ export function TimerDemo({ title, children }: { title: ReactNode; children: Rea
           face: (
             <>
               <span className="text-[0.95rem] font-semibold tracking-[-0.01em] sm:text-lg lg:pl-(--tab-side) lg:text-[1.6rem]">{written(s)}</span>
-              <span className="hidden pr-(--tab-side) text-base font-medium opacity-80 lg:block">{change(worth(s), worth(solves[last - i - 1]))}</span>
+              <span className="hidden text-base font-medium opacity-80 lg:block">{change(worth(s), worth(solves[last - i - 1]))}</span>
+              <span className="hidden items-baseline gap-2.5 pr-(--tab-side) text-lg font-semibold lg:flex">
+                <span className="text-base font-medium opacity-70">Ao5</span>
+                {average(5, i)}
+              </span>
             </>
           ),
         }))}
