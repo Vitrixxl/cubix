@@ -21,9 +21,10 @@ impl Curve {
         let mut at: Vec<Pos2> = vec![];
         for p in points { if at.last().is_none_or(|l| p.x - l.x > 0.5) { at.push(p) } }
         let step: Vec<f32> = at.windows(2).map(|w| (w[1].y - w[0].y) / (w[1].x - w[0].x)).collect();
-        // Flat at a crest, at a hollow and at its ends, else between the two slopes there, nearer the gentler.
+        // Flat at a crest, at a hollow and at its ends, else halfway between the two slopes there: as supple as it can be
+        // without going past its points.
         let slope = (0..at.len()).map(|i| match (i.checked_sub(1).and_then(|i| step.get(i)), step.get(i)) {
-            (Some(a), Some(b)) if a * b > 0.0 => 2.0 * a * b / (a + b),
+            (Some(a), Some(b)) if a * b > 0.0 => a.signum() * ((a + b).abs() / 2.0).min(3.0 * a.abs().min(b.abs())),
             _ => 0.0,
         }).collect();
         Self { at, slope }

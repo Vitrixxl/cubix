@@ -125,6 +125,11 @@ fn called(c: &Case, title: bool) -> String { if title { c.said() } else { said(c
 /// A case's set and group, or what else it is called.
 fn told(c: &Case) -> String { c.detail().map_or_else(|| format!("{} · {}", t(&c.set_label), t(&c.group)), |d| format!("{} · {}", said(d), t(&c.set_label))) }
 
+/// How large what else a case is called is written, from one of its lines to the next, and how much of the tile it leaves.
+const ALSO: f32 = 12.0;
+const LINES: f32 = 14.0;
+fn aside() -> f32 { if kit::phone() { 3.0 } else { 12.0 } }
+
 /// The most lines a case's name takes: over that, it is cut.
 const NAME: usize = 3;
 
@@ -140,52 +145,60 @@ fn rows_of(words: &[f32], room: f32) -> usize {
 }
 
 /// The words of a name in a grid, by how wide each is with its space, from the font alone: a set has hundreds of them.
-fn words_of(ui: &Ui, s: &str) -> Vec<f32> {
-    let font = egui::FontId::new(14.0, text(600));
+fn words_of(ui: &Ui, s: &str, size: f32, weight: u16) -> Vec<f32> {
+    let font = egui::FontId::new(size, text(weight));
     s.split_inclusive(' ').map(|w| ui.fonts_mut(|f| w.chars().map(|c| f.glyph_width(&font, c)).sum())).collect()
 }
 
-/// A group of cases to lay out: whether a line is kept under their names for what else one is called, the words of the
-/// names too long for the narrowest tile (how wide each is), and the room the group's own name takes.
+/// A group of cases to lay out: what else each is called, under its name, and the names too long for the narrowest tile (how
+/// wide each of their words is), and the room the group's own name takes.
 struct Group {
     name: String,
     cases: Vec<&'static Case>,
-    named: bool,
+    also: Vec<Vec<f32>>,
     long: Vec<Vec<f32>>,
     wide: f32,
 }
 
 impl Group {
     fn new(ui: &Ui, name: String, cases: Vec<&'static Case>, title: bool) -> Self {
-        let named = cases.iter().any(|c| c.named());
+        // Kept for all of them once one is called anything else than its name says.
+        let also = if cases.iter().any(|c| c.named()) { cases.iter().filter_map(|c| c.detail()).map(|d| words_of(ui, &said(d), ALSO, 500)).collect() } else { vec![] };
         let count = tf("{0} of {1}", &[&cases.len(), &cases.len()]);
         let wide = width_of(ui, &name, 16.0) + 20.0 + width_of(ui, count, 15.0);
-        let long = cases.iter().map(|c| called(c, title)).filter(|s| s.chars().count() > 4).map(|s| words_of(ui, &s)).filter(|w| w.iter().sum::<f32>() > 36.0).collect();
-        Self { name, cases, named, long, wide }
+        let long = cases.iter().map(|c| called(c, title)).filter(|s| s.chars().count() > 4).map(|s| words_of(ui, &s, 14.0, 600)).filter(|w| w.iter().sum::<f32>() > 36.0).collect();
+        Self { name, cases, also, long, wide }
     }
 
     /// How many lines its cases' names take under tiles this wide.
     fn rows(&self, w: f32) -> usize { self.long.iter().map(|words| rows_of(words, w - 16.0)).max().unwrap_or(1).min(NAME + 1) }
+
+    /// How many lines what else they are called takes there: none, one or two.
+    fn also(&self, w: f32) -> usize { self.also.iter().map(|words| rows_of(words, w - aside())).max().unwrap_or(0).min(2) }
+
+    fn said(&self, w: f32) -> Said { Said { rows: self.rows(w).min(NAME), also: self.also(w) } }
 }
 
 struct Tile {
     case: &'static Case,
     rect: Rect,
     said: Said,
-    /// How wide its name can be, its lines as even as they can, and what else it is called.
+    /// How wide its name can be, its lines as even as they can.
     name: f32,
-    room: f32,
 }
 
-/// What a line of a grid keeps under its pictures: the lines its cases' names take, and one for what else they are called.
+/// What a line of a grid keeps under its pictures: the lines its cases' names take, then those of what else they are called.
 #[derive(Clone, Copy)]
 struct Said {
     rows: usize,
-    named: bool,
+    also: usize,
 }
 
 impl Said {
-    fn tall(self) -> f32 { 24.0 + 18.0 * (self.rows - 1) as f32 + if self.named { 18.0 } else { 0.0 } }
+    fn tall(self) -> f32 { 24.0 + 18.0 * (self.rows - 1) as f32 + if self.also > 0 { 18.0 + LINES * (self.also - 1) as f32 } else { 0.0 } }
+
+    /// Enough for both.
+    fn with(self, other: Self) -> Self { Self { rows: self.rows.max(other.rows), also: self.also.max(other.also) } }
 }
 
 /// A group's name over its cases.
@@ -243,19 +256,15 @@ impl Plan {
             let mut from = 0;
             for (i, &cols) in line.cols.iter().enumerate() {
                 let Some(g) = groups.next() else { break };
-                // What else a case is called may go over the ends of its tile, as far as what is at its sides leaves it.
-                let wide: Vec<f32> = if line.said.named { g.cases.iter().map(|c| c.detail().map_or(0.0, |d| width_of(ui, said(d), 12.0))).collect() } else { vec![] };
                 for (k, &case) in g.cases.iter().enumerate() {
                     let at = pos2(column(from + k % cols), y + bands_h + (k / cols) as f32 * (tall + LINE));
-                    let beside = |k: Option<usize>| k.and_then(|k| wide.get(k)).copied().unwrap_or(w);
-                    let next = beside(k.checked_sub(1)).max(beside(Some(k + 1)));
                     let mut name = w;
                     if line.said.rows > 1 {
-                        let words = words_of(ui, &called(case, !ask.query.is_empty()));
+                        let words = words_of(ui, &called(case, !ask.query.is_empty()), 14.0, 600);
                         let rows = rows_of(&words, w - 16.0);
                         while rows > 1 && rows <= NAME && rows_of(&words, name - 20.0) == rows { name -= 4.0 }
                     }
-                    tiles.push(Tile { case, name, rect: Rect::from_min_size(at, vec2(w, tall)), said: line.said, room: (2.0 * step - next - 12.0).clamp(w - 4.0, w + 40.0) });
+                    tiles.push(Tile { case, name, rect: Rect::from_min_size(at, vec2(w, tall)), said: line.said });
                 }
                 // Its band as wide as its cases, to the page's margin at the end of the line.
                 let ends = column(from)..=(if i + 1 == line.cols.len() { room.x - side } else { column(from + cols) - NEXT });
@@ -302,14 +311,14 @@ impl Plan {
     fn lines(groups: &[Group], per: usize, room: f32) -> Vec<Line> {
         let (mut lines, mut from, w) = (vec![], 0, Self::wide(per, room));
         while from < groups.len() {
-            let mut line = Line { cols: vec![per], rows: groups[from].cases.len().div_ceil(per), said: Said { rows: groups[from].rows(w).min(NAME), named: groups[from].named } };
+            let mut line = Line { cols: vec![per], rows: groups[from].cases.len().div_ceil(per), said: groups[from].said(w) };
             if !kit::phone() && line.rows > 1 { line.cols = vec![groups[from].cases.len().div_ceil(line.rows)] }
             let mut to = from + 1;
             if !kit::phone() && line.rows == 1 {
                 if let Some(cols) = Self::fit(&groups[from..to], per, room) { line.cols = cols }
                 while to < groups.len() && let Some(cols) = Self::fit(&groups[from..=to], per, room) {
                     line.cols = cols;
-                    line.said = Said { rows: line.said.rows.max(groups[to].rows(w).min(NAME)), named: line.said.named || groups[to].named };
+                    line.said = line.said.with(groups[to].said(w));
                     to += 1;
                 }
             }
@@ -325,7 +334,7 @@ impl Plan {
     fn per(groups: &[Group], set: &str, room: egui::Vec2) -> usize {
         let names = |per: usize| groups.iter().map(|g| g.rows(Self::wide(per, room.x))).max().unwrap_or(1);
         if kit::phone() {
-            let most = if groups.iter().any(|g| g.named) || catalog().cases_of_set(set).any(|c| !crate::cube3d::top_view(&c.stage)) { 4 } else { 5 };
+            let most = if groups.iter().any(|g| !g.also.is_empty()) || catalog().cases_of_set(set).any(|c| !crate::cube3d::top_view(&c.stage)) { 4 } else { 5 };
             return (2..=most).rev().find(|&per| names(per) <= 2).unwrap_or(2);
         }
         let score = |per: usize| {
@@ -835,9 +844,13 @@ impl Page {
         // A cube in 3D keeps a fifth of its square around it, a drawing from above none, another puzzle's a little.
         diagram::draw_case(ui, if crate::cube3d::top_view(&c.stage) { pic.shrink(size * 0.06) } else if c.size().is_some() { pic.expand(size * 0.05) } else { pic }, c);
         kit::case_lines(ui, &c.id, pos2(rect.center().x, pic.bottom() + 16.0), &called(c, title), tile.name, tile.said.rows, ctx.store.is_learned(&c.id));
-        if tile.said.named && let Some(d) = c.detail() {
-            let d = crate::press::galley1(ui, said(d), 12.0, 500, ink3(), tile.room);
-            ui.painter().galley(pos2(rect.center().x - d.size().x / 2.0, pic.bottom() + 13.0 + 18.0 * tile.said.rows as f32), d, egui::Color32::WHITE)
+        if tile.said.also > 0 && let Some(d) = c.detail() {
+            // Within its tile, on two lines where one would leave it.
+            let mut job = egui::text::LayoutJob::simple(said(d), egui::FontId::new(ALSO, text(500)), ink3().into(), rect.width() - aside());
+            (job.wrap.max_rows, job.halign) = (tile.said.also, Align::Center);
+            for section in &mut job.sections { section.format.line_height = Some(LINES) }
+            let d = ui.fonts_mut(|f| f.layout_job(job));
+            ui.painter().galley(pos2(rect.center().x, pic.bottom() + 13.0 + 18.0 * tile.said.rows as f32), d, egui::Color32::WHITE)
         }
     }
 

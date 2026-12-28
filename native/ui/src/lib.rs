@@ -1468,33 +1468,30 @@ mod tests {
         }
     }
 
-    /// A time on the timer's curve is a button: a finger that stays on it opens its solve, and starts nothing; beside it, one
-    /// that stays starts the timer.
+    /// The last times under the page are buttons: one pressed opens its solve and starts nothing, on a phone as on the
+    /// desktop; the curve over them is the timer's pad, as all the rest.
     #[test]
-    fn a_time_on_the_curve_is_a_button() {
-        let mut w = Window::new(Section::Timer, WIDE);
-        for ms in [12_000, 14_000, 11_000, 13_000] { let c = w.app.ctx.store.settings.context.clone(); w.app.ctx.store.add(None, &c, qbix_core::store::NewSolve { time_ms: ms, ..Default::default() }); }
-        w.app.ctx.changed();
-        for _ in 0..90 { w.frame([]) }
-        let (mut opened, mut started) = (0, 0);
-        // Down the column of the last one, from under the scramble to the digits.
-        for y in (130..340).step_by(20) {
-            let at = pos2(w.size.x - 82.0, y as f32);
-            w.touch_at(at, true);
-            std::thread::sleep(Duration::from_millis(150));
-            for _ in 0..2 { w.frame([]) }
-            let holds = w.app.timing();
-            if holds { w.frame([Event::PointerGone]); started += 1; } else { w.touch_at(at, false); }
-            for _ in 0..40 { w.frame([]) }
-            assert!(!w.running());
-            if !holds {
-                assert!(w.app.timer.is_open(), "nothing opened at {y}");
-                opened += 1;
+    fn a_last_time_opens_its_solve() {
+        for size in [WIDE, vec2(392.0, 844.0)] {
+            let mut w = Window::new(Section::Timer, size);
+            let ids = [12_000, 14_000, 11_000].map(|ms| { let c = w.app.ctx.store.settings.context.clone(); w.app.ctx.store.add(None, &c, qbix_core::store::NewSolve { time_ms: ms, ..Default::default() }) });
+            w.app.ctx.changed();
+            for _ in 0..60 { w.frame([]) }
+            for (i, id) in ids.into_iter().rev().enumerate() {
+                let at = w.egui.read_response(egui::Id::unique(("last", id))).unwrap_or_else(|| panic!("no button for the time {i} from the last, at {size}")).rect;
+                assert!(at.height() >= 40.0 && at.width() >= 44.0, "{at}");
+                w.touch_at(at.center(), true);
+                w.frame([]);
+                assert!(!w.app.timing(), "pressed, it is a hold");
+                w.touch_at(at.center(), false);
+                for _ in 0..40 { w.frame([]) }
+                assert!(w.app.timer.is_open() && !w.running(), "the time {i} from the last, at {size}");
                 w.press(Key::Escape);
-                for _ in 0..60 { w.frame([]) }
+                for _ in 0..40 { w.frame([]) }
             }
+            w.touch_at(pos2(size.x / 2.0, size.y * 0.42), true);
+            assert!(w.app.timing(), "the curve is no pad at {size}");
         }
-        assert!(opened >= 2 && started >= 2, "{opened} opened, {started} started");
     }
 
     /// The timer, its inspection, the day's challenge and a training, each on its page: a mouse starts none of them, nor
