@@ -9,6 +9,7 @@ import { CubeStill } from "../renderer/landing/CubeStill";
 import { Landing } from "../renderer/landing/Landing";
 import { FAQ, FEATURES, LANDING_CHARACTERS, SITE } from "../renderer/landing/content";
 import { MIXES, contrast, theme } from "../renderer/landing/mixes";
+import { under } from "../renderer/landing/curve";
 import { landingDocument, llms, llmsFull, robots, sitemap, structuredData } from "../renderer/landing/document";
 import { applyAlg, colorOf, solved, type CubeState } from "../../src/shared/cube";
 import { INSPECTION, SCRAMBLE, SOLUTION, TURN_BACK, TURNS, loopScene, solveScene } from "../renderer/landing/solve";
@@ -118,12 +119,24 @@ describe("the landing page", () => {
       for (const { question } of FAQ) expect(words[question]).toBeTruthy();
       const files = await readdir(join(out, "build")), chunk = files.find((name) => /^fr-\w+\.js$/.test(name))!;
       expect(await readFile(join(out, "build", chunk), "utf8")).toContain(words[FAQ[0]!.question]!.slice(0, 12));
-      // desktop/scripts/subset-fonts.ts cuts Onest to these.
+      // desktop/scripts/subset-fonts.ts cuts Figtree to these.
       const shown = ["landing.html", ...["fr", "es", "it", "de"].map((id) => `${id}/index.html`)].map((name) => readFile(join(out, name), "utf8"));
       const text = (await Promise.all(shown)).map((html) => html.slice(html.indexOf("<body>")).replace(/<[^>]+>/g, "")).join("");
       expect([...new Set(text)].filter((c) => !LANDING_CHARACTERS.includes(c) && c >= " ")).toEqual([]);
     } finally {
       await rm(out, { recursive: true });
+    }
+  });
+
+  test("the curve goes through its points, and never past two of them", () => {
+    const path = under([[0, 40], [10, 90], [20, 60], [30, 62], [40, 10]], 50, 100);
+    expect(path).toStartWith("M0 40L0 40C");
+    expect(path).toEndWith("L50 10V100H0Z");
+    // Each piece's two handles stay between its ends.
+    let from = 40;
+    for (const [, a, b, to] of path.matchAll(/C[\d.]+ ([\d.]+) [\d.]+ ([\d.]+) [\d.]+ ([\d.]+)/g)) {
+      for (const y of [Number(a), Number(b)]) expect(y >= Math.min(from, Number(to)) && y <= Math.max(from, Number(to))).toBe(true);
+      from = Number(to);
     }
   });
 
@@ -133,8 +146,8 @@ describe("the landing page", () => {
         const c = theme(mix, dark), on = (ink: string, ground: string, least: number) => expect(`${mix.id} ${dark} ${ink}/${ground} ${contrast(c[ink]!, c[ground]!) >= least}`).toEndWith("true");
         for (const [ink, ground] of [["foreground", "background"], ["muted-foreground", "background"], ["deep", "colour"], ["on-colour-quiet", "colour"], ["primary-foreground", "primary"]]) on(ink!, ground!, 4.5);
         for (const i of [1, 2, 3]) on(`on-shade-${i}`, `shade-${i}`, 4.5);
-        // The stairs' words are large.
-        for (const i of [1, 2, 3, 4, 5]) on(`on-stair-${i}`, `stair-${i}`, 3);
+        // What is done of the day is written large.
+        on("on-stair-1", "stair-1", 3);
       }
   });
 });

@@ -1,7 +1,7 @@
 /**
  * The landing page at the site's root, in the native app's own look: two flat colours, a deep ground and the one that
  * stands on it, across the whole window; no card, no outline (html.landing in globals.css). Its title is its first
- * picture, the times from a first solve to a next record as stairs; its timer is the app's, to try; and it wears any of
+ * picture, the times from a first solve to a next record along a curve; its timer is the app's, to try; and it wears any of
  * the app's mixes of colours (mixes.ts). A ball goes down it with its reader (moves.tsx). It offers the app to download (native/package.sh builds it into the site's
  * download/ at each deployment) and shows it by its own screenshots (desktop/assets/landing).
  * The build renders it to HTML (desktop/web.ts), so search engines and language models read it whole without JavaScript.
@@ -18,6 +18,7 @@ import { Ball, Letters, Spot, burst, call, clamp, put, reduced, useMoves, useScr
 import { LanguagePicker } from "./LanguagePicker";
 import { TimerDemo } from "./TimerDemo";
 import { MIXES, slice, theme, type Mix } from "./mixes";
+import { under } from "./curve";
 import { EVENTS } from "../../../src/shared/puzzles";
 import { useLanguage } from "../language";
 import { language, locale, preferred, said, setLanguage, tr } from "../../../src/client/i18n";
@@ -51,7 +52,7 @@ const Title = ({ children, className = TITLE, end }: { children: string; classNa
   <h2 data-enter aria-label={children} className={className}><Letters end={end}>{children}</Letters></h2>
 );
 
-/** A part whose top edge is a flight of steps as it comes in, level once it is there (globals.css, `.rising`). */
+/** A part whose top edge is a slope as it comes in, level once it is there (globals.css, `.rising`). */
 function Rising({ children, className, ...rest }: React.ComponentProps<"section">) {
   const part = useRef<HTMLElement>(null);
   useScrub(part, ({ top }) => {
@@ -103,10 +104,12 @@ const CLIMB = [
   { time: "17.92", label: "OLL", high: 71 },
   { time: "", label: "Next PB", high: 86 },
 ];
-/** When the ball lands on each step as the page opens, in seconds, and when it lies still on the last. */
+/** Level over what is written of each, a slope from one to the next. */
+const WAY = under(CLIMB.flatMap(({ high }, i) => [-4.6, 4.6].map((side) => [((i + 0.5) * 100) / 6 + side, 100 - high] as const)), 100, 100);
+/** When the ball lands on each as the page opens, in seconds, and when it lies still on the last. */
 const LANDS = CLIMB.map((_, i) => 0.6 + i * 0.25), STILL = LANDS.at(-1)! + 0.7;
-/** The ball's way up the steps, one bounce on each: across on one element, up and down on the other, in shares of the
- * stairs' own size. Written in the page, so it plays before any script has come. */
+/** The ball's way up the curve, one bounce on each: across on one element, up and down on the other, in shares of the
+ * curve's own size. Written in the page, so it plays before any script has come. */
 const OPENING = (() => {
   const when = (t: number) => `${((t / STILL) * 100).toFixed(2)}%`, last = LANDS.length - 1;
   const across = LANDS.map((t, i) => `${when(t)}{translate:${((i + 0.5) * 100) / 6}cqw}`).join("");
@@ -123,15 +126,18 @@ function Climb() {
   return (
     <div aria-hidden="true" className="climb pointer-events-none relative flex h-full items-end">
       <style>{OPENING}</style>
+      <div className="tide absolute inset-0">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 size-full"><path d={WAY} /></svg>
+      </div>
       {CLIMB.map(({ time, label, high }, i) => {
         const last = i === CLIMB.length - 1;
         const step = (
           <div
             key={label}
             data-give
-            className={cn("stair pointer-events-auto", last ? "stair-last absolute right-0 bottom-0" : "relative -mr-px flex-1")}
-            style={{ height: last ? undefined : `${high}%`, "--i": i, "--lands": `${LANDS[i]}s`, "--high": `${high}%`, "--paint": last ? "var(--colour)" : `var(--stair-${i + 1})`, color: last ? "var(--deep)" : `var(--on-stair-${i + 1})` } as React.CSSProperties}
-            // The ball goes to the step pointed at, once the page has opened.
+            className={cn("stair pointer-events-auto text-(--deep)", last ? "stair-last absolute right-0 bottom-0" : "relative flex-1")}
+            style={{ height: last ? undefined : `${high}%`, "--i": i, "--lands": `${LANDS[i]}s`, "--high": `${high}%` } as React.CSSProperties}
+            // The ball goes to the time pointed at, once the page has opened.
             onPointerEnter={(e) => e.pointerType === "mouse" && performance.now() > opened.current && call(`climb-${i}`)}
             onPointerLeave={() => call(null)}
           >
@@ -148,15 +154,15 @@ function Climb() {
     </div>
   );
 }
-/** The page's top, held in the window while its last step grows over it all: what comes next is on that colour. */
+/** The page's top, held in the window while its colour rises over it all: what comes next is on it. */
 function Opening({ children }: { children: ReactNode }) {
   const track = useRef<HTMLElement>(null), pin = useRef<HTMLDivElement>(null);
   useScrub(track, (box) => {
-    const held = pin.current!, last = held.querySelector<HTMLElement>(".stair-last")!, top = Math.min(64, innerHeight - held.offsetHeight), way = box.height - held.offsetHeight;
+    const held = pin.current!, last = held.querySelector<HTMLElement>(".climb")!, top = Math.min(64, innerHeight - held.offsetHeight), way = box.height - held.offsetHeight;
     held.style.top = `${top}px`;
     put(last, "--under", `${64 - top}px`);
     put(last, "--p", (way > 1 ? clamp((top - box.top) / way / 0.9) : 0).toFixed(4));
-    put(last, "--over", `${last.parentElement!.parentElement!.offsetTop}px`);
+    put(last, "--over", `${last.parentElement!.offsetTop}px`);
   });
   return (
     <section ref={track} className="opening">
@@ -447,7 +453,7 @@ export function Landing() {
       </header>
 
       <main>
-        {/* The title over its own stairs, which stand on the colour the app is offered from. */}
+        {/* The title over its curve, the edge of the colour the app is offered from. */}
         <Opening>
           <div className="on-colour flex flex-wrap items-end justify-between gap-x-10 gap-y-6 px-(--side) pt-6 pb-8 md:pt-7 md:pb-9">
             <p className="w-full text-xl leading-snug font-medium text-pretty xl:text-2xl xl:tracking-[-0.01em]">{tr("The free speedcubing app: time your solves, learn the algorithms, drill what you learned.")}</p>

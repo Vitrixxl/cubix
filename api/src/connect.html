@@ -6,43 +6,41 @@
 <meta name="robots" content="noindex">
 <meta name="google" content="notranslate">
 <meta name="referrer" content="strict-origin">
-<meta name="theme-color" content="#101319">
+<meta name="theme-color" content="#1d1029">
 <title>Qbix</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 42 42'%3E%3Crect width='42' height='42' rx='10' fill='%23101319'/%3E%3Cg fill='%23f3f5fa'%3E%3Cpath d='M8 8h8v8H8zM17 8h8v8h-8zM8 17h8v8H8zM17 17h8v8h-8zM26 17h8v8h-8zM8 26h8v8H8zM17 26h8v8h-8zM26 26h8v8h-8z'/%3E%3C/g%3E%3Cpath fill='%232f62e8' d='M26 8h8v8h-8z'/%3E%3C/svg%3E">
-<link rel="preload" href="/connect/onest.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 42 42'%3E%3Crect width='42' height='42' rx='10' fill='%231d1029'/%3E%3Cg fill='%23fbeff7'%3E%3Cpath d='M8 8h8v8H8zM17 8h8v8h-8zM8 17h8v8H8zM17 17h8v8h-8zM26 17h8v8h-8zM8 26h8v8H8zM17 26h8v8h-8zM26 26h8v8h-8z'/%3E%3C/g%3E%3Cpath fill='%232f62e8' d='M26 8h8v8h-8z'/%3E%3C/svg%3E">
+<link rel="preload" href="/connect/figtree.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 /* The app's sign-in page, in the app's look: a ground, one colour that stands on it, everything a pebble. The app gives its
    own two (`look`); without them, its first mix by the hour. */
-@font-face{font-family:Onest;src:url(/connect/onest.woff2) format("woff2");font-weight:500 600;font-display:swap}
-:root{--ground:#101319;--ink:#f3f5fa;--colour:#2f62e8;--on:#fff;--pad:24px;--gap:8px;--round:36px;color-scheme:dark}
-@media (prefers-color-scheme:light){:root{--ground:#f4f6fa;--ink:#151a24;color-scheme:light}}
-@media (min-width:700px){:root{--pad:40px;--gap:14px;--round:56px}}
+@font-face{font-family:Figtree;src:url(/connect/figtree.woff2) format("woff2");font-weight:500 600;font-display:swap}
+:root{--ground:#1d1029;--ink:#fbeff7;--colour:#ff7448;--on:#2a0d08;--pad:24px;color-scheme:dark}
+@media (prefers-color-scheme:light){:root{--ground:#fdf4f0;--ink:#26122e;color-scheme:light}}
+@media (min-width:700px){:root{--pad:40px;}}
 *{box-sizing:border-box;margin:0}
 html{background:var(--ground)}
-body{height:100dvh;min-height:560px;display:grid;grid-template-rows:minmax(0,1fr) auto;overflow:hidden auto;background:var(--ground);color:var(--ink);font:500 16px/1.4 Onest,system-ui,sans-serif;-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
+body{height:100dvh;min-height:560px;display:grid;grid-template-rows:minmax(0,1fr) auto;overflow:hidden auto;background:var(--ground);color:var(--ink);font:500 16px/1.4 Figtree,system-ui,sans-serif;-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
 [hidden]{display:none!important}
 
-/* The ground: the mark, then steps that go up to the colour, a ball on the one reached. */
+/* The ground: the mark, then the colour's edge, a curve that goes up in five waves, a ball on the one reached. */
 .sky{position:relative;min-height:0;overflow:hidden}
 .brand{position:absolute;left:var(--pad);top:calc(var(--pad) + env(safe-area-inset-top));display:flex;align-items:center;gap:12px;font-weight:600;font-size:22px;letter-spacing:-.01em}
 .mark{display:grid;grid-template-columns:repeat(3,8px);gap:2.5px}
 .mark i{width:8px;height:8px;border-radius:2.2px;background:var(--ink);animation:tile .5s cubic-bezier(.2,1.5,.4,1) backwards;animation-delay:calc(var(--n)*45ms)}
 .mark i:nth-child(3){background:var(--colour)}
-.steps{position:absolute;inset:96px 0 0 var(--pad);display:flex;align-items:flex-end;gap:var(--gap)}
-.steps i{flex:1;height:calc(var(--h)*1%);margin-bottom:calc(var(--gap) + 6px);border-radius:min(64px,50vw);background:color-mix(in oklab,var(--colour) calc(var(--k)*1%),var(--ground));transform-origin:bottom;animation:rise .8s cubic-bezier(.16,1,.3,1) backwards;animation-delay:calc(var(--n)*70ms + .1s)}
-/* The last one is one with the colour: down into it, hollow where they meet. */
-.steps i:last-child{flex:1.2;position:relative;margin-bottom:0;height:calc(var(--h)*1% + var(--gap) + 6px);border-radius:min(64px,50vw) min(64px,50vw) 0 0;background:var(--colour)}
-.steps i:last-child::before{content:"";position:absolute;right:100%;bottom:0;width:var(--round);height:var(--round);background:radial-gradient(circle at 0 0,transparent calc(var(--round) - .5px),var(--colour) var(--round));transform-origin:100% 100%;animation:hollow .5s cubic-bezier(.16,1,.3,1) .42s backwards}
+.steps{position:absolute;inset:96px 0 0;display:flex;align-items:flex-end}
+.steps i{flex:1;height:calc(var(--h)*1%)}
+.curve{position:absolute;left:0;top:96px;width:100%;height:calc(100% - 95px);fill:var(--colour);transform-origin:bottom;animation:rise .8s cubic-bezier(.2,1.25,.4,1) backwards}
 .ball{position:absolute;left:0;top:0;width:20px;height:20px;border-radius:50%;background:var(--ink);opacity:0}
 
 /* The colour: what is yours. */
-main{position:relative;padding:32px var(--pad) calc(28px + env(safe-area-inset-bottom));background:var(--colour);color:var(--on);border-radius:var(--round) 0 0 0;display:grid;align-content:center;justify-items:center}
+main{position:relative;padding:32px var(--pad) calc(28px + env(safe-area-inset-bottom));background:var(--colour);color:var(--on);display:grid;align-content:center;justify-items:center}
 .in{width:100%;max-width:440px;display:grid;gap:22px}
 h1{font-size:clamp(32px,9vw,44px);font-weight:600;letter-spacing:-.03em;line-height:1.05;text-wrap:balance}
 .quiet{color:color-mix(in oklab,var(--on) 74%,var(--colour))}
 .words{display:grid;gap:8px}
 .ways{display:grid;gap:10px}
-.way{position:relative;display:flex;align-items:center;justify-content:center;gap:12px;width:100%;height:56px;padding:0 22px;border:0;border-radius:28px;background:var(--fill);color:var(--text);font:600 16px/1 Onest,system-ui,sans-serif;cursor:pointer;transition:transform .18s cubic-bezier(.2,1.4,.4,1),background-color .15s}
+.way{position:relative;display:flex;align-items:center;justify-content:center;gap:12px;width:100%;height:56px;padding:0 22px;border:0;border-radius:28px;background:var(--fill);color:var(--text);font:600 16px/1 Figtree,system-ui,sans-serif;cursor:pointer;transition:transform .18s cubic-bezier(.2,1.4,.4,1),background-color .15s}
 .way{--fill:color-mix(in oklab,var(--on) 14%,var(--colour));--text:var(--on)}
 .way:hover{background:color-mix(in oklab,var(--on) 22%,var(--colour))}
 .way:active{transform:scale(.97)}
@@ -58,7 +56,7 @@ h1{font-size:clamp(32px,9vw,44px);font-weight:600;letter-spacing:-.03em;line-hei
 .google.there>div{opacity:1}
 form{display:grid;grid-template-columns:1fr auto;gap:10px}
 form .way{width:auto}
-input{height:56px;min-width:0;padding:0 22px;border:0;border-radius:28px;background:color-mix(in oklab,var(--on) 10%,var(--colour));color:var(--on);font:500 16px Onest,system-ui,sans-serif}
+input{height:56px;min-width:0;padding:0 22px;border:0;border-radius:28px;background:color-mix(in oklab,var(--on) 10%,var(--colour));color:var(--on);font:500 16px Figtree,system-ui,sans-serif}
 input::placeholder{color:color-mix(in oklab,var(--on) 66%,var(--colour));opacity:1}
 #act{display:grid;align-content:center}
 .note{font-size:14px}
@@ -66,10 +64,8 @@ input::placeholder{color:color-mix(in oklab,var(--on) 66%,var(--colour));opacity
 .spin{width:22px;height:22px;border-radius:50%;border:3px solid color-mix(in oklab,currentColor 30%,transparent);border-top-color:currentColor;animation:turn .8s linear infinite}
 
 /* Signed in: the colour takes the whole page. */
-main{transition:border-radius .5s}
 body{transition:grid-template-rows .7s cubic-bezier(.16,1,.3,1)}
 .done body{grid-template-rows:minmax(0,0fr) 1fr}
-.done main{border-radius:0}
 .done .in{justify-items:center;text-align:center;gap:26px}
 .seal{width:112px;height:112px;border-radius:50%;background:var(--on);color:var(--colour);display:grid;place-items:center;animation:seal .6s .15s cubic-bezier(.2,1.5,.4,1) backwards}
 .seal svg{width:56px;height:56px}
@@ -77,20 +73,20 @@ body{transition:grid-template-rows .7s cubic-bezier(.16,1,.3,1)}
 .done .words{animation:come .4s .45s backwards}
 
 @keyframes tile{from{opacity:0;transform:translateY(-10px) scale(.4)}}
-@keyframes rise{from{height:0}}
-@keyframes hollow{from{transform:scale(0)}}
+@keyframes rise{from{transform:scaleY(0)}}
 @keyframes come{from{opacity:0;transform:translateY(10px)}}
 @keyframes seal{from{opacity:0;transform:scale(.3)}}
 @keyframes draw{from{stroke-dashoffset:30}}
 @keyframes turn{to{transform:rotate(1turn)}}
 @media (prefers-reduced-motion:reduce){*,::before{animation:none!important;transition:none!important}}
 /* A phone lying down, a small window: the words alone. */
-@media (max-height:600px){body{min-height:0;grid-template-rows:0 1fr}.sky{visibility:hidden}main{border-radius:0}}
+@media (max-height:600px){body{min-height:0;grid-template-rows:0 1fr}.sky{visibility:hidden}}
 </style>
 </head>
 <body>
 <header class="sky" aria-hidden="true">
- <div class="steps" id="steps"><i style="--n:0;--h:26;--k:20"></i><i style="--n:1;--h:40;--k:30"></i><i style="--n:2;--h:54;--k:42"></i><i style="--n:3;--h:69;--k:58"></i><i style="--n:4;--h:86"></i></div>
+ <svg class="curve" viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M0 76H4.5H15.5C18.5 76 21.5 62 24.5 62H35.5C38.5 62 41.5 48 44.5 48H55.5C58.5 48 61.5 33 64.5 33H75.5C78.5 33 81.5 16 84.5 16H95.5H100V100H0Z"/></svg>
+ <div class="steps" id="steps"><i style="--h:24"></i><i style="--h:38"></i><i style="--h:52"></i><i style="--h:67"></i><i style="--h:84"></i></div>
  <b class="ball" id="ball"></b>
  <div class="brand"><span class="mark"><i style="--n:2"></i><i style="--n:1"></i><i style="--n:0"></i><i style="--n:3"></i><i style="--n:2"></i><i style="--n:1"></i><i style="--n:4"></i><i style="--n:3"></i><i style="--n:2"></i></span>Qbix</div>
 </header>
@@ -132,7 +128,7 @@ document.title=L.title;
 // A window of its own (the app opens one where it can) is no wider than what it shows.
 if(matchMedia('(display-mode:standalone)').matches&&history.length<2&&outerWidth>620)resizeTo(480,780);
 
-// The ball: on the first step, hopping there while one waits, up them all once signed in.
+// The ball: on the first wave, hopping there while one waits, up them all once signed in.
 const ball=$('ball'),steps=[...$('steps').children],still=matchMedia('(prefers-reduced-motion:reduce)').matches;
 const on=i=>{const s=steps[i],b=s.getBoundingClientRect();return[b.left+b.width/2-10,b.top-24]};
 let at=0,waiting=false;

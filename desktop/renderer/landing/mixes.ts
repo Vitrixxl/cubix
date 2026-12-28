@@ -4,7 +4,7 @@
  */
 export interface Mix { id: string; name: string; deep: string; colour: string }
 export const MIXES: Mix[] = [
-  { id: "aubergine", name: "Aubergine", deep: "#2b1838", colour: "#ff9d78" },
+  { id: "ember", name: "Ember", deep: "#1d1029", colour: "#ff7448" },
   { id: "midnight", name: "Midnight", deep: "#10243f", colour: "#ffc65c" },
   { id: "fir", name: "Fir", deep: "#14332c", colour: "#f4b3c2" },
   { id: "slate", name: "Lilac", deep: "#1b2436", colour: "#c7b0ff" },
@@ -53,8 +53,8 @@ export function between(ground: string, colour: string, k: number): string {
   return k >= 0.2 ? at(k) : mix(ground, at(0.2), k / 0.2);
 }
 
-/** The steps from the ground to the colour, the nearest to the colour first; then those of the page's stairs, in order. */
-const SHADES = [0.45, 0.32, 0.2], STAIRS = [0.16, 0.26, 0.36, 0.46, 0.72];
+/** The steps from the ground to the colour, the nearest to the colour first; then that of what is done. */
+const SHADES = [0.45, 0.32, 0.2], STAIRS = [0.16];
 /** The page's variables for a mix, by night (`dark`) or by day: those of its components, then its own (globals.css html.landing). */
 export function theme({ deep, colour }: Mix, dark: boolean): Record<string, string> {
   const pale = mix("#ffffff", colour, 0.13),

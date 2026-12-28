@@ -8,8 +8,8 @@
 
 /* The web app's face: Bricolage Grotesque, one variable font (weights 200 to 800). */
 @font-face { font-family: "Bricolage Grotesque"; src: url("../assets/fonts/BricolageGrotesque.woff2") format("woff2"); font-weight: 200 800; font-stretch: 75% 100%; font-display: swap; }
-/* The landing page's face, the native app's: Onest, one variable font (weights 400 to 600). */
-@font-face { font-family: Onest; src: url("../assets/fonts/Onest.woff2") format("woff2"); font-weight: 400 600; font-display: swap; }
+/* The landing page's face, the native app's: Figtree, one variable font (weights 400 to 600). */
+@font-face { font-family: Figtree; src: url("../assets/fonts/Figtree.woff2") format("woff2"); font-weight: 400 600; font-display: swap; }
 @font-face { font-family: Geist; src: url("../assets/fonts/Geist-Regular.woff2"); font-weight: 400; font-display: swap; }
 @font-face { font-family: Geist; src: url("../assets/fonts/Geist-Medium.woff2"); font-weight: 500; font-display: swap; }
 @font-face { font-family: Geist; src: url("../assets/fonts/Geist-SemiBold.woff2"); font-weight: 600; font-display: swap; }
@@ -313,7 +313,7 @@ html.landing {
     scroll-behavior: smooth;
 }
 /* The landing page wears the native app's look (native/ui/src/theme.rs, block.rs): two flat colours and the shades between
-   them (landing/mixes.ts), no card, no outline, no shadow; Onest. */
+   them (landing/mixes.ts), no card, no outline, no shadow; Figtree. What rises on it is a curve. */
 html.landing {
     /* What settles: a colour's edge, a band filling. */
     --settle: cubic-bezier(0.3, 1.2, 0.45, 1);
@@ -321,7 +321,7 @@ html.landing {
 html.landing body {
     background: var(--background);
     color: var(--foreground);
-    font-family: Onest, system-ui, sans-serif;
+    font-family: Figtree, system-ui, sans-serif;
     transition: background-color 0.35s, color 0.35s;
 }
 /* A part on the colour: what is in it is written and pressed in the deep one. */
@@ -394,12 +394,26 @@ html.landing .ball {
 html.landing .climb {
     container-type: size;
 }
-html.landing .stair {
-    background: var(--paint);
-    /* It goes on under the ground it stands on, for when it jumps. */
-    box-shadow: 0 2rem 0 var(--paint);
+/* The curve under the title, which rises over the page's top as it is scrolled (--p; --over, what stands above it), all of
+   its colour under it. */
+html.landing .tide {
+    transform: translateY(calc(var(--p, 0) * (-100% - var(--over, 0px))));
 }
-/* The last step, which grows over the page's top as it is scrolled (--p; --over, what stands above the stairs). */
+html.landing .tide::after {
+    content: "";
+    position: absolute;
+    inset: calc(100% - 2px) 0 auto;
+    height: 200svh;
+    background: var(--colour);
+}
+html.landing .tide path,
+html.landing .swell path {
+    fill: var(--colour);
+}
+html.landing .swell path {
+    transition: d 0.6s var(--settle);
+}
+/* What is said of the last time, which goes to the middle of the colour as it rises. */
 html.landing .stair-last {
     left: calc(83.334% * (1 - var(--p, 0)));
     top: calc((100% - var(--high)) * (1 - var(--p, 0)) - var(--over, 0px) * var(--p, 0));
@@ -411,6 +425,10 @@ html.landing .stair-last .stair-words {
     top: calc(var(--p, 0) * (50% + var(--under, 0px) / 2));
     transform: translateY(calc(var(--p, 0) * -50%));
 }
+/* The times before it go meanwhile. */
+html.landing .stair:not(.stair-last) .stair-words {
+    opacity: calc(1 - var(--p, 0) * 5);
+}
 html.landing .stair-next {
     font-size: calc(clamp(0.85rem, 1.9vw, 1.75rem) * (1 - var(--p, 0)) + min(13vw, 24svh) * var(--p, 0));
 }
@@ -418,21 +436,24 @@ html.landing .climber {
     display: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-    /* The page opens: the title stands up letter by letter as the ball climbs the steps, each up just before it lands
-       (--lands) and giving under it. */
+    /* The page opens: the curve swells, the title stands up letter by letter as the ball bounces along it (--lands). */
     html.landing {
         --spring: cubic-bezier(0.3, 1.7, 0.5, 1);
     }
     html.landing h1 .letter {
         animation: stand 0.6s var(--spring) both calc(var(--i) * 32ms + 0.1s);
     }
+    html.landing .tide svg {
+        transform-origin: bottom;
+        animation: swell 0.8s cubic-bezier(0.2, 1.25, 0.4, 1) both;
+    }
     html.landing .stair {
-        animation: step-in 0.55s var(--settle) both calc(var(--lands) - 0.5s), step-give 0.45s ease-out calc(var(--lands) - 0.02s);
+        animation: step-give 0.45s ease-out calc(var(--lands) - 0.02s);
     }
     html.landing .stair-words {
         animation: words-in 0.3s ease-out both var(--lands);
     }
-    /* What rises from below the stairs is not seen there. */
+    /* What rises from below the curve is not seen there. */
     html.landing .climb {
         clip-path: inset(-100vh 0 0);
     }
@@ -487,11 +508,8 @@ html.landing .climber {
         transform-origin: bottom;
         animation: stand 0.5s var(--spring) both;
     }
-    html.moves .grows {
-        animation: grow 0.55s var(--settle) both;
-    }
     html.landing .rising {
-        clip-path: polygon(0% calc(var(--rise) * 40svh), 16.67% calc(var(--rise) * 40svh), 16.67% calc(var(--rise) * 32svh), 33.33% calc(var(--rise) * 32svh), 33.33% calc(var(--rise) * 24svh), 50% calc(var(--rise) * 24svh), 50% calc(var(--rise) * 16svh), 66.67% calc(var(--rise) * 16svh), 66.67% calc(var(--rise) * 8svh), 83.33% calc(var(--rise) * 8svh), 83.33% 0, 100% 0, 100% 100%, 0 100%);
+        clip-path: polygon(0.00% calc(var(--rise) * 40.00svh), 4.17% calc(var(--rise) * 39.80svh), 8.33% calc(var(--rise) * 39.21svh), 12.50% calc(var(--rise) * 38.28svh), 16.67% calc(var(--rise) * 37.04svh), 20.83% calc(var(--rise) * 35.52svh), 25.00% calc(var(--rise) * 33.75svh), 29.17% calc(var(--rise) * 31.78svh), 33.33% calc(var(--rise) * 29.63svh), 37.50% calc(var(--rise) * 27.34svh), 41.67% calc(var(--rise) * 24.95svh), 45.83% calc(var(--rise) * 22.49svh), 50.00% calc(var(--rise) * 20.00svh), 54.17% calc(var(--rise) * 17.51svh), 58.33% calc(var(--rise) * 15.05svh), 62.50% calc(var(--rise) * 12.66svh), 66.67% calc(var(--rise) * 10.37svh), 70.83% calc(var(--rise) * 8.22svh), 75.00% calc(var(--rise) * 6.25svh), 79.17% calc(var(--rise) * 4.48svh), 83.33% calc(var(--rise) * 2.96svh), 87.50% calc(var(--rise) * 1.72svh), 91.67% calc(var(--rise) * 0.79svh), 95.83% calc(var(--rise) * 0.20svh), 100.00% calc(var(--rise) * 0.00svh), 100% 100%, 0 100%);
     }
     /* The new colours spread over the old ones from where they were chosen (Landing.tsx, wear). */
     html.wearing :is(body, header, .on-colour) {
@@ -553,14 +571,9 @@ html.landing .climber {
         transform: scaleY(0);
     }
 }
-@keyframes grow {
+@keyframes swell {
     from {
-        height: 0;
-    }
-}
-@keyframes step-in {
-    from {
-        transform: translateY(101%);
+        transform: scaleY(0);
     }
 }
 @keyframes step-give {
