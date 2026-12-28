@@ -35,7 +35,11 @@ fn arc(centre: Pos2, r: f32, from: f32, by: f32) -> Vec<Pos2> {
 /// goes out of, the hollow is as round as the tab beside it and the `gap` between the two, so that what is left between them
 /// is as wide everywhere. Near an end of that side, the corner and the hollow share what is left of it, down to none where the
 /// tab is flush with the end.
-pub fn panel(painter: &Painter, rect: Rect, round: f32, tab: Option<Tab>, gap: f32, colour: Color) {
+pub fn panel(painter: &Painter, rect: Rect, round: f32, tab: Option<Tab>, gap: f32, colour: Color) { melted(painter, rect, round, tab, [tab.map_or(0.0, |t| t.round + gap); 2], colour) }
+
+/// The same where what stands on the two sides of the tab is not as round as it: how round each of its hollows is, the one
+/// before it first.
+pub fn melted(painter: &Painter, rect: Rect, round: f32, tab: Option<Tab>, hollows: [f32; 2], colour: Color) {
     let r = round.min(rect.height() / 2.0).min(rect.width() / 2.0);
     let ink: Color32 = colour.into();
     let Some(tab) = tab else {
@@ -47,10 +51,10 @@ pub fn panel(painter: &Painter, rect: Rect, round: f32, tab: Option<Tab>, gap: f
     let (from, to) = (tab.from.clamp(0.0, long), (tab.from + tab.size).clamp(0.0, long));
     let gone = 1.0 - (to - from) / tab.size.max(1.0);
     let own = tab.round.min(tab.size / 2.0).min(tab.out / 2.0);
-    let hollow = (tab.round + gap).min(tab.out - own).max(0.0);
+    let hollows = hollows.map(|h| h.min(tab.out - own).max(0.0));
     // What is left of the side before the tab, and after it, against what its corner and the hollow ask for.
-    let share = |left: f32| (left / (r + hollow).max(1.0)).clamp(0.0, 1.0);
-    let (a, b) = (share(from), share(long - to));
+    let share = |left: f32, hollow: f32| (left / (r + hollow).max(1.0)).clamp(0.0, 1.0);
+    let (a, b) = (share(from, hollows[0]), share(long - to, hollows[1]));
     let corner = |k: f32| (r * k.max(gone)).round() as u8;
     let whole = r.round() as u8;
     let corners = match tab.side {
@@ -72,7 +76,7 @@ pub fn panel(painter: &Painter, rect: Rect, round: f32, tab: Option<Tab>, gap: f
     };
     let mut mesh = Mesh::default();
     let feather = 1.0 / painter.ctx().pixels_per_point();
-    for ((at, way), k) in ends.into_iter().zip([a, b]) { if hollow * k > 1.0 { fillet(&mut mesh, at, way, hollow * k, feather, ink) } }
+    for ((at, way), r) in ends.into_iter().zip([hollows[0] * a, hollows[1] * b]) { if r > 1.0 { fillet(&mut mesh, at, way, r, feather, ink) } }
     painter.add(mesh);
 }
 
@@ -89,6 +93,18 @@ fn fillet(mesh: &mut Mesh, at: Pos2, way: Vec2, r: f32, feather: f32, colour: Co
     // From a little past the corner, under both sides.
     strip(mesh, &near, &vec![at - way; near.len()], colour, false);
     strip(mesh, &near, &far, colour, true);
+}
+
+/// A pebble of the row the panel's tab goes along: what is left of it past `clear`, the tab and the gap around it, so that it
+/// keeps as far from the tab as from its neighbours.
+pub fn beside(painter: &Painter, rect: Rect, round: f32, side: Side, clear: Rect, colour: Color) {
+    if !clear.is_positive() || !clear.intersects(rect) { return crate::surface::fill(painter, rect, round, colour) }
+    let clip = painter.clip_rect();
+    let parts = match side {
+        Side::Right => [clip.with_max_y(clear.top()), clip.with_min_y(clear.bottom())],
+        Side::Top => [clip.with_max_x(clear.left()), clip.with_min_x(clear.right())],
+    };
+    for part in parts { if part.intersects(rect) { crate::surface::fill(&painter.with_clip_rect(part), rect, round, colour) } }
 }
 
 /// Lets what goes on under the end of `room`, down to `end`, go out softly in `colour`.

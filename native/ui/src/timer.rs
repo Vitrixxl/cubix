@@ -1255,16 +1255,11 @@ impl Page {
         // The colour's own tab goes over the others, as far from what is left of them as they are from each other.
         let clear = tab.expand(gap - 0.5);
         let round = l.tab.y / 2.0;
-        let pebble = |r: Rect, c: Color| {
-            if !clear.is_positive() || !clear.intersects(r) { return crate::surface::fill(&all, r, round, c) }
-            let clip = all.clip_rect();
-            let parts = if l.beside { [clip.with_max_y(clear.top()), clip.with_min_y(clear.bottom())] } else { [clip.with_max_x(clear.left()), clip.with_min_x(clear.right())] };
-            for part in parts { if part.intersects(r) { crate::surface::fill(&all.with_clip_rect(part), r, round, c) } }
-        };
+        let pebble = |r: Rect, c: Color| crate::shape::beside(&all, r, round, if l.beside { block::Side::Right } else { block::Side::Top }, clear, c);
         // Brighter as they are newer.
         let shade = |at: f32| if mean.is_none() { 0.3 } else { 0.36 - 0.24 * (at / last.max(1.0)).clamp(0.0, 1.0) };
         let row = &mut *self.steps.borrow_mut();
-                let size = if l.beside { (l.tab.y * 0.33).clamp(17.0, 34.0) } else if kit::phone() { 16.0 } else { 18.0 };
+        let size = if l.beside { (l.tab.y * 0.33).clamp(17.0, 34.0) } else if kit::phone() { 16.0 } else { 18.0 };
         let side = if l.beside { round * 0.8 } else { 8.0 };
         // All as large as the longest lets them be.
         let long = row.iter().map(|w| crate::press::width(ui, &w.label, size, 600)).fold(1.0, f32::max);

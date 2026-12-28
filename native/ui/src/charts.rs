@@ -1,11 +1,11 @@
-//! The charts: a line of times, the days practised, how the times spread. Drawn where the `Ui` puts the next widget, as
+//! The charts: a line of times, the days practised, how the times spread, what stands in columns. Drawn where the `Ui` puts the next widget, as
 //! wide as it is. One whose times change goes from what it showed to what it shows; each says what is under the pointer
 //! or the finger.
-use crate::curve::Curve;
+use crate::block::{self, Side, Tab};
 use crate::spring::Spring;
 use crate::theme::*;
 use egui::epaint::{PathShape, PathStroke};
-use egui::{Align2, FontId, Id, Pos2, Rect, Sense, Ui, pos2, vec2};
+use egui::{Align2, FontId, Id, Painter, Pos2, Rangef, Rect, Sense, Ui, pos2, vec2};
 use std::sync::{Arc, Mutex};
 
 fn room(ui: &mut Ui, height: f32) -> Rect { ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover()).0 }
@@ -249,7 +249,7 @@ pub fn heat(ui: &mut Ui, days: &std::collections::HashMap<i64, usize>, today: i6
     tell(ui, id, told.map(|(rect, n, day)| (rect, format!("{} · {}", qbix_core::i18n::plural(n, "{0} solve", "{0} solves"), qbix_core::date::of_day(day)))));
 }
 
-/// Times in order, for the curve of how they spread and what is read off it.
+/// Times in order, for the chart of how they spread and what is read off it.
 #[derive(Default)]
 pub struct Spread {
     sorted: Vec<f64>,
@@ -270,12 +270,58 @@ impl Spread {
     pub fn ends(&self) -> (Option<f64>, Option<f64>) { (self.sorted.first().copied(), self.sorted.last().copied()) }
 }
 
-/// What it draws: how high the curve is over each slice of time.
+/// Columns side by side across `across`, as far from each other as things that belong together are, or as what they are
+/// wide lets them: round at their ends, each as tall as what it counts.
+#[derive(Clone, Copy)]
+pub struct Columns {
+    left: f32,
+    /// How wide each is, and what is left between two.
+    pub wide: f32,
+    pub gap: f32,
+    /// How round a tall one is.
+    round: f32,
+}
+
+impl Columns {
+    pub fn new(across: Rangef, n: usize) -> Self {
+        let n = n.max(1) as f32;
+        let gap = block::gap().min(across.span() / n * 0.34);
+        let wide = (across.span() + gap) / n - gap;
+        Self { left: across.min, wide, gap, round: crate::shape::round(wide).min(block::round()) }
+    }
+
+    /// From the left of one to the left of the next.
+    pub fn step(&self) -> f32 { self.wide + self.gap }
+
+    /// The one `i`, `tall` over `foot`.
+    pub fn at(&self, i: usize, tall: f32, foot: f32) -> Rect { Rect::from_min_max(pos2(self.left + self.step() * i as f32, foot - tall), pos2(self.left + self.step() * i as f32 + self.wide, foot)) }
+
+    /// Which one is at `x`, the gaps being half each one's.
+    pub fn of(&self, x: f32, n: usize) -> usize { (((x - self.left + self.gap / 2.0) / self.step()).max(0.0) as usize).min(n.saturating_sub(1)) }
+
+    fn corner(&self, tall: f32) -> f32 { self.round.min(tall / 2.0) }
+
+    pub fn fill(&self, p: &Painter, rect: Rect, colour: Color) { crate::surface::fill(p, rect, self.corner(rect.height()), colour) }
+
+    /// Draws those of these heights on `panel`, a gap over it, but for the one told, which goes out of it: they are all of
+    /// the page's colour, that one whole.
+    pub fn on_panel(&self, p: &Painter, panel: Rect, tall: &[f32], told: usize, shade: impl Fn(usize) -> Color) {
+        for (i, h) in tall.iter().enumerate().filter(|(i, _)| *i != told) { self.fill(p, self.at(i, *h, panel.top() - self.gap), shade(i)) }
+        // Its two hollows are as far from its neighbours as those are from the panel.
+        let hollow = |i: Option<usize>| i.and_then(|i| tall.get(i)).map_or(self.round, |h| self.corner(*h)) + self.gap;
+        let h = tall.get(told).copied().unwrap_or(0.0);
+        // It leaves the panel as it grows.
+        let tab = Tab { side: Side::Top, from: self.step() * told as f32, size: self.wide, out: h + self.gap * (h / (3.0 * self.gap)).min(1.0), round: self.round };
+        crate::shape::melted(p, panel, block::round(), (h > 0.5).then_some(tab), [hollow(told.checked_sub(1)), hollow(Some(told + 1))], shade_of(1.0));
+    }
+}
+
+/// What the chart of a spread draws: how high the column of each slice of time is.
 #[derive(Clone, PartialEq)]
 struct Swell {
     /// From 0 to 1, a slice each.
     high: Vec<f32>,
-    /// Where the mean is, in slices.
+    /// The slice the mean is in.
     mean: f32,
     /// The fastest, the middle and the slowest time shown.
     scale: Vec<Word>,
@@ -288,44 +334,85 @@ impl Drawing for Swell {
     }
 }
 
-/// How the times spread: a curve over the slices of time between the best and the slowest kept (the slowest twentieth
-/// left out, as one bad solve would flatten the rest), a ball on the mean. `said` is how many they are in a slice, where
-/// it is read.
+/// How the times spread: a column a slice of time between the best and the slowest kept (the slowest twentieth left out,
+/// as one bad solve would flatten the rest), the one the mean is in of the whole colour. `said` is how many they are in a
+/// slice, where it is read.
 pub fn spread(ui: &mut Ui, Spread { sorted, mean }: &Spread, height: f32, said: impl Fn(usize) -> String) {
     let r = room(ui, height);
     if sorted.len() < 2 { return }
     let id = ui.scope_id().with("spread");
     let lo = sorted[sorted.len() / 50];
     let hi = sorted[((sorted.len() as f64 * 0.95) as usize).min(sorted.len() - 1)].max(lo + 1.0);
-    let (w, h) = (r.width(), r.height() - 20.0);
-    let bins = ((w / 26.0) as usize).clamp(6, 24);
+    let (w, foot) = (r.width(), r.bottom() - 24.0);
+    let bins = ((w / 26.0) as usize).clamp(6, 18);
     // Where each slice begins among the times, and where the last one ends.
     let edge = |i: usize| lo + (hi - lo) * i as f64 / bins as f64;
     let starts: Vec<usize> = (0..=bins).map(|i| if i == 0 { 0 } else if i == bins { sorted.partition_point(|t| *t <= hi) } else { sorted.partition_point(|t| *t < edge(i)) }).collect();
     let count = |i: usize| starts[i + 1] - starts[i];
     let most = (0..bins).map(count).max().unwrap_or(1).max(1) as f32;
     let fmt = |v: f64| qbix_core::time::fmt_time(Some(v));
-    let now = Swell { high: (0..bins).map(|i| count(i) as f32 / most).collect(), mean: ((mean.clamp(lo, hi) - lo) / (hi - lo) * bins as f64) as f32, scale: [lo, (lo + hi) / 2.0, hi].iter().enumerate().map(|(i, v)| Word(i, fmt(*v), 1.0)).collect() };
+    let within = (((mean.clamp(lo, hi) - lo) / (hi - lo) * bins as f64) as usize).min(bins - 1);
+    let now = Swell { high: (0..bins).map(|i| count(i) as f32 / most).collect(), mean: within as f32, scale: [lo, (lo + hi) / 2.0, hi].iter().enumerate().map(|(i, v)| Word(i, fmt(*v), 1.0)).collect() };
     let shown = moving(ui, id, w, &now).unwrap_or(now);
-    let wide = w / bins as f32;
-    let foot = r.top() + h;
-    let at = |i: f32, high: f32| pos2(r.left() + wide * i, foot - (h - 10.0) * high);
-    let curve = Curve::through(shown.high.iter().enumerate().map(|(i, k)| at(i as f32 + 0.5, *k)));
-    let p = ui.painter();
-    curve.fill(p, r.x_range(), foot, mix(ground(), acc(), 0.42));
-    curve.line(p, r.x_range(), 2.5, acc());
-    let read = reading(ui, id, r).map(|p| (((p.x - r.left()) / wide).max(0.0) as usize).min(bins - 1));
-    // The ball goes where it is read.
-    let x = read.map_or(shown.mean, |i| i as f32 + 0.5);
-    let x = r.left() + wide * crate::kit::glide(ui.ctx(), id.with("ball"), x, Some(x), Spring::quick);
-    let on = pos2(x, curve.y(x).unwrap_or(foot));
-    p.circle_filled(on, 5.0, ink());
-    for word in &shown.scale { word.draw(ui, pos2([r.left(), r.center().x, r.right()][word.0], foot + 6.0), [Align2::LEFT_TOP, Align2::CENTER_TOP, Align2::RIGHT_TOP][word.0]) }
-    tell(ui, id, read.map(|i| (Rect::from_center_size(on, vec2(10.0, 10.0)), format!("{} – {} · {}", fmt(edge(i)), fmt(edge(i + 1)), said(count(i))))));
+    let columns = Columns::new(r.x_range(), bins);
+    let read = reading(ui, id, r).map(|p| columns.of(p.x, bins));
+    for (i, high) in shown.high.iter().enumerate() {
+        let k = (1.0 - (shown.mean - i as f32).abs()).clamp(0.0, 1.0);
+        let near = crate::kit::glide(ui.ctx(), id.with(i), 0.0, Some((read == Some(i)) as u8 as f32), Spring::quick).clamp(0.0, 1.0);
+        // A slice without a time keeps its place.
+        let at = columns.at(i, ((foot - r.top()) * high).max(4.0), foot);
+        columns.fill(ui.painter(), at, mix(mix(shade_of(SHADES[1]), shade_of(1.0), k), ink(), near));
+    }
+    for word in &shown.scale { word.draw(ui, pos2([r.left(), r.center().x, r.right()][word.0], foot + 9.0), [Align2::LEFT_TOP, Align2::CENTER_TOP, Align2::RIGHT_TOP][word.0]) }
+    tell(ui, id, read.map(|i| (columns.at(i, (foot - r.top()) * shown.high.get(i).copied().unwrap_or(0.0), foot), format!("{} – {} · {}", fmt(edge(i)), fmt(edge(i + 1)), said(count(i))))));
 }
+
+/// Months in a row, each with what it counts, the fullest of the whole colour: a column each, its name under it, `high` in
+/// all. The one pressed is told (`told`), pressed again no more; answers which one is now.
+pub fn months(ui: &mut Ui, id: Id, list: &[(String, usize)], told: Option<usize>, high: f32) -> Option<usize> {
+    let r = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::click());
+    let (r, press) = (r.0, r.1);
+    let (columns, foot) = (Columns::new(r.x_range(), list.len()), r.bottom() - 26.0);
+    let most = list.iter().map(|m| m.1).max().unwrap_or(0);
+    let fullest = list.iter().position(|m| m.1 == most).filter(|_| most > 0);
+    let lit = told.or(fullest);
+    let over = press.hover_pos().filter(|_| !crate::system::android()).map(|p| columns.of(p.x, list.len()));
+    // Their names have room, or their first letters.
+    let whole = list.iter().all(|m| crate::press::width(ui, &m.0, 13.0, 600) < columns.step() - 4.0);
+    for (i, (name, n)) in list.iter().enumerate() {
+        let k = crate::kit::glide(ui.ctx(), id.with(i), 0.0, Some((lit == Some(i)) as u8 as f32), Spring::quick).clamp(0.0, 1.0);
+        let near = crate::kit::glide(ui.ctx(), id.with(("near", i)), 0.0, Some((over == Some(i)) as u8 as f32), Spring::quick).clamp(0.0, 1.0);
+        // One without a solve keeps its place.
+        let at = columns.at(i, if *n == 0 { 4.0 } else { ((foot - r.top()) * *n as f32 / most.max(1) as f32).max(8.0) }, foot);
+        let rest = if *n == 0 { track() } else { mix(shade_of(SHADES[1]), shade_of(SHADES[0]), near) };
+        columns.fill(ui.painter(), at, mix(rest, shade_of(1.0), k));
+        let name = if whole { name.clone() } else { initial(name) };
+        crate::press::label_at(ui.painter(), pos2(at.center().x, foot + 10.0), Align2::CENTER_TOP, name, 13.0, 600, mix(ink3(), ink(), k.max(near)));
+    }
+    press.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, lit.map_or_else(String::new, |i| list[i].0.clone())));
+    let pressed = press.interact_pointer_pos().filter(|_| press.clicked()).map(|p| columns.of(p.x, list.len()));
+    press.on_hover_cursor(egui::CursorIcon::PointingHand);
+    match pressed { Some(i) if told != Some(i) => Some(i), Some(_) => None, None => told }
+}
+
+/// A month's first letter, where its name has no room.
+pub fn initial(name: &str) -> String { name.chars().take(1).flat_map(char::to_uppercase).collect() }
 
 #[cfg(test)]
 mod tests {
+    use egui::Rangef;
+
+    #[test]
+    fn columns_end_with_what_they_stand_on() {
+        let across = Rangef::new(16.0, 1264.0);
+        for n in [1, 2, 7, 12, 24] {
+            let c = super::Columns::new(across, n);
+            assert!((c.at(0, 10.0, 0.0).left() - across.min).abs() < 0.01 && (c.at(n - 1, 10.0, 0.0).right() - across.max).abs() < 0.01, "{n}");
+            // Each is found where it is, at its two sides too.
+            for i in 0..n { for x in [c.at(i, 10.0, 0.0).left() + 0.1, c.at(i, 10.0, 0.0).right() - 0.1] { assert_eq!(c.of(x, n), i) } }
+        }
+    }
+
     #[test]
     fn the_median_is_the_middle() {
         let of = |v: &[f64]| super::Spread::of(&v.iter().map(|x| Some(*x)).collect::<Vec<_>>()).median();

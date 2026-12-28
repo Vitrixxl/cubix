@@ -176,7 +176,10 @@ fn legible(c: Color, ground: Color, ink: Color, least: f32) -> Color { (0..20).m
 fn palette(Duo { ground, ink, colour, on }: Duo) -> Palette {
     let dark = light(ink) > light(ground);
     if dark { return mixed(ground, ink, colour, legible(mix(colour, Color::WHITE, 0.2), ground, ink, 4.5), on) }
-    if contrast(colour, ground) >= 4.5 { mixed(ground, ink, colour, colour, on) } else { mixed(ground, ink, ink, mix(colour, ink, 0.6), colour) }
+    if contrast(colour, ground) >= 4.5 { mixed(ground, ink, colour, colour, on) } else {
+        // What is tinted there keeps the page's colour, not its ink's grey.
+        Palette { acc_tint: between(ground, colour, 0.38), acc_tint2: between(ground, colour, 0.5), ..mixed(ground, ink, ink, mix(colour, ink, 0.6), colour) }
+    }
 }
 
 /// The same mix for what lies on its colour, mixed into the ground but for `tone` of it.

@@ -682,6 +682,8 @@ pub fn scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R { s
 thread_local! {
     /// Where the page's floor is in the window drawn.
     static FLOOR: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::INFINITY) };
+    /// Whether what was just drawn in a scroll ends something on that floor before it is scrolled.
+    static WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Says where the page's floor is: what is scrolled down to it goes on under it.
@@ -752,9 +754,10 @@ fn area<R>(ui: &mut Ui, id: &str, past: f32, scroll: egui::ScrollArea, add: impl
         });
         ui.data_mut(|d| d.insert_temp(key, (o.id, o.content_size.y - o.inner_rect.height())));
         // What goes on under the page's floor goes out softly, there.
-        let seen = o.inner_rect;
+        let (seen, down) = (o.inner_rect, o.state.clamped_offset().y);
+        let most = if WHOLE.take() { down } else { f32::INFINITY };
         if (seen.bottom() - FLOOR.get()).abs() < 3.0 && !IN_MODAL.load(std::sync::atomic::Ordering::Relaxed) && !lies_on_block() {
-            crate::shape::dim(ui.painter(), seen, seen.top() - o.state.clamped_offset().y + o.content_size.y, ground())
+            crate::shape::dim(ui.painter(), seen, (seen.top() - down + o.content_size.y).min(seen.bottom() + most), ground())
         }
         o.inner
     }).inner
@@ -936,10 +939,18 @@ pub fn bar_room() -> i8 { if phone() { 0 } else { 10 } }
 pub fn margin() -> f32 { if phone() { 20.0 } else { 40.0 } }
 
 /// A page's scroll as wide as what holds it: what is in it keeps the page's margins (`inset`), its bands reach the sides.
-pub fn wide_scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn wide_scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R { wide_scroll_of(ui, id, |ui| (add(ui), false)) }
+
+/// `wide_scroll`, whose page may say with what it holds that something of it ends on its very floor as it opens: that is
+/// seen whole, nothing going out there until it is scrolled.
+pub fn wide_scroll_of<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> (R, bool)) -> R {
     let room = rest(ui).expand2(vec2(margin(), 0.0));
     place(ui, room, Align::Min, |ui| {
-        area(ui, id, 0.0, egui::ScrollArea::vertical().auto_shrink([false, false]), add)
+        area(ui, id, 0.0, egui::ScrollArea::vertical().auto_shrink([false, false]), |ui| {
+            let (held, whole) = add(ui);
+            WHOLE.set(whole);
+            held
+        })
     }).0
 }
 
@@ -951,41 +962,23 @@ pub fn inset<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     }).inner
 }
 
-/// A pebble of the page's colour across a `wide_scroll`, or of one of its shades (`TONES[tone]`), what it holds drawn as
-/// lying on it.
+/// A panel of the page's colour across a `wide_scroll`, or of one of its shades (`TONES[tone]`), `pad` of room over and under
+/// what it holds: that keeps the page's margins, which the panel goes past as `block`'s does, drawn as lying on it.
 pub fn band<R>(ui: &mut Ui, tone: usize, pad: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let ground = ui.painter().add(egui::Shape::Noop);
-    let inner = Frame::new().outer_margin(Margin::symmetric(margin() as i8, 0)).inner_margin(Margin::symmetric(if phone() { 20 } else { 24 }, pad as i8 + 4)).show(ui, |ui| {
+    let inner = Frame::new().inner_margin(Margin::symmetric(margin() as i8, pad as i8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         on_tone(tone, || add(ui))
     });
-    let rect = inner.response.rect.shrink2(vec2(margin(), 0.0));
-    ui.painter().set(ground, egui::epaint::RectShape::filled(rect, CARD, shade_of(TONES[tone])));
+    let rect = inner.response.rect.shrink2(vec2(margin() - crate::block::pad(false).x, 0.0));
+    ui.painter().set(ground, egui::epaint::RectShape::filled(rect, crate::surface::radius(crate::block::round().min(rect.height() / 2.0)), shade_of(TONES[tone])));
     inner.inner
 }
 
-/// The page's colour across a `wide_scroll`, from side to side: what stands over it is one with it.
-pub fn shore<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let ground = ui.painter().add(egui::Shape::Noop);
-    let inner = Frame::new().inner_margin(Margin::symmetric(margin() as i8, if phone() { 24 } else { 32 })).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        on_tone(0, || add(ui))
-    });
-    let (rect, seen) = (inner.response.rect, ui.clip_rect());
-    ui.painter().set(ground, egui::epaint::RectShape::filled(rect, 0.0, shade_of(1.0)));
-    // Going on under the controls, it is one with their colour: nothing shows between the two.
-    let past = (rect.bottom() - seen.bottom()).clamp(0.0, 60.0);
-    if past > 0.0 && rect.top() < seen.bottom() {
-        let foot = Rect::from_min_max(egui::pos2(rect.left(), seen.bottom() - 1.0), egui::pos2(rect.right(), seen.bottom() + past));
-        crate::block::painter(ui).rect_filled(foot, 0.0, shade_of(1.0));
-        crate::shape::dim(ui.painter(), seen, rect.bottom(), shade_of(1.0));
-    }
-    inner.inner
-}
-
-/// A block of the page's colour among a page's columns, what it holds drawn as lying on it.
+/// A panel of the page's colour in a column of the page, as wide as it, what it holds drawn as lying on it.
 pub fn on_colour<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new().fill(shade_of(1.0).into()).corner_radius(CARD).inner_margin(24).show(ui, |ui| {
+    let pad = crate::block::pad(false);
+    Frame::new().fill(shade_of(1.0).into()).corner_radius(crate::block::round()).inner_margin(Margin::symmetric(pad.x as i8, pad.y as i8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         on_tone(0, || add(ui))
     }).inner
