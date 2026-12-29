@@ -514,7 +514,8 @@ impl Page {
             // Anywhere: on to the next, or back from the window's left; what is pressed over it has its own presses.
             // A finger drawn across goes the way it is drawn, once. Held, the page stays.
             let pad = ui.interact(window, egui::Id::unique("year-pad"), egui::Sense::click_and_drag());
-            self.held.set(pad.is_pointer_button_down_on());
+            // egui lets go of a finger that stays: it is held until it leaves the glass.
+            self.held.set(pad.is_pointer_button_down_on() || self.held.get() && ui.input(|i| i.pointer.any_down()));
             let mut go = |on: bool, at: Option<Pos2>| {
                 self.pressed.set(at);
                 out.push(Msg::Go(on))
