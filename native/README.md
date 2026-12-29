@@ -147,7 +147,8 @@ A program built where it runs (`install.sh`) has no number, and is never replace
 
 Debian's tools (mksquashfs, dpkg-deb, apt-ftparchive, gpg) run in a container that `pack.sh` makes the first time. The two keys are in
 `~/.local/share/qbix-toolchain` alone: `ota.pem`, and `apt/` for the repository. Keep a copy of both: without the second, whoever installed the
-.deb has to install another by hand. `QBIX_SITE=http://127.0.0.1:8000` packs for another site, and `QBIX_BUILD=5` compiles a number
+.deb has to install another by hand. On a machine without them `pack.sh` leaves `<folder>/unsigned`, a few lines to sign where they are
+(`pack.sh sign <unsigned>`): what is heavy need not travel. `QBIX_SITE=http://127.0.0.1:8000` packs for another site, and `QBIX_BUILD=5` compiles a number
 that never replaces a real one, to try all of it.
 
 ## Android

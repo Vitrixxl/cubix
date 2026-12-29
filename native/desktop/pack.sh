@@ -9,9 +9,11 @@
 #   windows-x86_64.bin, .json       the same gzipped, which the app replaces itself with, and which build it is
 # One of the two programs alone is packed alone. The programs themselves leave the folder: all that is left there is served.
 #   QBIX_SITE    the site they come from and look at for the next ones (https://cubix.vitrixxl.fr)
-# It runs where the keys are, which are nowhere else, both in ~/.local/share/qbix-toolchain: ota.pem, which the app knows by
+# It signs where the keys are, which are nowhere else, both in ~/.local/share/qbix-toolchain: ota.pem, which the app knows by
 # vm/ota.pub (guest/build.sh), and apt/, which the systems know by desktop/qbix.gpg. `./desktop/pack.sh key` made that one,
 # once: lost, those who installed the .deb would have to install another by hand.
+# Elsewhere it leaves what is to be signed, a few lines of text, in <folder>/unsigned: bring that folder alone to the keys,
+# `./desktop/pack.sh sign <unsigned>`, and put what it makes there in its place (InRelease goes to apt/).
 # Debian's tools come from a container, made here the first time (rdock).
 set -e
 RUNTIME=20251108
@@ -19,6 +21,7 @@ RUNTIME_SUM=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 refuse() { echo "$1" >&2; exit 1; }
 [ "$1" ] || refuse "./desktop/pack.sh <folder>"
 what=$1
+[ "$what" = sign ] && shift
 [ "$what" = key ] || out=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
 T=$HOME/.local/share/qbix-toolchain
@@ -49,23 +52,44 @@ if [ "$what" = key ]; then
   exit
 fi
 
+key=$T/ota.pem
+keys() {
+  [ -f "$key" ] && [ -d "$T/apt" ] || refuse "The keys are not here ($T): no app nor system takes an update that is not signed with them."
+  [ "$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')" = "$(cat vm/ota.pub)" ] || refuse "$key is not the key of vm/ota.pub."
+}
+# Signs what a folder ($1) says of each build: `<system>` holds its number, its weight and its sum. The app checks these very
+# words (`Offer::said`, host/src/updates.rs).
+sign() {
+  for system in linux-x86_64 windows-x86_64; do
+    [ -f "$1/$system" ] || continue
+    read -r number size sum < "$1/$system"
+    printf 'qbix %s %s %s' "$system" "$number" "$sum" > "$tmp/said"
+    signature=$(openssl pkeyutl -sign -rawin -inkey "$key" -in "$tmp/said" | od -An -v -tx1 | tr -d ' \n')
+    [ ${#signature} = 128 ] || refuse "$system could not be signed."
+    echo "{\"build\": $number, \"size\": $size, \"sha256\": \"$sum\", \"signature\": \"$signature\"}" > "$1/$system.json"
+  done
+  if [ -f "$1/Release" ]; then
+    cp "$1/Release" "$tmp/Release"
+    gpg --digest-algo SHA512 --clearsign -o InRelease Release
+    cp desktop/qbix.gpg "$tmp/qbix.gpg"
+    debian gpgv --quiet --keyring /w/qbix.gpg InRelease || refuse "The repository is not signed by the key of desktop/qbix.gpg."
+    cp "$tmp/InRelease" "$1/InRelease"
+  fi
+}
+if [ "$what" = sign ]; then
+  keys
+  sign "$out"
+  ls -la "$out"
+  exit
+fi
+
 [ -f "$out/build" ] || refuse "No build in $out: ./desktop/build.sh <folder> first."
 build=$(cat "$out/build")
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml).$build
 # What is packed is dated from the build: packed again, it is the same to the byte (the repository says when it was signed).
 at=$((build * 60))
-key=$T/ota.pem
-[ -f "$key" ] || refuse "$key is missing: no app takes an update that is not signed with it."
-[ "$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')" = "$(cat vm/ota.pub)" ] || refuse "$key is not the key of vm/ota.pub."
-
-# Says which build a system's update ($2) is, signed. The app checks these very words (`Offer::said`, host/src/updates.rs).
-offer() {
-  sum=$(sha256sum "$2" | cut -d' ' -f1)
-  printf 'qbix %s %s %s' "$1" "$build" "$sum" > "$tmp/said"
-  signature=$(openssl pkeyutl -sign -rawin -inkey "$key" -in "$tmp/said" | od -An -v -tx1 | tr -d ' \n')
-  [ ${#signature} = 128 ] || refuse "$1 could not be signed."
-  echo "{\"build\": $build, \"size\": $(wc -c < "$2"), \"sha256\": \"$sum\", \"signature\": \"$signature\"}" > "$tmp/out/$1.json"
-}
+# What is to be signed of a system's update ($2): which build it is, its weight, its sum.
+offer() { echo "$build $(wc -c < "$2") $(sha256sum "$2" | cut -d' ' -f1)" > "$tmp/unsigned/$1"; }
 # A program says the number it is offered under, or every app that took it would look for it again. Nothing is mounted to know.
 says() {
   said=$(APPIMAGE_EXTRACT_AND_RUN=1 TMPDIR=$tmp "$1" --build) || refuse "$1 does not start."
@@ -137,9 +161,7 @@ END
     said() { echo "APT::FTPArchive::Release::$1 \"$2\";"; }
     { said Origin Qbix; said Label Qbix; said Suite stable; said Architectures amd64; } > /w/release.conf
     apt-ftparchive -c /w/release.conf release . > /w/Release; mv /w/Release .'
-  gpg --digest-algo SHA512 --clearsign -o out/apt/InRelease out/apt/Release
-  cp desktop/qbix.gpg "$tmp/qbix.gpg"
-  debian gpgv --quiet --keyring /w/qbix.gpg out/apt/InRelease || refuse "The repository is not signed by the key of desktop/qbix.gpg."
+  cp "$tmp/out/apt/Release" "$tmp/unsigned/"
 
   # Arch's: the program and what shows it in the menu, which makepkg puts in its places.
   tar -C "$files" --sort=name --mtime="@$at" --owner=0 --group=0 --numeric-owner -I 'gzip -9 -n' -cf "$tmp/out/qbix-linux-x86_64.tar.gz" qbix qbix.desktop qbix.png
@@ -155,9 +177,18 @@ windows() {
   offer windows-x86_64 "$tmp/out/windows-x86_64.bin"
 }
 
-mkdir "$tmp/out"
+mkdir "$tmp/out" "$tmp/unsigned"
 [ ! -f "$out/qbix" ] || linux
 [ ! -f "$out/qbix.exe" ] || windows
+if [ -f "$key" ] && [ -d "$T/apt" ]; then
+  keys
+  sign "$tmp/unsigned"
+  cp "$tmp"/unsigned/*.json "$tmp/out/"
+  [ ! -f "$tmp/unsigned/InRelease" ] || cp "$tmp/unsigned/InRelease" "$tmp/out/apt/"
+else
+  cp -r "$tmp/unsigned" "$tmp/out/"
+  echo "The keys are not here: $out/unsigned is to be signed where they are (./desktop/pack.sh sign <unsigned>)." >&2
+fi
 # Nothing failed: it goes to the folder together, in place of another build's and of what it was made of.
 for made in "$tmp"/out/*; do rm -rf "$out/$(basename "$made")"; done
 cp -a "$tmp/out/." "$out/"
