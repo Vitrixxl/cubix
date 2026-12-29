@@ -530,6 +530,11 @@ impl App {
         self.drain();
         if self.section == Section::Profile { self.profile.refresh(&self.ctx) }
 
+        // The year told has colours of its own, for as long as it is there.
+        match self.profile.wrapped.wears().filter(|_| self.section == Section::Profile) {
+            Some(mix) => theme::apply(mix, self.ctx.store.settings.pref("theme.mode").unwrap_or("system")),
+            None => theme::apply_settings(&self.ctx.store.settings),
+        }
         let mut out = Vec::new();
         self.draw(ui, &mut out);
         self.before.draw(ui.ctx());
