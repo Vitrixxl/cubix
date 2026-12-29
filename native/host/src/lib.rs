@@ -209,6 +209,12 @@ impl ApplicationHandler<Wake> for Host {
         let _ = pollster::block_on(self.painter.set_window(ROOT, None));
     }
 
+    /// The window goes while its display is still there: on Wayland, the card's driver would look for one that is no more.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        let _ = pollster::block_on(self.painter.set_window(ROOT, None));
+        self.window = None;
+    }
+
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, wake: Wake) {
         match wake {
             Wake::Frame(delay) => self.ask(Instant::now(), delay),
@@ -301,9 +307,13 @@ pub fn run(event_loop: EventLoop<Wake>, system: impl Fn() + 'static) {
     let painter = pollster::block_on(egui_wgpu::winit::Painter::new(app.context().clone(), config, false, Default::default()));
     let now = Instant::now();
     let mut host = Host { app, painter, window: None, repaint_at: None, shown: true, came: vec![], asked: false, paced: now, textures: Default::default(), known: HashSet::new(), missed, system: Box::new(system), script: script(), started: now };
+    // The loop takes its display with it, which what is left of the card's still needs.
+    #[cfg(target_os = "linux")]
+    let _display = event_loop.owned_display_handle();
     event_loop.run_app(&mut host).expect("the event loop runs");
     host.textures.clear();
     host.app.close();
+    drop(host.painter);
 }
 
 /// The Android app's entry: the app's files in its private folder.
