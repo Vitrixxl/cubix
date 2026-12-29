@@ -754,8 +754,6 @@
  "The video shows {0}": "Il video mostra {0}",
  "Ember": "Brace",
  "Look for an update": "Cerca aggiornamenti",
- "Version of {0}": "Versione del {0}",
  "You have the latest version": "Hai l’ultima versione",
- "The site does not answer, try again": "Il sito non risponde, riprova",
- "New version": "Nuova versione"
+ "The site does not answer, try again": "Il sito non risponde, riprova"
 }

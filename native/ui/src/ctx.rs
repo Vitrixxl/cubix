@@ -119,7 +119,7 @@ impl Update {
     pub fn action(&self) -> &'static str { if self.here.is_some() { "Install" } else { "Update" } }
 }
 
-/// How the search for a newer build stands, when it is asked for from the menu.
+/// How the search for a newer build stands, when it is asked for from the settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Search {
     #[default]
@@ -162,6 +162,8 @@ pub struct Ctx {
     /// The newer build the server offers, if it does.
     pub update: Option<Update>,
     pub search: Search,
+    /// Whether this app has newer builds to look for: it was made to be served.
+    pub served: bool,
     /// The account's changes should come down now (a sign-in).
     pub pull: bool,
     /// The app's socket, once connected (messages sent while it is down are dropped).
@@ -188,7 +190,7 @@ impl Ctx {
             stats.refresh(&copy);
             let _ = ready.set(stats);
         });
-        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: None, search: Search::Idle, pull: false, live: None, online: false, ble: None, smart: Smart::default(), stats: Default::default(), first, wake: Default::default() }
+        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: None, search: Search::Idle, served: crate::system::build() > 0 || std::env::var_os("QBIX_UPDATE").is_some(), pull: false, live: None, online: false, ble: None, smart: Smart::default(), stats: Default::default(), first, wake: Default::default() }
     }
 
     /// The store changed: it is written now (on its own thread, which says what it cannot write), and goes up at the next

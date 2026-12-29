@@ -754,8 +754,6 @@
  "The video shows {0}": "Das Video zeigt {0}",
  "Ember": "Glut",
  "Look for an update": "Nach Updates suchen",
- "Version of {0}": "Version vom {0}",
  "You have the latest version": "Du hast die neueste Version",
- "The site does not answer, try again": "Keine Antwort, versuch es erneut",
- "New version": "Neue Version"
+ "The site does not answer, try again": "Keine Antwort, versuch es erneut"
 }

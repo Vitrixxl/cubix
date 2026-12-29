@@ -108,8 +108,6 @@ enum Message {
     ToastClose,
     /// What the server offers.
     Latest(Offered),
-    /// The menu's button: looks for a newer build, or installs the one it says is there.
-    Check,
     /// The build that came by itself, or the one to install since it could not, if any: it is offered.
     Came(Option<u64>),
     /// How far its download is, in hundredths.
@@ -214,9 +212,7 @@ pub struct App {
     fell: bool,
     /// The site has not been asked yet whether it offers a newer build.
     build_due: bool,
-    /// Whether this app has newer builds to look for: it was made to be served.
-    served: bool,
-    /// The build asked for from the menu, while it comes by itself.
+    /// The build asked for from the settings, while it comes by itself.
     coming: Option<u64>,
     // The runtime: messages coming back from threads, and what wakes the window for them.
     tx: Sender<Message>,
@@ -348,7 +344,6 @@ impl App {
             fell: false,
             // A build made to be served asks the server whether it offers a newer one.
             build_due: system::build() > 0,
-            served: system::build() > 0 || std::env::var_os("QBIX_UPDATE").is_some(),
             coming: None,
             tx,
             rx,
@@ -365,8 +360,8 @@ impl App {
             app.ctx.store.settings.set_pref("algs.step.cfop", std::env::var("QBIX_STEP").unwrap_or_else(|_| "2".into()));
             app.algs.show(&id, &app.ctx);
         }
-        // QBIX_UPDATE offers a newer build, so much of it here (0 to 100, anything else for none), or lets the menu look for
-        // one as a build that is served does (look), for the captures.
+        // QBIX_UPDATE offers a newer build, so much of it here (0 to 100, anything else for none), or lets the settings
+        // look for one as a build that is served does (look), for the captures.
         if let Ok(here) = std::env::var("QBIX_UPDATE") && here != "look" {
             app.ctx.update = Some(ctx::Update { build: 1, here: here.parse().ok() });
             app.ctx.toast_with(qbix_core::t(if app.ctx.update.is_some_and(|u| u.coming().is_some()) { "Downloading the update…" } else { "A new version is available" }), ToastAction::Update);
@@ -732,8 +727,6 @@ impl App {
             Message::SubMenu(open) => {
                 // A menu closing keeps what it shows until it is gone.
                 if open != shell::Menu::Closed { self.sub_menu = open }
-                // What an earlier search found is not known any more.
-                if open == shell::Menu::Sections && self.ctx.search != ctx::Search::Asking { self.ctx.search = ctx::Search::Idle }
                 self.menu.to(if open == shell::Menu::Closed { 0.0 } else { 1.0 });
                 Task::none()
             }
@@ -756,6 +749,8 @@ impl App {
             }
             Message::Go(s) => {
                 if s == Section::Devices { self.radio = true }
+                // What an earlier search found is not known any more.
+                if s == Section::Settings && self.ctx.search != ctx::Search::Asking { self.ctx.search = ctx::Search::Idle }
                 if s != self.section {
                     self.timer.leave();
                     // The sections in the navigation's order, along the bottom of the window.
@@ -926,19 +921,11 @@ impl App {
                 self.toast_until = Some(qbix_core::clock::now());
                 Task::none()
             }
-            Message::Check => match self.ctx.update {
-                Some(u) if u.coming().is_some() => Task::none(),
-                // Its progress is told where the menu was.
-                Some(_) => {
-                    let closed = self.update(Message::SubMenu(shell::Menu::Closed));
-                    Task::batch([closed, self.install()])
-                }
-                None if self.ctx.search == ctx::Search::Asking => Task::none(),
-                None => {
-                    self.ctx.search = ctx::Search::Asking;
-                    self.ask_site(None, Duration::from_millis(700))
-                }
-            },
+            Message::Settings(settings::Msg::Look) => {
+                if self.ctx.update.is_some() || self.ctx.search == ctx::Search::Asking { return Task::none() }
+                self.ctx.search = ctx::Search::Asking;
+                self.ask_site(None, Duration::from_millis(700))
+            }
             Message::Latest(offered) => {
                 let asked = std::mem::take(&mut self.ctx.search) == ctx::Search::Asking;
                 let answered = offered.run.or(offered.installed).is_some();
@@ -955,13 +942,13 @@ impl App {
                     if asked { self.ctx.search = if answered { ctx::Search::Newest } else { ctx::Search::Lost } }
                     return Task::none()
                 };
-                self.offer(build);
+                self.offer(build, asked);
                 // The app was left while it came: it is followed again.
                 if self.ctx.update.is_some_and(|u| u.coming().is_some()) { self.install() } else { Task::none() }
             }
             Message::Came(build) => {
                 let asked = self.coming.take().is_some();
-                if let Some(build) = build { self.offer(build) } else if asked { (self.ctx.update, self.ctx.search) = (None, ctx::Search::Failed) }
+                if let Some(build) = build { self.offer(build, asked) } else if asked { (self.ctx.update, self.ctx.search) = (None, ctx::Search::Failed) }
                 Task::none()
             }
             Message::Unsaved(e) => {
@@ -978,7 +965,7 @@ impl App {
             }
             Message::Installed(ok) => {
                 // The installer may be left without installing: the file is kept, and offered again.
-                if let Some(u) = self.ctx.update { self.offer(u.build) }
+                if let Some(u) = self.ctx.update { self.offer(u.build, false) }
                 if !ok { self.ctx.toast_with(qbix_core::t("The update could not be installed"), ToastAction::Update) }
                 Task::none()
             }
@@ -1210,18 +1197,17 @@ impl App {
         }), Message::Latest)
     }
 
-    /// How far the build asked for from the menu is, while it comes by itself.
+    /// How far the build asked for from the settings is, while it comes by itself.
     fn follow(&mut self, ui: &Ui) {
         let Some(build) = self.coming else { return };
         if let (Some(u), Some(here)) = (&mut self.ctx.update, system::downloaded(build).filter(|h| *h < 100)) { u.here = Some(here) }
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
 
-    /// Says that a newer build is served, and how much of it is here.
-    fn offer(&mut self, build: u64) {
+    /// Says that a newer build is served, and how much of it is here: where it was asked for, or wherever one is.
+    fn offer(&mut self, build: u64, asked: bool) {
         self.ctx.update = Some(ctx::Update { build, here: system::downloaded(build) });
-        // The menu says it itself.
-        if self.menu.target > 0.5 && self.sub_menu == shell::Menu::Sections { return }
+        if asked && self.section == Section::Settings { return }
         self.ctx.toast_with(qbix_core::t("A new version is available"), ToastAction::Update);
     }
 
@@ -1403,7 +1389,6 @@ impl App {
             on_menu: Message::SubMenu,
             mix: self.ctx.store.settings.pref("theme.pair").unwrap_or(""),
             on_mix: |id| Message::Settings(settings::Msg::Pair(id)),
-            version: self.served.then_some((self.ctx.search, self.ctx.update, Message::Check)),
             pick: |m| Message::Pick(Box::new(m)),
         };
         shell::frame(ui, frame, out);
@@ -1673,9 +1658,9 @@ mod tests {
         assert_eq!(app.ctx.update.map(|u| u.build), Some(7));
     }
 
-    /// The menu's button says what the search comes to; a build it finds is put in place by the next press.
+    /// The settings' button says what the search comes to; a build it finds is put in place by the next press.
     #[test]
-    fn a_newer_build_is_looked_for_from_the_menu() {
+    fn a_newer_build_is_looked_for_from_the_settings() {
         use ctx::{Search, Update};
         use std::io::{Read, Write};
         // A site that offers `build`.
@@ -1688,10 +1673,10 @@ mod tests {
         });
         let mut w = Window::new(Section::Timer, vec2(392.0, 844.0));
         let look = |w: &mut Window| {
-            let _ = w.app.update(Message::SubMenu(shell::Menu::Sections));
+            for s in [Section::Timer, Section::Settings] { let _ = w.app.update(Message::Go(s)); }
             assert_eq!(w.app.ctx.search, Search::Idle, "what was found before is forgotten");
-            let task = w.app.update(Message::Check);
-            assert!(w.app.ctx.search == Search::Asking && w.app.update(Message::Check).0.is_empty(), "one search at a time");
+            let task = w.app.update(Message::Settings(settings::Msg::Look));
+            assert!(w.app.ctx.search == Search::Asking && w.app.update(Message::Settings(settings::Msg::Look)).0.is_empty(), "one search at a time");
             w.app.run(task);
             for _ in 0..500 { if w.app.ctx.search == Search::Asking { w.frame([]) } }
         };
@@ -1703,16 +1688,16 @@ mod tests {
         build.store(7, Ordering::Relaxed);
         look(&mut w);
         assert_eq!((w.app.ctx.search, w.app.ctx.update), (Search::Idle, Some(Update { build: 7, here: None })));
-        assert!(w.app.toast_text.is_none(), "the menu says it");
-        assert_eq!(w.app.update(Message::Check).0.len(), 1);
-        assert!(w.app.menu.target < 0.5 && w.app.ctx.update.is_some_and(|u| u.coming().is_some()));
+        assert!(w.app.toast_text.is_none(), "the page says it");
+        assert_eq!(w.app.update(Message::Settings(settings::Msg::Update)).0.len(), 1);
+        assert!(w.app.ctx.update.is_some_and(|u| u.coming().is_some()));
 
         // One that comes by itself is told how far it is, then offered; one that does not come can be looked for again.
         for (came, update, search) in [(Some(7), Some(Update { build: 7, here: None }), Search::Idle), (None, None, Search::Failed)] {
             (w.app.ctx.update, w.app.ctx.search) = (None, Search::Asking);
             assert_eq!(w.app.update(Message::Latest(Offered { run: Some(7), installed: None })).0.len(), 1);
             assert_eq!(w.app.ctx.update.and_then(|u| u.coming()), Some(0));
-            assert!(w.app.update(Message::Check).0.is_empty(), "it is on its way already");
+            assert!(w.app.update(Message::Settings(settings::Msg::Look)).0.is_empty() && w.app.update(Message::Settings(settings::Msg::Update)).0.is_empty(), "it is on its way already");
             let _ = w.app.update(Message::Came(came));
             assert_eq!((w.app.ctx.update, w.app.ctx.search, w.app.coming), (update, search, None));
         }

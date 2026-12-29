@@ -1,6 +1,6 @@
 //! The settings: the account (its name, signing out, deleting it, the server), the language, the timer, the training,
 //! and the data (exporting every solve).
-use crate::ctx::{Ctx, spawn};
+use crate::ctx::{Ctx, Search, spawn};
 use crate::icon;
 use crate::kit::{self, tx};
 use crate::page::{View, piece};
@@ -19,8 +19,9 @@ pub enum Msg {
     Language(String),
     Mode(&'static str),
     Pair(&'static str),
-    /// Handled by the app: installs the build the server offers.
+    /// Handled by the app: installs the build the server offers; looks for one.
     Update,
+    Look,
     Server(String),
     SaveServer,
     Username(String),
@@ -70,7 +71,7 @@ impl Page {
                 crate::theme::apply_settings(&ctx.store.settings);
                 ctx.changed();
             }
-            Msg::Update => {}
+            Msg::Update | Msg::Look => {}
             Msg::Server(s) => (self.server, self.error) = (Some(s), None),
             Msg::SaveServer => {
                 if let Some(s) = &self.server {
@@ -266,16 +267,34 @@ impl Page {
         kit::sec(ui, t("About"), None, |ui| {
             kit::rows(ui, |ui| {
                 kit::line(t("Licences")).sub("Onest, Noto Emoji (OFL) · Lucide (ISC)").show(ui);
-                if let Some(coming) = ctx.update.and_then(|u| u.coming()) {
-                    kit::line(t("Version")).sub(t("Downloading the update…")).value(format!("{coming} %")).show(ui);
-                } else if let Some(u) = ctx.update {
-                    kit::line(t("Version")).sub(t("A new version is available")).right(|ui| if kit::button(Look::Primary, None, t(u.action()), true).show(ui).clicked() { out.push(Msg::Update) }).show(ui);
-                } else {
-                    // A served build says when it was made: what tells two of them apart.
-                    let build = crate::system::build();
-                    let made = if build > 0 { format!("{} · {}", env!("CARGO_PKG_VERSION"), qbix_core::date::with_time(build as i64 * 60_000)) } else { env!("CARGO_PKG_VERSION").to_string() };
-                    kit::line(t("Version")).value(made).show(ui);
+                let (number, build) = (env!("CARGO_PKG_VERSION"), crate::system::build());
+                if !ctx.served && ctx.update.is_none() {
+                    kit::line(t("Version")).value(number).show(ui);
+                    return;
                 }
+                let said = match (ctx.update, ctx.search) {
+                    (Some(u), _) => u.coming().map_or_else(|| t("A new version is available"), |coming| format!("{} {coming} %", t("Downloading the update…"))),
+                    (_, Search::Newest) => t("You have the latest version"),
+                    (_, Search::Lost) => t("The site does not answer, try again"),
+                    (_, Search::Failed) => t("The update could not be installed"),
+                    // A served build says when it was made: what tells two of them apart.
+                    _ => format!("{number} · {}", qbix_core::date::with_time(build as i64 * 60_000)),
+                };
+                stacked(ui, t("Version"), Some(said), |ui| {
+                    let whole = |b: crate::press::Press, ui: &mut Ui| b.width(W::Fill).show(ui).clicked();
+                    match ctx.update {
+                        // As tall as the button it stands for.
+                        Some(u) if u.coming().is_some() => {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.add_space(16.0);
+                            kit::bar(ui, f32::from(u.coming().unwrap_or(0)) / 100.0, acc(), 8.0);
+                            ui.add_space(16.0);
+                        }
+                        Some(u) => if whole(kit::button(Look::Primary, None, t(u.action()), false), ui) { out.push(Msg::Update) },
+                        None if ctx.search == Search::Asking => { whole(kit::at_work(ui, icon::REFRESH, t("Searching…")), ui); }
+                        None => if whole(kit::button(Look::Soft, Some(icon::REFRESH), t("Look for an update"), false), ui) { out.push(Msg::Look) },
+                    }
+                });
             });
         });
     }

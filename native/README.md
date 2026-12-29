@@ -42,7 +42,7 @@ person has signed in there. The server is set in Settings › Account (the produ
 `http://127.0.0.1:47130`: Profile signs in with any seeded username (dev, coach, lena_speed…).
 
 Development helpers: `QBIX_SECTION=algs|training|challenges|social|profile|settings|help|devices` opens on a page,
-`QBIX_STATE=session|solves|sessions|cross|menu` on the timer's drawer or menu, `QBIX_CASE="OLL 27"` on a case, `QBIX_SETUP=0|1|2` on a step of the training's setup, `QBIX_PANE=daily|choose` on its daily settings or the choice of cases, `QBIX_MODULE=ready:pll` runs a training module, `QBIX_EDIT=ready:pll` opens its settings, `QBIX_RECAP=1` shows the end of the last recognition kept; `QBIX_UPDATE=look|42|100|none` lets a phone's menu look for a newer build, or offers one, so much of it here; `QBIX_YEAR=3` opens the year told (`ui/src/wrapped.rs`, with `QBIX_SECTION=profile`) on a page, which stands still at `QBIX_YEAR_AT=2.5` seconds (7 without it: its motions are over), `QBIX_KEEP=card.png` keeps its card there without asking; `QBIX_RADIO=demo|lost|off` plays a Bluetooth radio (three cubes to connect to, one that goes out of reach, none);
+`QBIX_STATE=session|solves|sessions|cross|menu` on the timer's drawer or menu, `QBIX_CASE="OLL 27"` on a case, `QBIX_SETUP=0|1|2` on a step of the training's setup, `QBIX_PANE=daily|choose` on its daily settings or the choice of cases, `QBIX_MODULE=ready:pll` runs a training module, `QBIX_EDIT=ready:pll` opens its settings, `QBIX_RECAP=1` shows the end of the last recognition kept; `QBIX_UPDATE=look|42|100|none` lets the settings look for a newer build, or offers one, so much of it here; `QBIX_YEAR=3` opens the year told (`ui/src/wrapped.rs`, with `QBIX_SECTION=profile`) on a page, which stands still at `QBIX_YEAR_AT=2.5` seconds (7 without it: its motions are over), `QBIX_KEEP=card.png` keeps its card there without asking; `QBIX_RADIO=demo|lost|off` plays a Bluetooth radio (three cubes to connect to, one that goes out of reach, none);
 `./desk.sh out.png` runs it full screen on Hyprland and captures it.
 
 `bench/` is the app without a window, on a clock moved by hand: a script presses, waits and looks. It films a motion
@@ -82,7 +82,7 @@ no question of the system's.
   else's (`vm/src/wasi.rs`).
 - **When it fails** (a panic, a file that does not open, three starts that did not last), the one of the APK takes its place
   back in the same window, and that build is neither run nor fetched again (`vm/src/updates.rs`).
-- **Which one is newer**: the app asks for both, `download/app.json` (what it runs) and `download/qbix.json` (the APK), and
+- **Which one is newer**: as it opens, and when it is asked at the foot of the settings, the app asks for both, `download/app.json` (what it runs) and `download/qbix.json` (the APK), and
   only sends to the installer for an APK newer than what it can run (`Offered`, `ui/src/lib.rs`).
 - **When an APK is needed all the same**: a change of the host itself (`host/`, `vm/`, the Java, a permission), or of what the
   two say to each other: raise `VERSION` in `ui/src/frame.rs`, and the apps installed before go back to the APK for that build.
