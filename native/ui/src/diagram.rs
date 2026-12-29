@@ -109,16 +109,13 @@ fn scrambled_in(ui: &Ui, rect: Rect, c: &Case, moves: &str, shown: Shown) {
 fn around(rect: Rect) -> Rect { Rect::from_center_size(egui::Pos2::ZERO, rect.size()) }
 fn sides(rect: Rect) -> [i32; 2] { [rect.width(), rect.height()].map(|v| (v * 32.0).round() as i32) }
 
-/// A picture of a cube after moves, with a mask (a method step's algorithms): from above when `top`.
-pub fn moves(ui: &mut Ui, setup: &str, n: usize, mask: Mask, top: bool, size: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    if ui.is_rect_visible(rect) {
-        crate::drawn::paint(ui, rect.center(), ("moves", setup, n, mask, top, sides(rect)), (), || {
-            let (cube, scheme, rect) = (case_cube(n, setup), &cube3d::CASE, around(rect));
-            if top { cube3d::top_shapes(rect, &cube, scheme, mask) } else { cube3d::shapes(rect, &cube, scheme, mask, &View3::default()) }
-        });
-    }
-    response
+/// Draws in `rect` a cube after moves, with a mask (a method step's algorithms): from above when `top`.
+pub fn draw_moves(ui: &Ui, rect: Rect, setup: &str, n: usize, mask: Mask, top: bool) {
+    if !ui.is_rect_visible(rect) { return }
+    crate::drawn::paint(ui, rect.center(), ("moves", setup, n, mask, top, sides(rect)), (), || {
+        let (cube, scheme, rect) = (case_cube(n, setup), &cube3d::CASE, around(rect));
+        if top { cube3d::top_shapes(rect, &cube, scheme, mask) } else { cube3d::shapes(rect, &cube, scheme, mask, &View3::default()) }
+    });
 }
 
 /// A cube of `n` in the WCA colours after `setup`, turned whole by a drag to see its other sides; a new setup brings it back
@@ -259,4 +256,47 @@ impl Player {
         let k = 3.0 / rect.width().max(1.0);
         (d != egui::Vec2::ZERO).then(|| Turned::Drag(d.x * k, d.y * k))
     }
+}
+
+/// What a player's controls ask of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Control {
+    Restart,
+    Back,
+    Play,
+    Forward,
+    Speed,
+}
+
+/// The speed that follows one as its button is pressed.
+pub fn next_speed(now: f32) -> f32 { match now { s if s < 0.75 => 1.0, s if s < 1.5 => 2.0, _ => 0.5 } }
+
+/// A player's controls, on a line in the middle of the room; the few that matter where it is narrow.
+pub fn controls(ui: &mut Ui, plays: bool, speed: f32) -> Option<Control> {
+    use crate::press::{Bit, Look, W, press};
+    use crate::{icon, kit, theme::ink3};
+    use qbix_core::t;
+    let asked = std::cell::Cell::new(None);
+    let round = |ui: &mut Ui, g, c: Control| {
+        let side = kit::tool_size();
+        if press(Look::Ghost, vec![Bit::Icon(g, if kit::phone() { 20.0 } else { 17.0 }, ink3())]).width(W::Fixed(side)).height(side).padding(0.0, 0.0).show(ui).clicked() { asked.set(Some(c)) }
+    };
+    let speeds = crate::press::width(ui, "0.5×", 13.0, 600) + 20.0;
+    // As wide whatever they say: nothing beside them moves.
+    let wide = [t("Play"), t("Pause")].iter().map(|s| crate::press::width(ui, s, 14.0, 600)).fold(0.0, f32::max) + 22.0 + 28.0;
+    let brief = ui.available_width() < 3.0 * kit::tool_size() + wide + speeds + 4.0 * 4.0;
+    kit::centre_row(ui, "player", 4.0, |ui| {
+        if !brief { round(ui, icon::RESET, Control::Restart) }
+        round(ui, icon::PREVIOUS, Control::Back);
+        let tall = if kit::phone() { 44.0 } else { 40.0 };
+        let sign = if plays { icon::PAUSE } else { icon::PLAY };
+        if brief {
+            if press(Look::Primary, vec![Bit::Icon(sign, 17.0, crate::theme::on_acc())]).width(W::Fixed(tall)).height(tall).padding(0.0, 0.0).show(ui).clicked() { asked.set(Some(Control::Play)) }
+            return round(ui, icon::NEXT, Control::Forward);
+        }
+        if kit::button(Look::Primary, Some(sign), if plays { t("Pause") } else { t("Play") }, false).padding(14.0, 0.0).width(W::Fixed(wide)).height(tall).show(ui).clicked() { asked.set(Some(Control::Play)) }
+        round(ui, icon::NEXT, Control::Forward);
+        if kit::button(Look::Soft, None, format!("{speed}×"), true).padding(10.0, 0.0).width(W::Fixed(speeds)).height(if kit::phone() { 44.0 } else { 32.0 }).show(ui).clicked() { asked.set(Some(Control::Speed)) }
+    });
+    asked.get()
 }

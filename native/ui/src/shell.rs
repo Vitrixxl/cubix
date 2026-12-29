@@ -315,7 +315,13 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
                 });
                 if let Some(i) = pressed.filter(|_| a > 0.5) { out.push(tabs[i].1.clone()) }
             } else {
-                let current = names.iter().find(|n| n.1).map(|n| n.0.clone()).unwrap_or_default();
+                // Its name is cut before it goes over the tools.
+                const AROUND: f32 = 15.0 + 8.0 + 2.0 * 16.0;
+                let mut current = names.iter().find(|n| n.1).map(|n| n.0.clone()).unwrap_or_default();
+                if crate::press::width(ui, &current, 14.0, 600) + AROUND > room.width() {
+                    while current.chars().count() > 3 && crate::press::width(ui, &format!("{}…", current.trim_end()), 14.0, 600) + AROUND > room.width() { current.pop(); }
+                    current = format!("{}…", current.trim_end());
+                }
                 let open = menu == Menu::Pages;
                 let bits = vec![Bit::Text(current, 14.0, 600, fade(ink(), a)), Bit::Icon(if open && motion.menu_open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 15.0, fade(ink3(), a))];
                 let r = area(ui, room, row.unwrap_or(head), |ui| press(Look::Soft, bits).height(40.0).padding(16.0, 0.0).spacing(8.0).opacity(a).id("pages").show(ui));

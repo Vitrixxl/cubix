@@ -55,6 +55,10 @@ algs-2|QBIX_SECTION=algs algs.step.cfop=2
 algs-3|QBIX_SECTION=algs algs.step.cfop=3
 algs-case|QBIX_SECTION=algs QBIX_CASE=OLL_27
 algs-puzzle|QBIX_SECTION=algs algs.puzzle=sq1
+algs-lessons|QBIX_SECTION=algs algs.method.333=beginner algs.step.beginner=2
+algs-lessons-many|QBIX_SECTION=algs algs.method.333=beginner algs.step.beginner=4
+algs-lessons-none|QBIX_SECTION=algs algs.puzzle=clock algs.step.beginner=2
+algs-lesson|QBIX_SECTION=algs algs.method.333=beginner algs.step.beginner=2|tap Right insertion; wait 1
 challenges-duel|QBIX_SECTION=challenges challenges.tab=duel|net 3
 challenges-daily|QBIX_SECTION=challenges challenges.tab=daily|net 3
 challenges-tournaments|QBIX_SECTION=challenges challenges.tab=tournaments|net 3

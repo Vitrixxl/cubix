@@ -1,9 +1,9 @@
 //! The algorithms: a puzzle's method, its steps as the page's tabs, each step's cases drawn in a grid. A case opens in
 //! a dialog: its picture, its algorithm, learned or not, played on a 3D cube, its other algorithms. A step without
-//! cases (an intuitive one) explains itself, with its moves.
+//! cases (an intuitive one) explains itself; its algorithms are drawn and open as cases do, what each is for under them.
 use crate::block::{self, Block};
 use crate::ctx::{Ctx, Memo};
-use crate::diagram::{self, Player, Turned};
+use crate::diagram::{self, Control, Player, Turned};
 use crate::icon;
 use crate::kit::{self, tx, tx1};
 use crate::page::{View, piece};
@@ -16,7 +16,7 @@ use crate::theme::*;
 use egui::{Align, Margin, Rect, Sense, Ui, pos2, vec2};
 use std::rc::Rc;
 use qbix_core::catalog::{Case, Set, catalog};
-use qbix_core::methods::{self, Method, Step};
+use qbix_core::methods::{self, Method, MethodAlg, Step};
 use qbix_core::time::fmt_time;
 use qbix_core::i18n::said;
 use qbix_core::{t, tf};
@@ -49,6 +49,11 @@ pub enum Msg {
     TrainSteps(String),
     /// An intuitive step marked mastered, or not.
     Mastered(String, bool),
+    /// One of the things to know of it (the setting they are kept in, its place), known or not any more.
+    Known(String, usize),
+    /// An algorithm of such a step, opened; another way of doing it, played.
+    Lesson(&'static Step, &'static MethodAlg),
+    Try(String),
     /// The cases chosen together (drawn round with the pointer, or pressed with Ctrl): all of them, or one more or
     /// one less.
     Select(Vec<String>),
@@ -61,6 +66,8 @@ pub enum Msg {
 
 pub struct Page {
     case: Option<String>,
+    /// The algorithm of a step that explains itself, opened as a case is.
+    lesson: Option<Lesson>,
     /// The case's dialog, coming and going.
     shown: Spring,
     open: bool,
@@ -90,10 +97,44 @@ pub struct Page {
     shelf: std::cell::RefCell<Shelf>,
 }
 
+/// An algorithm of a step that explains itself: whose it is, the size of the cube it is done on where it is one, and what is
+/// looked at there.
+#[derive(Clone, Copy)]
+struct Lesson {
+    step: &'static Step,
+    alg: &'static MethodAlg,
+    n: Option<usize>,
+    mask: crate::cube3d::Mask,
+}
+
+impl Lesson {
+    fn new(step: &'static Step, alg: &'static MethodAlg, puzzle: &str) -> Self { Self { step, alg, n: qbix_core::puzzles::puzzle(puzzle).cube_size, mask: crate::cube3d::Mask::for_name(step.mask.as_deref()) } }
+
+    /// What makes its case on a solved cube.
+    fn setup(&self) -> String { self.alg.setup.clone().unwrap_or_else(|| qbix_core::alg::invert(&self.alg.alg)) }
+
+    fn player(&self, alg: &str) -> Option<Player> { Some(Player::new(self.n?, &self.setup(), alg, self.mask)) }
+
+    fn draw(&self, ui: &Ui, rect: Rect) {
+        let top = matches!(self.mask, crate::cube3d::Mask::Oll | crate::cube3d::Mask::Pll);
+        if let Some(n) = self.n { diagram::draw_moves(ui, if top { rect.shrink(rect.width() * 0.08) } else { rect.expand(rect.width() * 0.05) }, &self.setup(), n, self.mask, top) }
+    }
+
+    /// The step it is of, and what else it is called.
+    fn told(&self) -> String { [Some(t(&self.step.title)), self.alg.detail.as_deref().map(t)].into_iter().flatten().collect::<Vec<_>>().join(" · ") }
+
+    /// The ones before and after it.
+    fn beside(&self) -> [Option<&'static MethodAlg>; 2] {
+        let all = if self.step.algs.iter().any(|a| std::ptr::eq(a, self.alg)) { &self.step.algs } else { &self.step.help };
+        let at = all.iter().position(|a| std::ptr::eq(a, self.alg)).unwrap_or(0);
+        [at.checked_sub(1).and_then(|i| all.get(i)), all.get(at + 1)]
+    }
+}
+
 /// Under this height, a window that is not a phone's lets what is over its cases scroll away.
 const LOW: f32 = 500.0;
 /// How wide the words of a step that explains itself are at most.
-const WORDS: f32 = 620.0;
+const WORDS: f32 = 480.0;
 
 /// How large the time a case takes is written.
 const PACE: f32 = 76.0;
@@ -423,7 +464,7 @@ fn again(ui: &Ui, seen: &[egui::epaint::ClippedShape], by: egui::Vec2, clip: Rec
 impl Page {
     pub fn new() -> Self {
         let shelf = Shelf { plan: None, pass: Pass::Still, m: Spring::smooth(0.0), left: vec![], whole: false, drawn: 0, ready: true, places: Default::default(), frame: 0 };
-        Self { case: None, shown: Spring::dialog(0.0), open: false, player: None, alg: String::new(), goal: None, back: None, next: None, play_next: false, speed: 1.0, opened: Default::default(), menu: Spring::dialog(0.0), menu_open: false, query: String::new(), selected: vec![], context: None, context_m: Spring::dialog(0.0), context_open: false, learned: Default::default(), shelf: shelf.into() }
+        Self { case: None, lesson: None, shown: Spring::dialog(0.0), open: false, player: None, alg: String::new(), goal: None, back: None, next: None, play_next: false, speed: 1.0, opened: Default::default(), menu: Spring::dialog(0.0), menu_open: false, query: String::new(), selected: vec![], context: None, context_m: Spring::dialog(0.0), context_open: false, learned: Default::default(), shelf: shelf.into() }
     }
 
     fn puzzle(ctx: &Ctx) -> String { ctx.store.settings.pref("algs.puzzle").unwrap_or("333").to_string() }
@@ -451,7 +492,7 @@ impl Page {
 
     /// Opens the page on a case (from the training or a search).
     pub fn show(&mut self, id: &str, ctx: &Ctx) {
-        self.case = Some(id.to_string());
+        (self.case, self.lesson) = (Some(id.to_string()), None);
         self.open = true;
         self.opened.set(true);
         self.load_player(ctx);
@@ -601,6 +642,26 @@ impl Page {
                 }
             }
             Msg::Close => self.open = false,
+            Msg::Lesson(step, alg) => {
+                let lesson = Lesson::new(step, alg, &Self::puzzle(ctx));
+                (self.goal, self.back, self.next, self.play_next) = (None, None, None, false);
+                (self.case, self.lesson, self.open) = (None, Some(lesson), true);
+                self.opened.set(true);
+                (self.alg, self.player) = (alg.alg.clone(), lesson.player(&alg.alg));
+                if let Some(p) = &mut self.player { p.speed = self.speed }
+            }
+            Msg::Try(alg) => if let Some(lesson) = self.lesson.filter(|_| self.alg != alg) {
+                // Back to the case, then the other one plays.
+                self.next = lesson.player(&alg).map(|p| p.moves);
+                (self.alg, self.play_next) = (alg, true);
+                self.go(0);
+            },
+            Msg::Known(key, i) => {
+                let mut known = known(ctx, &key);
+                if let Some(at) = known.iter().position(|k| *k == i) { known.remove(at); } else { known.push(i) }
+                ctx.store.settings.set_pref(&key, known.iter().map(usize::to_string).collect::<Vec<_>>().join(" "));
+                ctx.changed();
+            }
             Msg::Learned(id, on) => {
                 let algs = ctx.store.learned.get(&id).cloned().unwrap_or_default();
                 ctx.store.set_learned(&id, on, algs);
@@ -640,7 +701,7 @@ impl Page {
                 });
             },
             Msg::Speed => {
-                self.speed = match self.speed { s if s < 0.75 => 1.0, s if s < 1.5 => 2.0, _ => 0.5 };
+                self.speed = diagram::next_speed(self.speed);
                 if self.goal.is_none() && let Some(p) = &mut self.player { p.speed = self.speed }
             }
             Msg::Drag(x, y) => if let Some(p) = &mut self.player { p.turn_view(x, y) },
@@ -738,7 +799,7 @@ impl Page {
                         // colour, then what else there is to know of it.
                         kit::wide_scroll(ui, "case", |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            kit::inset(ui, |ui| ui.vertical_centered(|ui| self.player_view(ui, c, 250.0, 0.0, out)));
+                            kit::inset(ui, |ui| ui.vertical_centered(|ui| self.player_view(ui, Some(c), 250.0, 0.0, out)));
                             ui.add_space(18.0);
                             kit::band(ui, 0, 20.0, |ui| {
                                 ui.spacing_mut().item_spacing.y = 12.0;
@@ -753,14 +814,30 @@ impl Page {
             });
             view.drawer = Some(crate::page::Drawer { wide: false, open: self.open, key: c.id.clone(), title: c.said(), sub: Some(told(c)), back: None, close: Msg::Close, body });
         }
-        let case = opened.filter(|_| !phone && shown > 0.002);
+        if phone && let Some(l) = self.lesson {
+            let body = piece(move |ui: &mut Ui, out: &mut Vec<Msg>| {
+                kit::with_foot(ui, "lesson-foot", 14.0, out, |ui, out| Self::lesson_steps(ui, &l, true, out), |ui, out| {
+                    kit::wide_scroll(ui, "lesson", |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        if self.player.is_some() { kit::inset(ui, |ui| ui.vertical_centered(|ui| self.player_view(ui, None, 250.0, 0.0, out))); }
+                        ui.add_space(18.0);
+                        kit::band(ui, 0, 20.0, |ui| self.lesson_alg(ui, &l, out));
+                        ui.add_space(22.0);
+                        kit::inset(ui, |ui| self.lesson_rest(ui, &l, out));
+                    })
+                })
+            });
+            view.drawer = Some(crate::page::Drawer { wide: false, open: self.open, key: format!("{}/{}", l.step.title, l.alg.name), title: t(&l.alg.name), sub: Some(l.told()), back: None, close: Msg::Close, body });
+        }
+        let (case, lesson) = (opened.filter(|_| !phone && shown > 0.002), self.lesson.filter(|_| !phone && shown > 0.002));
         let context_m = self.context_m.value;
         let context = self.context.clone().filter(|_| context_m > 0.002);
-        if m > 0.002 || case.is_some() || context.is_some() {
+        if m > 0.002 || case.is_some() || lesson.is_some() || context.is_some() {
             let right = if phone { 20.0 } else { 40.0 + 44.0 };
             view.overlay = Some(piece(move |ui, out| {
                 if m > 0.002 { shell::popover(ui, phone, m, Msg::Menu(false), 76.0, right, out, |ui, out| self.menu_view(ui, ctx, &puzzle, out)) }
                 if let Some(c) = case { self.case_dialog(ui, ctx, c, shown, out) }
+                if let Some(l) = lesson { self.lesson_dialog(ui, &l, shown, out) }
                 if let Some((at, ids)) = context { shell::menu_at(ui, context_m, at, Msg::Context(None), out, |ui, out| Self::context_view(ui, ctx, &ids, out)) }
             }));
         }
@@ -1098,28 +1175,8 @@ impl Page {
     /// How many cases the search shown has found.
     fn found(&self) -> usize { self.shelf.borrow().plan.as_ref().map_or(0, |p| p.tiles.len()) }
 
-    /// A step without cases: what to do, its moves on cubes, its tips.
+    /// A step without cases: what to do, what to know, and its algorithms, drawn and opened as cases are.
     fn explain(&self, ui: &mut Ui, ctx: &Ctx, step: &'static Step, puzzle: &str, out: &mut Vec<Msg>) {
-        let n = qbix_core::puzzles::puzzle(puzzle).cube_size;
-        let mask = crate::cube3d::Mask::for_name(step.mask.as_deref());
-        let alg_card = |ui: &mut Ui, a: &'static qbix_core::methods::MethodAlg| {
-            kit::panel(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
-                    if let Some(n) = n {
-                        let setup = a.setup.clone().unwrap_or_else(|| qbix_core::alg::invert(&a.alg));
-                        diagram::moves(ui, &setup, n, mask, matches!(mask, crate::cube3d::Mask::Oll | crate::cube3d::Mask::Pll), 84.0);
-                    }
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        tx(ui, a.alg.clone(), 16.0, 600, ink());
-                        tx(ui, t(&a.name), 13.0, 400, ink3());
-                        if let Some(note) = &a.note { kit::small(ui, t(note)); }
-                        if !a.alternatives.is_empty() { kit::small(ui, format!("{} {}", t("Also:"), a.alternatives.join(" · "))); }
-                    });
-                });
-            });
-        };
         let prose = |ui: &mut Ui, s: String| {
             let mut job = egui::text::LayoutJob::simple(s, egui::FontId::new(16.0, text(400)), mix(ink(), ink3(), 0.25).into(), ui.available_width());
             for section in &mut job.sections { section.format.line_height = Some(16.0 * 1.6) }
@@ -1127,9 +1184,35 @@ impl Page {
         };
         let key = format!("course.{puzzle}.{}", step.title);
         let mastered = ctx.store.settings.pref(&key) == Some("1");
-        // The words keep to a width that is read; the moves have the rest, as many side by side as it holds.
-        let side = (ui.available_width() - WORDS - 40.0).max(400.0);
-        let moves = |ui: &mut Ui, algs: &'static [qbix_core::methods::MethodAlg]| kit::grid(ui, algs.len(), if ctx.phone { ui.available_width() } else { 330.0 }, 8.0, |i, ui| alg_card(ui, &algs[i]));
+        // The words keep to a width that is read; the algorithms have the rest.
+        let side = (ui.available_width() - WORDS - 48.0).max(400.0);
+        let know = |ui: &mut Ui, out: &mut Vec<Msg>| {
+            if !step.tips.is_empty() {
+                let key = format!("{key}.known");
+                let all = known(ctx, &key);
+                let count = format!("{}/{}", all.iter().filter(|i| **i < step.tips.len()).count(), step.tips.len());
+                kit::sec(ui, t("Good to know"), Some(&mut |ui| kit::aside(ui, &count)), |ui| kit::rows(ui, |ui| for (i, tip) in step.tips.iter().enumerate() {
+                    if kit::check(ui, t(tip), all.contains(&i)) { out.push(Msg::Known(key.clone(), i)) }
+                }));
+            }
+            ui.add_space(10.0);
+            // One over the other where they have no room side by side.
+            let tall = if ctx.phone { 44.0 } else { 40.0 };
+            let wide = (width_of(ui, t("Mastered"), 14.0) + 22.0).max(width_of(ui, t("Mark as mastered"), 14.0)) + 32.0;
+            let train = (step.train.as_deref() == Some("cross")).then(|| t("Practise in Training"));
+            let over = train.as_ref().is_some_and(|s| width_of(ui, s, 14.0) + 32.0 + 8.0 + wide > ui.available_width());
+            let buttons = |ui: &mut Ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                let fit = |w: W| if over { W::Fill } else { w };
+                if let Some(s) = train && kit::button(Look::Primary, None, s, false).width(fit(W::Shrink)).height(tall).show(ui).clicked() { out.push(Msg::TrainSteps("cross-5".into())) }
+                let (done, a) = kit::changed(ui.ctx(), egui::Id::unique("mastered"), mastered, mastered);
+                let (look, colour) = if mastered { (Look::Tonal, acc_ink()) } else { (Look::Soft, ink()) };
+                let mut bits = vec![Bit::Text(if done { t("Mastered") } else { t("Mark as mastered") }, 14.0, 600, fade(colour, a))];
+                if done { bits.insert(0, Bit::Icon(icon::CHECK, 15.0, fade(colour, a))) }
+                if press(look, bits).width(fit(W::Fixed(wide))).height(tall).id("mastered").show(ui).clicked() { out.push(Msg::Mastered(key.clone(), !mastered)) }
+            };
+            if over { ui.vertical(buttons) } else { ui.horizontal(buttons) };
+        };
         kit::split(
             ui,
             ctx.phone,
@@ -1138,50 +1221,124 @@ impl Page {
             out,
             |ui, out| {
                 ui.set_max_width(WORDS.min(ui.available_width()));
-                ui.spacing_mut().item_spacing.y = 12.0;
-                prose(ui, t(&step.text));
-                if !step.tips.is_empty() {
-                    ui.add_space(14.0);
-                    tx(ui, t("Good to know"), 17.0, 600, ink());
-                    for tip in &step.tips {
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            // In the middle of the first line.
-                            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 16.0 * 1.6), Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 2.5, ink3());
-                            ui.vertical(|ui| prose(ui, t(tip)));
-                        });
-                    }
-                }
-                if let Some(m) = &step.missing { kit::small(ui, t(m)); }
-                ui.add_space(10.0);
-                // One over the other where they have no room side by side.
-                let tall = if ctx.phone { 44.0 } else { 40.0 };
-                let wide = (width_of(ui, t("Mastered"), 14.0) + 22.0).max(width_of(ui, t("Mark as mastered"), 14.0)) + 32.0;
-                let train = (step.train.as_deref() == Some("cross")).then(|| t("Practise in Training"));
-                let over = train.as_ref().is_some_and(|s| width_of(ui, s, 14.0) + 32.0 + 8.0 + wide > ui.available_width());
-                let buttons = |ui: &mut Ui| {
-                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                    let fit = |w: W| if over { W::Fill } else { w };
-                    if let Some(s) = train && kit::button(Look::Primary, None, s, false).width(fit(W::Shrink)).height(tall).show(ui).clicked() { out.push(Msg::TrainSteps("cross-5".into())) }
-                    let (done, a) = kit::changed(ui.ctx(), egui::Id::unique("mastered"), mastered, mastered);
-                    let (look, colour) = if mastered { (Look::Tonal, acc_ink()) } else { (Look::Soft, ink()) };
-                    let mut bits = vec![Bit::Text(if done { t("Mastered") } else { t("Mark as mastered") }, 14.0, 600, fade(colour, a))];
-                    if done { bits.insert(0, Bit::Icon(icon::CHECK, 15.0, fade(colour, a))) }
-                    if press(look, bits).width(fit(W::Fixed(wide))).height(tall).id("mastered").show(ui).clicked() { out.push(Msg::Mastered(key.clone(), !mastered)) }
-                };
-                if over { ui.vertical(buttons) } else { ui.horizontal(buttons) };
+                kit::column(ui, 12.0, |ui| {
+                    prose(ui, t(&step.text));
+                    if let Some(m) = &step.missing { kit::small(ui, t(m)); }
+                    if !ctx.phone { ui.add_space(14.0); know(ui, out) }
+                });
             },
-            |ui, _| {
+            |ui, out| {
                 ui.spacing_mut().item_spacing.y = 32.0;
-                if !step.algs.is_empty() {
-                    kit::sec(ui, t("Algorithms"), None, |ui| moves(ui, &step.algs));
+                for (title, algs) in [("Algorithms", &step.algs), ("Useful moves", &step.help)] {
+                    if !algs.is_empty() { kit::sec(ui, t(title), None, |ui| self.lessons(ui, algs.iter().map(|a| Lesson::new(step, a, puzzle)).collect(), out)) }
                 }
-                if !step.help.is_empty() {
-                    kit::sec(ui, t("Useful moves"), None, |ui| moves(ui, &step.help));
-                }
+                // Under a phone's algorithms, which are what one comes for.
+                if ctx.phone { kit::column(ui, 12.0, |ui| know(ui, out)) }
             },
         );
+    }
+
+    /// The algorithms of a step, each with what it is for: as cases are drawn, wider for the words; on a phone one under the
+    /// other, its cube beside them.
+    fn lessons(&self, ui: &mut Ui, all: Vec<Lesson>, out: &mut Vec<Msg>) {
+        let (phone, whole) = (kit::phone(), ui.available_width());
+        const LEAST: f32 = 250.0;
+        let per = if phone { 1 } else { (((whole + 12.0) / (LEAST + 12.0)) as usize).clamp(1, all.len().clamp(1, 4)) };
+        let w = ((whole + 12.0) / per as f32 - 12.0).min(if phone { whole } else { 380.0 });
+        let side = if all.iter().all(|l| l.n.is_none()) { 0.0 } else if phone { 92.0 } else { (w * 0.62).min(200.0) };
+        let words = if phone { w - side - 3.0 * 14.0 } else { w - 2.0 * 14.0 };
+        // Its name, what else it is called, its moves, what it is for: each as many lines as it takes.
+        let write = |ui: &Ui, l: &Lesson| -> Vec<(std::sync::Arc<egui::Galley>, f32)> {
+            let lines = [(Some(t(&l.alg.name)), 16.0, 600, ink(), 0.0), (l.alg.detail.as_deref().map(t), 13.0, 500, ink3(), 2.0), (Some(l.alg.alg.clone()), 15.0, 600, ink2(), 6.0), (l.alg.note.as_deref().map(t), 13.0, 400, ink3(), 6.0)];
+            lines.into_iter().filter_map(|(s, size, weight, colour, over)| {
+                let mut job = egui::text::LayoutJob::simple(s?, egui::FontId::new(size, text(weight)), colour.into(), words);
+                job.halign = if phone { Align::Min } else { Align::Center };
+                for section in &mut job.sections { section.format.line_height = Some(size * 1.4) }
+                Some((ui.fonts_mut(|f| f.layout_job(job)), over))
+            }).collect()
+        };
+        let written: Vec<_> = all.iter().map(|l| write(ui, l)).collect();
+        let tall = |lines: &Vec<(std::sync::Arc<egui::Galley>, f32)>| lines.iter().map(|(g, over)| g.size().y + over).sum::<f32>();
+        ui.spacing_mut().item_spacing.y = 8.0;
+        for (row, lines) in all.chunks(per).zip(written.chunks(per)) {
+            let most = lines.iter().map(tall).fold(0.0, f32::max);
+            let h = if phone { most.max(side) + 2.0 * 14.0 } else { most + side + if side > 0.0 { 12.0 } else { 0.0 } + 2.0 * 14.0 };
+            let (line, _) = ui.allocate_exact_size(vec2(whole, h), Sense::hover());
+            for (i, (l, lines)) in row.iter().zip(lines).enumerate() {
+                let rect = Rect::from_min_size(line.min + vec2((w + 12.0) * i as f32, 0.0), vec2(w, h));
+                if !ui.is_rect_visible(rect) { continue }
+                let on = self.open && self.lesson.is_some_and(|x| std::ptr::eq(x.alg, l.alg));
+                let look = if on { Look::Tonal } else if phone { Look::Soft } else { Look::Tab { on } };
+                let r = press(look, vec![]).padding(0.0, 0.0).id(("lesson", &l.step.title, &l.alg.name, &l.alg.alg)).show_at(ui, rect);
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::Lesson(l.step, l.alg)) }
+                let picture = if phone { Rect::from_min_size(rect.min + vec2(14.0, (h - side) / 2.0), vec2(side, side)) } else { Rect::from_min_size(pos2(rect.center().x - side / 2.0, rect.top() + 14.0), vec2(side, side)) };
+                l.draw(ui, picture);
+                let mut at = if phone { pos2(rect.right() - 14.0 - words, rect.center().y - tall(lines) / 2.0) } else { pos2(rect.center().x, rect.top() + 14.0 + side + if side > 0.0 { 12.0 } else { 0.0 }) };
+                for (g, over) in lines {
+                    at.y += over;
+                    ui.painter().galley(at, g.clone(), egui::Color32::WHITE);
+                    at.y += g.size().y;
+                }
+            }
+        }
+    }
+
+    /// From one algorithm of a step to the next, and out of them.
+    fn lesson_steps(ui: &mut Ui, l: &Lesson, wide: bool, out: &mut Vec<Msg>) {
+        let [before, after] = l.beside();
+        let mut go = |ui: &mut Ui, look: Look, name: &str, to: Option<&'static MethodAlg>, w: W| {
+            if kit::button(look, None, t(name), false).width(w).height(if wide { 50.0 } else { 36.0 }).enabled(to.is_some()).show(ui).clicked() && let Some(a) = to { out.push(Msg::Lesson(l.step, a)) }
+        };
+        if before.is_none() && after.is_none() { return }
+        if wide {
+            let each = W::Fixed((ui.available_width() - 8.0) / 2.0);
+            return kit::row(ui, 8.0, |ui| { go(ui, Look::Soft, "Previous", before, each); go(ui, Look::Primary, "Next", after, each) });
+        }
+        // A dialog's answers are laid from its right.
+        go(ui, Look::Primary, "Next", after, W::Shrink);
+        go(ui, Look::Soft, "Previous", before, W::Shrink);
+    }
+
+    /// An algorithm of a step: its cube, played; its moves, large; what it is for.
+    fn lesson_dialog(&self, ui: &mut Ui, l: &Lesson, m: f32, out: &mut Vec<Msg>) {
+        if self.opened.take() { kit::scroll_to(ui.ctx(), "dialog-content", 0.0) }
+        shell::dialog(ui, m, Msg::Close, if self.player.is_some() { 920.0 } else { 560.0 }, out, |ui, out| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            tx(ui, t(&l.alg.name), 22.0, 700, ink());
+            tx(ui, l.told(), 14.0, 500, ink3());
+            ui.add_space(14.0);
+            let about = |ui: &mut Ui, out: &mut Vec<Msg>| {
+                ui.spacing_mut().item_spacing.y = 20.0;
+                ui.set_max_width(ui.available_width() - kit::bar_room() as f32);
+                kit::on_colour(ui, |ui| self.lesson_alg(ui, l, out));
+                self.lesson_rest(ui, l, out);
+            };
+            if self.player.is_none() { return about(ui, out) }
+            const CUBE: f32 = 320.0;
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(vec2(CUBE, 0.0), egui::Layout::top_down(Align::Center), |ui| self.player_view(ui, None, 300.0, 0.0, out));
+                ui.add_space(28.0 - ui.spacing().item_spacing.x);
+                ui.vertical(|ui| about(ui, out));
+            });
+        }, |ui, out| {
+            Self::lesson_steps(ui, l, false, out);
+            if kit::button(Look::Outline, None, t("Close"), false).height(36.0).show(ui).clicked() { out.push(Msg::Close) }
+        });
+    }
+
+    fn lesson_alg(&self, ui: &mut Ui, l: &Lesson, out: &mut Vec<Msg>) {
+        kit::sec(ui, t("Algorithm"), None, |ui| self.written_view(ui, egui::Id::unique(("lesson-alg", &l.step.title, &l.alg.name)), self.alg.clone(), out));
+    }
+
+    fn lesson_rest(&self, ui: &mut Ui, l: &Lesson, out: &mut Vec<Msg>) {
+        ui.spacing_mut().item_spacing.y = 22.0;
+        if let Some(note) = &l.alg.note { tx(ui, t(note), 17.0, 400, ink()); }
+        if l.alg.alternatives.is_empty() { return }
+        kit::sec(ui, t("Other algorithms"), None, |ui| kit::rows(ui, |ui| for a in std::iter::once(&l.alg.alg).chain(&l.alg.alternatives) {
+            let (on, mut played) = (*a == self.alg, false);
+            kit::alg_line(a.clone()).sub(tf("{0} moves", &[&qbix_core::alg::move_count(a)])).right(|ui| played = kit::button(Look::Soft, None, t(if on { "Shown" } else { "Play it" }), true).height(if kit::phone() { 40.0 } else { 32.0 }).enabled(!on).show(ui).clicked()).show(ui);
+            if played { out.push(Msg::Try(a.clone())) }
+        }));
     }
 
     /// A case: its cube, played; its algorithm in full, large; whether it is learned; its other algorithms, to make
@@ -1215,7 +1372,7 @@ impl Page {
                 let tall = words.min(view.height() - (top.y - start));
                 let y = top.y.max(view.top()).min(top.y + words - tall);
                 let column = Rect::from_min_size(pos2(top.x, y), vec2(CUBE, tall));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(Align::Center)), |ui| self.player_view(ui, c, (tall - 60.0).clamp(160.0, 300.0), tall, out));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(Align::Center)), |ui| self.player_view(ui, Some(c), (tall - 60.0).clamp(160.0, 300.0), tall, out));
             },
             |ui, out| {
                 if kit::button(Look::Primary, None, t("Train this case"), false).height(36.0).show(ui).clicked() { out.push(Msg::Train(vec![c.id.clone()])) }
@@ -1226,10 +1383,10 @@ impl Page {
 
     /// The case on its cube, played move by move, turned by a drag; its controls under it.
     /// In a column `room` tall (none: as tall as it is), the cube in the middle of it and the controls at its foot.
-    fn player_view(&self, ui: &mut Ui, c: &Case, size: f32, room: f32, out: &mut Vec<Msg>) {
+    fn player_view(&self, ui: &mut Ui, c: Option<&Case>, size: f32, room: f32, out: &mut Vec<Msg>) {
         ui.spacing_mut().item_spacing.y = 12.0;
         let Some(p) = &self.player else {
-            diagram::case(ui, c, size.min(200.0));
+            if let Some(c) = c { diagram::case(ui, c, size.min(200.0)); }
             return;
         };
         let around = ((room - size - 52.0) / 2.0).max(0.0);
@@ -1241,19 +1398,13 @@ impl Page {
             Some(Turned::Release) => out.push(Msg::DragEnd),
             None => {}
         }
-        kit::centre_row(ui, "player", 4.0, |ui| {
-            let side = kit::tool_size();
-            let b = |ui: &mut Ui, g, m: Msg, out: &mut Vec<Msg>| if press(Look::Ghost, vec![Bit::Icon(g, if kit::phone() { 20.0 } else { 17.0 }, ink3())]).width(W::Fixed(side)).height(side).padding(0.0, 0.0).show(ui).clicked() { out.push(m) };
-            b(ui, icon::RESET, Msg::Restart, out);
-            b(ui, icon::PREVIOUS, Msg::Back, out);
-            // As wide whatever they say: nothing beside them moves.
-            let (plays, tall) = (self.plays(), if kit::phone() { 44.0 } else { 40.0 });
-            let wide = [t("Play"), t("Pause")].into_iter().map(|s| width_of(ui, s, 14.0)).fold(0.0, f32::max) + 22.0 + 28.0;
-            if kit::button(Look::Primary, Some(if plays { icon::PAUSE } else { icon::PLAY }), if plays { t("Pause") } else { t("Play") }, false).padding(14.0, 0.0).width(W::Fixed(wide)).height(tall).show(ui).clicked() { out.push(Msg::Play) }
-            b(ui, icon::NEXT, Msg::Forward, out);
-            let wide = width_of(ui, "0.5×", 13.0) + 20.0;
-            if kit::button(Look::Soft, None, format!("{}×", self.speed), true).padding(10.0, 0.0).width(W::Fixed(wide)).height(if kit::phone() { 44.0 } else { 32.0 }).show(ui).clicked() { out.push(Msg::Speed) }
-        });
+        out.extend(diagram::controls(ui, self.plays(), self.speed).map(|c| match c {
+            Control::Restart => Msg::Restart,
+            Control::Back => Msg::Back,
+            Control::Play => Msg::Play,
+            Control::Forward => Msg::Forward,
+            Control::Speed => Msg::Speed,
+        }));
     }
 
     /// What there is to know of a case beside its cube: its algorithm, its probability, its status, its other
@@ -1289,38 +1440,42 @@ impl Page {
         kit::sec(ui, t("Algorithm"), Some(&mut watch), |ui| {
             // As it is written, its brackets kept: the move being played on the accent, those before it muted.
             let written = c.algorithms.iter().find(|a| a.executable() == current).map_or_else(|| qbix_core::alg::triggers(&current), |a| a.display());
-            // Another one made the main one is written once the one before is gone, the room it takes changing as it does.
-            let id = egui::Id::unique(("case-alg", &c.id));
-            let (written, shown) = kit::changed(ui.ctx(), id, written.clone(), written);
-            let at = self.done().filter(|_| self.next.is_none());
-            // A move pressed takes the cube to the moment it is done.
-            // The move under the pointer lights up in the accent.
-            let (size, width) = (22.0, ui.available_width());
-            let galley = ui.fonts_mut(|f| f.layout_job(written_job(&written, at, None, size, width, shown)));
-            let tall = galley.size().y;
-            let (rect, response) = ui.allocate_exact_size(vec2(width, kit::glide(ui.ctx(), id.with("tall"), tall, Some(tall), Spring::smooth)), Sense::click());
-            let pos = rect.min;
-            let moves = written_moves(&written);
-            let count = moves.iter().flatten().max().map_or(0, |m| m + 1);
-            let move_at = |p: egui::Pos2| {
-                let i = galley.cursor_from_pos(p - pos).index.0;
-                moves.get(i).copied().flatten().or_else(|| i.checked_sub(1).and_then(|j| moves.get(j).copied().flatten()))
-            };
-            let live = at.is_some_and(|(_, len)| len == count);
-            let hovered = if live { response.hover_pos().and_then(move_at) } else { None };
-            let galley = match hovered {
-                Some(h) => ui.fonts_mut(|f| f.layout_job(written_job(&written, at, Some(h), size, width, shown))),
-                None => galley.clone(),
-            };
-            ui.painter().galley(pos, galley, egui::Color32::WHITE);
-            if live {
-                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                if response.clicked() && let Some(m) = response.interact_pointer_pos().and_then(move_at) { out.push(Msg::Seek(m + 1)) }
-            }
+            self.written_view(ui, egui::Id::unique(("case-alg", &c.id)), written, out);
             if let Some(p) = &c.probability { kit::small(ui, tf("Probability {0}", &[p])); }
             if let Some(other) = video.filter(|a| a.executable() != current) { kit::small(ui, tf("The video shows {0}", &[&other.display()])); }
             if let Some(n) = &c.notes { kit::small(ui, t(n)); }
         });
+    }
+
+    /// An algorithm as it is written, large, followed as the cube makes it.
+    fn written_view(&self, ui: &mut Ui, id: egui::Id, written: String, out: &mut Vec<Msg>) {
+        // Another one made the main one is written once the one before is gone, the room it takes changing as it does.
+        let (written, shown) = kit::changed(ui.ctx(), id, written.clone(), written);
+        let at = self.done().filter(|_| self.next.is_none());
+        // A move pressed takes the cube to the moment it is done.
+        // The move under the pointer lights up in the accent.
+        let (size, width) = (22.0, ui.available_width());
+        let galley = ui.fonts_mut(|f| f.layout_job(written_job(&written, at, None, size, width, shown)));
+        let tall = galley.size().y;
+        let (rect, response) = ui.allocate_exact_size(vec2(width, kit::glide(ui.ctx(), id.with("tall"), tall, Some(tall), Spring::smooth)), Sense::click());
+        let pos = rect.min;
+        let moves = written_moves(&written);
+        let count = moves.iter().flatten().max().map_or(0, |m| m + 1);
+        let move_at = |p: egui::Pos2| {
+            let i = galley.cursor_from_pos(p - pos).index.0;
+            moves.get(i).copied().flatten().or_else(|| i.checked_sub(1).and_then(|j| moves.get(j).copied().flatten()))
+        };
+        let live = at.is_some_and(|(_, len)| len == count);
+        let hovered = if live { response.hover_pos().and_then(move_at) } else { None };
+        let galley = match hovered {
+            Some(h) => ui.fonts_mut(|f| f.layout_job(written_job(&written, at, Some(h), size, width, shown))),
+            None => galley.clone(),
+        };
+        ui.painter().galley(pos, galley, egui::Color32::WHITE);
+        if live {
+            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() && let Some(m) = response.interact_pointer_pos().and_then(move_at) { out.push(Msg::Seek(m + 1)) }
+        }
     }
 
     fn rest_view(&self, ui: &mut Ui, ctx: &Ctx, c: &Case, out: &mut Vec<Msg>) {
@@ -1377,6 +1532,9 @@ impl Page {
         }
     }
 }
+
+/// Which of the things to know of a step are, from the setting they are kept in.
+fn known(ctx: &Ctx, key: &str) -> Vec<usize> { ctx.store.settings.pref(key).unwrap_or_default().split(' ').filter_map(|i| i.parse().ok()).collect() }
 
 /// How wide a button's name is.
 fn width_of(ui: &Ui, s: impl AsRef<str>, size: f32) -> f32 { crate::press::width(ui, s.as_ref(), size, 600) }
@@ -1455,6 +1613,31 @@ mod tests {
         for (main, all) in [("F", ["F", "R", "U"]), ("F", ["F", "R", "U"]), ("U", ["U", "F", "R"])] {
             let _ = page.update(super::Msg::Choose("PLL T".into(), main.into()), &mut ctx);
             assert_eq!(ctx.store.learned.get("PLL T"), Some(&algs(&all)));
+        }
+    }
+
+    /// An algorithm of a step that explains itself opens on its case, which it solves; another way of doing it plays in its
+    /// place; what there is to know is ticked, and stays so.
+    #[test]
+    fn a_step_s_algorithm_opens_as_a_case_does() {
+        use super::{Lesson, Msg};
+        let mut ctx = super::Ctx::new(qbix_core::store::Store::memory());
+        let mut page = super::Page::new();
+        let step = qbix_core::methods::get("333", "beginner").unwrap().steps.iter().find(|s| s.title == "Yellow cross").unwrap();
+        let [dot, l, line] = &step.algs[..] else { panic!("three cases") };
+        let _ = page.update(Msg::Lesson(step, l), &mut ctx);
+        let of = page.lesson.unwrap();
+        assert!(page.open && page.case.is_none() && page.alg == l.alg && std::ptr::eq(of.alg, l));
+        assert!(of.beside().map(|a| a.unwrap().name.as_str()) == ["Dot", "Line"] && Lesson::new(step, dot, "333").beside()[0].is_none() && Lesson::new(step, line, "333").beside()[1].is_none());
+        // Its case is what its moves solve.
+        let mut cube = qbix_core::cube::Cube::solved(3);
+        assert!(cube.apply(&of.setup()) && !cube.is_solved() && cube.apply(&l.alg) && cube.is_solved());
+        let _ = page.update(Msg::Try(l.alternatives[0].clone()), &mut ctx);
+        for _ in 0..600 { page.step_motion(1.0 / 60.0); }
+        assert_eq!((page.alg.as_str(), page.player.as_ref().unwrap().moves.len()), (l.alternatives[0].as_str(), 12));
+        for (i, all) in [(1, vec![1]), (0, vec![1, 0]), (1, vec![0])] {
+            let _ = page.update(Msg::Known("course.333.Yellow cross.known".into(), i), &mut ctx);
+            assert_eq!(super::known(&ctx, "course.333.Yellow cross.known"), all);
         }
     }
 

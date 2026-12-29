@@ -1158,6 +1158,25 @@ pub fn option(ui: &mut Ui, title: impl Into<String>, sub: impl Into<String>, on:
     press(Look::Chip { on }, vec![Bit::Lines(lines, 2.0), Bit::Fill]).width(W::Fill).height(None).padding(14.0, 12.0).id(("option", title)).show(ui).clicked()
 }
 
+/// A thing to keep in mind, on lines of its own: ticked once it is. True when pressed.
+pub fn check(ui: &mut Ui, text: impl Into<String>, on: bool) -> bool {
+    const BOX: f32 = 22.0;
+    let (text, width) = (text.into(), ui.available_width());
+    let words = press::galley(ui, text.clone(), 15.0, 500, if on { ink3() } else { ink() }, width - BOX - 14.0 - 2.0 * 16.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, words.size().y.max(BOX) + 2.0 * 12.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &text));
+    let (h, p) = press::springs(ui, response.id, response.hovered() && !crate::system::android() || response.has_focus(), response.is_pointer_button_down_on());
+    crate::surface::fill(ui.painter(), rect, crate::shape::round(rect.height()).min(28.0), mix(sunken(), mix(track(), line2(), p), h.max(p) * 0.6));
+    // On the words' first line.
+    let at = egui::pos2(rect.left() + 16.0 + BOX / 2.0, rect.top() + 12.0 + (words.rows.first().map_or(BOX, |r| r.rect().height()) / 2.0).max(BOX / 2.0));
+    let k = glide(ui.ctx(), response.id.with("ticked"), on as u8 as f32, Some(on as u8 as f32), crate::spring::Spring::quick).clamp(0.0, 1.0);
+    ui.painter().circle_stroke(at, BOX / 2.0 - 1.0, egui::Stroke::new(1.5, fade(ink3(), 1.0 - k)));
+    ui.painter().circle_filled(at, BOX / 2.0 * k, acc());
+    icon_at(ui.painter(), at, icon::CHECK, 14.0, fade(on_acc(), k));
+    ui.painter().galley(egui::pos2(rect.left() + 16.0 + BOX + 14.0, rect.center().y - words.size().y / 2.0), words, egui::Color32::WHITE);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
 /// Cards side by side, as many a row as fit at `min` wide each, `gap` apart; each drawn by `cell(i, ui)`.
 pub fn grid(ui: &mut Ui, n: usize, min: f32, gap: f32, mut cell: impl FnMut(usize, &mut Ui)) {
     let w = ui.available_width();
