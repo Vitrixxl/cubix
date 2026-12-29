@@ -312,9 +312,13 @@ html.landing #root {
 html.landing {
     scroll-behavior: smooth;
 }
-/* The landing page wears the native app's look (native/ui/src/theme.rs, block.rs): two flat colours and the shades between
-   them (landing/mixes.ts), no card, no outline, no shadow; Onest. */
+/* The landing page wears the native app's look (native/ui/src/theme.rs, block.rs, shape.rs): a ground, one flat colour that
+   stands on it with round corners, capsules and pebbles in the shades between them (landing/mixes.ts); no outline, no
+   shadow; Onest. */
 html.landing {
+    /* How round the colour is at its top, and what lies on the page. */
+    --round: 2.25rem;
+    --pebble: 1.75rem;
     /* What settles: a colour's edge, a band filling. */
     --settle: cubic-bezier(0.3, 1.2, 0.45, 1);
 }
@@ -326,17 +330,23 @@ html.landing body {
 }
 /* A part on the colour: what is in it is written and pressed in the deep one. */
 html.landing .on-colour {
-    --foreground: var(--deep);
+    --foreground: var(--on);
     --muted-foreground: var(--on-colour-quiet);
     --border: var(--on-colour-line);
     --secondary: var(--on-colour-fill);
+    --card: var(--on-colour-fill);
     --accent: var(--on-colour-line);
-    --primary: var(--deep);
+    --primary: var(--on);
     --primary-foreground: var(--colour);
-    --ring: var(--deep);
+    --main: var(--on);
+    --on-main: var(--colour);
+    --ring: var(--on);
     background: var(--colour);
-    color: var(--deep);
+    color: var(--on);
     transition: background-color 0.35s, color 0.35s;
+}
+html.landing .rising {
+    border-radius: var(--round) var(--round) 0 0;
 }
 html.landing :is(.btn, .btn-main) {
     transition: background-color 0.15s, transform 0.12s;
@@ -349,11 +359,41 @@ html.landing .btn:hover {
     background: var(--accent);
 }
 html.landing .btn-main {
-    background: var(--primary);
-    color: var(--primary-foreground);
+    background: var(--main, var(--colour));
+    color: var(--on-main, var(--on));
 }
 html.landing .btn-main:hover {
-    background: color-mix(in srgb, var(--primary) 88%, var(--primary-foreground));
+    background: color-mix(in srgb, var(--main, var(--colour)) 88%, var(--on-main, var(--on)));
+}
+/* A figure, a card: what lies on the page, as the app's pebbles. */
+html.landing .pebble {
+    border-radius: var(--pebble);
+    background: var(--card);
+}
+html.landing .pebble .btn {
+    background: var(--accent);
+}
+/* The corner that joins the last bar to the colour it stands on. */
+html.landing .joins::before {
+    content: "";
+    position: absolute;
+    right: calc(100% - 1px);
+    bottom: 0;
+    width: 1.75rem;
+    height: 1.75rem;
+    background: radial-gradient(circle at 0 0, transparent calc(1.75rem - 0.5px), var(--colour) 1.75rem);
+}
+/* What a script would open is all there without one. */
+@media (scripting: none) {
+    html.landing [data-panel][hidden] {
+        display: block !important;
+    }
+}
+@media (min-width: 48rem) {
+    html.landing {
+        --round: 3.5rem;
+        --pebble: 2.25rem;
+    }
 }
 html.landing :is(.btn, .btn-main):active {
     transform: scale(0.97);
@@ -396,13 +436,24 @@ html.landing .climb {
 }
 html.landing .stair {
     background: var(--paint);
-    /* It goes on under the ground it stands on, for when it jumps. */
-    box-shadow: 0 2rem 0 var(--paint);
+    border-radius: 999px;
 }
-/* The last step, which grows over the page's top as it is scrolled (--p; --over, what stands above the stairs). */
+/* The last bar, one with the colour under it, which grows over the page's top as it is scrolled (--p; --over, what stands
+   above the bars). */
 html.landing .stair-last {
-    left: calc(83.334% * (1 - var(--p, 0)));
+    --tab: calc(min(8vw, 5rem) * (1 - var(--p, 0)));
+    border-radius: var(--tab) var(--tab) 0 0;
+    /* It goes on under the colour's edge, for when it jumps. */
+    box-shadow: 0 2rem 0 var(--paint);
+    left: calc(83.334% * (1 - var(--p, 0)) + 0.5rem * (1 - var(--p, 0)));
     top: calc((100% - var(--high)) * (1 - var(--p, 0)) - var(--over, 0px) * var(--p, 0));
+}
+html.landing .stair-last::before {
+    opacity: calc(1 - 12 * var(--p, 0));
+}
+/* The colour the bars stand on is square once the last one has grown over all. */
+html.landing .stands-on {
+    border-top-left-radius: calc(var(--round) * (1 - min(1, 4 * var(--p, 0))));
 }
 html.landing .stair-last .stair-words {
     position: absolute;
@@ -412,7 +463,7 @@ html.landing .stair-last .stair-words {
     transform: translateY(calc(var(--p, 0) * -50%));
 }
 html.landing .stair-next {
-    font-size: calc(clamp(0.85rem, 1.9vw, 1.75rem) * (1 - var(--p, 0)) + min(13vw, 24svh) * var(--p, 0));
+    font-size: calc(max(clamp(0.66rem, 3.05vw, 0.85rem), min(1.9vw, 1.75rem)) * (1 - var(--p, 0)) + min(13vw, 24svh) * var(--p, 0));
 }
 html.landing .climber {
     display: none;
@@ -426,6 +477,7 @@ html.landing .climber {
     html.landing h1 .letter {
         animation: stand 0.6s var(--spring) both calc(var(--i) * 32ms + 0.1s);
     }
+    /* From under the colour, whole. */
     html.landing .stair {
         animation: step-in 0.55s var(--settle) both calc(var(--lands) - 0.5s), step-give 0.45s ease-out calc(var(--lands) - 0.02s);
     }
@@ -491,7 +543,7 @@ html.landing .climber {
         animation: grow 0.55s var(--settle) both;
     }
     html.landing .rising {
-        clip-path: polygon(0% calc(var(--rise) * 40svh), 16.67% calc(var(--rise) * 40svh), 16.67% calc(var(--rise) * 32svh), 33.33% calc(var(--rise) * 32svh), 33.33% calc(var(--rise) * 24svh), 50% calc(var(--rise) * 24svh), 50% calc(var(--rise) * 16svh), 66.67% calc(var(--rise) * 16svh), 66.67% calc(var(--rise) * 8svh), 83.33% calc(var(--rise) * 8svh), 83.33% 0, 100% 0, 100% 100%, 0 100%);
+        clip-path: inset(calc(var(--rise) * 22svh) calc(var(--rise) * 7vw) 0 round var(--round) var(--round) 0 0);
     }
     /* The new colours spread over the old ones from where they were chosen (Landing.tsx, wear). */
     html.wearing :is(body, header, .on-colour) {
@@ -524,6 +576,7 @@ html.landing .climber {
         display: flex;
         height: calc(100svh - 4rem);
         flex-direction: column;
+        padding-bottom: 1.5rem;
     }
     html.landing .day li {
         flex: 1 1 0;
@@ -560,7 +613,7 @@ html.landing .climber {
 }
 @keyframes step-in {
     from {
-        transform: translateY(101%);
+        transform: translateY(calc(101% + 1rem));
     }
 }
 @keyframes step-give {

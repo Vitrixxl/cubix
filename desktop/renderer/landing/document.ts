@@ -28,11 +28,11 @@ export function structuredData(language: Language = "en") {
       description: t(DESCRIPTION),
       applicationCategory: "GameApplication",
       applicationSubCategory: "Speedcubing timer and algorithm trainer",
-      operatingSystem: "Android, Linux",
+      operatingSystem: "Android, Windows, Linux",
       offers: { "@type": "Offer", price: "0", priceCurrency: "EUR" },
       featureList: FEATURES.flatMap((feature) => feature.points.map((point) => t(point))),
       image: SITE + "/og.png",
-      screenshot: SITE + "/assets/landing/desk-aubergine.avif",
+      screenshot: `${SITE}/assets/landing/desk-${MIXES[0]!.id}.avif`,
       inLanguage: LANGUAGES.map((l) => l.id),
       isAccessibleForFree: true,
       sameAs: [SOURCE],
@@ -145,7 +145,7 @@ ${NAME} is free on every platform, without ads, premium tier or subscription. It
 
 ## Use it
 
-- [Download ${NAME}](${SITE}/#download): the app for Android (an APK) and Linux, free
+- [Download ${NAME}](${SITE}/#download): the app for Android (an APK), Windows and Linux (AppImage, .deb, PKGBUILD or from source), free
 
 ## Features
 

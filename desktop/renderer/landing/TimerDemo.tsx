@@ -1,5 +1,6 @@
 /**
- * The app's timer on the landing page, to try: the last solves as steps, the time on the page's colour. Held, the colour
+ * The app's timer on the landing page, to try: the last solves as capsules, the last of them one with the colour that the
+ * time is on, its figures in pebbles beside it. Held, the colour
  * runs out; it stays away while the solve runs, nothing moving behind the time, and comes back with it
  * (native/ui/src/timer.rs). By a finger, the mouse, or the space bar once the pad has the focus.
  * The part comes in full of colour, which goes down to where it rests, the solves riding on it, as the page scrolls.
@@ -10,7 +11,11 @@ import { tr } from "../../../src/client/i18n";
 import { Spot, burst, clamp, put, useScrub } from "./moves";
 
 /** What the timer opens on, in milliseconds. */
-const FIRST = [14920, 13400, 15870, 14110, 13020, 14480, 12640];
+const FIRST = [15210, 14920, 13850, 14920, 13400, 15870, 14110, 13020, 14480, 13170, 13990, 12640];
+/** How many of them stand on the colour. */
+const BARS = 9;
+/** Random-state scrambles, as the app writes them: another one comes with each solve. */
+const SCRAMBLES = ["D' F' U2 F R L2 F' L' B2 U' B' R2 U F2 D2 R2 D' R2 D R2", "U' F B D R' L' F R' B R D2 B' U2 F R2 B' D2 F2 U2 F U2", "F2 D F' L' F' U B U' R U' F2 L2 F2 U D B2 U R2 U", "R B2 R' D2 R' D2 U2 B2 L R2 U2 F' D F U' L2 D2 R' D' F2"];
 /** How long the pad is held before the timer is ready: the app's own. */
 const HOLD = 300;
 const written = (ms: number) => {
@@ -18,11 +23,25 @@ const written = (ms: number) => {
   return minutes ? `${minutes}:${(s - minutes * 60).toFixed(2).padStart(5, "0")}` : s.toFixed(2);
 };
 type Phase = "rest" | "hold" | "ready" | "run";
+/** An average as the WCA counts it: without the best nor the worst. */
+const average = (list: number[]) => [...list].sort((a, b) => a - b).slice(1, -1).reduce((sum, ms) => sum + ms, 0) / (list.length - 2);
+
+/** Figures in pebbles, as the app has them. */
+export const Figures = ({ of, className }: { of: { name: string; value: string }[]; className?: string }) => (
+  <dl className={cn("grid gap-1.5 md:gap-2.5", className)}>
+    {of.map(({ name, value }) => (
+      <div key={name} className="pebble flex flex-col justify-center gap-0.5 px-5 py-3.5 max-sm:items-center max-sm:px-2 md:px-8 md:py-6">
+        <dt className="text-sm font-medium text-muted-foreground md:text-base">{name}</dt>
+        <dd className="text-xl leading-none font-semibold tracking-[-0.03em] md:text-4xl">{value}</dd>
+      </div>
+    ))}
+  </dl>
+);
 
 /** What lies on the colour, drawn twice: in the ground's ink, and under the colour's edge in the one that reads on it. */
 function Face({ digits, said, hidden, children }: { digits: string; said: string; hidden?: boolean; children?: ReactNode }) {
   return (
-    <div aria-hidden={hidden} className="absolute inset-x-0 bottom-0 flex h-(--rest) flex-col justify-between gap-6 px-(--side) pt-6 pb-8 md:flex-row md:items-start md:gap-16 md:pt-8">
+    <div aria-hidden={hidden} className="absolute inset-x-0 bottom-0 flex h-(--rest) flex-col justify-between gap-6 px-(--side) pt-7 pb-6 lg:flex-row lg:items-start lg:gap-16 lg:pt-12">
       <div className="flex shrink-0 flex-col gap-3 md:gap-5">
         <span data-digits className="group-data-[phase=run]:tabular-nums text-[clamp(6.5rem,19vw,17rem)] leading-[0.76] font-semibold tracking-[-0.055em] whitespace-nowrap">{digits}</span>
         <span className="text-lg font-medium text-muted-foreground md:text-xl">{said}</span>
@@ -32,7 +51,7 @@ function Face({ digits, said, hidden, children }: { digits: string; said: string
   );
 }
 
-export function TimerDemo({ title, children }: { title: ReactNode; children: ReactNode }) {
+export function TimerDemo({ title }: { title: ReactNode }) {
   const pad = useRef<HTMLDivElement>(null), from = useRef(0), frame = useRef(0);
   const [phase, setPhase] = useState<Phase>("rest"),
     [times, setTimes] = useState(FIRST),
@@ -109,28 +128,33 @@ export function TimerDemo({ title, children }: { title: ReactNode; children: Rea
   const said = phase === "hold" ? tr("Keep holding…") : phase === "ready" ? tr("Release to start") : phase === "run" ? tr("Press to stop") : mine ? tr("{0} vs the last one", { 0: change }) : tr("Hold here, then let go");
   const shown = phase === "rest" ? written(last) : undefined;
   // How they compare: a fifth between the fastest and the slowest fills the room, less keeps them close.
-  const low = Math.min(...times), high = Math.max(Math.max(...times), low * 1.2);
+  const bars = times.slice(-BARS), low = Math.min(...bars), high = Math.max(Math.max(...bars), low * 1.2);
+  const figures = [{ name: "Ao5", value: written(average(times.slice(-5))) }, { name: "Ao12", value: written(average(times)) }, { name: tr("Best"), value: written(Math.min(...times)) }, { name: tr("Solves"), value: String(times.length + mine) }];
   const face = { digits: shown ?? "0.00", said };
   return (
     <section id="timer" className="scroll-mt-16">
-      <div ref={pad} data-phase={phase} className="group relative overflow-hidden pb-[calc(var(--rest)+var(--bars))] [--bars:12rem] [--edge:1] [--rest:16rem] md:[--bars:clamp(10rem,22svh,15rem)] md:[--rest:20rem] lg:[--rest:clamp(20rem,42svh,27rem)]">
-        <div className="flex flex-col gap-4 px-(--side) pt-16 pb-8 transition-opacity duration-300 group-data-[phase=ready]:opacity-30 group-data-[phase=run]:opacity-0 md:pt-20">{title}</div>
+      <div ref={pad} data-phase={phase} className="group relative overflow-hidden pb-[calc(var(--rest)+var(--bars))] [--bars:12rem] [--edge:1] [--rest:20rem] md:[--bars:clamp(10rem,22svh,15rem)] md:[--rest:20rem] lg:[--rest:clamp(20rem,42svh,27rem)]">
+        <div className="flex flex-col gap-4 px-(--side) pt-16 pb-8 transition-opacity duration-300 group-data-[phase=ready]:opacity-30 group-data-[phase=run]:opacity-0 md:pt-20">
+          {/* Said as the colour that fills the part leaves it. */}
+          <div data-level className="flex flex-col gap-4 [opacity:calc(1_-_1.8*var(--full))]">{title}</div>
+          <p aria-hidden="true" data-level className="max-w-[60rem] [opacity:calc(1_-_3*var(--full))] pt-4 text-lg leading-relaxed font-medium [word-spacing:0.35em] md:pt-8 md:text-2xl">{SCRAMBLES[mine % SCRAMBLES.length]}</p>
+        </div>
         {/* The solves, standing on the colour's edge: they sink with it, and rise again with the new one. */}
-        <div aria-hidden="true" data-level className="absolute inset-x-0 bottom-[calc(var(--rest)*var(--edge)_+_(100%_-_var(--rest))*var(--full)_-_2px)] flex h-(--bars) items-end group-data-coming:duration-0! transition-[bottom,opacity] duration-500 ease-(--settle) group-data-[phase=hold]:opacity-60 group-data-[phase=hold]:duration-0 group-data-[phase=ready]:opacity-0 group-data-[phase=ready]:duration-150 group-data-[phase=run]:opacity-0 group-data-[phase=run]:duration-0">
-          {times.map((ms, i) => {
-            const now = i === times.length - 1, share = 0.34 + 0.66 * ((ms - low) / (high - low));
-            const shade = Math.min(4, 1 + Math.floor((i * 4) / (times.length - 1)));
+        <div aria-hidden="true" data-level className="absolute inset-x-0 bottom-[calc(var(--rest)*var(--edge)_+_(100%_-_var(--rest))*var(--full)_-_2px)] flex h-(--bars) items-end gap-1.5 pl-(--side) group-data-coming:duration-0! transition-[bottom,opacity] duration-500 ease-(--settle) group-data-[phase=hold]:opacity-60 group-data-[phase=hold]:duration-0 group-data-[phase=ready]:opacity-0 group-data-[phase=ready]:duration-150 group-data-[phase=run]:opacity-0 group-data-[phase=run]:duration-0">
+          {bars.map((ms, i) => {
+            const now = i === BARS - 1, share = 0.34 + 0.66 * ((ms - low) / (high - low));
+            const shade = 1 + Math.floor((i * 5) / (BARS - 1));
             return (
-              <span key={`${mine}-${i}`} ref={now ? newest : undefined} data-give={now || undefined} className={cn("relative -mr-px flex-1 pt-3 text-center text-sm font-semibold transition-[height] duration-500 sm:text-lg", now && mine > 0 && "grows", i < 2 && "max-sm:hidden")} style={now ? { height: `${share * 100}%`, background: "var(--colour)", color: "var(--deep)" } : { height: `${share * 100}%`, background: `var(--stair-${shade})`, color: `var(--on-stair-${shade})` }}>
+              <span key={`${mine}-${i}`} ref={now ? newest : undefined} data-give={now || undefined} className={cn("relative flex-1 text-center text-sm font-semibold transition-[height] duration-500 sm:text-lg", now ? "joins ml-3 rounded-t-[min(4.5vw,3.5rem)] pt-5 max-sm:rounded-t-[2rem]" : "mb-2.5 rounded-full pt-6 md:mb-4 md:pt-8", now && mine > 0 && "grows", i < BARS - 5 && "max-sm:hidden")} style={now ? { height: `${share * 100}%`, background: "var(--colour)", color: "var(--on)" } : { height: `${share * 100}%`, background: `var(--stair-${shade})`, color: `var(--on-stair-${shade})` }}>
                 {written(ms)}
                 {now && <Spot id="timer" className="bottom-full left-1/2 -translate-x-1/2" />}
               </span>
             );
           })}
         </div>
-        <Face {...face} />
-        <div data-level className="on-colour absolute inset-x-0 bottom-0 h-[calc(var(--rest)*var(--edge)_+_(100%_-_var(--rest))*var(--full))] overflow-hidden group-data-coming:duration-0! transition-[height] duration-500 ease-(--settle) group-data-[phase=hold]:duration-0 group-data-[phase=run]:duration-0">
-          <Face {...face} hidden>{children}</Face>
+        <Face {...face}><Figures of={figures} className="transition-opacity duration-300 group-data-[phase=ready]:opacity-30 group-data-[phase=run]:opacity-0 grid-cols-4 max-sm:grid-cols-3 max-sm:[&>:last-child]:hidden lg:w-[34rem] lg:grid-cols-2" /></Face>
+        <div data-level className="on-colour absolute inset-x-0 bottom-0 rounded-tl-(--round) h-[calc(var(--rest)*var(--edge)_+_(100%_-_var(--rest))*var(--full))] overflow-hidden group-data-coming:duration-0! transition-[height] duration-500 ease-(--settle) group-data-[phase=hold]:duration-0 group-data-[phase=run]:duration-0">
+          <Face {...face} hidden><Figures of={figures} className="transition-opacity duration-300 group-data-[phase=ready]:opacity-30 group-data-[phase=run]:opacity-0 grid-cols-4 max-sm:grid-cols-3 max-sm:[&>:last-child]:hidden lg:w-[34rem] lg:grid-cols-2" /></Face>
         </div>
         <button
           type="button"

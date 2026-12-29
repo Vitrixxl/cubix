@@ -1,14 +1,15 @@
 /**
- * The landing page at the site's root, in the native app's own look: two flat colours, a deep ground and the one that
- * stands on it, across the whole window; no card, no outline (html.landing in globals.css). Its title is its first
- * picture, the times from a first solve to a next record as stairs; its timer is the app's, to try; and it wears any of
- * the app's mixes of colours (mixes.ts). A ball goes down it with its reader (moves.tsx). It offers the app to download (native/package.sh builds it into the site's
- * download/ at each deployment) and shows it by its own screenshots (desktop/assets/landing).
+ * The landing page at the site's root, in the native app's own look: a ground and one flat colour that stands on it with
+ * round corners, across the whole window, capsules for what is compared, pebbles for figures; no outline, no shadow
+ * (html.landing in globals.css). Its title is its first picture, the times from a first solve to a next record as bars,
+ * the last one with the colour it stands on; its timer is the app's, to try; and it wears any of the app's mixes of
+ * colours (mixes.ts). A ball goes down it with its reader (moves.tsx). It offers the app to download (Downloads.tsx) and
+ * shows it by its own screenshots (desktop/assets/landing).
  * The build renders it to HTML (desktop/web.ts), so search engines and language models read it whole without JavaScript.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { ArrowUpRight, Check, Coffee, Download, Monitor, Smartphone, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, Coffee } from "lucide-react";
 import { clsx as cn } from "cn/lite";
 import { Logo } from "../logo";
 import { FAQ, FEATURES, IMPORTS, NAME, SOURCE, type Feature } from "./content";
@@ -16,22 +17,15 @@ import { CaseCube } from "./CaseCube";
 import { HeroCube, useInView } from "./HeroCube";
 import { Ball, Letters, Spot, burst, call, clamp, put, reduced, useMoves, useScrub } from "./moves";
 import { LanguagePicker } from "./LanguagePicker";
-import { TimerDemo } from "./TimerDemo";
-import { MIXES, slice, theme, type Mix } from "./mixes";
+import { Action, Downloads, Get } from "./Downloads";
+import { Figures, TimerDemo } from "./TimerDemo";
+import { MIXES, SIDE_BY_SIDE, slice, theme, type Mix } from "./mixes";
 import { EVENTS } from "../../../src/shared/puzzles";
 import { useLanguage } from "../language";
 import { language, locale, preferred, said, setLanguage, tr } from "../../../src/client/i18n";
 import { localePath } from "../../../src/client/lib/route";
 
 const COFFEE = "https://buymeacoffee.com/vitrixxl";
-/** The Android app (native/package.sh), built into the site's download/ at each deployment: a phone's, half the weight, unless the device says it has another processor. */
-function useApk() {
-  const [apk, setApk] = useState("/download/qbix-arm64.apk");
-  useEffect(() => { if (/Android|CrOS/.test(navigator.userAgent) && /x86/.test(navigator.userAgent + navigator.platform)) setApk("/download/qbix.apk"); }, []);
-  return apk;
-}
-/** The desktop app is built where it runs: one line clones the code and runs native/install.sh. */
-const LINUX = "git clone --depth 1 https://github.com/Vitrixxl/cubix && cubix/native/install.sh";
 /** The study « Répéter ou mélanger » (in French), copied into the site by desktop/web.ts, and the survey behind it. */
 const STUDY = { pdf: "/repeter-ou-melanger.pdf", survey: "/enquete" };
 const SHOT = "/assets/landing/";
@@ -42,7 +36,6 @@ const TEXT = "max-w-[52ch] text-lg leading-relaxed text-muted-foreground text-pr
 /** A part's room around what it says. */
 const PART = "px-(--side) py-20 md:py-32";
 const HUGE = "max-w-[12ch] text-[clamp(2.9rem,7.4vw,7.6rem)] leading-[0.95] font-semibold tracking-[-0.05em]";
-const LINK = "rounded-sm underline decoration-1 underline-offset-4 hover:decoration-2";
 
 const feature = (id: string) => FEATURES.find((f) => f.id === id) as Feature;
 
@@ -51,7 +44,7 @@ const Title = ({ children, className = TITLE, end }: { children: string; classNa
   <h2 data-enter aria-label={children} className={className}><Letters end={end}>{children}</Letters></h2>
 );
 
-/** A part whose top edge is a flight of steps as it comes in, level once it is there (globals.css, `.rising`). */
+/** A part on its own ground, which comes over the one before it by its round corners (globals.css, `.rising`). */
 function Rising({ children, className, ...rest }: React.ComponentProps<"section">) {
   const part = useRef<HTMLElement>(null);
   useScrub(part, ({ top }) => {
@@ -71,36 +64,13 @@ function Mark({ size = 22 }: { size?: number }) {
   );
 }
 
-function Action({ href, download, main, icon: Icon, children }: { href: string; download?: boolean; main?: boolean; icon: LucideIcon; children: ReactNode }) {
-  return (
-    <a href={href} download={download ? "" : undefined} className={cn(main ? "btn-main" : "btn", "inline-flex min-h-14 items-center justify-center gap-2.5 rounded-2xl px-6 text-base font-semibold")}>
-      <Icon className="size-5" aria-hidden="true" />
-      {children}
-    </a>
-  );
-}
-/** The two ways to get the app, wherever the page offers it. */
-const Get = () => (
-  <div className="flex flex-wrap gap-3 max-sm:flex-col">
-    <Action main download href={useApk()} icon={Smartphone}>{tr("Download for Android")}</Action>
-    <Action href="#linux" icon={Monitor}>{tr("Install on Linux")}</Action>
-  </div>
-);
-
-/** What a feature lets one do, then the few things to know of it. */
-const Points = ({ of, className }: { of: Feature; className?: string }) => (
-  <ul className={cn("flex flex-col text-base leading-snug", className)}>
-    {of.points.slice(0, 3).map((point) => <li key={point} className="border-t border-border py-3.5 text-pretty">{said(point)}</li>)}
-  </ul>
-);
-
 /** The way the title tells: a cuber's times, each at what they learned; the last one is still to come. */
 const CLIMB = [
-  { time: "2:41", label: "First solve", high: 20 },
-  { time: "1:08", label: "Beginner method", high: 29 },
-  { time: "38.20", label: "F2L", high: 40 },
-  { time: "24.65", label: "PLL", high: 55 },
-  { time: "17.92", label: "OLL", high: 71 },
+  { time: "2:41", label: "First solve", high: 27 },
+  { time: "1:08", label: "Beginner method", high: 35 },
+  { time: "38.20", label: "F2L", high: 43 },
+  { time: "24.65", label: "PLL", high: 58 },
+  { time: "17.92", label: "OLL", high: 72 },
   { time: "", label: "Next PB", high: 86 },
 ];
 /** When the ball lands on each step as the page opens, in seconds, and when it lies still on the last. */
@@ -129,20 +99,20 @@ function Climb() {
           <div
             key={label}
             data-give
-            className={cn("stair pointer-events-auto", last ? "stair-last absolute right-0 bottom-0" : "relative -mr-px flex-1")}
-            style={{ height: last ? undefined : `${high}%`, "--i": i, "--lands": `${LANDS[i]}s`, "--high": `${high}%`, "--paint": last ? "var(--colour)" : `var(--stair-${i + 1})`, color: last ? "var(--deep)" : `var(--on-stair-${i + 1})` } as React.CSSProperties}
+            className={cn("stair pointer-events-auto", last ? "stair-last joins absolute right-0 bottom-0" : "relative mx-1 mb-3 flex-1 md:mx-2 md:mb-5")}
+            style={{ height: last ? undefined : `${high}%`, "--i": i, "--lands": `${LANDS[i]}s`, "--high": `${high}%`, "--paint": last ? "var(--colour)" : `var(--stair-${i + 1})`, color: last ? "var(--on)" : `var(--on-stair-${i + 1})` } as React.CSSProperties}
             // The ball goes to the step pointed at, once the page has opened.
             onPointerEnter={(e) => e.pointerType === "mouse" && performance.now() > opened.current && call(`climb-${i}`)}
             onPointerLeave={() => call(null)}
           >
             <Spot id={`climb-${i}`} from={last ? 1 : 0} className={cn("bottom-full left-1/2 -translate-x-1/2", last && "home")} />
-            <div className="stair-words flex flex-col items-center gap-0.5 px-1 pt-3 text-center md:pt-5">
+            <div className="stair-words flex flex-col items-center gap-0.5 px-1 pt-7 text-center md:px-3 md:pt-10">
               {time && <span className="text-[clamp(0.95rem,2.5vw,2.4rem)] leading-tight font-semibold tracking-[-0.03em]">{time}</span>}
               <span className={cn("text-balance", last ? "stair-next leading-tight font-semibold tracking-[-0.03em]" : "text-[clamp(0.66rem,1.1vw,1rem)] font-medium opacity-85")}>{tr(label)}</span>
             </div>
           </div>
         );
-        return last ? [<span key="room" className="flex-1" />, step] : step;
+        return last ? [<span key="room" className="mx-1 flex-1 md:mx-2" />, step] : step;
       })}
       <span className="climber absolute bottom-0 left-0" style={{ "--still": `${STILL}s` } as React.CSSProperties}><span className="block size-7 -translate-x-1/2 rounded-full bg-foreground md:size-10" /></span>
     </div>
@@ -155,7 +125,7 @@ function Opening({ children }: { children: ReactNode }) {
     const held = pin.current!, last = held.querySelector<HTMLElement>(".stair-last")!, top = Math.min(64, innerHeight - held.offsetHeight), way = box.height - held.offsetHeight;
     held.style.top = `${top}px`;
     put(last, "--under", `${64 - top}px`);
-    put(last, "--p", (way > 1 ? clamp((top - box.top) / way / 0.9) : 0).toFixed(4));
+    put(held, "--p", (way > 1 ? clamp((top - box.top) / way / 0.9) : 0).toFixed(4));
     put(last, "--over", `${last.parentElement!.parentElement!.offsetTop}px`);
   });
   return (
@@ -178,18 +148,18 @@ function Opening({ children }: { children: ReactNode }) {
 type Wear = (mix: Mix, from: Element) => void;
 function Mixes({ mix, onMix, large, onLook }: { mix: Mix; onMix: Wear; large?: boolean; onLook?: (mix: Mix | null) => void }) {
   return (
-    <div role="group" aria-label={tr("Colours")} data-enter={large || undefined} className={large ? "grid w-full grid-cols-3 gap-3 sm:grid-cols-6 lg:grid-cols-12" : "grid grid-cols-6 justify-items-center gap-1.5 max-sm:w-full lg:grid-cols-12"}>
-      {MIXES.map((m, i) => {
+    <div role="group" aria-label={tr("Colours")} data-enter={large || undefined} className={large ? "grid w-full grid-cols-3 gap-2.5 sm:grid-cols-6 lg:grid-cols-9" : "flex gap-1.5 max-sm:w-full max-sm:justify-between max-sm:gap-0"}>
+      {(large ? MIXES : MIXES.slice(0, SIDE_BY_SIDE)).map((m, i) => {
         const on = m.id === mix.id;
         return (
           <div key={m.id} data-give className={cn("relative", large && "pops")} style={{ "--i": i } as React.CSSProperties}>
-            <button type="button" aria-pressed={on} aria-label={tr(m.name)} title={tr(m.name)} onClick={(e) => onMix(m, e.currentTarget)} onPointerEnter={(e) => e.pointerType === "mouse" && onLook?.(m)} onPointerLeave={() => onLook?.(null)} className={cn("cursor-pointer transition-transform duration-200 ease-(--settle) active:scale-95", large ? "flex w-full flex-col overflow-hidden rounded-2xl text-center ring-offset-3 hover:-translate-y-1.5" : "block size-9 rounded-full p-1 hover:scale-120", on ? "ring-2 ring-foreground" : "hover:ring-2 hover:ring-border")}>
+            <button type="button" aria-pressed={on} aria-label={tr(m.name)} title={tr(m.name)} onClick={(e) => onMix(m, e.currentTarget)} onPointerEnter={(e) => e.pointerType === "mouse" && onLook?.(m)} onPointerLeave={() => onLook?.(null)} className={cn("cursor-pointer transition-transform duration-200 ease-(--settle) active:scale-95", large ? "flex w-full flex-col overflow-hidden rounded-3xl text-center ring-offset-3 ring-offset-(--shade-3) hover:-translate-y-1.5" : "block size-9 rounded-full p-1 hover:scale-120 max-sm:size-[min(2rem,8.4vw)]", on ? "ring-2 ring-foreground" : "hover:ring-2 hover:ring-border")}>
               {large ? (
                 <>
-                  <span className="block h-14" style={{ background: m.deep }} />
-                  <span className="py-2.5 text-sm font-semibold" style={{ background: m.colour, color: m.deep }}>{tr(m.name)}</span>
+                  <span className="block h-14" style={{ background: m.night.ground }} />
+                  <span className="py-2.5 text-sm font-semibold" style={{ background: m.night.colour, color: m.night.on }}>{tr(m.name)}</span>
                 </>
-              ) : <span className="block size-full rounded-full" style={{ background: `linear-gradient(${m.deep} 50%, ${m.colour} 50%)` }} />}
+              ) : <span className="block size-full rounded-full" style={{ background: `linear-gradient(${m.night.ground} 50%, ${m.night.colour} 50%)` }} />}
             </button>
             {large && on && <Spot id={`mix-${m.id}`} ink="text-(--on-shade-3)" className="bottom-full left-1/2 -translate-x-1/2" />}
           </div>
@@ -199,12 +169,12 @@ function Mixes({ mix, onMix, large, onLook }: { mix: Mix; onMix: Wear; large?: b
   );
 }
 
-/** The app's own screens in all its mixes at once, a slice each, or whole in the one to `show`. Each picture lies over the
+/** The app's own screens in its first mixes at once, a slice each, or whole in the one to `show`. Each picture lies over the
  * one before from its slice's left edge on, so that they part without a gap. Only the slices are fetched: a mix's whole
  * picture is once it is looked at, its ground standing for it meanwhile. */
 const SCREENS = [
-  { name: "desk", alt: "Qbix on a computer: the F2L cases", width: 2160, height: 1350, className: "min-w-0 flex-1 rounded-t-3xl max-sm:hidden" },
-  { name: "phone", alt: "Qbix on a phone: the timer", width: 588, height: 1266, className: "w-[24%] max-w-72 rounded-t-3xl max-sm:mx-auto max-sm:w-3/4 md:rounded-t-[2rem]" },
+  { name: "desk", alt: "Qbix on a computer: the F2L cases", width: 2160, height: 1350, className: "min-w-0 flex-1 rounded-t-(--round) max-sm:hidden" },
+  { name: "phone", alt: "Qbix on a phone: the timer", width: 588, height: 1266, className: "w-[24%] max-w-72 rounded-t-[2.25rem] max-sm:mx-auto max-sm:w-3/4" },
 ];
 function Screens({ mix, show }: { mix: Mix; show: Mix | null }) {
   const box = useRef<HTMLDivElement>(null), seen = useInView(box), [parted, setParted] = useState(false);
@@ -218,15 +188,15 @@ function Screens({ mix, show }: { mix: Mix; show: Mix | null }) {
       {SCREENS.map(({ name, alt, width, height, className }) => (
         <div key={name} className={cn("relative overflow-hidden", className)}>
           {MIXES.map((m, i) => {
-            const from = parted && !show ? (i / MIXES.length) * 100 : i <= whole ? 0 : 100;
+            const beside = i < SIDE_BY_SIDE, from = parted && !show ? (beside ? (i / SIDE_BY_SIDE) * 100 : 100) : i <= whole ? 0 : 100;
             // Cut on a slant, as the duel's edge.
             const cut = from === 0 ? "0% 0, 100% 0, 100% 100%, 0% 100%" : `${from + 3}% 0, 101% 0, 101% 100%, ${from - 3 + (from === 100 ? 4 : 0)}% 100%`;
             const { left, right } = slice(i, width), part = [left, right].map((x) => `${(x / width) * 100}%`);
             // Its ground beside its slice, not under it: the cut's edge would show it through, as a dark line.
-            const ground = i > 0 ? `linear-gradient(90deg, ${m.deep} ${part[0]}, transparent 0 ${part[1]}, ${m.deep} 0)` : undefined;
+            const { ground: deep } = m.night, ground = i > 0 ? (beside ? `linear-gradient(90deg, ${deep} ${part[0]}, transparent 0 ${part[1]}, ${deep} 0)` : deep) : undefined;
             return (
               <div key={m.id} className={cn("transition-[clip-path] duration-700 ease-(--settle)", i > 0 && "absolute inset-0")} style={{ background: ground, clipPath: `polygon(${cut})`, transitionDelay: parted && !show ? `${i * 35}ms` : "0ms" }}>
-                {i > 0 && <img src={`${SHOT}${name}-${m.id}-slice.avif`} alt="" loading="lazy" decoding="async" className="absolute inset-y-0 h-full max-w-none" style={{ left: part[0], width: `calc(${((right - left) / width) * 100}% + 1px)` }} />}
+                {i > 0 && beside && <img src={`${SHOT}${name}-${m.id}-slice.avif`} alt="" loading="lazy" decoding="async" className="absolute inset-y-0 h-full max-w-none" style={{ left: part[0], width: `calc(${((right - left) / width) * 100}% + 1px)` }} />}
                 {looked.current.has(i) && <img src={`${SHOT}${name}-${m.id}.avif`} alt={i === whole ? tr(alt) : ""} width={width} height={height} loading="lazy" decoding="async" className="relative block h-auto w-full" />}
               </div>
             );
@@ -252,16 +222,16 @@ function Cases() {
   return GROUPS.map(({ name, cases }, g) => {
     const list = Object.entries(cases).map(([id, setup]) => ({ id: Number(id), setup })), count = list.filter((c) => learned.has(c.id)).length, full = `${(count / list.length) * 100}%`;
     const words = (
-      <span className="flex h-14 items-center justify-between gap-4 px-(--side) text-lg font-semibold">
+      <span className="flex h-14 items-center justify-between gap-4 px-7 text-lg font-semibold">
         <span>{tr(name)}</span>
         <span>{tr("{0} of {1} learned", { 0: count, 1: list.length })}</span>
       </span>
     );
     return (
       <div key={name} data-enter>
-        <div data-give className="relative" style={{ background: "var(--shade-3)", color: "var(--on-shade-3)" }}>
+        <div data-give className="relative mx-(--side) rounded-full" style={{ background: "var(--shade-3)", color: "var(--on-shade-3)" }}>
           {words}
-          <div aria-hidden="true" className="fills absolute inset-0 bg-(--colour) text-(--deep) transition-[clip-path] duration-700 ease-(--settle)" style={{ clipPath: `inset(0 calc(100% - var(--share)) 0 0)`, "--share": full } as React.CSSProperties}>{words}</div>
+          <div aria-hidden="true" className="fills absolute inset-0 rounded-full bg-(--colour) text-(--on) transition-[clip-path] duration-700 ease-(--settle)" style={{ clipPath: `inset(0 calc(100% - var(--share)) 0 0 round 999px)`, "--share": full } as React.CSSProperties}>{words}</div>
           {/* The ball stands where the first band's colour ends, pushed on as cases are learned. */}
           {g === 0 && <span aria-hidden="true" className="absolute bottom-full transition-[left] duration-700 ease-(--settle)" style={{ left: full }}><Spot id="cases" className="right-0 bottom-0" /></span>}
         </div>
@@ -276,7 +246,7 @@ function Cases() {
                 {/* Pointed at or pressed, the case is solved. */}
                 <button type="button" aria-pressed={known} aria-label={`F2L ${id}, ${tr(known ? "Learned" : "New")}`} onPointerEnter={(e) => e.pointerType === "mouse" && solve(e)} onClick={(e) => { toggle(id); solve(e); }} className="group flex w-full cursor-pointer flex-col items-center gap-2 rounded-2xl">
                   <CaseCube setup={setup} className="w-full max-w-36 transition-transform duration-200 group-active:scale-95" />
-                  <span key={String(known)} className={cn("min-w-10 rounded-full px-3 py-0.5 text-center text-base font-semibold", known ? "bg-(--colour) text-(--deep)" : "text-muted-foreground")}>{id}</span>
+                  <span key={String(known)} className={cn("min-w-10 rounded-full px-3 py-0.5 text-center text-base font-semibold", known ? "bg-(--colour) text-(--on)" : "text-muted-foreground")}>{id}</span>
                 </button>
               </li>
             );
@@ -287,14 +257,14 @@ function Cases() {
   });
 }
 
-/** A day's training as the app shows it: each part a band, the next one in the colour, each after it a shade less. */
+/** A day's training as the app shows it: each part a card, the next one in the colour, each after it a shade less. */
 const DAY = [
   { name: "Learn new cases", what: "Two new cases a day" },
   { name: "Recognition", what: "Name the case before the time runs out" },
   { name: "Average", what: "Full solves, apart from the timer's" },
   { name: "Cross + 1", what: "Plan the cross and a first pair" },
 ];
-/** The bands fill the window and the scroll goes through the day: the part it is at takes the room and the colour, those
+/** The cards fill the window and the scroll goes through the day: the part it is at takes the room and the colour, those
  * behind are done (globals.css, `.day`). At rest, the day's list with its first part next. */
 function Training() {
   const track = useRef<HTMLDivElement>(null), [part, setPart] = useState(0);
@@ -304,17 +274,17 @@ function Training() {
   });
   return (
     <div ref={track} className="day">
-      <ol>
+      <ol className="flex flex-col gap-2 px-(--side)">
         {DAY.map(({ name, what }, i) => {
           const now = i === part, done = i < part, shade = i - part;
           return (
-            <li key={name} data-now={now || undefined} data-give className="relative flex flex-col justify-center overflow-hidden px-(--side) py-8" style={now ? { background: "var(--colour)", color: "var(--deep)" } : done ? { background: "var(--stair-1)", color: "var(--on-stair-1)" } : { background: `var(--shade-${shade})`, color: `var(--on-shade-${shade})` }}>
+            <li key={name} data-now={now || undefined} data-give className="relative flex flex-col justify-center overflow-hidden rounded-(--pebble) px-7 py-8 md:px-12" style={now ? { background: "var(--colour)", color: "var(--on)" } : done ? { background: "var(--stair-1)", color: "var(--on-stair-1)" } : { background: `var(--shade-${shade})`, color: `var(--on-shade-${shade})` }}>
               <span className={cn("day-name flex items-center gap-[0.35em] text-balance font-semibold tracking-[-0.04em]", now ? "text-[clamp(2.6rem,8.4vw,8.4rem)]" : "text-[clamp(1.35rem,2.4vw,2.2rem)]", "leading-none")}>
                 {tr(name)}
                 {done && <Check className="stands size-[1em] shrink-0" strokeWidth={3} aria-hidden="true" />}
               </span>
               <span className="day-what"><span className="block overflow-hidden text-xl font-medium md:text-3xl"><span className="block pt-3 md:pt-6">{tr(what)}</span></span></span>
-              {now && <Spot id={`day-${i}`} from={1} ink="text-(--deep)" className="right-(--side) bottom-0" />}
+              {now && <Spot id={`day-${i}`} from={1} ink="text-(--on)" className="right-12 bottom-0" />}
             </li>
           );
         })}
@@ -343,16 +313,16 @@ function Duel() {
       <span className="text-lg font-semibold md:text-xl">{name}</span>
       <span key={score(mine)} className="stands text-[clamp(7rem,19vw,17rem)] leading-[0.76] font-semibold tracking-[-0.05em]">{score(mine)}</span>
       <ul className="flex flex-col gap-1 pt-2 text-xl font-semibold md:text-2xl">
-        {times.map((time, i) => <li key={`${time}-${i < round}`} className={cn("origin-bottom-left", i < round ? "stands" : "invisible", won[i] !== mine && "text-muted-foreground opacity-70")}>{time}</li>)}
+        {times.map((time, i) => <li key={`${time}-${i < round}`} className={cn("origin-bottom-left", i < round ? "stands" : "invisible", won[i] !== mine && "opacity-60")}>{time}</li>)}
       </ul>
     </div>
   );
   return (
-    <div ref={box} data-give aria-hidden="true" className="relative grid transition-[grid-template-columns] duration-700 ease-(--settle)" style={{ gridTemplateColumns: `${share}fr ${100 - share}fr` }}>
-      <div className="on-colour relative px-(--side) py-10 md:py-16 md:[clip-path:polygon(0_0,100%_0,calc(100%-5rem)_100%,0_100%)]">{side(tr("You"), DUEL.mine, true)}</div>
-      <div className="px-6 py-10 md:py-16">{side("alex_cubes", DUEL.theirs, false)}</div>
+    <div ref={box} data-give aria-hidden="true" className="relative grid gap-2.5 px-(--side) transition-[grid-template-columns] duration-700 ease-(--settle)" style={{ gridTemplateColumns: `${share}fr ${100 - share}fr` }}>
+      <div className="on-colour relative rounded-(--round) px-7 py-10 md:px-12 md:py-14">{side(tr("You"), DUEL.mine, true)}</div>
+      <div className="rounded-(--round) px-7 py-10 md:px-12 md:py-14" style={{ background: "var(--shade-3)", color: "var(--on-shade-3)" }}>{side("alex_cubes", DUEL.theirs, false)}</div>
       {/* The ball stands on the edge between the two, and goes where it is pushed. */}
-      <span className="absolute bottom-full transition-[left] duration-700 ease-(--settle)" style={{ left: `${share}%` }}><Spot id="duel" className="right-0 bottom-0" /></span>
+      <span className="absolute bottom-full transition-[left] duration-700 ease-(--settle)" style={{ left: `${share}%` }}><Spot id="duel" className="right-14 bottom-0" /></span>
     </div>
   );
 }
@@ -367,7 +337,7 @@ function Year() {
         <li key={i} className="flex aspect-square items-center justify-center">
           {/* As much colour as solves: the disc's area, not its width. */}
           <span data-give className="relative" style={{ width: `${Math.sqrt(n / most) * 100}%`, aspectRatio: 1 }}>
-            <span className="drops flex size-full items-center justify-center rounded-full bg-(--colour) text-sm font-semibold text-(--deep) md:text-base" style={{ "--i": i } as React.CSSProperties}>{month.format(new Date(2026, i, 15))}</span>
+            <span className="drops flex size-full items-center justify-center rounded-full bg-(--colour) text-sm font-semibold text-(--on) md:text-base" style={{ "--i": i } as React.CSSProperties}>{month.format(new Date(2026, i, 15))}</span>
             {i === YEAR.length - 1 && <Spot id="year" from={0.65} className="bottom-full left-1/2 -translate-x-1/2" />}
           </span>
         </li>
@@ -376,12 +346,44 @@ function Year() {
   );
 }
 
-/** A thing to know, in a column of them. */
-const Thing = ({ id, title, children }: { id: string; title: string; children: ReactNode }) => (
-  <div id={id} className="flex scroll-mt-24 flex-col gap-3 border-t border-border pt-6 pb-12">
-    <h3 className="text-2xl leading-tight font-semibold tracking-[-0.02em] text-balance">{title}</h3>
-    <div className="flex max-w-[52ch] flex-col gap-4 text-lg leading-relaxed text-muted-foreground text-pretty">{children}</div>
+/** What the page knows of the sets and of a cuber, as the app's figures. */
+const SETS = [{ name: "F2L", value: "41" }, { name: "OLL", value: "57" }, { name: "PLL", value: "21" }, { name: "ZBLL", value: "472" }];
+const FIGURES = () => [{ name: "Ao5", value: "12.21" }, { name: "Ao12", value: "12.34" }, { name: tr("Streak"), value: tr("{0} days", { 0: 23 }) }, { name: tr("Solves"), value: "5 942" }];
+
+/** A thing to know, in a card: what it is, then something of it to see or to do. */
+const Card = ({ id, title, text, className, children }: { id: string; title: string; text?: ReactNode; className?: string; children?: ReactNode }) => (
+  <div id={id} className={cn("pebble flex scroll-mt-24 flex-col gap-3 p-7 md:p-10", className)}>
+    <h3 className="text-2xl leading-tight font-semibold tracking-[-0.02em] text-balance md:text-3xl">{title}</h3>
+    {text && <p className="max-w-[52ch] text-lg leading-relaxed text-muted-foreground text-pretty">{text}</p>}
+    {children && <div className="mt-auto pt-5">{children}</div>}
   </div>
+);
+/** The beginner's way, its steps filled as far as one is. */
+const STEPS = ["White cross", "First-layer corners", "Second-layer edges", "Yellow cross", "Yellow face", "Last layer"];
+const Steps = () => (
+  <ol className="grid grid-cols-6 gap-1.5" aria-label={tr("Beginner method")}>
+    {STEPS.map((step, i) => (
+      <li key={step} aria-label={tr(step)} title={tr(step)} data-give className="flex h-24 items-end justify-center rounded-full pb-4 text-lg font-semibold md:h-32" style={i < 3 ? { background: "var(--colour)", color: "var(--on)" } : { background: "var(--shade-3)", color: "var(--on-shade-3)" }}>
+        {i < 3 ? <Check className="size-5" strokeWidth={3} aria-hidden="true" /> : i + 1}
+      </li>
+    ))}
+  </ol>
+);
+/** The day's scramble, ranked. */
+const RANKED = [{ name: "lena_speed", time: "9.87" }, { name: "alex_cubes", time: "10.42" }, { name: "You", time: "11.24" }];
+const Daily = () => (
+  <ol className="flex flex-col gap-1.5 text-base font-semibold">
+    {RANKED.map(({ name, time }, i) => {
+      const mine = name === "You";
+      return (
+        <li key={name} data-give className={cn("flex min-h-11 items-center gap-3 rounded-full px-5", mine ? "bg-(--colour) text-(--on)" : "bg-accent")}>
+          <span className="w-4 opacity-70">{i + 1}</span>
+          <span className="flex-1 truncate">{mine ? tr(name) : name}</span>
+          <span>{time}</span>
+        </li>
+      );
+    })}
+  </ol>
 );
 
 export function Landing() {
@@ -411,7 +413,6 @@ export function Landing() {
     void document.startViewTransition(change).finished.finally(() => root.classList.remove("wearing"));
   };
   useMoves();
-  const apk = useApk();
   useEffect(() => {
     if (!worn) return;
     const day = matchMedia("(prefers-color-scheme: light)");
@@ -425,7 +426,7 @@ export function Landing() {
     return () => day.removeEventListener("change", dress);
   }, [mix, worn]);
 
-  const nav = "rounded-lg px-3 py-2 text-base font-medium text-muted-foreground transition-colors hover:text-foreground";
+  const nav = "rounded-full px-4 py-2 text-base font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground";
   const [timer, algorithms, training, learn, duel, stats, challenges] = ["timer", "algorithms", "training", "learn", "duel", "stats", "challenges"].map(feature) as [Feature, Feature, Feature, Feature, Feature, Feature, Feature];
   return (
     <div className="flex min-h-svh flex-col overflow-x-clip text-foreground [--side:clamp(1.25rem,4.2vw,5rem)]">
@@ -442,14 +443,14 @@ export function Landing() {
           </nav>
           <span className="flex-1" />
           <LanguagePicker className="h-10 max-sm:hidden" />
-          <a href="#download" className="btn-main inline-flex h-10 items-center rounded-xl px-4 text-base font-semibold">{tr("Download")}</a>
+          <a href="#download" className="btn-main inline-flex h-10 items-center rounded-full px-5 text-base font-semibold">{tr("Download")}</a>
         </div>
       </header>
 
       <main>
         {/* The title over its own stairs, which stand on the colour the app is offered from. */}
         <Opening>
-          <div className="on-colour flex flex-wrap items-end justify-between gap-x-10 gap-y-6 px-(--side) pt-6 pb-8 md:pt-7 md:pb-9">
+          <div className="on-colour stands-on flex flex-wrap items-end justify-between gap-x-10 gap-y-6 px-(--side) pt-8 pb-8 md:pt-10 md:pb-9">
             <p className="w-full text-xl leading-snug font-medium text-pretty xl:text-2xl xl:tracking-[-0.01em]">{tr("The free speedcubing app: time your solves, learn the algorithms, drill what you learned.")}</p>
             <div className="flex flex-wrap items-center gap-x-6 gap-y-4 max-sm:w-full max-sm:flex-col max-sm:items-stretch">
               <Get />
@@ -459,16 +460,14 @@ export function Landing() {
           </div>
         </Opening>
 
-        <TimerDemo title={<><Title>{said(timer.hook)}</Title><p className={TEXT}>{said(timer.summary)}</p></>}>
-          <Points of={timer} className="ml-auto min-w-0 flex-1 max-w-[34rem] max-lg:hidden" />
-        </TimerDemo>
+        <TimerDemo title={<><Title>{said(timer.hook)}</Title><p className={TEXT}>{said(timer.summary)}</p></>} />
 
         <section id="algorithms" className="scroll-mt-16 pt-20 md:pt-32">
           <div className="grid gap-x-20 gap-y-12 px-(--side) pb-20 lg:grid-cols-2 lg:items-center md:pb-28">
             <div className="flex flex-col gap-6">
               <Title>{said(algorithms.hook)}</Title>
               <p className={TEXT}>{said(algorithms.summary)}</p>
-              <Points of={algorithms} className="mt-4 max-w-[34rem]" />
+              <Figures of={SETS} className="mt-4 max-w-[34rem] grid-cols-2" />
             </div>
             <HeroCube />
           </div>
@@ -492,12 +491,12 @@ export function Landing() {
         </section>
 
         <section id="stats" className="flex scroll-mt-16 flex-col gap-14 pt-20 pb-24 md:gap-20 md:py-32">
-          <div className="grid gap-x-20 gap-y-8 px-(--side) lg:grid-cols-2">
+          <div className="grid gap-x-20 gap-y-10 px-(--side) lg:grid-cols-2 lg:items-end">
             <div className="flex flex-col gap-6">
               <Title>{said(stats.hook)}</Title>
               <p className={TEXT}>{said(stats.summary)}</p>
             </div>
-            <Points of={stats} className="max-w-[34rem] self-end" />
+            <Figures of={FIGURES()} className="grid-cols-2" />
           </div>
           <Year />
         </section>
@@ -505,7 +504,7 @@ export function Landing() {
         {/* The app itself, in the mix the page wears. */}
         <Rising id="colours" className="scroll-mt-16 pt-20 md:pt-28" style={{ background: "var(--shade-3)", color: "var(--on-shade-3)" }}>
           <div className="flex flex-col gap-6 px-(--side)">
-            <Title>{tr("Twelve pairs of colours. Pick yours.")}</Title>
+            <Title>{tr("Eighteen pairs of colours. Pick yours.")}</Title>
             <p className={TEXT}>{tr("The whole app wears it, by night and by day. So does this page.")}</p>
             <div className="pt-10"><Mixes large mix={mix} onMix={wear} onLook={look} /></div>
           </div>
@@ -514,64 +513,57 @@ export function Landing() {
 
         <section id="more" className={cn(PART, "flex scroll-mt-16 flex-col gap-14 pb-10 md:gap-20 md:pb-20")}>
           <Title>{tr("And everything around it")}</Title>
-          <div className="grid gap-x-20 md:grid-cols-2">
-            <Thing id={learn.id} title={said(learn.hook)}><p>{said(learn.summary)}</p></Thing>
-            <Thing id={challenges.id} title={said(challenges.hook)}><p>{said(challenges.summary)}</p></Thing>
-            <Thing id="puzzles" title={tr("Every WCA event")}>
-              <ul data-enter aria-label={tr("Puzzles")} className="flex flex-wrap gap-x-5 gap-y-4 pt-1">
-                {EVENTS.map((e, i) => <li key={e.id} className="pops" style={{ "--i": i } as React.CSSProperties} title={said(e.label)} aria-label={said(e.label)}><Logo size={30} puzzle={e.id} /></li>)}
+          <div className="grid gap-2.5 md:grid-cols-2">
+            <Card id={learn.id} title={said(learn.hook)} text={said(learn.summary)}><Steps /></Card>
+            <Card id={challenges.id} title={said(challenges.hook)} text={said(challenges.summary)}><Daily /></Card>
+            <Card id="puzzles" title={tr("Every WCA event")}>
+              <ul data-enter aria-label={tr("Puzzles")} className="flex flex-wrap gap-2">
+                {EVENTS.map((e, i) => <li key={e.id} className="pops grid size-14 place-items-center rounded-2xl bg-accent" style={{ "--i": i } as React.CSSProperties} title={said(e.label)} aria-label={said(e.label)}><Logo size={30} puzzle={e.id} /></li>)}
               </ul>
-            </Thing>
-            <Thing id="import" title={tr("Switch from your timer in a minute")}>
-              <p>{tr("Export your times from your current timer and drop the file in Qbix, with their dates, penalties, scrambles and sessions.")}</p>
-              <ul aria-label={tr("Timers you can import from")} className="flex flex-wrap gap-x-5 gap-y-1 text-base font-medium text-foreground">
-                {IMPORTS.map((name) => <li key={name}>{said(name)}</li>)}
+            </Card>
+            <Card id="import" title={tr("Switch from your timer in a minute")} text={tr("Export your times from your current timer and drop the file in Qbix, with their dates, penalties, scrambles and sessions.")}>
+              <ul aria-label={tr("Timers you can import from")} className="flex flex-wrap gap-2 text-base font-semibold">
+                {IMPORTS.map((name) => <li key={name} className="rounded-full bg-accent px-4 py-2">{said(name)}</li>)}
               </ul>
-            </Thing>
-            <Thing id="free" title={tr("Free. Really.")}><p>{tr("No ads, ever. No premium tier: every feature for everyone, from the first solve to competition. No subscription, no trial.")}</p></Thing>
-            <Thing id="source" title={tr("Open source")}>
-              <p>{said(NAME)} {tr("is an independent project, and its code is public.")}{" "}<a href={SOURCE} className={cn(LINK, "font-medium text-foreground")}>{tr("Read it on GitHub")}</a></p>
-            </Thing>
+            </Card>
+            <Card id="free" title={tr("Free. Really.")} text={tr("No ads, ever. No premium tier: every feature for everyone, from the first solve to competition. No subscription, no trial.")}>
+              <a href={COFFEE} target="_blank" rel="noreferrer" className="btn inline-flex min-h-12 items-center gap-2.5 rounded-full px-6 text-base font-semibold"><Coffee className="size-5" aria-hidden="true" />{tr("Buy me a coffee")}</a>
+            </Card>
+            <Card id="source" title={tr("Open source")} text={<>{said(NAME)} {tr("is an independent project, and its code is public.")}</>}>
+              <a href={SOURCE} className="btn inline-flex min-h-12 items-center gap-2.5 rounded-full px-6 text-base font-semibold">{tr("Read it on GitHub")}<ArrowUpRight className="size-5" aria-hidden="true" /></a>
+            </Card>
+            <Card id="study" className="md:col-span-2" title={tr("Study: repeat or mix?")} text={tr("Which way of practising makes algorithms stick: drilling one case at a time, or mixing them? Our research report (in French), with the data of its survey.")}>
+              <div className="flex flex-wrap gap-2.5">
+                <a href={STUDY.pdf} download className="btn inline-flex min-h-12 items-center rounded-full px-6 text-base font-semibold">{tr("Download the study (PDF)")}</a>
+                <a href={STUDY.survey} className="btn inline-flex min-h-12 items-center rounded-full px-6 text-base font-semibold">{tr("The survey")}</a>
+              </div>
+            </Card>
           </div>
         </section>
 
         <Rising id="download" className="on-colour scroll-mt-16">
-          <div className={cn(PART, "flex flex-col gap-14 md:gap-20")}>
+          <div className={cn(PART, "flex flex-col gap-10 md:gap-14")}>
             <div className="flex flex-col gap-6">
               <Title>{tr("Take Qbix with you")}</Title>
               <p className={TEXT}>{tr("The app, drawn by your graphics card: the timer, the algorithms and the training, even without a connection.")}</p>
             </div>
-            <div className="grid gap-x-20 md:grid-cols-2">
-              <Thing id="android" title={tr("Android")}>
-                <p>{tr("Open the file on your phone and allow installing from your browser when Android asks.")}</p>
-                <div><Action main download href={apk} icon={Download}>{tr("Download for Android")}</Action></div>
-              </Thing>
-              <Thing id="linux" title={tr("Linux")}>
-                <p>{tr("Qbix is built on your computer: this line fetches its code, builds it (Rust is needed) and adds Qbix to your applications.")}</p>
-                <code className="rounded-2xl bg-(--deep) px-5 py-4 font-mono text-sm leading-relaxed break-all text-(--colour) select-all">{LINUX}</code>
-              </Thing>
-              <Thing id="study" title={tr("Study: repeat or mix?")}>
-                <p>{tr("Which way of practising makes algorithms stick: drilling one case at a time, or mixing them? Our research report (in French), with the data of its survey.")}</p>
-                <p className="flex flex-wrap gap-x-6 gap-y-2 font-semibold text-foreground">
-                  <a href={STUDY.pdf} download className={LINK}>{tr("Download the study (PDF)")}</a>
-                  <a href={STUDY.survey} className={LINK}>{tr("The survey")}</a>
-                </p>
-              </Thing>
-              <Thing id="others" title={tr("Windows, macOS and iPhone")}><p>{tr("They are on their way.")}</p></Thing>
-            </div>
+            <Downloads />
           </div>
         </Rising>
 
         <section id="faq" className={cn(PART, "flex scroll-mt-16 flex-col gap-14 md:gap-20")}>
           <Title>{tr("Questions")}</Title>
-          <dl className="grid gap-x-20 md:grid-cols-2">
+          <div className="flex flex-col gap-2.5">
             {FAQ.map((item) => (
-              <div key={item.question} className="flex flex-col gap-2 border-t border-border pt-5 pb-10">
-                <dt className="text-xl leading-snug font-semibold tracking-[-0.015em] text-balance">{said(item.question)}</dt>
-                <dd className="max-w-[58ch] text-lg leading-relaxed text-muted-foreground text-pretty">{said(item.answer)}</dd>
-              </div>
+              <details key={item.question} name="faq" className="pebble group">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-6 rounded-(--pebble) px-7 py-6 text-xl leading-snug font-semibold tracking-[-0.015em] md:px-10 [&::-webkit-details-marker]:hidden">
+                  {said(item.question)}
+                  <ChevronDown className="size-6 shrink-0 transition-transform duration-300 group-open:rotate-180" aria-hidden="true" />
+                </summary>
+                <p className="max-w-[70ch] px-7 pb-8 text-lg leading-relaxed text-muted-foreground text-pretty md:px-10">{said(item.answer)}</p>
+              </details>
             ))}
-          </dl>
+          </div>
         </section>
 
         <Rising className="on-colour flex flex-col items-start gap-10 px-(--side) py-20 md:py-28">

@@ -12,7 +12,7 @@ import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import sharp from "sharp";
 import catalog from "../../data/catalog.json";
-import { MIXES, slice } from "../renderer/landing/mixes";
+import { MIXES, SIDE_BY_SIDE, slice } from "../renderer/landing/mixes";
 import { buildLanding } from "../web";
 
 const root = resolve(import.meta.dir, "../.."), out = join(root, "desktop/assets/landing");
@@ -37,10 +37,10 @@ async function shot(mix: string, name: string, size: [number, number], scale: nu
   // the page shows a slice of each side by side.
   const bench = [join(root, "native/target/quick/qbix-bench"), "--data", dir, "--size", size.join("x"), "--scale", String(scale), "--mouse", "--env", `QBIX_SECTION=${section}`, "--env", "QBIX_SEED=1", "--out", work, `settle; net 2; settle; shot ${name}-${mix}`];
   if (await Bun.spawn(bench, { stdout: "ignore", stderr: "inherit" }).exited) throw new Error(`No capture of ${name}, ${mix}`);
-  // Whole, and the slice of it shown beside the others' (the first mix is always whole).
+  // Whole, and the slice of it shown beside the others' (the first mix is always whole, the last ones are never beside).
   const avif = { quality: 60, effort: 6, chromaSubsampling: "4:4:4" } as const, i = MIXES.findIndex((m) => m.id === mix), { width, height } = await sharp(png).metadata(), { left, right } = slice(i, width);
   await sharp(png).avif(avif).toFile(join(out, `${name}-${mix}.avif`));
-  if (i) await sharp(png).extract({ left, top: 0, width: right - left, height }).avif(avif).toFile(join(out, `${name}-${mix}-slice.avif`));
+  if (i && i < SIDE_BY_SIDE) await sharp(png).extract({ left, top: 0, width: right - left, height }).avif(avif).toFile(join(out, `${name}-${mix}-slice.avif`));
 }
 // Six at once: each is an app of its own, starting in a second or two.
 const jobs = MIXES.flatMap(({ id }) => [() => shot(id, "desk", [1440, 900], 1.5, "algs"), () => shot(id, "phone", [392, 844], 1.5, "timer")]);
@@ -55,7 +55,7 @@ const server = Bun.serve({ port: 0, fetch: async (request) => { const path = new
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM });
 const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, colorScheme: "dark", reducedMotion: "reduce" });
 await page.goto(server.url.href);
-// What a picture cannot be pressed for goes; the stairs keep the whole of it.
+// What a picture cannot be pressed for goes; the bars keep the whole of it.
 await page.addStyleTag({ content: "header a[href='#download'],header nav,header [data-action=language],main>section:first-child>div>.on-colour{display:none!important}main>section:first-child>div{height:566px!important;min-height:0!important}main>section:first-child>div>div{min-height:0!important}h1{font-size:100px!important}" });
 await page.waitForTimeout(500);
 await page.screenshot({ path: join(out, "og.png") });

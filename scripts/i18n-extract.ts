@@ -19,6 +19,9 @@ const add = (s: string | undefined) => {
 /** The plural of an English noun, as `tn` makes it. */
 import { pluralOf } from "../src/client/i18n";
 
+/** Names of the landing page's people and pictures, the same in every language. */
+const NAMES = ["alex_cubes", "lena_speed", "desk", "phone"];
+
 /** The texts an expression may give: a string, or each branch of a condition. */
 function strings(e: ts.Expression | undefined): string[] {
   if (!e) return [];
@@ -36,6 +39,8 @@ for (const file of [...globSync("desktop/renderer/**/*.{ts,tsx}"), ...globSync("
       const name = n.expression.getText().replace(/^.*\./, "");
       const [first, second] = n.arguments;
       if (["tr", "t", "msg"].includes(name) && n.expression.getText() !== "s.t") strings(first).forEach(add);
+      // The landing page's mixes of colours (landing/mixes.ts).
+      if (["plain", "two"].includes(name) && file.endsWith("landing/mixes.ts")) strings(second).forEach(add);
       if (name === "tn") {
         for (const one of strings(second)) {
           add(one);
@@ -70,7 +75,7 @@ walk(CONCEPTS);
 walk(METHODS);
 walk(BLD_METHODS);
 const content = await import("../desktop/renderer/landing/content");
-for (const [name, value] of Object.entries(content)) if (!["SITE", "NAME", "SOURCE", "IMPORTS"].includes(name)) walk(value);
+for (const [name, value] of Object.entries(content)) if (!["SITE", "NAME", "SOURCE", "IMPORTS", "LANDING_CHARACTERS"].includes(name)) walk(value);
 const { GUIDES } = await import("../desktop/guides/pages");
 walk(Object.values(GUIDES).map(({ name, heading }) => ({ name, heading })));
 walk(JSON.parse(readFileSync("data/puzzles.json", "utf8")));
@@ -103,6 +108,7 @@ for (const file of globSync("api/src/*.rs")) {
   for (const m of source.matchAll(/^(?:pub )?const \w+: &str =\s*"((?:[^"\\]|\\.)*)";$/gm)) if (/^[A-Z][a-z]/.test(m[1]!) && m[1]!.includes(" ")) add(m[1]);
 }
 
+for (const name of NAMES) keys.delete(name);
 const sorted = [...keys].sort((a, b) => a.localeCompare(b, "en"));
 writeFileSync("src/client/i18n/keys.json", JSON.stringify(sorted, null, 1) + "\n");
 console.log(`${sorted.length} texts`);

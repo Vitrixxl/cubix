@@ -9,7 +9,7 @@ export const NAME = "Qbix";
 export const SOURCE = "https://github.com/Vitrixxl/cubix";
 export const TITLE = "Qbix: the free speedcubing timer and algorithm trainer";
 export const DESCRIPTION =
-  "Qbix is a free all-in-one speedcubing app: a WCA cube timer with random-state scrambles and averages, 6,500 algorithms (F2L, OLL, PLL, ZBLL) with a 3D player, the methods taught step by step, case training, smart cubes, live duels, a daily scramble, the WCA's rankings and stats. On Android and Linux. No ads, no premium tier.";
+  "Qbix is a free all-in-one speedcubing app: a WCA cube timer with random-state scrambles and averages, 6,500 algorithms (F2L, OLL, PLL, ZBLL) with a 3D player, the methods taught step by step, case training, smart cubes, live duels, a daily scramble, the WCA's rankings and stats. On Android, Windows and Linux. No ads, no premium tier.";
 export const TAGLINE = "One app to time, learn and get faster on every WCA puzzle, from your first solve to competition. Free, without ads or premium tier.";
 
 export const PUZZLES = ["2×2", "3×3", "4×4", "5×5", "6×6", "7×7", "3×3 One-Handed", "3×3 Blindfolded", "4×4 and 5×5 Blindfolded", "Square-1", "Pyraminx", "Skewb", "Megaminx"];
@@ -113,9 +113,9 @@ export const FEATURES: Feature[] = [
     id: "everywhere",
     hook: "Your times, on every device.",
     title: "On your phone and your computer, even offline",
-    summary: "Install Qbix on your Android phone or your Linux computer: everything works offline, saved on your device.",
+    summary: "Install Qbix on your Android phone, your Windows or Linux computer: everything works offline, saved on your device.",
     points: [
-      "Apps for Android and Linux, drawn by the graphics card, free to download from this page",
+      "Apps for Android, Windows and Linux, drawn by the graphics card, free to download from this page",
       "Every solve saved on the device first, then synced to your other devices",
       `Bring your history from ${IMPORTS.slice(0, 5).join(", ")} and more, in one step`,
     ],
@@ -132,7 +132,7 @@ export const FAQ: Question[] = [
   { question: "Do I need an account?", answer: "No. Everything works without one, your times kept on your device." },
   { question: "Which puzzles does Qbix support?", answer: `Every WCA event: ${PUZZLES.join(", ")}.` },
   { question: "Can I import my times from csTimer or Twisty Timer?", answer: `Yes. Qbix reads the exports of ${IMPORTS.join(", ")}, with your dates, penalties and sessions, right on your device.` },
-  { question: "Where can I install Qbix?", answer: "On Android and on Linux, free, from this page. Windows, macOS and iPhone are on their way." },
+  { question: "Where can I install Qbix?", answer: "On Android, Windows and Linux, free, from this page. macOS and iPhone are on their way." },
   { question: "Does it work offline?", answer: "Yes. The timer, the algorithms and the training work without a connection; your solves are synced as soon as you are back online." },
   { question: "Are the scrambles official?", answer: "They are random-state scrambles, like the WCA's: every position of the puzzle is equally likely. They are generated on your device." },
   { question: "Is Qbix affiliated with Rubik's or the WCA?", answer: "No. Qbix is an independent project, open source on GitHub." },
