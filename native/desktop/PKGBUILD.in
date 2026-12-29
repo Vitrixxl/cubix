@@ -5,9 +5,9 @@ pkgrel=1
 pkgdesc='Speedcubing timer and algorithm trainer'
 arch=(x86_64)
 url='@site@'
-license=(custom)
+license=(LicenseRef-custom)
 # All but glibc are looked for as it runs.
-depends=(dbus glibc libx11 libxcb libxcursor libxi libxkbcommon libxkbcommon-x11 vulkan-driver vulkan-icd-loader wayland)
+depends=(dbus glibc hicolor-icon-theme libx11 libxcb libxcursor libxi libxkbcommon libxkbcommon-x11 vulkan-driver vulkan-icd-loader wayland)
 optdepends=('bluez: smart cubes'
             'xdg-desktop-portal: files picked to import times, or to keep a picture')
 provides=(qbix)

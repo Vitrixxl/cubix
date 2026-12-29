@@ -2,6 +2,9 @@
 //! them into egui's input, the app draws its frame, egui-wgpu puts it on the GPU. What the stores ship.
 #[cfg(target_os = "linux")]
 pub mod card;
+#[cfg(windows)]
+#[path = "card/windows.rs"]
+pub mod card;
 mod program;
 /// Where the program is one file in the person's own folder.
 #[cfg(any(target_os = "linux", windows))]
@@ -191,7 +194,7 @@ impl ApplicationHandler<Wake> for Host {
             }
         };
         if let Err(e) = pollster::block_on(self.painter.set_window(ROOT, Some(window.clone()))) {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             card::start_again();
             panic!("no card draws the window: {e}");
         }
