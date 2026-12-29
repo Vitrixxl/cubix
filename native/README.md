@@ -16,15 +16,8 @@ on wgpu, drawn by the app itself, no web view. It talks to the same API as the w
   button for the rest, down the left of the desktop; a section's pages as a segmented control on the title's line, or
   as a menu at its right on a phone), the pages (Timer, Training, Algs, Challenges, Social, Profile, Settings, Guides,
   Smart cubes), their shared pieces (`kit.rs`: sections, lines under hairlines, stats, cards, two columns), the look
-  (`theme.rs`: a ground and one colour, out of eighteen mixes, by night or by day; `block.rs`: the page's colour, a rounded panel on
-  the ground, over the navigation, one with a tab of what it tells: the timer's last solves, the months a record was beaten
-  in, a round's attempts, beside it on a wide window, over it on one that stands up; the one pressed takes the colour. One
-  gap between all that belongs together, hollows concentric with what they go around, what lies on the panel keeping the
-  page's margins; half of a wide window at the most, so that nothing is left empty beside its figure; on a phone it is the
-  time's and the thumb's, the time as low as it goes with its verdict under it. A scramble goes from one side of the page to
-  the other (`kit::moves`); `board.rs`: what a time is told on there, the timer's as
-  a training's: its measures, its averages, its verdict, the last times' tabs; `shape.rs`: the buttons and the cards, pebbles; figures
-  have no box; Figtree, `bun desktop/scripts/cut-letters.ts`, no glow), the 3D cube and the case diagrams (the other puzzles', `assets/cases`, embedded by `build.rs` as shapes, a hundredth of
+  (`theme.rs`: a ground and one colour, out of seventeen mixes, by night or by day; `shape.rs`: everything is a pebble,
+  and what belongs together melts into one shape; `block.rs`: the colour the page stands on; Onest, no glow), the 3D cube and the case diagrams (the other puzzles', `assets/cases`, embedded by `build.rs` as shapes, a hundredth of
   their pixels' weight), the icons (Lucide's font cut to those of `icon.rs`, `bun desktop/scripts/cut-icons.ts`), the Bluetooth radio (btleplug, desktop only).
 - `bench/`: the workshop's tool, in nothing that ships (below).
 - `guest/`: the app (`ui/`, `core/`) as WebAssembly, the only one a phone has; `vm/`: what runs it there; `compile/`: what

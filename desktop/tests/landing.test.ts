@@ -118,7 +118,7 @@ describe("the landing page", () => {
       for (const { question } of FAQ) expect(words[question]).toBeTruthy();
       const files = await readdir(join(out, "build")), chunk = files.find((name) => /^fr-\w+\.js$/.test(name))!;
       expect(await readFile(join(out, "build", chunk), "utf8")).toContain(words[FAQ[0]!.question]!.slice(0, 12));
-      // desktop/scripts/subset-fonts.ts cuts Figtree to these.
+      // desktop/scripts/subset-fonts.ts cuts Onest to these.
       const shown = ["landing.html", ...["fr", "es", "it", "de"].map((id) => `${id}/index.html`)].map((name) => readFile(join(out, name), "utf8"));
       const text = (await Promise.all(shown)).map((html) => html.slice(html.indexOf("<body>")).replace(/<[^>]+>/g, "")).join("");
       expect([...new Set(text)].filter((c) => !LANDING_CHARACTERS.includes(c) && c >= " ")).toEqual([]);
@@ -127,27 +127,14 @@ describe("the landing page", () => {
     }
   });
 
-  test("the timer to try is whole before any script: its last times, their averages, its verdict", () => {
-    const html = renderToString(createElement(Landing)), timer = html.slice(html.indexOf('id="timer"'), html.indexOf('id="algorithms"'));
-    const text = timer.replace(/<!-- -->/g, "").replace(/<[^>]+>/g, "|");
-    // The last times, the newest told, with how far it is from the one before.
-    for (const part of ["12.64", "−1.59 s", "14.23", "13.76", "12.99", "OK", "+2", "DNF"]) expect(text).toContain(part);
-    // The five of them without the best and the worst.
-    expect(text).toMatch(/Ao5\|+13\.66/);
-    expect(timer.match(/<button/g)).toHaveLength(1 + 5 + 3);
-    // The colour is at the newest one, which alone is told.
-    expect(timer.match(/aria-pressed="true"/g)).toHaveLength(2);
-  });
-
   test("what the page writes reads on each mix of colours, by night and by day", () => {
     for (const mix of MIXES)
       for (const dark of [true, false]) {
         const c = theme(mix, dark), on = (ink: string, ground: string, least: number) => expect(`${mix.id} ${dark} ${ink}/${ground} ${contrast(c[ink]!, c[ground]!) >= least}`).toEndWith("true");
         for (const [ink, ground] of [["foreground", "background"], ["muted-foreground", "background"], ["deep", "colour"], ["on-colour-quiet", "colour"], ["primary-foreground", "primary"]]) on(ink!, ground!, 4.5);
         for (const i of [1, 2, 3]) on(`on-shade-${i}`, `shade-${i}`, 4.5);
-        for (const i of [1, 2, 3, 4, 5, 6]) on(`on-tab-${i}`, `tab-${i}`, 4.5);
-        // What is done of the day is written large.
-        on("on-stair-1", "stair-1", 3);
+        // The stairs' words are large.
+        for (const i of [1, 2, 3, 4, 5]) on(`on-stair-${i}`, `stair-${i}`, 3);
       }
   });
 });

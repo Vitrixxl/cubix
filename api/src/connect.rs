@@ -89,7 +89,7 @@ pub fn page() -> Res {
     with(held(StatusCode::OK, "text/html; charset=utf-8", include_str!("connect.html")), [(header::REFERRER_POLICY, "strict-origin")])
 }
 
-/// The page's face, the app's: Figtree, cut to the letters of its languages (desktop/scripts/subset-fonts.ts).
+/// The page's face, the app's: Onest, cut to the letters of its languages (desktop/assets/fonts/source/Onest.woff2).
 pub fn font() -> Res {
     held(StatusCode::OK, "font/woff2", &include_bytes!("connect.woff2")[..])
 }

@@ -7,7 +7,6 @@
 mod algs;
 mod ble;
 mod block;
-mod board;
 mod challenges;
 mod charts;
 mod ctx;
@@ -1391,7 +1390,7 @@ fn deletion(m: &Message) -> Option<[&'static str; 3]> {
     Some(match m {
         Message::Timer(timer::Msg::Delete(_)) => ["Delete this solve?", "It leaves its session and your statistics, on every device.", "Delete"],
         Message::Timer(timer::Msg::DeleteSession(_)) => ["Delete this session and its solves?", "Its solves leave your statistics, on every device.", "Delete"],
-        Message::Training(training::Msg::Delete(_)) => ["Delete this try?", "It leaves the training's figures.", "Delete"],
+        Message::Training(training::Msg::Delete | training::Msg::AvgDelete) => ["Delete the last try?", "It leaves the training's figures.", "Delete"],
         Message::Training(training::Msg::ModuleDelete(_)) => ["Delete this module?", "What you trained with it stays in your figures.", "Delete"],
         Message::Social(social::Msg::Unfriend(_)) => ["Remove this friend?", "You will no longer see each other's times. You can ask again later.", "Remove"],
         _ => return None,
@@ -1460,9 +1459,8 @@ mod tests {
         }
 
         /// A finger, which the window tells as a mouse too.
-        fn touch(&mut self, pressed: bool) { self.touch_at(pos2(self.size.x / 2.0, self.size.y * 0.5), pressed) }
-
-        fn touch_at(&mut self, pos: egui::Pos2, pressed: bool) {
+        fn touch(&mut self, pressed: bool) {
+            let pos = pos2(self.size.x / 2.0, self.size.y * 0.5);
             let phase = if pressed { egui::TouchPhase::Start } else { egui::TouchPhase::End };
             self.frame([Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase, pos, force: None }, Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }])
         }
@@ -1480,42 +1478,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(400));
             w.key(key, modifiers);
             assert!(!w.app.timer.running() && w.app.palette.is_none() && w.egui.memory(|m| m.focused()).is_none(), "after {key:?}");
-        }
-    }
-
-    /// The last times are buttons: one pressed has the panel tell its solve, pressed again it opens it, and starts nothing, on
-    /// a phone as on the desktop; all the rest is the timer's pad.
-    #[test]
-    fn a_last_time_is_told_then_opens() {
-        for size in [WIDE, vec2(392.0, 844.0)] {
-            let mut w = Window::new(Section::Timer, size);
-            let ids = [12_000, 14_000, 11_000].map(|ms| { let c = w.app.ctx.store.settings.context.clone(); w.app.ctx.store.add(None, &c, qbix_core::store::NewSolve { time_ms: ms, ..Default::default() }) });
-            w.app.ctx.changed();
-            for _ in 0..60 { w.frame([]) }
-            for (i, id) in ids.into_iter().rev().enumerate() {
-                let at = w.egui.read_response(egui::Id::unique(("last", id))).unwrap_or_else(|| panic!("no button for the time {i} from the last, at {size}")).rect;
-                assert!(at.height() >= 40.0 && at.width() >= 44.0, "{at}");
-                // The last one is told already.
-                for told in if i == 0 { vec![true] } else { vec![false, true] } {
-                    w.touch_at(at.center(), true);
-                    w.frame([]);
-                    assert!(!w.app.timing(), "pressed, it is a hold");
-                    w.touch_at(at.center(), false);
-                    for _ in 0..40 { w.frame([]) }
-                    assert!(w.app.timer.is_open() == told && !w.running(), "the time {i} from the last, at {size}");
-                }
-                w.press(Key::Escape);
-                for _ in 0..40 { w.frame([]) }
-            }
-            // Where the thumb rests on a phone: the last quarter of it, over the controls, starts the timer.
-            for y in if size == WIDE { [0.3, 0.42] } else { [0.7, 0.83] } {
-                w.touch_at(pos2(size.x / 2.0, size.y * y), true);
-                assert!(w.app.timing(), "no pad at {y} of {size}");
-                w.frame([Event::PointerGone]);
-                for _ in 0..10 { w.frame([]) }
-                w.touch_at(pos2(size.x / 2.0, size.y * y), false);
-                for _ in 0..40 { w.frame([]) }
-            }
         }
     }
 
@@ -1651,22 +1613,6 @@ mod tests {
         assert!(app.update(Message::Came(None)).0.is_empty() && app.ctx.update.is_none());
         let _ = app.update(Message::Came(Some(7)));
         assert_eq!(app.ctx.update.map(|u| u.build), Some(7));
-    }
-
-    /// A scramble's lines all go from one side of their room to the other, within it.
-    #[test]
-    fn a_scramble_fills_its_room() {
-        let w = Window::new(Section::Timer, WIDE);
-        let minx = ["R++ D-- R++ D++ R-- D-- R++ D++ R-- D++ U'"; 7].join("\n");
-        for (scramble, most) in [("R2 D2 R U F2 L B2 U' L U2 R2 F2 D2 B U2 F' R2 B' D2", 32.0), ("U R2 F U' R2 U F' U2 R", 32.0), (&minx, 26.0), (&"3Bw2 3Rw' Uw F2 ".repeat(25), 26.0)] {
-            for room in [vec2(1200.0, 180.0), vec2(840.0, 150.0), vec2(352.0, 260.0), vec2(320.0, 170.0)] {
-                let _ = w.egui.clone().run_ui(Default::default(), |ui| {
-                    let g = kit::moves(ui, scramble, most, room);
-                    assert!(g.size().x <= room.x + 2.0 && g.size().y <= room.y + 2.0, "{} in {room}", g.size());
-                    for row in &g.rows { assert!((row.size.x - room.x).abs() < 3.0, "a line of {} in {room}", row.size.x) }
-                });
-            }
-        }
     }
 
     #[test]

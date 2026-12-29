@@ -25,13 +25,15 @@ pub enum Reach {
 pub enum Part {
     /// The colour and what the page shows on it.
     Body,
+    /// What is under the controls while the colour changes there.
+    Strip,
     Title,
     Tools,
     Tabs,
     /// The navigation, and what the app has to say in its place.
     Foot,
 }
-const PARTS: usize = 5;
+const PARTS: usize = 6;
 
 /// What a frame drew, and where each part of it ends.
 #[derive(Default)]
@@ -39,6 +41,8 @@ struct Drawing {
     shapes: Vec<ClippedShape>,
     ends: [usize; PARTS],
     window: Option<Rect>,
+    /// How much of the page's colour there was under the controls.
+    tone: f32,
 }
 
 impl Drawing {
@@ -89,6 +93,12 @@ impl Turn {
 
     pub fn reach(&self) -> Reach { self.reach.get() }
 
+    /// How much of the colour is under the controls, `tone` being the new page's and `e` how far it has come.
+    pub fn tone(&self, tone: f32, e: f32) -> f32 {
+        let left = self.left.borrow();
+        if e >= 1.0 || left.window.is_none() { tone } else { left.tone + (tone - left.tone) * e }
+    }
+
     /// Begins a frame, the entering page being `e` of the way in: what leaves is drawn first.
     pub fn frame<'a>(&'a self, ui: &Ui, window: Rect, e: f32) -> Frame<'a> {
         let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
@@ -117,7 +127,7 @@ impl Turn {
             (from, list.next_idx().0)
         });
         AWAY.set(come);
-        Frame { turn: self, ctx, layer, window, from, body, ends: [from; PARTS], at: 0, e, come }
+        Frame { turn: self, ctx, layer, window, from, body, ends: [from; PARTS], at: 0, e, come, tone: 1.0 }
     }
 }
 
@@ -134,6 +144,7 @@ pub struct Frame<'a> {
     at: usize,
     e: f32,
     come: Vec2,
+    tone: f32,
 }
 
 impl Frame<'_> {
@@ -153,13 +164,18 @@ impl Frame<'_> {
         self.at = p as usize + 1;
     }
 
+    /// How much of the colour is under the controls.
+    pub fn tone(&mut self, tone: f32) { self.tone = tone }
+
     /// Moves the page that enters where it is on its way, and keeps the drawing for when it leaves.
     pub fn finish(self) {
         let goes = match self.turn.reach.get() { Reach::Body => Part::Body, Reach::Page => Part::Tabs, Reach::Window => Part::Foot };
         self.ctx.graphics_mut(|g| {
             let list = g.entry(self.layer);
             if self.come != Vec2::ZERO {
-                list.transform_after_rounding_range(ShapeIdx(self.body), ShapeIdx(self.ends[goes as usize]), TSTransform::from_translation(self.come));
+                // Not what is under the controls, which stays with them.
+                let (body, strip) = (self.ends[Part::Body as usize], self.ends[Part::Strip as usize]);
+                for (a, b) in [(self.body, body), (strip, self.ends[goes as usize].max(strip))] { list.transform_after_rounding_range(ShapeIdx(a), ShapeIdx(b), TSTransform::from_translation(self.come)) }
             }
             let mut last = self.turn.last.borrow_mut();
             last.shapes.clear();
@@ -167,6 +183,7 @@ impl Frame<'_> {
             last.shapes.extend(list.all_entries().skip(self.from).take(self.ends[PARTS - 1] - self.from).map(|s| ClippedShape { clip_rect: s.clip_rect.intersect(self.window), ..s.clone() }));
             last.ends = self.ends.map(|i| i - self.from);
             last.window = Some(self.window);
+            last.tone = self.tone;
         });
         // A frame thrown away to be laid out again was not seen.
         if !self.ctx.will_discard() { self.turn.fresh.set(false) }

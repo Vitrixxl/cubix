@@ -1,7 +1,6 @@
 //! The profile: who you are, your records, your activity and your awards (Overview); every event's figures and history
 //! (Statistics); what you learned and trained (Training); every award (Awards); your races (Battles). A guest is asked
 //! to sign in here, the device keeping its solves until then.
-use crate::block::{self, Side};
 use crate::ctx::{Ahead, Ctx, Memo, spawn};
 use crate::icon;
 use crate::kit::{self, tx, tx1};
@@ -9,6 +8,7 @@ use crate::page::{Drawer, View, piece};
 use crate::picker;
 use crate::press::{Bit, Look, W, press};
 use crate::shell;
+use crate::shape::Row;
 use crate::spring::Spring;
 use crate::swap::{Closing, fold, swap};
 use crate::task::Task;
@@ -108,9 +108,6 @@ pub struct Page {
     /// The year told, over the whole window while it is open.
     pub wrapped: crate::wrapped::Page,
 }
-
-/// How tall digits are, of their size.
-const DIGIT: f32 = 0.7;
 
 /// The awards' categories: their id, their name.
 const CATEGORIES: [(&str, &str); 5] = [("knowledge", "Knowledge"), ("speed", "Speed"), ("average", "Average"), ("volume", "Volume"), ("dedication", "Dedication")];
@@ -235,13 +232,6 @@ impl Figures {
 
     /// From the fastest to the slowest.
     fn range(&self) -> String { format!("{} – {}", fmt_time(self.record), fmt_time(self.spread.ends().1)) }
-
-    /// The mean, whose column is of the whole colour, and the median where there is `room` for both.
-    fn middle(&self, ui: &Ui, room: f32) -> String {
-        let mean = format!("{} {}", t("mean"), fmt_time(self.mean));
-        let both = format!("{mean} · {} {}", t("median"), fmt_time(self.spread.median()));
-        if crate::press::width(ui, &both, 13.0, 500) < room { both } else { mean }
-    }
 
     /// From the first solve's day to the last one's.
     fn period(&self) -> String {
@@ -532,7 +522,7 @@ impl Page {
                 List::Sessions => {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     egui::Sides::new().show(ui, |_| {}, |ui| kit::aside(ui, best_and_mean()));
-                    kit::scroll(ui, "sessions-list", |ui| session_rows(ui, &f, block::gap()));
+                    kit::scroll(ui, "sessions-list", |ui| session_rows(ui, &f));
                 }
                 List::Solves => {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -547,113 +537,72 @@ impl Page {
         view
     }
 
-    /// One's record on the page's panel, what else is one's own under it: the averages, the days in a row, all there is. The
-    /// months it was beaten in are tabs of the panel, the newest first: beside it from its top down, or over it from its right
-    /// end back where the window stands up. The one pressed takes the colour, and the panel tells it.
-    ///
-    /// `left` is what the window has left for all of it; answers whether it takes just that.
-    fn record(ui: &mut Ui, ctx: &Ctx, Life { of: c, streak: days, bests: [_, ao5, ao12], climb, .. }: &Life, left: f32) -> bool {
-        let (id, gap, pad) = (egui::Id::unique("record"), block::gap(), block::pad(false));
-        let upright = ctx.phone || ctx.width < 1000.0 && ctx.width <= ctx.height;
-        // The tabs come once there are two of them, which signing in brings.
-        let many = (climb.len() > 1) as u8 as f32;
-        let there = kit::glide(ui.ctx(), id.with("there"), many, Some(many), Spring::smooth).clamp(0.0, 1.0);
-        let wide = ui.available_width() - 2.0 * (kit::margin() - pad.x);
-        let aside = if upright { 0.0 } else { (wide - gap) / 2.0 };
-        let over = if upright { if ctx.phone { 56.0 } else { 64.0 } } else { 0.0 };
-        let on = wide - (aside + gap) * there * (aside > 0.0) as u8 as f32 - 2.0 * pad.x;
-
-        let days_of = |n: u32| qbix_core::i18n::plural(n as usize, "{0} day", "{0} days");
-        let averages = [("Ao5".to_string(), fmt_time(*ao5)), ("Ao12".to_string(), fmt_time(*ao12))];
-        let rest = [(t("Streak"), days_of(days.0)), (t("Best streak"), days_of(days.1)), (t("Solves"), crate::wca::grouped(ctx.store.solves.len() as i64))];
-        // All of them on a line where they have room, else the averages on their own.
-        let lines: Vec<Vec<(String, String)>> = if on < 600.0 { vec![averages.to_vec(), rest.to_vec()] } else { vec![[&averages[..], &rest].concat()] };
-        const SAID: f32 = 34.0;
-        let one = if ctx.phone { 60.0 } else { 80.0 };
-        // As large as the longest of them lets them all be: the digits keep their size from one to the next.
-        let long = climb.iter().map(|x| kit::digits_width(ui, &fmt_time(Some(x.0)), 1000.0, false) / 1000.0).fold(1.9, f32::max);
-        let most = (ctx.height * 0.3).min(on / long);
-        // The digits are as large as the panel is tall for them, and the panel as tall as the window lets it be.
-        let least = 2.0 * pad.y + SAID + one * lines.len() as f32;
-        let left = left - (over + gap) * there * upright as u8 as f32;
-        let tall = left.clamp(least + 60.0, least + 180.0);
-        // Down to the floor where what is left would show nothing whole of what comes after.
-        let tall = if (tall..tall + 170.0).contains(&left) { left } else { tall };
-        let size = ((tall - least) / DIGIT).min(most);
-        // What the digits leave, the figures under them grow into.
-        let one = (one + (tall - least - size * DIGIT) / (lines.len() + 1) as f32).min(one * if lines.len() > 1 { 1.35 } else { 1.12 });
-        let figures = one * lines.len() as f32;
-        let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall + (over + gap) * there * upright as u8 as f32), egui::Sense::hover());
-        let panel = Rect::from_min_size(pos2(whole.left() + kit::margin() - pad.x, whole.bottom() - tall), vec2(on + 2.0 * pad.x, tall));
-
-        // The last ones there is room for; those there are not yet keep their places.
-        let of = if upright { 5 } else { (((tall + gap) / (44.0 + gap)) as usize).clamp(2, 6) };
-        let tab = if upright { vec2((wide + gap) / of as f32 - gap, over) } else { vec2(aside, (tall + gap) / of as f32 - gap) };
+    /// One's record, large, then how one came to it: a step a month it was beaten in, each higher than the last. Pressed,
+    /// a step says its own.
+    /// `big` is the size of its digits, `high` the room of the steps.
+    fn record_steps(ui: &mut Ui, c: &Context, climb: &[Climbed], big: f32, high: f32) {
+        let id = egui::Id::unique("record-step");
         let last = climb.len().saturating_sub(1);
-        let at = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(last).clamp(climb.len().saturating_sub(of), last);
-        let slot = kit::glide(ui.ctx(), id.with("slot"), (last - at) as f32, Some((last - at) as f32), Spring::smooth).clamp(0.0, of as f32 - 1.0);
-        let round = tab.y / 2.0;
-        let place = |i: f32| Rect::from_min_size(if upright { pos2(panel.right() - tab.x - (tab.x + gap) * i, panel.top() - gap - tab.y) } else { pos2(panel.right() + gap, panel.top() + (tab.y + gap) * i) }, tab);
-        let own = if upright { block::Tab { side: Side::Top, from: (of as f32 - 1.0 - slot) * (tab.x + gap), size: tab.x, out: (tab.y + gap) * there, round } } else { block::Tab { side: Side::Right, from: slot * (tab.y + gap), size: tab.y, out: (tab.x + gap) * there, round } };
-        let p = ui.painter().clone();
-        crate::shape::panel(&p, panel, block::round(), (there > 0.01).then_some(own), gap, shade_of(1.0));
-
-        if there > 0.01 {
-            let clear = own.rect(panel).expand(gap - 0.5);
-            // Brighter as they are newer, as the timer's.
-            let tone = |i: usize| 0.36 - 0.24 * i as f32 / (of - 1) as f32;
-            let shown: Vec<&Climbed> = climb.iter().rev().take(of).collect();
-            for i in shown.len()..of { crate::shape::beside(&p, place(i as f32), round, own.side, clear, fade(shade_of(0.06), there)) }
-            // All as large as the longest lets them be.
-            let size = if upright { 17.0 } else { (tab.y * 0.36).clamp(17.0, 22.0) };
-            let long = shown.iter().map(|x| crate::press::width(ui, &fmt_time(Some(x.0)), size, 600)).fold(1.0, f32::max);
-            let size = size * ((tab.x - if upright { 14.0 } else { 120.0 }) / long).min(1.0);
-            for (i, (time, month, _)) in shown.iter().enumerate() {
-                let r = place(i as f32);
-                let button = ui.interact(r.expand2(if upright { vec2(gap / 2.0, 4.0) } else { vec2(0.0, gap / 2.0) }), id.with(("tab", i)), egui::Sense::click());
-                let told = (1.0 - (slot - i as f32).abs()).clamp(0.0, 1.0);
-                let near = kit::glide(ui.ctx(), id.with(("near", i)), 0.0, Some(((button.hovered() && !crate::system::android()) || button.has_focus()) as u8 as f32), Spring::quick).clamp(0.0, 1.0) * (1.0 - told);
-                let shade = tone(i) + 0.1 * near;
-                crate::shape::beside(&p, r, round, own.side, clear, fade(shade_of(shade), there));
-                let (time, month) = (fmt_time(Some(*time)), month.as_str());
-                let main = fade(mix(on_shade(tone(i)), on_tone(0, ink), told), there);
-                let less = fade(mix(mix(shade_of(tone(i)), on_shade(tone(i)), 0.72), on_tone(0, ink2), told), there);
-                if upright {
-                    crate::press::label_at(&p, r.center() - vec2(0.0, 11.0), egui::Align2::CENTER_CENTER, month, 12.0, 500, less);
-                    crate::press::label_at(&p, r.center() + vec2(0.0, 7.0), egui::Align2::CENTER_CENTER, &time, size, 600, main);
-                } else {
-                    crate::press::label_at(&p, pos2(r.left() + pad.x, r.center().y), egui::Align2::LEFT_CENTER, &time, size, 600, main);
-                    crate::press::label_at(&p, pos2(r.right() - pad.x, r.center().y), egui::Align2::RIGHT_CENTER, month, 15.0, 500, less);
-                }
-                button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{month} {time}")));
-                if button.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { ui.data_mut(|d| { d.insert_temp(id, last - i); }) }
-            }
-        }
-
-        on_tone(0, || {
-            let inner = panel.shrink2(pad);
-            let foot = inner.bottom() - figures + (one - one * 0.36 * 1.5) / 2.0;
-            // One goes, then the next one comes.
-            let told = climb.get(at);
-            // Before the first one, what the timer shows at rest, faint.
-            let digits = fmt_time(Some(told.map_or(0.0, |x| x.0)));
-            let said = match told {
+        let at = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(last).min(last);
+        kit::inset(ui, |ui| fold(ui, "record-said", (at, c), |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), big * 0.74 + 4.0), egui::Sense::hover());
+            let digits = fmt_time(climb.get(at).map(|x| x.0));
+            let size = big.min(100.0 * rect.width() / kit::digits_width(ui, &digits, 100.0, false).max(1.0));
+            kit::digits_on(ui, pos2(rect.left(), rect.center().y), &digits, size, ink());
+            let said = match climb.get(at) {
                 None => tf("Your {0} solves will be counted here.", &[&c.label()]),
                 Some((_, _, when)) => format!("{} · {}", tf("Your {0} record", &[&c.label()]), date::ago(*when)),
             };
-            let ((digits, said), k) = kit::changed(ui.ctx(), id.with("said"), (at, c.clone()), (digits, said));
-            kit::digits_on(ui, pos2(inner.left(), inner.top() + size * DIGIT / 2.0), &digits, size, fade(ink(), if climb.is_empty() { 0.4 } else { k }));
-            let words = crate::press::galley(ui, said, 17.0, 500, fade(ink2(), k), inner.width());
-            p.galley(pos2(inner.left(), inner.top() + size * DIGIT + 12.0), words, egui::Color32::WHITE);
-            for (i, line) in lines.iter().enumerate() {
-                let r = Rect::from_min_size(pos2(inner.left(), foot + one * i as f32), vec2(inner.width(), one));
-                kit::place(ui, r, Align::Min, |ui| kit::figures(ui, line, line.len(), one));
-            }
+            tx(ui, said, 17.0, 500, acc_ink());
+        }));
+        // The steps come up under the record once there are two, which signing in brings.
+        fold(ui, "record-climb", climb.len() < 2, |ui| if climb.len() < 2 {
+            ui.add_space(24.0);
+            ui.allocate_space(vec2(1.0, 0.0));
+        } else {
+            ui.add_space(18.0);
+            Self::climbed(ui, climb, at, high);
         });
-        (left - tall).abs() < 1.0
     }
 
-    /// The last twelve months, a column each; the one pressed says how many solves it has.
+    /// The records of `climb`, a step each, the ball on the one told.
+    fn climbed(ui: &mut Ui, climb: &[Climbed], at: usize, high: f32) {
+        let (id, last) = (egui::Id::unique("record-step"), climb.len() - 1);
+        let n = climb.len();
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), high), egui::Sense::click());
+        // From the page's margin to the window's side, where the last one stands.
+        let places = Row::new(rect.left() + kit::margin(), rect.right(), n);
+        let of = |i: usize| { let (a, b) = places.at(i as f32); (a + b) / 2.0 };
+        // The lowest has room for its two lines.
+        let low = (62.0 / (high - 34.0)).max(0.3);
+        let tall_of = |i: f32| (high - 34.0) * (low + (1.0 - low) * i / last as f32);
+        let p = ui.painter();
+        for (i, (v, month, _)) in climb.iter().enumerate() {
+            let k = 0.26 + 0.74 * (i as f32 / last as f32).powf(1.25);
+            let tall = tall_of(i as f32);
+            let step = places.bar(p, i as f32, rect.bottom() - tall, rect.bottom(), shade_of(k));
+            let y = Row::head(step);
+            crate::press::label_at(p, pos2(step.center().x, y - 4.0), egui::Align2::CENTER_CENTER, fmt_time(Some(*v)), (places.wide() * 0.24).clamp(13.0, 22.0), 600, on_shade(k));
+            crate::press::label_at(p, pos2(step.center().x, y + 16.0), egui::Align2::CENTER_CENTER, month, 13.0, 500, fade(on_shade(k), 0.8));
+        }
+        // Going on under the controls, the last one fills their round corner.
+        let (seen, end) = (ui.clip_rect().bottom(), places.at(last as f32));
+        if rect.bottom() >= seen && rect.bottom() - tall_of(last as f32) < seen {
+            crate::block::painter(ui).rect_filled(egui::Rect::from_min_max(pos2(end.0, seen - 1.0), pos2(end.1, seen + 60.0)), 0.0, shade_of(1.0));
+        }
+        // Whose record is told: a ball on its step.
+        let x = kit::glide(ui.ctx(), id.with("x"), at as f32, Some(at as f32), |v| Spring::with(v, 300.0, 0.7));
+        let y = rect.bottom() - tall_of(x);
+        let hop = (std::f32::consts::PI * (x - x.floor())).sin() * 12.0;
+        let (a, b) = (of(x as usize), of((x as usize + 1).min(last)));
+        p.circle_filled(pos2(a + (b - a) * x.fract(), y - 15.0 - hop), 9.0, ink());
+        let near = |q: egui::Pos2| (0..n).min_by(|&i, &j| (of(i) - q.x).abs().total_cmp(&(of(j) - q.x).abs()));
+        if r.clicked() && let Some(i) = r.interact_pointer_pos().and_then(near) { ui.data_mut(|d| { d.insert_temp(id, i); }) }
+        r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+
+    /// The last twelve months, each a disc as large as it has solves; the one pressed says them.
     fn months(ui: &mut Ui, ctx: &Ctx, year: &[(String, usize)]) {
         let id = egui::Id::unique("year-month");
         let picked = ui.data(|d| d.get_temp::<usize>(id));
@@ -670,19 +619,39 @@ impl Page {
             // A year without a solve keeps its line.
             tx(ui, if sub.is_empty() { " ".into() } else { sub }, 16.0, 500, acc_ink());
         });
-        ui.add_space(16.0);
-        let next = crate::charts::months(ui, id.with("chart"), year, picked, if ctx.phone { 150.0 } else { 190.0 });
-        if next != picked { ui.data_mut(|d| match next { Some(i) => { d.insert_temp(id, i); } None => d.remove::<usize>(id) }) }
+        ui.add_space(10.0);
+        let per = if ctx.phone { 4 } else { 12 };
+        let w = ui.available_width() / per as f32;
+        let h = w.min(104.0) + 22.0;
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), h * (12 / per) as f32), egui::Sense::click());
+        let p = ui.painter();
+        for (i, (name, n)) in year.iter().enumerate() {
+            let cell = Rect::from_min_size(rect.min + vec2(w * (i % per) as f32, h * (i / per) as f32), vec2(w, h));
+            let full = (h - 24.0) / 2.0;
+            // As much ink as solves: the disc's area, not its width.
+            let radius = if most == 0 || *n == 0 { 3.0 } else { (full * (*n as f32 / most as f32).sqrt()).max(5.0) };
+            let on = picked == Some(i);
+            let k = kit::glide(ui.ctx(), id.with(i), 0.0, Some(on as u8 as f32), Spring::quick).clamp(0.0, 1.0);
+            let c = pos2(cell.center().x, cell.top() + full);
+            p.circle_filled(c, radius, mix(if *n == 0 { track() } else { shade_of(1.0) }, ink(), k));
+            let name_in = radius > 22.0;
+            crate::press::label_at(p, if name_in { c } else { pos2(c.x, c.y + radius + 4.0) }, if name_in { egui::Align2::CENTER_CENTER } else { egui::Align2::CENTER_TOP }, name, 13.0, 600, if name_in { if on && is_dark() { ground() } else if on { shade_of(1.0) } else { on_shade(1.0) } } else { ink3() });
+        }
+        if r.clicked() && let Some(q) = r.interact_pointer_pos() {
+            let i = ((q.x - rect.left()) / w) as usize + per * ((q.y - rect.top()) / h) as usize;
+            ui.data_mut(|d| if i < 12 && picked != Some(i) { d.insert_temp(id, i); } else { d.remove::<usize>(id); });
+        }
+        r.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
 
     /// The sign-in's page is no more waited for.
     fn give_up(&mut self) { if let Some((_, given_up)) = self.web.take() { given_up.store(true, Ordering::Relaxed) } }
 
-    /// A guest's way in, a pebble as wide as the page's panel: what an account is for, and what opens the server's page to sign in on (a bare
+    /// A guest's way in, a pebble of its own: what an account is for, and what opens the server's page to sign in on (a bare
     /// username on a test server).
     fn sign_in(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let phone = ctx.phone;
-        egui::Frame::new().fill(sunken().into()).corner_radius(block::round()).inner_margin(egui::Margin::symmetric(block::pad(false).x as i8, 20)).show(ui, |ui| {
+        egui::Frame::new().fill(sunken().into()).corner_radius(if phone { 30 } else { 40 }).inner_margin(egui::Margin::symmetric(if phone { 20 } else { 34 }, if phone { 20 } else { 26 })).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 14.0;
             // Before it is asked for, then while the page is there.
@@ -765,8 +734,7 @@ impl Page {
         swap(ui, "overview", life.is_some(), None, |ui| if let Some(life) = life { self.life(ui, ctx, &life, out) });
     }
 
-    fn life(&self, ui: &mut Ui, ctx: &Ctx, life: &Life, out: &mut Vec<Msg>) {
-        let Life { days, year, .. } = life;
+    fn life(&self, ui: &mut Ui, ctx: &Ctx, Life { of: c, days, streak: streak_days, bests, climb, year }: &Life, out: &mut Vec<Msg>) {
         let summary = self.summary.as_ref();
         let xp = summary.map_or(0, |s| s.xp);
         let (lvl, into, span) = achievements::level(xp);
@@ -782,13 +750,13 @@ impl Page {
             v.extend(next.into_iter().take(4 - v.len().min(4)));
             v
         });
+        let [_, ao5, ao12] = *bests;
         let signed_in = ctx.store.signed_in();
         let room = ui.available_height();
-        kit::wide_scroll_of(ui, "overview", |ui| {
+        kit::wide_scroll(ui, "overview", |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let from = ui.cursor().top();
-            // Between two groups, against `block::gap` within one.
-            let apart = if ctx.phone { 32.0 } else { 40.0 };
+            let (mut big, mut high) = (150.0, 300.0);
             // The level, its bar under it: across a phone, at the right of the desktop.
             let level = |ui: &mut Ui| {
                 egui::Sides::new().show(ui, |ui| tx1(ui, tf("Level {0}", &[&lvl]), 15.0, 600, ink()), |ui| tx1(ui, format!("{into} / {span} XP"), 14.0, 500, ink3()));
@@ -801,7 +769,7 @@ impl Page {
                     ui.spacing_mut().item_spacing.x = 14.0;
                     kit::avatar(ui, &name, 52.0);
                     ui.vertical(|ui| {
-                        ui.set_width(if ctx.phone { ui.available_width() } else { 300.0 });
+                        ui.set_width(if ctx.phone { ui.available_width() } else { 360.0 });
                         ui.spacing_mut().item_spacing.y = 2.0;
                         tx(ui, name.clone(), 20.0, 600, ink());
                         kit::small(ui, if signed_in { wca } else { t("Guest · the data stays on this device") });
@@ -815,41 +783,66 @@ impl Page {
                     ui.add_space(12.0);
                     level(ui);
                 }
-                ui.add_space(if ctx.phone { 16.0 } else { 20.0 });
-                if self.wrapped.is_told(ctx) {
-                    if self.wrapped.invite(ui, ctx) { out.push(Msg::Year(crate::wrapped::Msg::Open)) }
-                    ui.add_space(block::gap());
+                ui.add_space(if ctx.phone { 20.0 } else { 32.0 });
+                if self.wrapped.invite(ui, ctx) { out.push(Msg::Year(crate::wrapped::Msg::Open)) }
+                // A phone's record and its steps share what the figures under them leave of the window (243 with their gaps):
+                // these are seen whole.
+                if ctx.phone {
+                    let left = room - (ui.cursor().top() - from) - 243.0;
+                    (big, high) = ((left * 0.43).clamp(72.0, 128.0), (left * 0.68).clamp(124.0, 290.0));
                 }
+                fold(ui, "account", signed_in, |ui| if !signed_in {
+                    self.sign_in(ui, ctx, out);
+                    ui.add_space(30.0);
+                    ui.allocate_space(vec2(1.0, 0.0));
+                });
             });
-            fold(ui, "account", signed_in, |ui| if !signed_in {
-                past(ui, |ui| self.sign_in(ui, ctx, out));
-                ui.add_space(block::gap());
-                ui.allocate_space(vec2(1.0, 0.0));
-            });
-            let whole = Self::record(ui, ctx, life, room - (ui.cursor().top() - from));
-            ui.add_space(apart);
-            kit::inset(ui, |ui| Self::months(ui, ctx, year));
-            ui.add_space(apart);
-            kit::inset(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = apart;
-                let mut aside = |ui: &mut Ui| kit::aside(ui, qbix_core::i18n::plural(active, "{0} day practised", "{0} days practised"));
-                kit::sec(ui, t("Activity"), Some(&mut aside), |ui| crate::charts::heat(ui, days, date::today(), if ctx.phone { 118.0 } else { 170.0 }));
+            Self::record_steps(ui, c, climb, big, high);
+            // The last step goes on into what else is one's own: the averages, the days in a row.
+            kit::shore(ui, |ui| {
+                let days_of = |n: u32| qbix_core::i18n::plural(n as usize, "{0} day", "{0} days");
+                let averages = [("Ao5".to_string(), fmt_time(ao5)), ("Ao12".to_string(), fmt_time(ao12))];
+                let days = [(t("Streak"), days_of(streak_days.0)), (t("Best streak"), days_of(streak_days.1)), (t("Solves"), crate::wca::grouped(ctx.store.solves.len() as i64))];
+                if ctx.phone {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    kit::figures(ui, &averages, 2, 84.0);
+                    kit::figures(ui, &days, 3, 68.0);
+                } else {
+                    kit::figures(ui, &[&averages[..], &days].concat(), 5, 128.0);
+                }
+                ui.add_space(20.0);
                 routine(ui, ctx);
-                let mut aside = |ui: &mut Ui| kit::aside(ui, tf("{0} of {1}", &[&summary.map_or(0, |s| s.unlocked), &summary.map_or(0, |s| s.awards.len())]));
-                kit::sec(ui, t("Badges"), Some(&mut aside), |ui| self.award_cards(ui, &recent, out));
+            });
+            ui.add_space(34.0);
+            kit::inset(ui, |ui| Self::months(ui, ctx, year));
+            ui.add_space(26.0);
+            kit::inset(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 32.0;
+                let practised = |ui: &mut Ui| {
+                    let mut aside = |ui: &mut Ui| kit::aside(ui, qbix_core::i18n::plural(active, "{0} day practised", "{0} days practised"));
+                    kit::sec(ui, t("Activity"), Some(&mut aside), |ui| crate::charts::heat(ui, days, date::today(), if ctx.phone { 118.0 } else { 170.0 }));
+                };
+                let mut badges = |ui: &mut Ui| {
+                    let mut aside = |ui: &mut Ui| kit::aside(ui, tf("{0} of {1}", &[&summary.map_or(0, |s| s.unlocked), &summary.map_or(0, |s| s.awards.len())]));
+                    kit::sec(ui, t("Badges"), Some(&mut aside), |ui| self.award_cards(ui, &recent, out));
+                };
+                if ctx.phone {
+                    practised(ui);
+                    badges(ui);
+                } else {
+                    halves(ui, practised, badges);
+                }
                 ui.add_space(0.0);
             });
-            ((), whole)
         });
     }
 
     /// Awards as cards, as many a row as fit whatever there are, so that a group's stand under another's: each its medal
     /// once won, what it asks, how far it is.
     fn award_cards(&self, ui: &mut Ui, list: &[&Award], out: &mut Vec<Msg>) {
-        const WIDE: f32 = 270.0;
-        let gap = block::gap();
-        let across = ((ui.available_width() + gap) / (WIDE + gap)) as usize;
-        kit::grid(ui, list.len().max(across), WIDE, gap, |i, ui| {
+        const WIDE: f32 = 290.0;
+        let across = ((ui.available_width() + 10.0) / (WIDE + 10.0)) as usize;
+        kit::grid(ui, list.len().max(across), WIDE, 10.0, |i, ui| {
             let Some(a) = list.get(i) else { return };
             let pressed = kit::card_button(ui, ("award", &a.id), self.open && self.award.as_ref() == Some(&a.id), |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
@@ -862,9 +855,7 @@ impl Page {
                         crate::words::label(ui, &a.detail, 13.0, 400, ink3(), true);
                     });
                 });
-                // As tall, won or not.
-                let (foot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), egui::Sense::hover());
-                if a.unlocked { crate::press::label_at(ui.painter(), foot.left_center(), egui::Align2::LEFT_CENTER, format!("{} XP", a.xp), 13.0, 600, ok()); } else { kit::place(ui, Rect::from_center_size(foot.center(), vec2(foot.width(), 4.0)), Align::Min, |ui| kit::bar(ui, a.ratio as f32, acc(), 4.0)); }
+                if a.unlocked { tx1(ui, format!("{} XP", a.xp), 13.0, 600, ok()); } else { kit::bar(ui, a.ratio as f32, acc(), 4.0); }
             });
             if pressed { out.push(Msg::Award(a.id.clone())) }
         });
@@ -891,14 +882,14 @@ impl Page {
     /// A phone's statistics, whole in its window: the bests and what is current, what was counted, one of the two charts,
     /// as tall as the room left, and the sessions and the solves a press away. A window too low for them scrolls.
     fn board(ui: &mut Ui, ctx: &Ctx, f: &Figures, out: &mut Vec<Msg>) {
-        const GAP: f32 = 16.0;
+        const GAP: f32 = 12.0;
         const FOOT: f32 = 46.0;
         let room = ui.available_height();
         let spread = ctx.store.settings.pref("profile.chart") == Some("distribution");
         kit::wide_scroll(ui, "statistics", |ui| {
             let from = ui.cursor().top();
             ui.spacing_mut().item_spacing.y = GAP;
-            kit::band(ui, 0, block::pad(false).y, |ui| swap(ui, "bests", &f.of, None, |ui| bests_table(ui, f, ((room - 330.0) / 8.0).clamp(30.0, 44.0))));
+            kit::band(ui, 0, 8.0, |ui| swap(ui, "bests", &f.of, None, |ui| bests_table(ui, f, false, ((room - 330.0) / 8.0).clamp(30.0, 44.0))));
             kit::inset(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = GAP;
                 kit::figures(ui, &f.volume(), 3, 60.0);
@@ -907,7 +898,7 @@ impl Page {
                 swap(ui, "chart", spread, None, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     // What it is of, then the time it covers.
-                    let (of, over) = if spread { (f.middle(ui, ui.available_width() - crate::press::width(ui, &f.range(), 13.0, 500) - 16.0), f.range()) } else { (f.average().unwrap_or_default(), f.period()) };
+                    let (of, over) = if spread { (format!("{} {}", t("median"), fmt_time(f.spread.median())), f.range()) } else { (f.average().unwrap_or_default(), f.period()) };
                     egui::Sides::new().show(ui, |ui| kit::aside(ui, of), |ui| kit::aside(ui, over));
                     let high = (room - (ui.cursor().top() - from) - 2.0 * GAP - FOOT).clamp(96.0, 340.0);
                     if f.n < 2 {
@@ -919,8 +910,8 @@ impl Page {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = block::gap();
-                    let w = (ui.available_width() - block::gap()) / 2.0;
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let w = (ui.available_width() - 8.0) / 2.0;
                     for (glyph, name, list) in [(icon::LAYERS, "Sessions", List::Sessions), (icon::LIST, "Solves", List::Solves)] {
                         if press(Look::Soft, vec![Bit::Icon(glyph, 16.0, ink()), Bit::Text(t(name), 14.0, 600, ink())]).width(w).height(FOOT).padding(12.0, 0.0).spacing(8.0).show(ui).clicked() { out.push(Msg::List(list)) }
                     }
@@ -934,102 +925,82 @@ impl Page {
     /// once they are worked out.
     fn figures_of(&self, ui: &mut Ui, ctx: &Ctx, figures: &Arc<Figures>, asked: &str, out: &mut Vec<Msg>) {
         let f = &**figures;
-        let Figures { of: c, sort, spread, .. } = f;
-        let pad = block::pad(false);
-        // The solves' table, on a card: what its lines say begins where the panel's words do.
-        let heads = |ui: &mut Ui, out: &mut Vec<Msg>| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 18, bottom: 4 }).show(ui, |ui| {
-                egui::Sides::new().show(ui, |ui| tx1(ui, t("Solves"), 13.0, 600, ink3()), |ui| swap(ui, "solves-count", c, None, |ui| tx1(ui, f.count(), 13.0, 500, ink3())));
+        let Figures { of: c, sort, mean, spread, .. } = f;
+        // The solves' table: a card of its own, its rows reaching its edges.
+        let table = |ui: &mut Ui, out: &mut Vec<Msg>, scroll: bool| {
+            egui::Frame::new().fill(sunken().into()).corner_radius(kit::CARD).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 4 }).show(ui, |ui| {
+                    egui::Sides::new().show(ui, |ui| tx1(ui, t("Solves"), 13.0, 600, ink3()), |ui| swap(ui, "solves-count", c, None, |ui| tx1(ui, f.count(), 13.0, 500, ink3())));
+                });
+                solve_heads(ui, f, asked, false, out);
+                kit::rule(ui);
+                if scroll { swap(ui, "solves-list", (c, sort), None, |ui| kit::scroll(ui, "all-statistics", |ui| self.solve_rows(ui, figures, false, out))) } else { self.solve_rows(ui, figures, false, out) }
             });
-            solve_heads(ui, f, asked, false, out);
-            kit::rule(ui);
         };
-        let history = |ui: &mut Ui, high: f32| {
+        let history = |ui: &mut Ui| {
             let mut aside = |ui: &mut Ui| swap(ui, "history-range", c, None, |ui| kit::aside(ui, f.range()));
-            kit::sec(ui, t("History"), Some(&mut aside), |ui| f.trend(ui, high));
+            kit::sec(ui, t("History"), Some(&mut aside), |ui| f.trend(ui, 170.0));
         };
-        let distribution = |ui: &mut Ui, high: f32| {
-            let said = f.middle(ui, ui.available_width() - crate::press::width(ui, &t("Distribution"), 13.0, 600) - 16.0);
-            let mut aside = |ui: &mut Ui| swap(ui, "distribution-means", c, None, |ui| kit::aside(ui, said.clone()));
-            kit::sec(ui, t("Distribution"), Some(&mut aside), |ui| crate::charts::spread(ui, spread, high, solves_said));
+        let distribution = |ui: &mut Ui| {
+            let mut aside = |ui: &mut Ui| swap(ui, "distribution-means", c, None, |ui| kit::aside(ui, format!("{} {} · {} {}", t("mean"), fmt_time(*mean), t("median"), fmt_time(spread.median()))));
+            kit::sec(ui, t("Distribution"), Some(&mut aside), |ui| crate::charts::spread(ui, spread, 170.0, solves_said));
         };
-        let volume = |ui: &mut Ui| kit::figures(ui, &f.volume(), 3, 60.0);
-        let sessions = |ui: &mut Ui| { egui::Sides::new().show(ui, |ui| tx1(ui, t("Sessions"), 13.0, 600, ink3()), |ui| kit::aside(ui, best_and_mean())); };
+        let numbers = |ui: &mut Ui| swap(ui, "bests", c, None, |ui| {
+            kit::sec(ui, format!("{} · {}", t("Bests and current"), c.label()), None, |ui| {
+                kit::rule(ui);
+                bests_table(ui, f, true, 46.0)
+            });
+        });
+        let volume = |ui: &mut Ui| kit::sec(ui, t("Volume"), None, |ui| kit::stats(ui, f.volume().to_vec()));
+        let sessions = |ui: &mut Ui| {
+            let mut aside = |ui: &mut Ui| kit::aside(ui, best_and_mean());
+            kit::sec(ui, t("Sessions"), Some(&mut aside), |ui| session_rows(ui, f));
+        };
         // One column where the window is too narrow for two.
         if ctx.width < 1140.0 {
-            // Where the window is low, the panel is as tall as it.
-            let left = ui.available_height() - 2.0 * pad.y;
-            let row = ((left - 34.0) / 4.5).clamp(32.0, 44.0);
-            let whole = (bests_tall(row) - left).abs() < 1.0;
-            kit::wide_scroll_of(ui, "statistics", |ui| {
-                ui.spacing_mut().item_spacing.y = 32.0;
-                kit::band(ui, 0, pad.y, |ui| swap(ui, "bests", c, None, |ui| bests_table(ui, f, row)));
-                kit::inset(ui, |ui| halves(ui, |ui| history(ui, 170.0), |ui| distribution(ui, 170.0)));
-                fold(ui, "statistics-rest", (c, sort), |ui| {
+            kit::wide_scroll(ui, "statistics", |ui| {
+                ui.spacing_mut().item_spacing.y = 30.0;
+                kit::band(ui, 0, 20.0, numbers);
+                kit::inset(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 32.0;
-                    kit::inset(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 24.0;
+                    halves(ui, history, distribution);
+                    fold(ui, "statistics-rest", (c, sort), |ui| {
+                        ui.spacing_mut().item_spacing.y = 32.0;
                         volume(ui);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 8.0;
-                            sessions(ui);
-                            session_rows(ui, f, block::gap());
-                        });
+                        sessions(ui);
+                        table(ui, out, false);
                     });
-                    past(ui, |ui| egui::Frame::new().fill(sunken().into()).corner_radius(block::round()).inner_margin(Margin { left: 8, right: 8, top: 0, bottom: 14 }).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        heads(ui, out);
-                        self.solve_rows(ui, figures, false, out);
-                    }));
+                    ui.add_space(0.0);
                 });
-                ui.add_space(0.0);
-                ((), whole)
             });
             return;
         }
-        // The desktop: what is best and current on the page's panel, the charts beside it; under them the solves and the
-        // sessions, each on a card that scrolls alone. All as far from each other, the two of a line as tall.
-        let (room, gap) = (kit::rest(ui).expand2(vec2(pad.x, 0.0)), block::gap());
-        let row = (room.height() * 0.068).clamp(34.0, 48.0);
-        let side = room.with_min_x(room.right() - 424.0);
-        let main = room.with_max_x(side.left() - gap);
-        let split = room.top() + 2.0 * pad.y + bests_tall(row);
-        kit::place(ui, side.with_max_y(split), Align::Min, |ui| kit::on_colour(ui, |ui| swap(ui, "bests", c, None, |ui| bests_table(ui, f, row))));
-        let charts = Rect::from_min_max(main.min + pad, pos2(main.right() - pad.x, split));
-        kit::place(ui, charts, Align::Min, |ui| {
-            // Under their names, down to the panel's foot.
-            let high = charts.height() - 26.0;
-            let w = ui.available_width() - 2.0 * pad.x;
+        // The desktop: the charts over the solves, which take the height left and scroll alone; the figures aside.
+        let room = kit::rest(ui);
+        let pane = Rect::from_min_max(pos2(room.right() - 400.0, room.top()), room.max);
+        let main = Rect::from_min_max(pos2(room.left(), room.top() + 10.0), pos2(pane.left() - 32.0, room.bottom()));
+        kit::place(ui, main, Align::Min, |ui| {
+            ui.spacing_mut().item_spacing.y = 28.0;
+            let w = ui.available_width();
             ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0 * pad.x;
-                ui.allocate_ui(vec2(w * 0.6, charts.height()), |ui| history(ui, high));
-                ui.allocate_ui(vec2(w * 0.4, charts.height()), |ui| distribution(ui, high));
+                ui.spacing_mut().item_spacing.x = 32.0;
+                ui.allocate_ui(vec2((w - 32.0) * 0.6, 220.0), |ui| history(ui));
+                ui.allocate_ui(vec2((w - 32.0) * 0.4, 220.0), |ui| distribution(ui));
             });
+            ui.add_space(12.0);
+            table(ui, out, true);
         });
-        let card = |ui: &mut Ui, at: Rect, sides: f32, add: &mut dyn FnMut(&mut Ui)| {
-            crate::surface::fill(ui.painter(), at, block::round(), sunken());
-            // What scrolls in it ends before its corners turn.
-            kit::place(ui, Rect::from_min_max(at.min + vec2(sides, 0.0), at.max - vec2(sides, 14.0)), Align::Min, add);
-        };
-        let ends = |ui: &mut Ui, id: &str, add: &mut dyn FnMut(&mut Ui)| {
-            let room = ui.available_rect_before_wrap();
-            let end = kit::scroll(ui, id, |ui| { add(ui); ui.min_rect().bottom() });
-            crate::shape::dim(ui.painter(), room, end, sunken());
-        };
-        card(ui, main.with_min_y(split + gap), 8.0, &mut |ui| {
-            heads(ui, out);
-            swap(ui, "solves-list", (c, sort), None, |ui| ends(ui, "all-statistics", &mut |ui| self.solve_rows(ui, figures, false, out)));
-        });
-        // Its lines' own room makes up the rest of the panel's.
-        card(ui, side.with_min_y(split + gap), pad.x - 18.0, &mut |ui| fold(ui, "statistics-side", c, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            egui::Frame::new().inner_margin(Margin { left: 18, right: 18, top: 10, bottom: 0 }).show(ui, |ui| {
+        kit::place(ui, pane, Align::Min, |ui| kit::scroll(ui, "statistics-side", |ui| egui::Frame::new().inner_margin(kit::PANE).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 32.0;
+            kit::on_colour(ui, numbers);
+            fold(ui, "statistics-side", c, |ui| {
+                ui.spacing_mut().item_spacing.y = 32.0;
                 volume(ui);
                 sessions(ui);
             });
-            ends(ui, "statistics-side", &mut |ui| session_rows(ui, f, 0.0));
-        }));
+        })));
     }
 
     /// A row a solve: the pointer over it tints it and shows what is done to a solve at once.
@@ -1158,28 +1129,25 @@ impl Page {
             kit::small(ui, tried.clone());
             ui.add_space(8.0);
         };
-        let figures = |ui: &mut Ui| kit::figures(ui, &[(t("Tries"), crate::wca::grouped(*tries as i64)), (t("Cases trained"), trained.to_string()), (t("Due"), due.to_string())], 3, if ctx.phone { 68.0 } else { 88.0 });
+        let figures = |ui: &mut Ui| kit::stats(ui, vec![(t("Tries"), tries.to_string()), (t("Cases trained"), trained.to_string()), (t("Due"), due.to_string())]);
         if ctx.phone {
             return kit::wide_scroll(ui, "profile-training", |ui| {
-                ui.spacing_mut().item_spacing.y = 32.0;
-                kit::band(ui, 0, 0.0, figures);
+                ui.spacing_mut().item_spacing.y = 26.0;
+                kit::band(ui, 0, 18.0, |ui| kit::sec(ui, t("Training numbers"), None, figures));
                 kit::inset(ui, |ui| kit::sec(ui, t("Slowest cases"), None, slowest));
-                kit::inset(ui, |ui| kit::sec(ui, t("Cases learned"), None, |ui| for i in 0..sets.len() { set(ui, i) }));
-                ui.add_space(0.0);
+                ui.vertical(|ui| {
+                    kit::inset(ui, |ui| {
+                        kit::label(ui, t("Cases learned"));
+                        for i in 0..sets.len() { set(ui, i) }
+                    });
+                });
             });
         }
-        // The panel, and what was learned under it; the slowest cases beside them, their name on the line of the panel's words.
-        let top = block::pad(false).y - 4.0;
-        columns(ui, "profile-training", aside_width(ctx), |ui| {
+        kit::split(ui, false, "profile-training", aside_width(ctx), &mut (), |ui, _| {
             ui.spacing_mut().item_spacing.y = 32.0;
-            kit::band(ui, 0, 6.0, figures);
-            kit::inset(ui, |ui| kit::sec(ui, t("Cases learned"), None, |ui| kit::grid(ui, sets.len(), 340.0, block::gap(), |i, ui| set(ui, i))));
-            ui.add_space(0.0);
-        }, |ui| {
-            ui.add_space(top);
-            kit::inset(ui, |ui| kit::sec(ui, t("Slowest cases"), None, slowest));
-            ui.add_space(24.0);
-        });
+            kit::on_colour(ui, |ui| kit::sec(ui, t("Training numbers"), None, figures));
+            kit::sec(ui, t("Cases learned"), None, |ui| kit::grid(ui, sets.len(), 340.0, 14.0, |i, ui| set(ui, i)));
+        }, |ui, _| kit::sec(ui, t("Slowest cases"), None, slowest));
     }
 
     /// The level, a medal per category (bronze, silver, gold by the share of its awards won), then the chosen
@@ -1187,46 +1155,48 @@ impl Page {
     fn awards(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let Some(summary) = &self.summary else { return };
         let phone = ctx.phone;
-        // Between two groups, against `block::gap` within one.
-        let apart = if phone { 32.0 } else { 24.0 };
         // A window too low for both scrolls them as one, as a phone does.
         if phone || ui.available_height() < 460.0 {
-            kit::wide_scroll(ui, "awards", |ui| {
-                ui.spacing_mut().item_spacing.y = apart;
-                kit::band(ui, 0, if phone { 18.0 } else { block::pad(false).y }, |ui| level(ui, summary));
-                kit::inset(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = apart;
-                    let before = out.len();
-                    self.medals(ui, ctx, summary, out);
-                    let picked = out.len() > before;
-                    let top = ui.cursor().min;
-                    fold(ui, "awards-list", self.category, |ui| self.award_groups(ui, summary, out));
-                    // Chosen from over them, they come up to be read.
-                    if picked && top.y > ui.clip_rect().center().y { ui.scroll_to_rect(Rect::from_min_size(top, vec2(10.0, ui.clip_rect().height() - 20.0)), Some(Align::Min)) }
-                    ui.add_space(0.0);
-                });
-            });
+            let picked = std::cell::Cell::new(false);
+            let all = |ui: &mut Ui| {
+                ui.spacing_mut().item_spacing.y = 32.0;
+                let before = out.len();
+                self.medals(ui, ctx, summary, out);
+                picked.set(out.len() > before);
+                let top = ui.cursor().min;
+                fold(ui, "awards-list", self.category, |ui| self.award_groups(ui, summary, out));
+                // Chosen from over them, they come up to be read.
+                if picked.get() && top.y > ui.clip_rect().center().y { ui.scroll_to_rect(Rect::from_min_size(top, vec2(10.0, ui.clip_rect().height() - 20.0)), Some(Align::Min)) }
+                ui.add_space(0.0);
+            };
+            if phone { kit::wide_scroll(ui, "awards", |ui| kit::inset(ui, all)) } else { kit::scroll(ui, "awards", |ui| egui::Frame::new().inner_margin(kit::PANE).show(ui, all).inner) }
             return;
         }
-        let room = kit::rest(ui);
-        let panel = room.expand2(vec2(block::pad(false).x, 0.0)).with_max_y(room.top() + LEVEL + 2.0 * block::pad(false).y);
-        kit::place(ui, panel, Align::Min, |ui| kit::on_colour(ui, |ui| level(ui, summary)));
-        kit::place(ui, room.with_min_y(panel.bottom() + apart), Align::Min, |ui| {
-            ui.spacing_mut().item_spacing.y = apart;
-            self.medals(ui, ctx, summary, out);
-            swap(ui, "awards-list", self.category, Some(vec2(self.toward, 0.0)), |ui| {
-                kit::wide_scroll(ui, &format!("awards-{}", self.category), |ui| kit::inset(ui, |ui| {
-                    self.award_groups(ui, summary, out);
-                    ui.add_space(24.0);
-                }))
-            });
+        ui.spacing_mut().item_spacing.y = 24.0;
+        egui::Frame::new().inner_margin(Margin { top: 10, right: 10, ..Margin::ZERO }).show(ui, |ui| self.medals(ui, ctx, summary, out));
+        swap(ui, "awards-list", self.category, Some(vec2(self.toward, 0.0)), |ui| {
+            kit::scroll(ui, &format!("awards-{}", self.category), |ui| egui::Frame::new().inner_margin(Margin { top: 0, ..kit::PANE }).show(ui, |ui| self.award_groups(ui, summary, out)))
         });
     }
 
-    /// A medal per category (bronze, silver, gold by the share of its awards won), the one shown marked.
+    /// The level and the medals, the one of the category shown marked.
     fn medals(&self, ui: &mut Ui, ctx: &Ctx, summary: &Summary, out: &mut Vec<Msg>) {
         let phone = ctx.phone;
+        let (lvl, into, span) = achievements::level(summary.xp);
         ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 24.0;
+            kit::sec(ui, t("Level"), None, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    tx1(ui, lvl.to_string(), 48.0, 600, ink());
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.add_space(12.0);
+                        egui::Sides::new().show(ui, |ui| tx1(ui, format!("{} XP", crate::wca::grouped(summary.xp as i64)), 15.0, 600, ink()), |ui| tx1(ui, tf("{0} XP to level {1}", &[&(span - into), &(lvl + 1)]), 13.0, 400, ink3()));
+                        kit::bar(ui, into as f32 / span as f32, acc(), 4.0);
+                    });
+                });
+            });
             let mut aside = |ui: &mut Ui| kit::aside(ui, t("Bronze · silver · gold"));
             kit::sec(ui, t("Medals"), Some(&mut aside), |ui| {
                 // What each has to win next, on as many lines as the longest takes: the cards stay as tall.
@@ -1236,7 +1206,7 @@ impl Page {
                 });
                 let tallest = std::cell::OnceCell::new();
                 // A card a category, its medal by the share of its awards won; the one shown is marked.
-                kit::grid(ui, CATEGORIES.len(), 190.0, block::gap(), |i, ui| {
+                kit::grid(ui, CATEGORIES.len(), 190.0, if phone { 6.0 } else { 10.0 }, |i, ui| {
                     let (id, name) = CATEGORIES[i];
                     let list: Vec<&Award> = summary.awards.iter().filter(|a| a.category == id).collect();
                     let won = list.iter().filter(|a| a.unlocked).count();
@@ -1246,29 +1216,25 @@ impl Page {
                     let what = &whats[i];
                     let count = tf("{0} of {1}", &[&won, &list.len()]);
                     let pressed = kit::card_button(ui, ("medal", id), id == self.category, |ui| {
-                        let said = |ui: &mut Ui| {
-                            ui.spacing_mut().item_spacing.y = 10.0;
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                kit::medal(ui, tier);
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    tx1(ui, t(name), 15.0, 600, ink());
-                                    // A phone's cards are lower: the awards are reached sooner.
-                                    kit::tx(ui, if phone { format!("{count} · {what}") } else { count.clone() }, 13.0, 400, ink3());
-                                });
+                        ui.spacing_mut().item_spacing.y = 10.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            kit::medal(ui, tier);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                tx1(ui, t(name), 15.0, 600, ink());
+                                // A phone's cards are lower: the awards are reached sooner.
+                                kit::tx(ui, if phone { format!("{count} · {what}") } else { count.clone() }, 13.0, 400, ink3());
                             });
-                            kit::bar(ui, next.map_or(1.0, |a| a.ratio as f32), if next.is_none() { ok() } else { acc() }, 4.0);
-                            if !phone {
-                                let laid = |ui: &Ui, s: &str| crate::press::galley(ui, s, 13.0, 400, ink3(), ui.available_width());
-                                let tall = *tallest.get_or_init(|| whats.iter().map(|w| laid(ui, w).size().y).fold(0.0, f32::max));
-                                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), egui::Sense::hover());
-                                let g = laid(ui, what);
-                                ui.painter().galley(rect.min, g, ink3().into());
-                            }
-                        };
-                        // The one shown is on a shade of the colour.
-                        if id == self.category { on_tone(2, || said(ui)) } else { said(ui) }
+                        });
+                        kit::bar(ui, next.map_or(1.0, |a| a.ratio as f32), if next.is_none() { ok() } else { acc() }, 4.0);
+                        if !phone {
+                            let laid = |ui: &Ui, s: &str| crate::press::galley(ui, s, 13.0, 400, ink3(), ui.available_width());
+                            let tall = *tallest.get_or_init(|| whats.iter().map(|w| laid(ui, w).size().y).fold(0.0, f32::max));
+                            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), egui::Sense::hover());
+                            let g = laid(ui, what);
+                            ui.painter().galley(rect.min, g, ink3().into());
+                        }
                     });
                     if pressed { out.push(Msg::Category(id)) }
                 });
@@ -1304,78 +1270,69 @@ impl Page {
             kit::middle(ui, "no-analysis", |ui| kit::empty(ui, t("No smart cube solve yet"), t("Solve on a connected cube from the timer: each solve is cut into its cross, F2L pairs, OLL and PLL.")));
             return;
         }
-        // The stages side by side, each as long as its share, 3 apart.
+        // The stages side by side, each as long as its share, 2 apart.
         let stack = |ui: &mut Ui, parts: [f64; 4], height: f32| {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
             let weights = parts.map(|v| ((v.max(1.0) / 10.0) as u16 + 1) as f32);
             let total: f32 = weights.iter().sum();
-            let room = rect.width() - 9.0;
+            let room = rect.width() - 6.0;
             let mut x = rect.left();
             for (i, w) in weights.iter().enumerate() {
                 let wide = room * w / total;
-                crate::surface::fill(ui.painter(), Rect::from_min_size(pos2(x, rect.top()), vec2(wide, height)), height / 2.0, hue(STAGES[i].1));
-                x += wide + 3.0;
+                crate::surface::fill(ui.painter(), Rect::from_min_size(pos2(x, rect.top()), vec2(wide, height)), 2.0, hue(STAGES[i].1));
+                x += wide + 2.0;
             }
         };
         let phone = ctx.phone;
         // Where the window is wide enough, the solves take the other half of it, in columns.
         let side = if ctx.width >= 1240.0 { 0.0 } else { aside_width(ctx) };
-        let stages = |ui: &mut Ui| {
-            // On what they were solved, where there is room to say it.
-            let full = qbix_core::i18n::plural(*count, "{0} smart cube solve", "{0} smart cube solves");
-            let room = ui.available_width() - crate::press::width(ui, &t("Average per stage"), 13.0, 600) - 16.0;
-            let said = if crate::press::width(ui, &full, 13.0, 500) > room { solves_said(*count) } else { full };
-            let mut aside = |ui: &mut Ui| kit::aside(ui, said.clone());
-            kit::sec(ui, t("Average per stage"), Some(&mut aside), |ui| {
-                ui.spacing_mut().item_spacing.y = 12.0;
-                stack(ui, mean_of.map(|v| v.0), 8.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                // The stage with its hue, then what is counted of it, each column ending under its name, which has the room
-                // it takes before the next one's.
-                let heads = [t("Stage"), t("Moves"), t("Time"), t("Recognition")];
-                let mut ends = [0.0, 0.52, 0.74, 1.0].map(|k| ui.available_width() * k);
-                for k in [2, 1] { ends[k] = f32::min(ends[k], ends[k + 1] - crate::press::width(ui, &heads[k + 1], 12.0, 500) - 16.0) }
-                let line = |ui: &mut Ui, h: f32, dot: Option<Color>, cells: [(String, u16, Color); 4]| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
-                    let y = rect.center().y;
-                    if let Some(c) = dot { crate::surface::fill(ui.painter(), Rect::from_center_size(pos2(rect.left() + 4.0, y), vec2(8.0, 8.0)), 4.0, c) }
-                    for (k, (s, w, c)) in cells.into_iter().enumerate() {
-                        let (x, anchor) = if k == 0 { (rect.left() + if dot.is_some() { 18.0 } else { 0.0 }, egui::Align2::LEFT_CENTER) } else { (rect.left() + ends[k], egui::Align2::RIGHT_CENTER) };
-                        crate::press::label_at(ui.painter(), pos2(x, y), anchor, s, if dot.is_none() { 12.0 } else { 15.0 }, w, c);
-                    }
-                    kit::rule(ui);
-                };
-                line(ui, 34.0, None, heads.map(|h| (h, 500, ink3())));
-                for (i, s) in STAGES.iter().enumerate() {
-                    line(ui, 46.0, Some(hue(s.1)), [(t(s.0), 500, ink()), (format!("{:.0}", mean_of[i].1), 500, ink3()), (fmt_time(Some(mean_of[i].0)), 600, ink()), (fmt_time(Some(mean_of[i].2)), 500, ink3())]);
-                }
-            });
-        };
-        let each = |ui: &mut Ui| {
-            kit::sec(ui, t("Solves"), None, |ui| {
-                kit::grid(ui, solves.len(), 300.0, block::gap(), |i, ui| {
-                    let (time, turns, tps, parts) = &solves[i];
+        kit::split(
+            ui,
+            phone,
+            "analysis",
+            side,
+            &mut (),
+            |ui, _| {
+                // On what they were solved, where there is room to say it.
+                let full = qbix_core::i18n::plural(*count, "{0} smart cube solve", "{0} smart cube solves");
+                let room = ui.available_width() - crate::press::width(ui, &t("Average per stage"), 13.0, 600) - 16.0;
+                let said = if crate::press::width(ui, &full, 13.0, 500) > room { solves_said(*count) } else { full };
+                let mut aside = |ui: &mut Ui| kit::aside(ui, said.clone());
+                kit::sec(ui, t("Average per stage"), Some(&mut aside), |ui| {
+                    ui.spacing_mut().item_spacing.y = 12.0;
+                    stack(ui, mean_of.map(|v| v.0), 8.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    let parts = *parts;
-                    kit::line(time.clone()).sub(format!("{} · {}", tf("{0} moves", &[turns]), tf("{0} TPS", &[&format!("{tps:.1}")]))).right(move |ui| { ui.allocate_ui(vec2(if phone { 90.0 } else { 120.0 }, 8.0), |ui| stack(ui, parts, 8.0)); }).show(ui);
+                    // The stage with its hue, then what is counted of it, each column ending under its name, which has the room
+                    // it takes before the next one's.
+                    let heads = [t("Stage"), t("Moves"), t("Time"), t("Recognition")];
+                    let mut ends = [0.0, 0.52, 0.74, 1.0].map(|k| ui.available_width() * k);
+                    for k in [2, 1] { ends[k] = f32::min(ends[k], ends[k + 1] - crate::press::width(ui, &heads[k + 1], 12.0, 500) - 16.0) }
+                    let line = |ui: &mut Ui, h: f32, dot: Option<Color>, cells: [(String, u16, Color); 4]| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
+                        let y = rect.center().y;
+                        if let Some(c) = dot { crate::surface::fill(ui.painter(), Rect::from_center_size(pos2(rect.left() + 4.0, y), vec2(8.0, 8.0)), 2.0, c) }
+                        for (k, (s, w, c)) in cells.into_iter().enumerate() {
+                            let (x, anchor) = if k == 0 { (rect.left() + if dot.is_some() { 18.0 } else { 0.0 }, egui::Align2::LEFT_CENTER) } else { (rect.left() + ends[k], egui::Align2::RIGHT_CENTER) };
+                            crate::press::label_at(ui.painter(), pos2(x, y), anchor, s, if dot.is_none() { 12.0 } else { 15.0 }, w, c);
+                        }
+                        kit::rule(ui);
+                    };
+                    line(ui, 34.0, None, heads.map(|h| (h, 500, ink3())));
+                    for (i, s) in STAGES.iter().enumerate() {
+                        line(ui, 46.0, Some(hue(s.1)), [(t(s.0), 500, ink()), (format!("{:.0}", mean_of[i].1), 500, ink3()), (fmt_time(Some(mean_of[i].0)), 600, ink()), (fmt_time(Some(mean_of[i].2)), 500, ink3())]);
+                    }
                 });
-            });
-        };
-        // Side by side, or one after the other on a phone.
-        if phone {
-            return kit::wide_scroll(ui, "analysis", |ui| kit::inset(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 32.0;
-                stages(ui);
-                each(ui);
-                ui.add_space(0.0);
-            }));
-        }
-        let within = |ui: &mut Ui, add: &dyn Fn(&mut Ui)| {
-            ui.add_space(8.0);
-            kit::inset(ui, add);
-            ui.add_space(24.0);
-        };
-        columns(ui, "analysis", side, |ui| within(ui, &stages), |ui| within(ui, &each));
+            },
+            |ui, _| {
+                kit::sec(ui, t("Solves"), None, |ui| {
+                    kit::grid(ui, solves.len(), 300.0, 6.0, |i, ui| {
+                        let (time, turns, tps, parts) = &solves[i];
+                        let parts = *parts;
+                        kit::line(time.clone()).sub(format!("{} · {}", tf("{0} moves", &[turns]), tf("{0} TPS", &[&format!("{tps:.1}")]))).right(move |ui| { ui.allocate_ui(vec2(if phone { 90.0 } else { 120.0 }, 8.0), |ui| stack(ui, parts, 8.0)); }).show(ui);
+                    });
+                });
+            },
+        );
     }
 
     fn battles(&self, ui: &mut Ui, ctx: &Ctx) {
@@ -1386,22 +1343,21 @@ impl Page {
         }
         let (w, l) = (list.iter().filter(|r| r.result == "win").count(), list.iter().filter(|r| r.result == "loss").count());
         let total = list.len();
-        kit::wide_scroll(ui, "battles", |ui| {
-            ui.spacing_mut().item_spacing.y = 32.0;
-            let figures = [(t("Duels won"), w.to_string()), (t("Duels lost"), l.to_string()), (t("Duels"), total.to_string())];
-            kit::band(ui, 0, if ctx.phone { 0.0 } else { 6.0 }, |ui| kit::figures(ui, &figures, 3, if ctx.phone { 68.0 } else { 88.0 }));
-            kit::inset(ui, |ui| kit::sec(ui, t("History"), None, |ui| kit::grid(ui, list.len(), 380.0, block::gap(), |i, ui| {
-                let r = &list[i];
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let (word, colour) = match r.result.as_str() {
-                    "win" => (t("Won"), ok()),
-                    "loss" => (t("Lost"), bad()),
-                    _ => (t("Draw"), ink3()),
-                };
-                let who = r.opponent.clone();
-                kit::line(r.opponent.clone()).lead(move |ui| { kit::avatar(ui, &who, 36.0); }).sub(format!("{} · {} vs {} · {}", crate::challenges::label_of(&r.event), fmt_time(qbix_core::time::average_of(&r.mine)), fmt_time(qbix_core::time::average_of(&r.theirs)), date::short(r.at))).right(move |ui| { tx1(ui, word, 14.0, 700, colour); }).show(ui);
-            })));
-            ui.add_space(0.0);
+        kit::scroll(ui, "battles", |ui| {
+            egui::Frame::new().inner_margin(Margin { top: 8, right: kit::bar_room(), bottom: 24, left: 0 }).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 32.0;
+                kit::stats(ui, vec![(t("Duels won"), w.to_string()), (t("Duels lost"), l.to_string()), (t("Duels"), total.to_string())]);
+                kit::sec(ui, t("History"), None, |ui| kit::grid(ui, list.len(), 380.0, 6.0, |i, ui| {
+                    let r = &list[i];
+                    let (word, colour) = match r.result.as_str() {
+                        "win" => (t("Won"), ok()),
+                        "loss" => (t("Lost"), bad()),
+                        _ => (t("Draw"), ink3()),
+                    };
+                    let who = r.opponent.clone();
+                    kit::line(r.opponent.clone()).lead(move |ui| { kit::avatar(ui, &who, 36.0); }).sub(format!("{} · {} vs {} · {}", crate::challenges::label_of(&r.event), fmt_time(qbix_core::time::average_of(&r.mine)), fmt_time(qbix_core::time::average_of(&r.theirs)), date::short(r.at))).right(move |ui| { tx1(ui, word, 14.0, 700, colour); }).show(ui);
+                }));
+            });
         });
     }
 }
@@ -1419,38 +1375,6 @@ pub fn bests(store: &Store, c: &Context) -> [Option<f64>; 3] {
 /// How wide the second column is: 400, or half the room (0) where that would leave too little to the first.
 fn aside_width(ctx: &Ctx) -> f32 { if ctx.width < 1000.0 { 0.0 } else { 400.0 } }
 
-/// How tall `level` is.
-const LEVEL: f32 = 50.0;
-
-/// The level, how far it is from the next one.
-fn level(ui: &mut Ui, summary: &Summary) {
-    let (now, into, span) = achievements::level(summary.xp);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), LEVEL), egui::Sense::hover());
-    let p = ui.painter();
-    crate::press::label_at(p, rect.left_top() - vec2(0.0, 3.0), egui::Align2::LEFT_TOP, t("Level"), 13.0, 500, ink3());
-    let digits = kit::digits_width(ui, &now.to_string(), 46.0, false);
-    kit::digits_on(ui, pos2(rect.left(), rect.bottom() - 46.0 * DIGIT / 2.0), &now.to_string(), 46.0, ink());
-    // Beside it, its bar on the digits' foot.
-    let left = rect.left() + digits.max(crate::press::width(ui, &t("Level"), 13.0, 500)) + 24.0;
-    let xp = crate::press::label_at(p, pos2(left, rect.bottom() - 16.0), egui::Align2::LEFT_BOTTOM, format!("{} XP", crate::wca::grouped(summary.xp as i64)), 16.0, 600, ink());
-    let left_to = crate::press::galley1(ui, tf("{0} XP to level {1}", &[&(span - into), &(now + 1)]), 14.0, 500, ink3(), rect.right() - xp.right() - 16.0);
-    p.galley(pos2(rect.right() - left_to.size().x, xp.bottom() - left_to.size().y), left_to, egui::Color32::WHITE);
-    kit::place(ui, Rect::from_min_max(pos2(left, rect.bottom() - 8.0), rect.max), Align::Min, |ui| kit::bar(ui, into as f32 / span as f32, acc(), 8.0));
-}
-
-/// Two columns of a desktop's page, the second `side` wide (half the room when 0), each a scroll of its own as wide as the
-/// panel on it (`kit::band`), what lies on the ground keeping its margins (`kit::inset`).
-fn columns(ui: &mut Ui, id: &str, side: f32, main: impl FnOnce(&mut Ui), aside: impl FnOnce(&mut Ui)) {
-    let (room, between) = (kit::rest(ui), 2.0 * block::pad(false).x + block::gap());
-    let side = if side > 0.0 { side } else { (room.width() - between) / 2.0 };
-    let (left, right) = (room.with_max_x(room.right() - side - between), room.with_min_x(room.right() - side));
-    kit::place(ui, left, Align::Min, |ui| kit::wide_scroll(ui, &format!("{id}-main"), main));
-    kit::place(ui, right, Align::Min, |ui| kit::wide_scroll(ui, &format!("{id}-side"), aside));
-}
-
-/// What goes past the page's margins in a `kit::wide_scroll`, as far as the panel does: a pebble whose words keep them.
-fn past<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R { egui::Frame::new().inner_margin(Margin::symmetric((kit::margin() - block::pad(false).x) as i8, 0)).show(ui, add).inner }
-
 /// Two things side by side, sharing the width.
 fn halves(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
     let w = (ui.available_width() - 64.0) / 2.0;
@@ -1465,6 +1389,11 @@ fn halves(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) 
         half(ui, Box::new(left));
         half(ui, Box::new(right));
     });
+}
+
+/// The records of an event, as `bests` works them out.
+pub fn records(ui: &mut Ui, c: &Context, [single, ao5, ao12]: [Option<f64>; 3]) {
+    kit::sec(ui, format!("{} · {}", t("Records"), c.label()), None, |ui| kit::stats(ui, vec![(t("Single"), fmt_time(single)), ("Ao5".into(), fmt_time(ao5)), ("Ao12".into(), fmt_time(ao12))]));
 }
 
 /// How a line of the solves shares its width: the date, the time, its Ao5, its Ao12.
@@ -1492,50 +1421,42 @@ fn solve_heads(ui: &mut Ui, f: &Figures, asked: &str, phone: bool, out: &mut Vec
     }));
 }
 
-/// How tall `bests_table` is: its first line and its last keep no room over or under what they say.
-fn bests_tall(row: f32) -> f32 { 24.0 + 4.0 * row + (row + 20.0) / 2.0 }
-
 /// The best of each measure beside what it is now, a line `row` tall each: three columns, the two of times ending under
-/// their names, the event over the first if it holds.
-fn bests_table(ui: &mut Ui, f: &Figures, row: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), bests_tall(row)), egui::Sense::hover());
-    let line = |y: f32, cells: [(String, f32, u16, Color); 3]| for (i, (s, size, weight, colour)) in cells.into_iter().enumerate() {
-        let x = rect.left() + rect.width() * [0.0, 0.62, 1.0][i];
-        crate::press::label_at(ui.painter(), pos2(x, y), if i == 0 { egui::Align2::LEFT_CENTER } else { egui::Align2::RIGHT_CENTER }, s, size, weight, colour);
+/// their names. `ruled`, the last one is underlined as the others; otherwise the event is named over them, if it holds.
+fn bests_table(ui: &mut Ui, f: &Figures, ruled: bool, row: f32) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let line = |ui: &mut Ui, h: f32, rule: bool, cells: [(String, f32, u16, Color); 3]| {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::hover());
+        for (i, (s, size, weight, colour)) in cells.into_iter().enumerate() {
+            let x = [0.0, 0.62, 1.0][i];
+            crate::press::label_at(ui.painter(), pos2(rect.left() + rect.width() * x, rect.center().y), if i == 0 { egui::Align2::LEFT_CENTER } else { egui::Align2::RIGHT_CENTER }, s, size, weight, colour);
+        }
+        if rule { kit::rule(ui) }
     };
     let (best, event) = (t("Best"), f.of.label());
-    let named = crate::press::width(ui, &event, 14.0, 600) + crate::press::width(ui, &best, 13.0, 500) + 12.0 < ui.available_width() * 0.62;
-    line(rect.top() + 7.0, [(if named { event } else { String::new() }, 14.0, 600, ink()), (best, 13.0, 500, ink3()), (t("Current"), 13.0, 500, ink3())]);
-    for (i, (label, b, now)) in f.measures.iter().enumerate() {
-        let top = rect.top() + 24.0 + row * i as f32;
-        ui.painter().rect_filled(Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), 1.0)), 0.0, crate::theme::line());
-        line(top + row / 2.0, [(label.clone(), 16.0, 500, ink2()), (fmt_time(*b), 21.0, 600, ink()), (fmt_time(*now), 17.0, 500, ink3())]);
-    }
+    let named = !ruled && crate::press::width(ui, &event, 14.0, 600) + crate::press::width(ui, &best, 12.0, 500) + 12.0 < ui.available_width() * 0.62;
+    line(ui, 34.0, true, [(if named { event } else { String::new() }, 14.0, 600, ink()), (best, 12.0, 500, ink3()), (t("Current"), 12.0, 500, ink3())]);
+    for (i, (label, b, now)) in f.measures.iter().enumerate() { line(ui, row, ruled || i + 1 < f.measures.len(), [(label.clone(), 16.0, 500, ink2()), (fmt_time(*b), 21.0, 600, ink()), (fmt_time(*now), 17.0, 500, ink3())]) }
 }
 
 /// What the two times of a session's line are.
 fn best_and_mean() -> String { format!("{} · {}", t("best"), t("mean")) }
 
-fn session_rows(ui: &mut Ui, f: &Figures, gap: f32) {
-    kit::column(ui, gap, |ui| {
+fn session_rows(ui: &mut Ui, f: &Figures) {
+    kit::rows(ui, |ui| {
         for (title, first, count, b, m) in &f.sessions {
             kit::line(title.clone()).sub(format!("{} · {}", date::short(*first), solves_said(*count))).value(format!("{} · {}", fmt_time(*b), fmt_time(*m))).show(ui);
         }
     });
 }
 
-/// The daily training: how far today is, the days it was done in full in a row; nothing where there never was any.
+/// The daily training: the days it was done in full in a row, and how far today is.
 fn routine(ui: &mut Ui, ctx: &Ctx) {
     use qbix_core::routine::{chosen, done, streak};
     let (current, longest) = streak(&ctx.store);
-    let modules = chosen(&ctx.store);
-    if modules.is_empty() && longest == 0 { return }
     let days_of = |n: u32| qbix_core::i18n::plural(n as usize, "{0} day", "{0} days");
-    let did = modules.iter().filter(|m| done(&ctx.store, m)).count();
-    kit::sec(ui, t("Daily training"), None, |ui| {
-        kit::share(ui, "routine", t("Today"), format!("{did} / {}", modules.len()), did as f32 / modules.len().max(1) as f32, 20.0);
-        kit::figures(ui, &[(t("Current"), days_of(current)), (t("Longest"), days_of(longest))], 2, 60.0);
-    });
+    let modules = chosen(&ctx.store);
+    kit::sec(ui, t("Daily training"), None, |ui| kit::stats(ui, vec![(t("Current"), days_of(current)), (t("Longest"), days_of(longest)), (t("Today"), format!("{} / {}", modules.iter().filter(|m| done(&ctx.store, m)).count(), modules.len()))]));
 }
 
 fn award_detail(ui: &mut Ui, a: &Award) {

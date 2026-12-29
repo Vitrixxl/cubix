@@ -386,8 +386,8 @@ async function exportPhone(out: string): Promise<string> {
 /** Fonts fetched with the stylesheet rather than once it is read. */
 const preloads = (fonts: Map<string, string>) => [...fonts.values()].map((href) => `<link rel="preload" href="${href}" as="font" type="font/woff2" crossorigin />`);
 
-/** The landing page draws in the native app's face, Figtree. */
-const landingFont = (fonts: Map<string, string>) => preloads(new Map([...fonts].filter(([name]) => name === "Figtree.woff2")));
+/** The landing page draws in the native app's face, Onest. */
+const landingFont = (fonts: Map<string, string>) => preloads(new Map([...fonts].filter(([name]) => name === "Onest.woff2")));
 
 const brotli = promisify(brotliCompress), gzip = promisify(gzipCompress);
 

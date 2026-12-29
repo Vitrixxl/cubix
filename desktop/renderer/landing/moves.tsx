@@ -1,6 +1,6 @@
 /**
  * What moves on the landing page. One ball, the next record, goes down it with its reader: each part has a spot where it
- * lands (`Spot`), on a panel or a tab that gives under it. Blocks stand up from the ground they are on, a title's
+ * lands (`Spot`), on a step, a bar or a band that gives under it. Blocks stand up from the ground they are on, a title's
  * letters too (`Letters`), once in sight (`useMoves`); what follows the scroll is drawn from where its part is in the
  * window (`useScrub`). Whoever asked for less motion gets the page at rest, and without its script it is whole: the
  * waiting is html.moves', set here (globals.css).
@@ -76,9 +76,9 @@ export function Letters({ children, end }: { children: string; end?: ReactNode }
 }
 
 /** Where the page opens: the ball is written there in its HTML. */
-const HOME = "climb";
-/** The spot the ball is on, none while it flies. */
-let at = HOME;
+const HOME = "climb-5";
+/** The spot the ball is on (none while it flies), and the one it was called to. */
+let at = HOME, called: string | null = null;
 const watching = new Set<() => void>();
 const watch = (tell: () => void) => {
   watching.add(tell);
@@ -89,6 +89,11 @@ const settle = (id: string) => {
   watching.forEach((tell) => tell());
 };
 let look = () => {};
+/** Calls the ball to a spot; `null` gives it back to the scroll. */
+export const call = (id: string | null) => {
+  called = id;
+  look();
+};
 
 /** A place the ball lands on, which its nearest `[data-give]` gives under. The scroll leads there once it
  * is `from` that share of the window up, or never at 0. */
@@ -157,7 +162,7 @@ export function Ball() {
       if (flying) return;
       const here = find(at);
       if (here) last = { ...place(here), y: place(here).y + scrollY };
-      const next = [...document.querySelectorAll<HTMLElement>("[data-from]")].findLast((spot) => spot.getBoundingClientRect().top < innerHeight * Number(spot.dataset.from))?.dataset.spot;
+      const next = called ?? [...document.querySelectorAll<HTMLElement>("[data-from]")].findLast((spot) => spot.getBoundingClientRect().top < innerHeight * Number(spot.dataset.from))?.dataset.spot;
       if (next && next !== at) throwTo(next);
     }));
     look();

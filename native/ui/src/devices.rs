@@ -159,7 +159,7 @@ impl Page {
                 kit::small(ui, tf("{0} needs its identifier to connect: it is written in the cube's app, or under its battery cover.", &[name]));
             }));
         }
-        kit::sec(ui, t("Compatible cubes"), None, |ui| kit::chips(ui, &["GAN", "MoYu", "QiYi", "Giiker", "Xiaomi", "GoCube", "Rubik's Connected"]));
+        kit::sec(ui, t("Compatible cubes"), None, |ui| kit::small(ui, "GAN, MoYu, QiYi, Giiker / Xiaomi, GoCube, Rubik's Connected."));
     }
 
     /// The cube connected, as it is in the hands.

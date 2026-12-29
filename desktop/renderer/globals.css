@@ -8,8 +8,8 @@
 
 /* The web app's face: Bricolage Grotesque, one variable font (weights 200 to 800). */
 @font-face { font-family: "Bricolage Grotesque"; src: url("../assets/fonts/BricolageGrotesque.woff2") format("woff2"); font-weight: 200 800; font-stretch: 75% 100%; font-display: swap; }
-/* The landing page's face, the native app's: Figtree, one variable font (weights 400 to 600). */
-@font-face { font-family: Figtree; src: url("../assets/fonts/Figtree.woff2") format("woff2"); font-weight: 400 600; font-display: swap; }
+/* The landing page's face, the native app's: Onest, one variable font (weights 400 to 600). */
+@font-face { font-family: Onest; src: url("../assets/fonts/Onest.woff2") format("woff2"); font-weight: 400 600; font-display: swap; }
 @font-face { font-family: Geist; src: url("../assets/fonts/Geist-Regular.woff2"); font-weight: 400; font-display: swap; }
 @font-face { font-family: Geist; src: url("../assets/fonts/Geist-Medium.woff2"); font-weight: 500; font-display: swap; }
 @font-face { font-family: Geist; src: url("../assets/fonts/Geist-SemiBold.woff2"); font-weight: 600; font-display: swap; }
@@ -313,38 +313,19 @@ html.landing {
     scroll-behavior: smooth;
 }
 /* The landing page wears the native app's look (native/ui/src/theme.rs, block.rs): two flat colours and the shades between
-   them (landing/mixes.ts), no outline, no shadow; Figtree. The colour is a panel on the ground, never from an edge of the
-   window to the other: what goes together is `--gap` apart, a panel goes past what lies on it by the same `--pad` on its
-   four sides, so that what is written on it and on the ground begins on one line, `--side` from the window's edge. */
+   them (landing/mixes.ts), no card, no outline, no shadow; Onest. */
 html.landing {
     /* What settles: a colour's edge, a band filling. */
     --settle: cubic-bezier(0.3, 1.2, 0.45, 1);
-    --side: clamp(1.25rem, 4.2vw, 5rem);
-    --gutter: 8px;
-    --gap: 8px;
-    --round: 34px;
-    --pad: calc(var(--side) - var(--gutter));
-}
-@media (width >= 43.8125rem) {
-    html.landing {
-        --gutter: 16px;
-        --gap: 12px;
-        --round: 36px;
-    }
 }
 html.landing body {
     background: var(--background);
     color: var(--foreground);
-    font-family: Figtree, system-ui, sans-serif;
+    font-family: Onest, system-ui, sans-serif;
     transition: background-color 0.35s, color 0.35s;
 }
-html.landing .panel {
-    margin-inline: var(--gutter);
-    padding: var(--pad);
-    border-radius: var(--round);
-}
 /* A part on the colour: what is in it is written and pressed in the deep one. */
-html.landing :is(.on-colour, .fused-colour) {
+html.landing .on-colour {
     --foreground: var(--deep);
     --muted-foreground: var(--on-colour-quiet);
     --border: var(--on-colour-line);
@@ -353,10 +334,8 @@ html.landing :is(.on-colour, .fused-colour) {
     --primary: var(--deep);
     --primary-foreground: var(--colour);
     --ring: var(--deep);
-    color: var(--deep);
-}
-html.landing :is(.on-colour, .fused-out, .fused-body) {
     background: var(--colour);
+    color: var(--deep);
     transition: background-color 0.35s, color 0.35s;
 }
 html.landing :is(.btn, .btn-main) {
@@ -389,192 +368,15 @@ html.landing :is(a, button):focus-visible {
     color: var(--foreground);
 }
 /* An element's own, not its content's: they change at each step of the scroll. */
-@property --rise {
+@property --full {
     syntax: "<number>";
     inherits: false;
     initial-value: 0;
 }
-/* Where the colour is among a panel's tabs, from its own, the first (landing/Fused.tsx). */
-@property --slot {
+@property --rise {
     syntax: "<number>";
-    inherits: true;
+    inherits: false;
     initial-value: 0;
-}
-/* A panel and its tabs (landing/Fused.tsx): over it, from its right end back; beside it from its top down, in a window with
-   room there. All of its shape is worked out here, so that it stands whole before any script. */
-html.landing .fused {
-    /* A phone has room for fewer. */
-    --count: var(--of-low);
-    /* A tab: how long it is along the panel's side, how far it goes, how round it is. */
-    --long: calc((100vw - 2 * var(--gutter) + var(--gap)) / var(--count) - var(--gap));
-    --out: 50px;
-    --bend: calc(var(--out) / 2);
-    /* Concentric with the tab beside it: the room between the two is as wide all along. */
-    --hollow: calc(var(--bend) + var(--gap));
-    /* How many tabs there are on each side of the colour's; at an end, the panel's corner is the tab's own. */
-    --before: var(--slot);
-    --after: calc(var(--count) - 1 - var(--slot));
-    --tab-side: calc(var(--bend) * 0.8);
-    --near: min(var(--round), var(--long) - var(--bend));
-    --corner-a: calc(var(--near) * clamp(0, var(--before), 1) + (var(--round) - var(--near)) * clamp(0, var(--before) - 1, 1));
-    --corner-b: calc(var(--near) * clamp(0, var(--after), 1) + (var(--round) - var(--near)) * clamp(0, var(--after) - 1, 1));
-    position: relative;
-    display: grid;
-    margin-inline: var(--gutter);
-}
-html.landing .fused-colour {
-    position: relative;
-    display: grid;
-    min-width: 0;
-    padding-top: calc(var(--out) + var(--gap));
-    pointer-events: none;
-}
-html.landing .fused-tabs {
-    position: absolute;
-    inset: 0 0 auto;
-    height: var(--out);
-}
-html.landing :is(.fused-tab, .fused-word) {
-    --n: var(--at-low);
-    --from: calc(100% + var(--gap)) 0;
-    position: absolute;
-    inset: 0;
-    translate: calc(var(--n) * -1 * (100% + var(--gap))) 0;
-}
-html.landing .fused-tab {
-    left: auto;
-    width: calc((100% + var(--gap)) / var(--count) - var(--gap));
-    border-radius: var(--bend);
-    background: var(--tone);
-}
-html.landing button.fused-tab {
-    transition: background-color 0.2s;
-}
-@media (hover: hover) {
-    html.landing .fused-tab:hover {
-        background: color-mix(in oklab, var(--tone), var(--colour) 16%);
-    }
-}
-html.landing .fused-body {
-    position: relative;
-    min-width: 0;
-    min-height: var(--high, 0);
-    padding: var(--pad);
-    border-radius: var(--corner-b) var(--corner-a) var(--round) var(--round);
-    pointer-events: auto;
-}
-/* The colour's own tab, from under the panel; it keeps the others, as it goes over them, as far as they are from each other. */
-html.landing .fused-out {
-    position: absolute;
-    top: 0;
-    right: 0;
-    width: calc((100% + var(--gap)) / var(--count) - var(--gap));
-    height: calc(var(--out) + var(--gap) + var(--round));
-    border-radius: var(--bend) var(--bend) 0 0;
-    box-shadow: 0 0 0 calc(var(--gap) - 0.5px) var(--background);
-    translate: calc(var(--slot) * -1 * (100% + var(--gap))) 0;
-}
-html.landing .fused-out::before,
-html.landing .fused-out::after {
-    --k: clamp(0, var(--before), 1);
-    content: "";
-    position: absolute;
-    bottom: calc(var(--round) - 1px);
-    left: calc(100% - 1px);
-    width: calc(var(--hollow) * var(--k) + 1px);
-    aspect-ratio: 1;
-    background: inherit;
-    mask-image: radial-gradient(farthest-side at 100% 0, #0000 calc(100% - 1.5px), #000 calc(100% - 0.5px));
-}
-html.landing .fused-out::after {
-    --k: clamp(0, var(--after), 1);
-    right: calc(100% - 1px);
-    left: auto;
-    mask-image: radial-gradient(farthest-side at 0 0, #0000 calc(100% - 1.5px), #000 calc(100% - 0.5px));
-}
-html.landing .fused-told {
-    position: absolute;
-    inset: 0 0 calc(var(--round) + var(--gap));
-    overflow: hidden;
-    border-radius: var(--bend);
-}
-html.landing .fused-told > div {
-    position: absolute;
-    inset: 0;
-    translate: calc(var(--slot) * (100% + var(--gap))) 0;
-}
-html.landing .fused-rides {
-    position: absolute;
-    top: 0;
-    right: 0;
-    width: calc((100% + var(--gap)) / var(--count) - var(--gap));
-    height: var(--out);
-    pointer-events: none;
-    translate: calc(var(--slot) * -1 * (100% + var(--gap))) 0;
-}
-@media (width >= 43.8125rem) {
-    html.landing .fused {
-        --count: var(--of);
-        --out: 66px;
-    }
-    html.landing :is(.fused-tab, .fused-word) {
-        --n: var(--at);
-    }
-}
-@media (width >= 64rem) {
-    html.landing .fused {
-        --long: calc((var(--high) + var(--gap)) / var(--count) - var(--gap));
-        --out: var(--beside, clamp(290px, 35%, 460px));
-        --bend: min(var(--round), var(--long) / 2);
-    }
-    html.landing .fused-colour {
-        padding: 0 calc(var(--out) + var(--gap)) 0 0;
-    }
-    html.landing .fused-tabs {
-        inset: 0 0 0 auto;
-        width: var(--out);
-        height: auto;
-    }
-    html.landing :is(.fused-tab, .fused-word) {
-        --from: 0 calc(-1 * (100% + var(--gap)));
-        translate: 0 calc(var(--n) * (100% + var(--gap)));
-    }
-    html.landing .fused-tab {
-        inset: 0 0 auto;
-        width: auto;
-        height: calc((100% + var(--gap)) / var(--count) - var(--gap));
-    }
-    html.landing .fused-body {
-        border-radius: var(--round) var(--corner-a) var(--corner-b) var(--round);
-    }
-    html.landing .fused-out {
-        width: calc(var(--out) + var(--gap) + var(--round));
-        height: calc((100% + var(--gap)) / var(--count) - var(--gap));
-        border-radius: 0 var(--bend) var(--bend) 0;
-        translate: 0 calc(var(--slot) * (100% + var(--gap)));
-    }
-    html.landing .fused-out::before,
-    html.landing .fused-out::after {
-        right: auto;
-        bottom: calc(100% - 1px);
-        left: calc(var(--round) - 1px);
-    }
-    html.landing .fused-out::after {
-        top: calc(100% - 1px);
-        bottom: auto;
-        mask-image: radial-gradient(farthest-side at 100% 100%, #0000 calc(100% - 1.5px), #000 calc(100% - 0.5px));
-    }
-    html.landing .fused-told {
-        inset: 0 0 0 calc(var(--round) + var(--gap));
-    }
-    html.landing .fused-told > div {
-        translate: 0 calc(var(--slot) * -1 * (100% + var(--gap)));
-    }
-    html.landing .fused-rides {
-        width: var(--out);
-        height: calc((100% + var(--gap)) / var(--count) - var(--gap));
-        translate: 0 calc(var(--slot) * (100% + var(--gap)));
-    }
 }
 /* What moves on the landing page (landing/moves.tsx). Without motion, or without its script, it is all there at rest. */
 html.landing .letter {
@@ -589,90 +391,67 @@ html.landing .ball {
     background: currentColor;
     transform-origin: bottom;
 }
-/* The last time to try, on the colour or on the ground it leaves (landing/TimerDemo.tsx). `--fit` makes a long one smaller. */
-html.landing .clock {
+html.landing .climb {
+    container-type: size;
+}
+html.landing .stair {
+    background: var(--paint);
+    /* It goes on under the ground it stands on, for when it jumps. */
+    box-shadow: 0 2rem 0 var(--paint);
+}
+/* The last step, which grows over the page's top as it is scrolled (--p; --over, what stands above the stairs). */
+html.landing .stair-last {
+    left: calc(83.334% * (1 - var(--p, 0)));
+    top: calc((100% - var(--high)) * (1 - var(--p, 0)) - var(--over, 0px) * var(--p, 0));
+}
+html.landing .stair-last .stair-words {
     position: absolute;
-    left: var(--pad);
-    bottom: calc(var(--pad) + 44px + 18px);
-    font-size: calc(var(--big) * var(--fit, 1));
-    line-height: 0.76;
-    white-space: nowrap;
+    inset-inline: 0;
+    /* The middle of what is in sight: a phone's window has the page's top held a little under the header (--under). */
+    top: calc(var(--p, 0) * (50% + var(--under, 0px) / 2));
+    transform: translateY(calc(var(--p, 0) * -50%));
 }
-html.landing :is([data-phase="hold"], [data-phase="ready"], [data-phase="run"]) .clock {
-    left: 50%;
-    translate: -50% 0;
+html.landing .stair-next {
+    font-size: calc(clamp(0.85rem, 1.9vw, 1.75rem) * (1 - var(--p, 0)) + min(13vw, 24svh) * var(--p, 0));
 }
-@media (width >= 64rem) {
-    /* In the middle of what its averages and its verdict leave it. */
-    html.landing .clock {
-        top: calc(50% - 57px - var(--pad) / 2);
-        bottom: auto;
-        translate: 0 -50%;
-    }
-    html.landing :is([data-phase="hold"], [data-phase="ready"], [data-phase="run"]) .clock {
-        top: 50%;
-        translate: -50% -50%;
-        scale: 1.12;
-    }
-}
-/* All but the time goes as it is held, and stays away while the solve runs. */
-html.landing :is([data-phase="hold"], [data-phase="ready"], [data-phase="run"]) :is(.fades, .drains .fused-tabs) {
-    opacity: 0;
-}
-html.landing .drains .fused-body {
-    pointer-events: none;
-}
-/* Over the pad, which has the whole part, for what is pressed there. Held, the colour runs out from its top down (--edge); it
-   stays away while the solve runs, and comes back with it. */
-html.landing .drains .fused-colour {
-    z-index: 30;
-    clip-path: inset(calc((1 - var(--edge, 1)) * 100%) 0 0 round calc(min(1, (1 - var(--edge, 1)) * 12) * var(--round)));
+html.landing .climber {
+    display: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-    /* The page opens: the title stands up letter by letter as the colour goes from the first time to the next record, the ball
-       on it. */
+    /* The page opens: the title stands up letter by letter as the ball climbs the steps, each up just before it lands
+       (--lands) and giving under it. */
     html.landing {
         --spring: cubic-bezier(0.3, 1.7, 0.5, 1);
-        --stop: cubic-bezier(0.3, 1.3, 0.5, 1);
     }
     html.landing h1 .letter {
         animation: stand 0.6s var(--spring) both calc(var(--i) * 32ms + 0.1s);
     }
-    html.landing .opening .fused {
-        animation: climb 1.35s backwards 0.35s;
+    html.landing .stair {
+        animation: step-in 0.55s var(--settle) both calc(var(--lands) - 0.5s), step-give 0.45s ease-out calc(var(--lands) - 0.02s);
+    }
+    html.landing .stair-words {
+        animation: words-in 0.3s ease-out both var(--lands);
+    }
+    /* What rises from below the stairs is not seen there. */
+    html.landing .climb {
+        clip-path: inset(-100vh 0 0);
+    }
+    html.landing:not([data-ball]) .climber {
+        display: block;
+        animation: climb-across var(--still) linear both, gone 1ms both var(--still);
+    }
+    html.landing .climber > span {
+        transform-origin: bottom;
+        animation: climb-up 2.55s linear both;
     }
     html.landing:not([data-ball]) .home .ball {
-        animation: hop 0.27s 0.35s 5, idle 3.2s 2.6s infinite;
-    }
-    /* The tabs, as another time comes: it pushes those before it a place further. */
-    html.landing :is(.fused-tab, .fused-word) {
-        transition: translate 0.5s var(--settle), background-color 0.2s;
-    }
-    html.landing .fused-fresh {
-        animation: tab-in 0.5s var(--settle);
-    }
-    html.landing .clock {
-        transition: left 0.3s ease-out, top 0.3s ease-out, translate 0.3s ease-out, scale 0.3s ease-out;
-    }
-    html.landing [data-phase="rest"] .clock {
-        transition-timing-function: var(--settle);
-        transition-duration: 0.45s;
-    }
-    html.landing :is(.fades, .drains .fused-tabs) {
-        transition: opacity 0.3s;
-    }
-    html.landing [data-phase="rest"] .drains .fused-colour {
-        transition: clip-path 0.45s cubic-bezier(0.2, 0.8, 0.3, 1);
+        animation: come 1ms both 2.55s, idle 3.2s 3.6s infinite;
     }
     html.landing[data-ball] .ball {
         animation: ball-land 0.7s;
     }
     html.landing[data-ball] .home .ball {
         animation: ball-land 0.7s, idle 3.2s 1.6s infinite;
-    }
-    /* On its tab at the top, it has less room to jump. */
-    html.landing .home .ball {
-        --hop: 0.55;
     }
     /* A letter pointed at jumps. */
     html.landing .letter {
@@ -708,13 +487,14 @@ html.landing .drains .fused-colour {
         transform-origin: bottom;
         animation: stand 0.5s var(--spring) both;
     }
-    /* A panel comes to its whole width as it comes in. */
+    html.moves .grows {
+        animation: grow 0.55s var(--settle) both;
+    }
     html.landing .rising {
-        transform: scale(calc(1 - var(--rise) * 0.06));
-        transform-origin: top;
+        clip-path: polygon(0% calc(var(--rise) * 40svh), 16.67% calc(var(--rise) * 40svh), 16.67% calc(var(--rise) * 32svh), 33.33% calc(var(--rise) * 32svh), 33.33% calc(var(--rise) * 24svh), 50% calc(var(--rise) * 24svh), 50% calc(var(--rise) * 16svh), 66.67% calc(var(--rise) * 16svh), 66.67% calc(var(--rise) * 8svh), 83.33% calc(var(--rise) * 8svh), 83.33% 0, 100% 0, 100% 100%, 0 100%);
     }
     /* The new colours spread over the old ones from where they were chosen (Landing.tsx, wear). */
-    html.wearing :is(body, header, .on-colour, .fused-out, .fused-body) {
+    html.wearing :is(body, header, .on-colour) {
         transition: none;
     }
     html.wearing::view-transition {
@@ -728,8 +508,13 @@ html.landing .drains .fused-colour {
         animation: spread 0.9s cubic-bezier(0.3, 0, 0.2, 1) both;
     }
 }
-/* A day of training holds the window while the scroll plays it. */
+/* Two parts hold the window while the scroll plays them: the top, then a day of training. */
 @media (prefers-reduced-motion: no-preference) and (scripting: enabled) {
+    html.landing .opening::after {
+        content: "";
+        display: block;
+        height: 75svh;
+    }
     html.landing .day {
         height: 290svh;
     }
@@ -768,38 +553,37 @@ html.landing .drains .fused-colour {
         transform: scaleY(0);
     }
 }
-/* From the first time to the next record, a stop at each. */
-@keyframes climb {
+@keyframes grow {
     from {
-        --slot: min(5, calc(var(--count) - 1));
-        animation-timing-function: var(--stop);
-    }
-    20% {
-        --slot: 4;
-        animation-timing-function: var(--stop);
-    }
-    40% {
-        --slot: 3;
-        animation-timing-function: var(--stop);
-    }
-    60% {
-        --slot: 2;
-        animation-timing-function: var(--stop);
-    }
-    80% {
-        --slot: 1;
-        animation-timing-function: cubic-bezier(0.3, 0.9, 0.4, 1);
+        height: 0;
     }
 }
-@keyframes hop {
-    50% {
-        transform: translateY(calc(var(--hop, 1) * -80%)) scale(0.95, 1.05);
+@keyframes step-in {
+    from {
+        transform: translateY(101%);
     }
 }
-@keyframes tab-in {
+@keyframes step-give {
+    35% {
+        translate: 0 0.8rem;
+    }
+    70% {
+        translate: 0 -0.2rem;
+    }
+}
+@keyframes words-in {
     from {
         opacity: 0;
-        translate: var(--from);
+    }
+}
+@keyframes come {
+    from {
+        visibility: hidden;
+    }
+}
+@keyframes gone {
+    to {
+        visibility: hidden;
     }
 }
 @keyframes pop {
@@ -859,7 +643,7 @@ html.landing .drains .fused-colour {
         animation-timing-function: cubic-bezier(0.1, 0.5, 0.5, 1);
     }
     79% {
-        transform: translateY(calc(var(--hop, 1) * -90%)) scale(0.95, 1.05);
+        transform: translateY(-90%) scale(0.95, 1.05);
         animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.5);
     }
     92% {

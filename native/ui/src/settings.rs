@@ -265,7 +265,7 @@ impl Page {
     fn about(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         kit::sec(ui, t("About"), None, |ui| {
             kit::rows(ui, |ui| {
-                kit::line(t("Licences")).sub("Figtree, Onest, Noto Emoji (OFL) · Lucide (ISC)").show(ui);
+                kit::line(t("Licences")).sub("Onest, Noto Emoji (OFL) · Lucide (ISC)").show(ui);
                 if let Some(coming) = ctx.update.and_then(|u| u.coming()) {
                     kit::line(t("Version")).sub(t("Downloading the update…")).value(format!("{coming} %")).show(ui);
                 } else if let Some(u) = ctx.update {
@@ -281,7 +281,8 @@ impl Page {
     }
 }
 
-/// The mixes, each a page in small: its ground, the panel of its colour one with a tab, its name on it; the one in use framed.
+/// The mixes, each a page in small: its ground, the colour that stands on it, a pair of the first two layers as a case
+/// draws it; the one in use framed, its name on its colour.
 fn mixes(ui: &mut Ui, pair: &str, out: &mut Vec<Msg>) {
     let gap = 10.0;
     // As many a row as leave each room for its name, their rows all full.
@@ -300,24 +301,23 @@ fn mixes(ui: &mut Ui, pair: &str, out: &mut Vec<Msg>) {
             let p = ui.painter();
             let r_at = crate::shape::round(at.width().min(at.height())) * 0.8;
             if k > 0.01 { p.rect_stroke(rect.shrink(1.0), crate::surface::radius(r_at + 5.0), egui::Stroke::new(2.5, crate::theme::fade(ink(), k)), egui::StrokeKind::Inside); }
-            crate::surface::fill(p, at, r_at, ground);
-            // The panel rises when it is chosen, one with the last of its tabs.
-            let (inset, gap) = (5.0, 3.0);
-            let room = at.shrink(inset);
-            let tab = egui::vec2((room.width() - 2.0 * gap) / 3.0, at.height() * 0.16);
-            let panel = room.with_min_y(egui::emath::GuiRounding::round_to_pixels(room.bottom() - at.height() * (0.42 + 0.08 * k), ui.pixels_per_point()));
-            let round = tab.y / 2.0;
-            for (i, tone) in [0.2, 0.32].into_iter().enumerate() {
-                let pebble = egui::Rect::from_min_size(egui::pos2(room.left() + i as f32 * (tab.x + gap), panel.top() - gap - tab.y), tab);
-                crate::surface::fill(p, pebble, round, crate::theme::between(ground, colour, tone));
+            // Its colour rises when it is chosen. The two are one tile cut in two: alone, the
+            // colour is too low to have corners as round, and would lie over the frame.
+            let edge = egui::emath::GuiRounding::round_to_pixels(at.bottom() - at.height() * (0.36 + 0.1 * k), ui.pixels_per_point());
+            for (from, to, c) in [(at.top() - 1.0, edge, ground), (edge, at.bottom() + 1.0, colour)] {
+                let half = egui::Rect::from_min_max(egui::pos2(at.left() - 1.0, from), egui::pos2(at.right() + 1.0, to));
+                p.with_clip_rect(half.intersect(p.clip_rect())).rect_filled(at, crate::surface::radius(r_at), c);
             }
-            let own = crate::block::Tab { side: crate::block::Side::Top, from: room.width() - tab.x, size: tab.x, out: tab.y + gap, round };
-            crate::shape::panel(p, panel, (r_at - inset).max(6.0), Some(own), gap, colour);
-            // A long name a little smaller.
-            let (name, room) = (t(one.name), panel.width() - 10.0);
-            let size = 13.0 * (room / crate::press::width(ui, &name, 13.0, 600)).min(1.0);
-            let words = crate::press::galley(ui, name, size, 600, written, f32::INFINITY);
-            p.galley(panel.center() - words.size() / 2.0, words, egui::Color32::WHITE);
+            // The three lie on the deep ground, by day too: white would be lost on a pale one.
+            let tile = (edge - at.top()) * 0.3;
+            let plate = egui::Rect::from_center_size(egui::pos2(at.center().x, (at.top() + edge) / 2.0), egui::vec2(3.0 * tile + 6.0, tile)).expand(tile * 0.26);
+            p.rect_filled(plate, tile * 0.44, one.duo(true).ground);
+            for (n, c) in [crate::cube3d::CASE[1], crate::cube3d::CASE[2], crate::cube3d::CASE[4]].into_iter().enumerate() {
+                let centre = egui::pos2(at.center().x + (n as f32 - 1.0) * (tile + 3.0), (at.top() + edge) / 2.0);
+                p.rect_filled(egui::Rect::from_center_size(centre, egui::vec2(tile, tile)), tile * 0.24, c);
+            }
+            let words = crate::press::galley1(ui, t(one.name), 13.0, 600, written, at.width() - 8.0);
+            ui.painter().galley(egui::pos2(at.center().x - words.size().x / 2.0, (edge + at.bottom()) / 2.0 - words.size().y / 2.0), words, egui::Color32::WHITE);
             if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::Pair(one.id)) }
         });
     }

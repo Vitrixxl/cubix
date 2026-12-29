@@ -1,11 +1,11 @@
-//! The frame every page sits in: the page on the ground, its panel of colour (`block`), and under it, on the ground too,
-//! what is pressed: the sections' icons, and on a phone, over them, the page's puzzle, its pages, its tools; its main
-//! button at the foot of the page, on its panel where it has one. Menus and the drawer rise from the bottom of a phone, float over the desktop's page.
+//! The frame every page sits in: the page on the ground, its colour standing on the window's bottom (`block`), and there
+//! what is pressed: the sections' icons, and on a phone, over them, the page's puzzle, its pages, its tools
+//! and its main button. Menus and the drawer rise from the bottom of a phone, float over the desktop's page.
 use crate::icon;
 use crate::kit::{self, icon_at};
 use crate::page::{Drawer, Piece, View};
 use crate::press::{Bit, Look, W, press};
-use crate::block::{self, Block, Lies, Standing};
+use crate::block::{self, Standing};
 use crate::surface::{draw_surface, fill};
 use crate::theme::*;
 use crate::turn::{Part, Reach, Turn};
@@ -131,33 +131,24 @@ thread_local! {
 /// Whether a wide window has little height (a phone lying down): the frame around the page keeps closer to its sides.
 fn low(window: Rect) -> bool { window.height() < 480.0 }
 
-/// Where things lie in the window: what is pressed at the bottom, then the foot of the page's panel, where it has one, and
-/// the page's floor on it.
+/// Where things lie in the window: what is pressed at the bottom, then the page's floor over it.
 struct Lay {
     nav: Rect,
-    /// A phone's row (the puzzle, the pages, the tools) and the room of the page's main button.
+    /// A phone's row (the puzzle, the pages, the tools) and the room of its page's main button.
     row: Option<Rect>,
     start: Option<Rect>,
-    foot: f32,
     floor: f32,
 }
 
-impl Lay {
-    fn lies(&self) -> Lies { Lies { left: self.nav.left(), right: self.nav.right(), floor: self.floor, foot: self.foot } }
-}
-
-fn lay(window: Rect, phone: bool, bottom: f32, block: &Block, row: bool) -> Lay {
-    // On a panel, a page's floor and its button are as far from its foot as from its sides.
-    let pad = if block.height.is_some() { block::pad(low(window)).y } else { 0.0 };
+fn lay(window: Rect, phone: bool, bottom: f32, start: bool, row: bool) -> Lay {
     let side = if phone { 20.0 } else { 40.0 };
     let across = |top: f32, bottom: f32| Rect::from_min_max(pos2(window.left() + side, top), pos2(window.right() - side, bottom));
     if !phone {
-        // As much under the navigation as over it, and at the panel's sides.
-        let gap = if low(window) { 8.0 } else { 16.0 };
-        let nav = across(window.bottom() - gap - 44.0, window.bottom() - gap);
-        let foot = nav.top() - gap;
-        let start = block.start.then(|| across(foot - pad - if low(window) { 46.0 } else { 54.0 }, foot - pad));
-        return Lay { nav, row: None, start, foot, floor: start.map_or(foot - pad, |s| s.top() - gap) };
+        let low = low(window);
+        let nav = across(window.bottom() - 44.0, window.bottom()).translate(vec2(0.0, if low { -10.0 } else { -18.0 }));
+        let gap = if low { 8.0 } else { 12.0 };
+        let start = start.then(|| across(nav.top() - gap - if low { 46.0 } else { 54.0 }, nav.top() - gap));
+        return Lay { nav, row: None, start, floor: start.map_or(nav.top() - if low { 8.0 } else { 14.0 }, |s| s.top() - if low { 10.0 } else { 16.0 }) };
     }
     let mut y = window.bottom() - bottom;
     let mut take = |h: f32, gap: f32| {
@@ -166,10 +157,9 @@ fn lay(window: Rect, phone: bool, bottom: f32, block: &Block, row: bool) -> Lay 
         r
     };
     let nav = take(48.0, 12.0);
-    let row = row.then(|| take(44.0, 12.0));
-    let foot = y;
-    let start = block.start.then(|| across(foot - pad - 54.0, foot - pad));
-    Lay { nav, row, start, foot, floor: start.map_or(foot - pad, |s| s.top() - 16.0) }
+    let row = row.then(|| take(44.0, 10.0));
+    let start = start.then(|| take(54.0, 10.0));
+    Lay { nav, row, start, floor: y - if start.is_some() { 8.0 } else { 4.0 } }
 }
 
 /// How large a phone's page says its title.
@@ -190,9 +180,13 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     let window = ui.ctx().viewport_rect();
     fill(ui.painter(), window, 0.0, ground());
     SHEET.set(false);
-    let View { title, lead, tabs, tools, body, drawer, overlay, more: about, solo, say, block, up, .. } = view;
+    let View { title, lead, tabs, tools, body, drawer, overlay, more: about, solo, say, block, .. } = view;
     let e = motion.enter.clamp(0.0, 1.0);
     let mut pen = turn.frame(ui, window, e);
+    // The colour under the controls goes from the page left's to this one's, in their place, as the two slide over it.
+    let (own, tone) = (block::under(&block), turn.tone(block::under(&block), e));
+    let changing = (tone - own).abs() > 0.002 && turn.reach() < Reach::Window && !solo;
+    pen.tone(if changing { tone } else { own });
     // A title that changes with what its page shows goes, then the new one comes.
     let next = title.clone();
     let ((title, say), told) = kit::changed(ui.ctx(), egui::Id::unique("title"), title.clone(), (title, say));
@@ -205,14 +199,11 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     let mut note = toast.filter(|_| motion.toast > 0.002 && a > 0.02).map(|told| Note { told, close: toast_close });
     let telling = motion.toast.clamp(0.0, 1.0) * a;
     if solo {
+        stand.draw(ui.painter(), window, &block, 0.0, turn.fresh());
         block::set_start_room(ui, None);
-        // Its panel stands on the window's own foot, as far from it as from its sides.
-        let (pad, low) = (block::pad(low(window)), low(window));
-        let (top, foot, sides) = if !phone { (if low { 12.0 } else { 30.0 }, if low { 10.0 } else { 16.0 }, 40.0) } else if crate::system::android() { (bars(ui).0, bars(ui).1, 20.0) } else { (12.0, 8.0, 20.0) };
+        let (top, bottom, sides) = if !phone { (if low(window) { 12.0 } else { 30.0 }, 24.0, 40.0) } else if crate::system::android() { (bars(ui).0, bars(ui).1 + 12.0, 20.0) } else { (12.0, 16.0, 20.0) };
         let room = if phone { window } else { clear(ui, window) };
-        let rect = Rect::from_min_max(room.min + vec2(sides, top), room.max - vec2(sides, foot + pad.y));
-        stand.draw(ui.painter(), window, &block, Lies { left: rect.left(), right: rect.right(), floor: rect.bottom(), foot: rect.bottom() + pad.y }, low, turn.fresh());
-        kit::set_floor(rect.bottom());
+        let rect = Rect::from_min_max(room.min + vec2(sides, top), room.max - vec2(sides, bottom));
         show(ui, rect, out);
         pen.end(Part::Tabs);
         // A training on its own has no navigation: at the end of its top line, what was there covered by the ground.
@@ -224,39 +215,34 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         }
     } else if phone {
         let (top, bottom) = bars(ui);
-        let l = lay(window, true, bottom, &block, !up && (!tools.is_empty() || !tabs.is_empty()));
-        stand.draw(ui.painter(), window, &block, l.lies(), false, turn.fresh());
+        let l = lay(window, true, bottom, block.start, !tools.is_empty() || !tabs.is_empty());
+        stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh());
         block::set_start_room(ui, l.start);
-        kit::set_floor(l.floor);
         let page = Rect::from_min_max(window.min + vec2(20.0, top), pos2(window.right() - 20.0, l.floor));
         let said = words(ui, if lead.is_some() { "" } else { &title }, say.as_deref(), page.width(), TITLE, told);
-        let head = if lead.is_some() { if up { 40.0 } else { 54.0 } } else if said.is_empty() { 0.0 } else { said.iter().map(|g| g.size().y + 4.0).sum::<f32>() + 16.0 };
+        let head = if lead.is_some() { 54.0 } else if said.is_empty() { 0.0 } else { said.iter().map(|g| g.size().y + 4.0).sum::<f32>() + 16.0 };
         show(ui, Rect::from_min_max(page.min + vec2(0.0, head), page.max), out);
         pen.end(Part::Body);
+        // The row stays with the section's pages, and goes with another section's.
+        let stays = turn.reach() == Reach::Body;
+        let controls = if stays { l.row.map_or(l.nav.top() - 6.0, |r| r.top() - 10.0) } else { l.nav.top() - 6.0 };
+        if changing { strip(ui, window, controls, tone) }
+        pen.end(Part::Strip);
         let mut at = page.min;
         for g in said {
             let h = g.size().y;
             ui.painter().galley(at, g, egui::Color32::WHITE);
             at.y += h + 4.0;
         }
-        let line = Rect::from_min_size(page.min, vec2(page.width(), 40.0));
-        if let Some(lead) = lead { area(ui, line, window, |ui| ui.horizontal_centered(|ui| lead(ui, out))); }
-        let tools = if up {
-            // Their icons, not their room, end on the page's margin.
-            area(ui, line.with_max_x(line.right() + 10.0), window, |ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for tool in tools.into_iter().rev() { tool(ui, out) }
-            }));
-            vec![]
-        } else { tools };
+        if let Some(lead) = lead { area(ui, Rect::from_min_size(page.min, vec2(page.width(), 40.0)), window, |ui| ui.horizontal_centered(|ui| lead(ui, out))); }
         pen.end(Part::Title);
         // The row leaves with the navigation while a solve runs: nothing there takes a touch meant for the pad.
-        if let Some(row) = l.row.filter(|_| a > 0.02) { pages_list = phone_row(ui, row, tabs, tools, a, menu, on_menu, &mut pen, out).map(|t| (t, Vec2::ZERO, 0.0)) }
+        if let Some(row) = l.row.filter(|_| a > 0.02) { pages_list = on_controls(row.center().y, (changing && stays).then_some(tone), || phone_row(ui, row, tabs, tools, a, menu, on_menu, &mut pen, out)).map(|t| (t, Vec2::ZERO, 0.0)) }
         pen.end(Part::Tabs);
         // The navigation gives its place to what the app has to say, and has it back.
         let nav = if note.is_some() { a * (1.0 - telling * 2.0).max(0.0) } else { a };
         // Gone while a solve runs, nothing of it is asked for: it is drawn sixty times a second.
-        if a > 0.0 || note.is_some() {
+        if a > 0.0 || note.is_some() { on_controls(l.nav.center().y, changing.then_some(tone), || {
             if let Some(n) = note.take() { n.show(ui, l.nav, telling, out) }
             let open = menu == Menu::Sections && motion.menu_open;
             let own = |s: Section| MAIN.iter().any(|m| m.0 == s) || s == Section::Profile;
@@ -268,14 +254,13 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
                 let cell = Rect::from_min_size(pos2(l.nav.left() + step * i as f32, l.nav.top()), vec2(step, l.nav.height()));
                 if nav_button(ui, cell, g, 24.0, lit(round(i)), None, nav).clicked() { out.push(match s { Some(s) => go(s), None => on_menu(if open { Menu::Closed } else { Menu::Sections }) }) }
             }
-        }
+        }) }
         sheet = drawer;
     } else {
         // What a page opens over itself comes as a dialog: the page keeps all its room.
         let clear = clear(ui, window);
-        let l = lay(clear, false, 0.0, &block, false);
-        stand.draw(ui.painter(), window, &block, l.lies(), low(clear), turn.fresh());
-        kit::set_floor(l.floor);
+        let l = lay(clear, false, 0.0, block.start, false);
+        stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh());
         block::set_start_room(ui, l.start);
         let top = clear.top() + if low(window) { 8.0 } else { 26.0 };
         let head = Rect::from_min_max(pos2(clear.left() + 40.0, top), pos2(clear.right() - 40.0, top + 40.0));
@@ -288,6 +273,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         let row = (!tabs.is_empty() && window.width() < 900.0 && window.height() > window.width()).then_some(row);
         show(ui, Rect::from_min_max(pos2(head.left(), row.map_or(head.bottom() + under, |r| r.bottom()) + gap), pos2(head.right(), l.floor)), out);
         pen.end(Part::Body);
+        if changing { strip(ui, window, l.nav.top() - 14.0, tone) }
+        pen.end(Part::Strip);
         let named = match lead {
             Some(lead) => area(ui, head, window, |ui| ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -304,9 +291,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         };
         for g in said { ui.painter().galley(pos2(head.left(), head.bottom() + 2.0), g, egui::Color32::WHITE); }
         pen.end(Part::Title);
-        // Bare icons end on the page's margin, not their room.
-        let line = if up { head.with_max_x(head.right() + 11.0) } else { head };
-        let used = area(ui, line, line, |ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let used = area(ui, head, head, |ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let right = ui.cursor().right();
             for tool in tools.into_iter().rev() { tool(ui, out) }
@@ -347,7 +332,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         // Drawn once the navigation is: the dialog stands over everything of the page.
         opened = drawer;
         // The navigation: every section in a row at the bottom, a coffee offered at its end; nothing of it while it is gone.
-        if a > 0.0 || note.is_some() {
+        if a > 0.0 || note.is_some() { on_controls(l.nav.center().y, changing.then_some(tone), || {
             let profile_tip = sync.as_ref().map_or_else(|| t("Profile"), |s| format!("{} · {}", t("Profile"), s.1));
             let all: Vec<(Section, char, String)> = MAIN.iter().map(|&(s, g, name)| (s, g, t(name))).chain(REST.iter().map(|&(s, g, name, _)| (s, g, if s == Section::Profile { profile_tip.clone() } else { t(name) }))).collect();
             // Each with its name where the window is wide enough for all of them, else a row of icons across it.
@@ -382,10 +367,11 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
                 if r.clicked() { out.push(go(s)) }
             }
             if kit::hint(nav_button(ui, Rect::from_min_size(pos2(last, l.nav.top()), vec2(if whole { 50.0 } else { icon }, 44.0)), coffee.0, 21.0, 0.0, None, a), coffee.1).clicked() { crate::system::open_url(COFFEE); }
-        }
+        }) }
     }
     pen.end(Part::Foot);
     pen.finish();
+    if changing { set_tone(own) }
     if let Some(d) = sheet { bottom_sheet(ui, window, d, motion.drawer, out) }
     if phone && !solo && menu == Menu::Sections {
         // Closing, it says what it said: what was chosen in it has changed the page.
@@ -412,6 +398,18 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     if let Some(o) = overlay { area(ui, window, window, |ui| o(ui, out)) }
     // The system's icons are read on what is under them: the page, its colour, or the sheet over them.
     crate::system::system_icons(block::over(window.top() + 12.0, is_dark), if SHEET.get() { is_dark() } else { block::over(window.bottom() - 12.0, is_dark) });
+}
+
+/// What is under the controls from `top` down, while its colour changes: `tone` of the page's.
+fn strip(ui: &Ui, window: Rect, top: f32, tone: f32) {
+    ui.painter().rect_filled(Rect::from_min_max(pos2(window.left(), top), window.max + vec2(0.0, 2.0)), crate::shape::corners(block::corner(window, top), 0.0), shade_of(tone));
+}
+
+/// Draws controls whose middle is at `y`: on what the page stands on there, or on `tone` of its colour while it changes.
+fn on_controls<R>(y: f32, tone: Option<f32>, f: impl FnOnce() -> R) -> R {
+    let Some(k) = tone else { return block::over(y, f) };
+    set_tone(k);
+    on_block_if(k > 0.004, f)
 }
 
 /// A section's icon, `lit` as much as the pebble of the one shown is under it.

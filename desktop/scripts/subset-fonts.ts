@@ -1,5 +1,5 @@
 /**
- * The web app's fonts (Bricolage Grotesque, Geist for its first launch, and Figtree for the landing page), cut to the characters it writes and packed as WOFF2: `bun desktop/scripts/subset-fonts.ts`
+ * The web app's fonts (Bricolage Grotesque, Geist for its first launch, and Onest for the landing page), cut to the characters it writes and packed as WOFF2: `bun desktop/scripts/subset-fonts.ts`
  * writes desktop/assets/fonts/*.woff2 from the TTFs beside them, and the PDF's Bricolage at its two weights
  * (BricolageGrotesque-600.ttf, -800.ttf: a PDF embeds one weight a font, not a variable font). Run again only when the app writes a character
  * outside these ranges; a missing one falls back to the system's sans-serif.
@@ -106,15 +106,11 @@ for (const name of ["BricolageGrotesque", ...WEIGHTS.map((weight) => `Geist-${we
   console.log(`${name}.woff2: ${out.length} bytes (TTF ${ttf.length})`);
 }
 
-// The landing page's Figtree, a visitor's first bytes: only what its five languages write, in the weights it draws (normal to
-// semibold), its tables transformed as WOFF2 can, which the packing above does not do. Then the sign-in page's, which is the
-// API's (api/src/connect.rs), and writes people's names too.
-const figtree = Buffer.from(await Bun.file("native/ui/assets/fonts/source/Figtree.ttf").arrayBuffer()), latin = String.fromCharCode(...Array.from({ length: 0x17f - 0xa0 + 1 }, (_, i) => 0xa0 + i));
-for (const [file, characters, min] of [[`${DIR}/Figtree.woff2`, LANDING_CHARACTERS, 400], ["api/src/connect.woff2", LANDING_CHARACTERS + latin, 500]] as const) {
-  const out = await subsetFont(figtree, characters, { targetFormat: "woff2", variationAxes: { wght: { min, max: 600 } } });
-  await Bun.write(file, out);
-  console.log(`${file}: ${out.length} bytes`);
-}
+// The landing page's Onest, a visitor's first bytes: only what its five languages write, in the weights it draws (normal to
+// semibold), its tables transformed as WOFF2 can, which the packing above does not do.
+const onest = await subsetFont(Buffer.from(await Bun.file(`${DIR}/source/Onest.woff2`).arrayBuffer()), LANDING_CHARACTERS, { targetFormat: "woff2", variationAxes: { wght: { min: 400, max: 600 } } });
+await Bun.write(`${DIR}/Onest.woff2`, onest);
+console.log(`Onest.woff2: ${onest.length} bytes`);
 
 // The PDF's (desktop/renderer/printSheet.tsx): the weights it writes, as TTF.
 const bricolage = new Uint8Array(await Bun.file(`${DIR}/BricolageGrotesque.ttf`).arrayBuffer());

@@ -1,7 +1,7 @@
 //! The app's look: two flat colours, a deep ground and one that stands on it (`block.rs`), everything else mixed from
 //! them: no box, no outline, green and red for won and lost alone. The colour is what is yours on the page: your time,
 //! your place, your next step. What lies on it is drawn in the same two the other way round (`on_block_if`). A cube always
-//! lies on the deep one, which no face of a cube has. Figtree everywhere.
+//! lies on the deep one, which no face of a cube has. Onest everywhere.
 use crate::surface::Material;
 
 /// A colour in sRGB, not premultiplied, as iced had it: what the pages compute with (`mix`, `fade`).
@@ -70,12 +70,12 @@ impl Mix {
 
 /// The mixes offered, the plain ones first: one colour on a ground that has next to none.
 pub static MIXES: [Mix; 18] = [
-    Mix::plain("ember", "Ember", [0x1d1029, 0xfbeff7, 0xff7448, 0x2a0d08], [0xfdf4f0, 0x26122e, 0xff7448, 0x2a0d08]),
     Mix::plain("blue", "Blue", [0x101319, 0xf3f5fa, 0x2f62e8, 0xffffff], [0xf4f6fa, 0x151a24, 0x2f62e8, 0xffffff]),
     Mix::plain("white", "White", [0x131417, 0xf2f3f5, 0xf2f3f5, 0x131417], [0xf5f5f4, 0x1b1c1f, 0x1b1c1f, 0xffffff]),
     Mix::plain("sky", "Sky", [0x121a26, 0xf0f5fb, 0x8fc4ff, 0x121a26], [0xf2f6fb, 0x121a26, 0x8fc4ff, 0x121a26]),
     Mix::plain("green", "Green", [0x101614, 0xeff6f2, 0x4fce8f, 0x101614], [0xf3f7f4, 0x15201b, 0x14754f, 0xffffff]),
     Mix::plain("orange", "Orange", [0x161413, 0xf8f3ef, 0xff8f45, 0x161413], [0xf8f6f4, 0x20160f, 0xff8f45, 0x20160f]),
+    Mix::plain("ember", "Ember", [0x1d1029, 0xfbeff7, 0xff7448, 0x2a0d08], [0xfdf4f0, 0x26122e, 0xff7448, 0x2a0d08]),
     Mix::two("aubergine", "Aubergine", 0x2b1838, 0xff9d78),
     Mix::two("midnight", "Midnight", 0x10243f, 0xffc65c),
     Mix::two("fir", "Fir", 0x14332c, 0xf4b3c2),
@@ -176,10 +176,7 @@ fn legible(c: Color, ground: Color, ink: Color, least: f32) -> Color { (0..20).m
 fn palette(Duo { ground, ink, colour, on }: Duo) -> Palette {
     let dark = light(ink) > light(ground);
     if dark { return mixed(ground, ink, colour, legible(mix(colour, Color::WHITE, 0.2), ground, ink, 4.5), on) }
-    if contrast(colour, ground) >= 4.5 { mixed(ground, ink, colour, colour, on) } else {
-        // What is tinted there keeps the page's colour, not its ink's grey.
-        Palette { acc_tint: between(ground, colour, 0.38), acc_tint2: between(ground, colour, 0.5), ..mixed(ground, ink, ink, mix(colour, ink, 0.6), colour) }
-    }
+    if contrast(colour, ground) >= 4.5 { mixed(ground, ink, colour, colour, on) } else { mixed(ground, ink, ink, mix(colour, ink, 0.6), colour) }
 }
 
 /// The same mix for what lies on its colour, mixed into the ground but for `tone` of it.
@@ -298,7 +295,7 @@ fn from_lab([l, a, b]: [f32; 3]) -> Color {
 
 /// `k` of the way from a ground to a colour. Two hues across the wheel from each other would meet in grey: there the
 /// colour keeps its own, darker, as it nears the ground.
-pub fn between(ground: Color, colour: Color, k: f32) -> Color {
+fn between(ground: Color, colour: Color, k: f32) -> Color {
     let (g, c) = (lab(ground), lab(colour));
     let far = g[1] * c[1] + g[2] * c[2] < -0.0004;
     if !far { return mix(ground, colour, k) }
@@ -395,37 +392,36 @@ pub fn acc_mute() -> Color { mix(on_acc(), acc(), 0.12) }
 
 pub fn fade(c: Color, a: f32) -> Color { Color { a: c.a * a.clamp(0.0, 1.0), ..c } }
 
-/// The faces: Figtree at four weights, Lucide's icons. Made once: every text asks for one.
+/// The faces: Onest at four weights, Lucide's icons. Made once: every text asks for one.
 const FACES: [&str; 5] = ["w400", "w500", "w600", "w700", "icons"];
 fn face(i: usize) -> egui::FontFamily {
     static KEPT: std::sync::LazyLock<[egui::FontFamily; 5]> = std::sync::LazyLock::new(|| FACES.map(|name| egui::FontFamily::Name(name.into())));
     KEPT[i].clone()
 }
 
-/// The face of a weight: Figtree at 400, 500, 600 or 700.
+/// The face of a weight: Onest at 400, 500, 600 or 700.
 pub fn text(w: u16) -> egui::FontFamily { face(match w { 0..=449 => 0, 450..=549 => 1, 550..=649 => 2, _ => 3 }) }
 
 pub fn icons() -> egui::FontFamily { face(4) }
 
-/// The app's faces: Figtree at four weights, Lucide's icons (those of icon.rs alone), and, for what people write to each
-/// other, the letters Figtree lacks and the usual emoji (desktop/scripts/cut-letters.ts, cut-emoji.ts).
+/// The app's faces: Onest at four weights, Lucide's icons (those of icon.rs alone), and the usual emoji for what people
+/// write to each other (desktop/scripts/cut-emoji.ts).
 pub fn fonts() -> egui::FontDefinitions {
     use std::sync::Arc;
     let mut defs = egui::FontDefinitions::empty();
     let files: [&'static [u8]; 5] = [
-        include_bytes!("../assets/fonts/Figtree-400.ttf"),
-        include_bytes!("../assets/fonts/Figtree-500.ttf"),
-        include_bytes!("../assets/fonts/Figtree-600.ttf"),
-        include_bytes!("../assets/fonts/Figtree-700.ttf"),
+        include_bytes!("../assets/fonts/Onest-400.ttf"),
+        include_bytes!("../assets/fonts/Onest-500.ttf"),
+        include_bytes!("../assets/fonts/Onest-600.ttf"),
+        include_bytes!("../assets/fonts/Onest-700.ttf"),
         include_bytes!("../assets/fonts/lucide.ttf"),
     ];
     for (name, bytes) in FACES.into_iter().zip(files) {
         defs.font_data.insert(name.into(), Arc::new(egui::FontData::from_static(bytes)));
-        defs.families.insert(egui::FontFamily::Name(name.into()), vec![name.into(), "w400".into(), "other".into(), "emoji".into()]);
+        defs.families.insert(egui::FontFamily::Name(name.into()), vec![name.into(), "w400".into(), "emoji".into()]);
     }
-    defs.font_data.insert("other".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Onest-other.ttf"))));
     defs.font_data.insert("emoji".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/emoji.ttf"))));
-    defs.families.insert(egui::FontFamily::Proportional, vec!["w400".into(), "icons".into(), "other".into(), "emoji".into()]);
+    defs.families.insert(egui::FontFamily::Proportional, vec!["w400".into(), "icons".into(), "emoji".into()]);
     defs.families.insert(egui::FontFamily::Monospace, vec!["w400".into()]);
     defs
 }

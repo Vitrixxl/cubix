@@ -4,7 +4,7 @@
  */
 export interface Mix { id: string; name: string; deep: string; colour: string }
 export const MIXES: Mix[] = [
-  { id: "ember", name: "Ember", deep: "#1d1029", colour: "#ff7448" },
+  { id: "aubergine", name: "Aubergine", deep: "#2b1838", colour: "#ff9d78" },
   { id: "midnight", name: "Midnight", deep: "#10243f", colour: "#ffc65c" },
   { id: "fir", name: "Fir", deep: "#14332c", colour: "#f4b3c2" },
   { id: "slate", name: "Lilac", deep: "#1b2436", colour: "#c7b0ff" },
@@ -53,9 +53,8 @@ export function between(ground: string, colour: string, k: number): string {
   return k >= 0.2 ? at(k) : mix(ground, at(0.2), k / 0.2);
 }
 
-/** The steps from the ground to the colour, the nearest to the colour first; then that of what is done; then those of the tabs
- * beside a panel, brighter as they are nearer to its own (native/ui/src/timer.rs). */
-const SHADES = [0.45, 0.32, 0.2], STAIRS = [0.16], TABS = [0.36, 0.31, 0.26, 0.21, 0.16, 0.12];
+/** The steps from the ground to the colour, the nearest to the colour first; then those of the page's stairs, in order. */
+const SHADES = [0.45, 0.32, 0.2], STAIRS = [0.16, 0.26, 0.36, 0.46, 0.72];
 /** The page's variables for a mix, by night (`dark`) or by day: those of its components, then its own (globals.css html.landing). */
 export function theme({ deep, colour }: Mix, dark: boolean): Record<string, string> {
   const pale = mix("#ffffff", colour, 0.13),
@@ -98,7 +97,6 @@ export function theme({ deep, colour }: Mix, dark: boolean): Record<string, stri
     "on-colour-fill": mix(colour, deep, 0.1),
     ...shaded("shade", SHADES),
     ...shaded("stair", STAIRS),
-    ...shaded("tab", TABS),
     // A cube's body and its hidden pieces, in the deep colour's own hue: it always lies on that one.
     "cube-body": mix(deep, "#000000", 0.45),
     "cube-hidden": mix(deep, "#ffffff", 0.26),

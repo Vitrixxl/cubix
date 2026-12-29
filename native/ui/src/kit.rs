@@ -49,25 +49,6 @@ pub fn chip(ui: &mut Ui, s: impl AsRef<str>, fg: Color, bg: Color) -> Response {
     Frame::new().fill(bg.into()).corner_radius(11).inner_margin(Margin::symmetric(9, 2)).show(ui, |ui| tx1(ui, s, 12.5, 700, fg)).response
 }
 
-/// Chips one after the other, on as many lines as they take.
-pub fn chips(ui: &mut Ui, names: &[&str]) {
-    const GAP: f32 = 6.0;
-    let mut lines: Vec<(f32, Vec<&str>)> = vec![];
-    for name in names {
-        let w = press::width(ui, name, 12.5, 700) + 18.0;
-        match lines.last_mut() {
-            Some((taken, line)) if *taken + GAP + w <= ui.available_width() => { *taken += GAP + w; line.push(name) }
-            _ => lines.push((w, vec![name])),
-        }
-    }
-    column(ui, GAP, |ui| for (_, line) in lines {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            for name in line { chip(ui, name, ink2(), sunken()); }
-        });
-    });
-}
-
 /// How round a card is, whatever it holds.
 pub const CARD: u8 = 32;
 
@@ -238,7 +219,7 @@ pub fn icon_label(ui: &mut Ui, g: char, size: f32, colour: Color) -> Response {
     response
 }
 
-/// Figures in cells `tall`, `per` across; the last line's as wide as they come.
+/// Figures in pebbles `tall`, `per` across; the last line's as wide as they come.
 pub fn figures(ui: &mut Ui, list: &[(String, String)], per: usize, tall: f32) {
     let gap = if phone() { 6.0 } else { 8.0 };
     column(ui, gap, |ui| for line in list.chunks(per) {
@@ -251,7 +232,7 @@ pub fn figures(ui: &mut Ui, list: &[(String, String)], per: usize, tall: f32) {
     });
 }
 
-/// Numbers three across.
+/// Numbers three across, each in its pebble.
 pub fn stats(ui: &mut Ui, list: Vec<(String, String)>) { figures(ui, &list, 3, 68.0) }
 
 /// The room around what scrolls in a second column, which lies on the ground as the first: its bar's at the right.
@@ -502,8 +483,10 @@ pub fn digits_width_even(ui: &Ui, s: &str, size: f32, even: f32) -> f32 { places
 pub fn change_colour(order: std::cmp::Ordering) -> fn() -> Color { match order { std::cmp::Ordering::Less => ok, std::cmp::Ordering::Equal => ink3, std::cmp::Ordering::Greater => bad } }
 
 /// A time in large digits, its left and its middle at `at`, whatever the page's colour covers of it: over the edge in
-/// the ground's ink, under it in the colour's (`colour` is asked on each side). Its size is drawn at another, `scale` times
-/// as large: a picture is kept of every digit at every size, and a
+/// the ground's ink, under it in the colour's (`colour` is asked on each side).
+pub fn digits(ui: &Ui, at: egui::Pos2, s: &str, size: f32, running: bool, colour: impl Fn() -> Color) { digits_from(ui, at, s, size, 1.0, running as u8 as f32, colour) }
+
+/// The digits of a size drawn at another, `scale` times as large: a picture is kept of every digit at every size, and a
 /// time that grows would have each of its frames make new ones, until the texture that holds them all is full.
 pub fn digits_from(ui: &Ui, at: egui::Pos2, s: &str, size: f32, scale: f32, even: f32, colour: impl Fn() -> Color) {
     let glyphs = spaced(ui, s, size, even).1;
@@ -666,18 +649,26 @@ pub fn rule(ui: &mut Ui) {
     ui.painter().rect_filled(rect, 0.0, crate::theme::line());
 }
 
-/// How large a figure is written in its cell `r`: smaller where a long one would not hold.
+/// Whether a figure's pebble is a large one, and the room at its sides.
+fn figure_pad(r: Rect) -> (bool, f32) { if r.height() >= 84.0 && r.width() >= 170.0 { (true, 16.0 + r.height() * 0.14) } else { (false, 10.0) } }
+
+/// How large a figure is written in the pebble `r`: smaller where a long one would not hold.
 fn figure_size(ui: &Ui, r: Rect, value: &str) -> f32 {
-    let size = (r.height() * 0.36).clamp(18.0, 46.0);
-    size * ((r.width() - 8.0) / press::width(ui, value, size, 600).max(1.0)).min(1.0)
+    let (large, pad) = figure_pad(r);
+    let size = (r.height() * if large { 0.36 } else { 0.33 }).clamp(17.0, 46.0);
+    size * ((r.width() - 2.0 * pad) / press::width(ui, value, size, 600).max(1.0)).min(1.0)
 }
 
-/// A figure as large as `size`, its name over it, from the left of its cell.
-pub fn figure_of(ui: &Ui, r: Rect, name: &str, value: &str, size: f32, seen: f32) {
-    let small = (size * 0.4).clamp(13.0, 22.0);
-    let at = |y: f32| egui::pos2(r.left(), r.center().y + y);
-    press::label_at(ui.painter(), at(-size * 0.56), egui::Align2::LEFT_CENTER, name, small, 500, ink3());
-    press::label_at(ui.painter(), at(small * 0.62), egui::Align2::LEFT_CENTER, value, size, 600, fade(ink(), seen));
+/// A figure in a pebble, its name over it: in the middle of a small one, from the left of a large one.
+pub fn figure(ui: &Ui, r: Rect, name: &str, value: &str, seen: f32) { figure_of(ui, r, name, value, figure_size(ui, r, value), seen) }
+
+fn figure_of(ui: &Ui, r: Rect, name: &str, value: &str, size: f32, seen: f32) {
+    crate::shape::pebble(ui.painter(), r, track());
+    let (large, pad) = figure_pad(r);
+    let small = (size * 0.4).clamp(12.5, 17.0);
+    let (x, side) = if large { (r.left() + pad, egui::Align2::LEFT_CENTER) } else { (r.center().x, egui::Align2::CENTER_CENTER) };
+    press::label_at(ui.painter(), egui::pos2(x, r.center().y - size * 0.56), side, name, small, 500, ink3());
+    press::label_at(ui.painter(), egui::pos2(x, r.center().y + small * 0.62), side, value, size, 600, fade(ink(), seen));
 }
 
 /// A horizontal bar filled to `ratio`.
@@ -695,16 +686,6 @@ pub fn bar(ui: &mut Ui, ratio: f32, colour: Color, height: f32) -> Response {
 /// A vertical scroll in the app's style: a slim bar that shows only while it is used. Flung, it carries on and slows
 /// down: egui does it for a finger, `coast` for a touchpad (whose system sends no momentum of its own, but on a Mac).
 pub fn scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R { scroll_of(ui, id, false, add) }
-
-thread_local! {
-    /// Where the page's floor is in the window drawn.
-    static FLOOR: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::INFINITY) };
-    /// Whether what was just drawn in a scroll ends something on that floor before it is scrolled.
-    static WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Says where the page's floor is: what is scrolled down to it goes on under it.
-pub fn set_floor(y: f32) { FLOOR.set(y) }
 
 /// A scroll as tall as what it holds, up to `max`.
 pub fn scroll_upto<R>(ui: &mut Ui, id: &str, max: f32, add: impl FnOnce(&mut Ui) -> R) -> R { area(ui, id, beside(), egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]), add) }
@@ -770,12 +751,6 @@ fn area<R>(ui: &mut Ui, id: &str, past: f32, scroll: egui::ScrollArea, add: impl
             add(ui)
         });
         ui.data_mut(|d| d.insert_temp(key, (o.id, o.content_size.y - o.inner_rect.height())));
-        // What goes on under the page's floor goes out softly, there.
-        let (seen, down) = (o.inner_rect, o.state.clamped_offset().y);
-        let most = if WHOLE.take() { down } else { f32::INFINITY };
-        if (seen.bottom() - FLOOR.get()).abs() < 3.0 && !IN_MODAL.load(std::sync::atomic::Ordering::Relaxed) && !lies_on_block() {
-            crate::shape::dim(ui.painter(), seen, (seen.top() - down + o.content_size.y).min(seen.bottom() + most), ground())
-        }
         o.inner
     }).inner
 }
@@ -956,18 +931,13 @@ pub fn bar_room() -> i8 { if phone() { 0 } else { 10 } }
 pub fn margin() -> f32 { if phone() { 20.0 } else { 40.0 } }
 
 /// A page's scroll as wide as what holds it: what is in it keeps the page's margins (`inset`), its bands reach the sides.
-pub fn wide_scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R { wide_scroll_of(ui, id, |ui| (add(ui), false)) }
-
-/// `wide_scroll`, whose page may say with what it holds that something of it ends on its very floor as it opens: that is
-/// seen whole, nothing going out there until it is scrolled.
-pub fn wide_scroll_of<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> (R, bool)) -> R {
+/// What goes on under its end goes out softly where nothing of the page's colour is there to hide it.
+pub fn wide_scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let room = rest(ui).expand2(vec2(margin(), 0.0));
     place(ui, room, Align::Min, |ui| {
-        area(ui, id, 0.0, egui::ScrollArea::vertical().auto_shrink([false, false]), |ui| {
-            let (held, whole) = add(ui);
-            WHOLE.set(whole);
-            held
-        })
+        let (r, end) = area(ui, id, 0.0, egui::ScrollArea::vertical().auto_shrink([false, false]), |ui| (add(ui), ui.min_rect().bottom()));
+        if !crate::block::covers(room.bottom() + 20.0) { crate::shape::dim(ui.painter(), room, end, ground()) }
+        r
     }).0
 }
 
@@ -979,23 +949,41 @@ pub fn inset<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     }).inner
 }
 
-/// A panel of the page's colour across a `wide_scroll`, or of one of its shades (`TONES[tone]`), `pad` of room over and under
-/// what it holds: that keeps the page's margins, which the panel goes past as `block`'s does, drawn as lying on it.
+/// A pebble of the page's colour across a `wide_scroll`, or of one of its shades (`TONES[tone]`), what it holds drawn as
+/// lying on it.
 pub fn band<R>(ui: &mut Ui, tone: usize, pad: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let ground = ui.painter().add(egui::Shape::Noop);
-    let inner = Frame::new().inner_margin(Margin::symmetric(margin() as i8, pad as i8)).show(ui, |ui| {
+    let inner = Frame::new().outer_margin(Margin::symmetric(margin() as i8, 0)).inner_margin(Margin::symmetric(if phone() { 20 } else { 24 }, pad as i8 + 4)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         on_tone(tone, || add(ui))
     });
-    let rect = inner.response.rect.shrink2(vec2(margin() - crate::block::pad(false).x, 0.0));
-    ui.painter().set(ground, egui::epaint::RectShape::filled(rect, crate::surface::radius(crate::block::round().min(rect.height() / 2.0)), shade_of(TONES[tone])));
+    let rect = inner.response.rect.shrink2(vec2(margin(), 0.0));
+    ui.painter().set(ground, egui::epaint::RectShape::filled(rect, CARD, shade_of(TONES[tone])));
     inner.inner
 }
 
-/// A panel of the page's colour in a column of the page, as wide as it, what it holds drawn as lying on it.
+/// The page's colour across a `wide_scroll`, from side to side, round at its corners: what stands over it may melt in it.
+pub fn shore<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let ground = ui.painter().add(egui::Shape::Noop);
+    let inner = Frame::new().inner_margin(Margin::symmetric(margin() as i8, if phone() { 24 } else { 32 })).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        on_tone(0, || add(ui))
+    });
+    let (rect, seen) = (inner.response.rect, ui.clip_rect());
+    ui.painter().set(ground, egui::epaint::RectShape::filled(rect, crate::surface::radius(if phone() { 36.0 } else { 56.0 }), shade_of(1.0)));
+    // Going on under the controls, it is one with their colour: nothing shows between the two, whose corners are filled.
+    let past = (rect.bottom() - seen.bottom()).clamp(0.0, 60.0);
+    if past > 0.0 && rect.top() < seen.bottom() {
+        let foot = Rect::from_min_max(egui::pos2(rect.left(), seen.bottom() - 1.0), egui::pos2(rect.right(), seen.bottom() + past));
+        crate::block::painter(ui).rect_filled(foot, 0.0, shade_of(1.0));
+        crate::shape::dim(ui.painter(), seen, rect.bottom(), shade_of(1.0));
+    }
+    inner.inner
+}
+
+/// A block of the page's colour among a page's columns, what it holds drawn as lying on it.
 pub fn on_colour<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let pad = crate::block::pad(false);
-    Frame::new().fill(shade_of(1.0).into()).corner_radius(crate::block::round()).inner_margin(Margin::symmetric(pad.x as i8, pad.y as i8)).show(ui, |ui| {
+    Frame::new().fill(shade_of(1.0).into()).corner_radius(CARD).inner_margin(24).show(ui, |ui| {
         ui.set_width(ui.available_width());
         on_tone(0, || add(ui))
     }).inner
@@ -1014,10 +1002,7 @@ pub fn share_at(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug,
     if !ui.is_rect_visible(rect) { return }
     // Round at its end, however little there is of it.
     let at = if k > 0.001 { rect.left() + (rect.width() * k).max(rect.height()) } else { rect.left() };
-    // Short of the count, or past it once it is whole: never ending under what is written.
     let name = name.into();
-    let (words, room) = (rect.left() + pad + press::width(ui, &name, 16.0, 600) + 12.0, rect.right() - pad - press::width(ui, &count, 15.0, 600) - 10.0);
-    let at = if ratio <= 0.0 || ratio >= 1.0 || k < ratio * 0.5 { at } else { at.max(words).min(room) };
     let full = Rect::from_min_max(rect.min, egui::pos2(at, rect.bottom()));
     crate::shape::pebble(ui.painter(), rect, shade_of(TONES[3]));
     if k > 0.001 { crate::shape::pebble(ui.painter(), full, shade_of(TONES[0])) }
@@ -1028,64 +1013,6 @@ pub fn share_at(ui: &Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug,
             press::label_at(&p, egui::pos2(rect.right() - pad, rect.center().y), egui::Align2::RIGHT_CENTER, &count, 15.0, 600, ink());
         });
     }
-}
-
-/// How far apart two moves are for the size they are written in: at the least; at the most, a few more than that being left
-/// near each other. How high a line of them is.
-const APART: (f32, f32, f32) = (0.5, 5.0, 1.0);
-const LINE: f32 = 1.45;
-
-/// A scramble's moves in `room`: as many on each line, each line from one side of it to the other, as large as `most` or as
-/// they fit. Where it comes in lines of its own (a Megaminx's), they are kept if they fill the room, else a wider gap says
-/// where each ends.
-pub fn moves(ui: &Ui, scramble: &str, most: f32, room: Vec2) -> std::sync::Arc<egui::Galley> {
-    use egui::text::{LayoutJob, TextFormat};
-    let key = egui::Id::unique("moves").with((scramble, most.to_bits(), room.x.round() as i32, room.y.round() as i32, ui.pixels_per_point().to_bits()));
-    let job = ui.data(|d| d.get_temp::<std::sync::Arc<LayoutJob>>(key)).unwrap_or_else(|| {
-        const OF: f32 = 40.0;
-        // Each with its width, for a size of 1, and whether a line of its own ends there.
-        let mut all: Vec<(&str, f32, bool)> = vec![];
-        for line in scramble.lines() {
-            all.extend(line.split_whitespace().map(|m| (m, press::width(ui, m, OF, 500) / OF, false)));
-            if let Some(last) = all.last_mut() { last.2 = true }
-        }
-        let gaps = |line: &[(&str, f32, bool)]| line.iter().take(line.len().saturating_sub(1)).map(|m| if m.2 { 2.0 } else { 1.0 }).sum::<f32>();
-        let ink = |line: &[(&str, f32, bool)]| line.iter().map(|m| m.1).sum::<f32>();
-        // The size lines allow: across, then down.
-        let size = |lines: &[&[(&str, f32, bool)]]| {
-            let wide = lines.iter().map(|l| ink(l) + APART.0 * gaps(l)).fold(0.01, f32::max);
-            most.min(room.x / wide).min(room.y / (LINE * lines.len() as f32))
-        };
-        let even = |n: usize| -> Vec<&[(&str, f32, bool)]> {
-            let (each, more) = (all.len() / n, all.len() % n);
-            let mut at = 0;
-            (0..n).map(|i| { let from = at; at += each + (i < more) as usize; &all[from..at] }).collect()
-        };
-        let mut best = even(1);
-        for n in 2..=all.len().min(14) { let lines = even(n); if size(&lines) > size(&best) + 0.4 { best = lines } }
-        let own: Vec<&[(&str, f32, bool)]> = all.split_inclusive(|m| m.2).collect();
-        if own.len() > 1 {
-            let s = size(&own);
-            if s >= 12.0 && own.iter().all(|l| ink(l) * s + 1.6 * s * gaps(l) >= room.x) { best = own }
-        }
-        let s = size(&best).max(9.0);
-        let format = TextFormat { font_id: egui::FontId::new(s, crate::theme::text(500)), color: egui::Color32::PLACEHOLDER, line_height: Some(s * LINE), ..Default::default() };
-        let mut job = LayoutJob::default();
-        job.wrap.max_width = f32::INFINITY;
-        for (i, line) in best.iter().enumerate() {
-            let gap = ((room.x - ink(line) * s) / gaps(line).max(1.0)).max(0.0);
-            let gap = if gap > APART.1 * s { APART.2 * s } else { gap };
-            for (k, m) in line.iter().enumerate() {
-                let before = if k == 0 { 0.0 } else if line[k - 1].2 { 2.0 * gap } else { gap };
-                let last = k + 1 == line.len() && i + 1 < best.len();
-                job.append(&if last { format!("{}\n", m.0) } else { m.0.to_string() }, before, format.clone());
-            }
-        }
-        let job = std::sync::Arc::new(job);
-        ui.data_mut(|d| d.insert_temp(key, job.clone()));
-        job
-    });
-    ui.fonts_mut(|f| f.layout_job((*job).clone()))
 }
 
 /// The room left, taken whole: what is drawn in it is placed by hand.
@@ -1170,6 +1097,23 @@ pub fn hold(ui: &mut Ui, rect: Rect, id: &str) -> (bool, bool) {
     // Down and up again before the frame: both at once.
     let tapped = !was && !down && response.clicked();
     (down && !was || tapped, was && !down || tapped)
+}
+
+/// A card that is a timer's pad: drawn with its content centred, the presses on it reported as (began, ended). The
+/// pad is laid under its content (where the card was the frame before), so a button in it takes its own presses.
+pub fn pad_card(ui: &mut Ui, id: &str, margin: Margin, add: impl FnOnce(&mut Ui)) -> (bool, bool) {
+    let key = egui::Id::unique(id).with("rect");
+    let last: Option<Rect> = ui.data(|d| d.get_temp(key));
+    let presses = last.map_or((false, false), |r| hold(ui, r, id));
+    let r = Frame::new().fill(sunken().into()).corner_radius(CARD).inner_margin(margin).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.vertical_centered(add);
+    });
+    if last != Some(r.response.rect) {
+        ui.data_mut(|d| d.insert_temp(key, r.response.rect));
+        ui.ctx().request_discard("a pad was placed");
+    }
+    presses
 }
 
 /// Things side by side, the row centred across the room (by its width the frame before).

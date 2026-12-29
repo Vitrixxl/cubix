@@ -55,8 +55,8 @@ const server = Bun.serve({ port: 0, fetch: async (request) => { const path = new
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM });
 const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, colorScheme: "dark", reducedMotion: "reduce" });
 await page.goto(server.url.href);
-// What a picture cannot be pressed for goes; the title and its tabs keep the whole of it.
-await page.addStyleTag({ content: "header a[href='#download'],header nav,header [data-action=language],[data-offer]{display:none!important}.opening .fused{--high:550px!important}.opening h1{font-size:112px!important}" });
+// What a picture cannot be pressed for goes; the stairs keep the whole of it.
+await page.addStyleTag({ content: "header a[href='#download'],header nav,header [data-action=language],main>section:first-child>div>.on-colour{display:none!important}main>section:first-child>div{height:566px!important;min-height:0!important}main>section:first-child>div>div{min-height:0!important}h1{font-size:100px!important}" });
 await page.waitForTimeout(500);
 await page.screenshot({ path: join(out, "og.png") });
 await browser.close();
