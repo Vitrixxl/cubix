@@ -90,12 +90,23 @@ pub fn width(ui: &Ui, s: &str, size: f32, weight: u16) -> f32 { words::laid(ui.c
 
 /// Paints an icon with its drawing's middle at `centre`: the font's line around a glyph is not centred on it.
 pub fn paint_icon(painter: &egui::Painter, centre: Pos2, g: Arc<egui::Galley>, colour: Color) {
+    let middle = middle(&g);
+    words::paint(painter, centre - middle.to_vec2(), g, colour);
+}
+
+/// An icon turned by an angle about its middle.
+pub fn paint_turned(painter: &egui::Painter, centre: Pos2, g: Arc<egui::Galley>, colour: Color, angle: f32) {
+    let at = centre - egui::emath::Rot2::from_angle(angle) * middle(&g).to_vec2();
+    painter.add(egui::epaint::TextShape::new(at, g, colour.into()).with_override_text_color(colour.into()).with_angle(angle));
+}
+
+/// The middle of what an icon draws.
+fn middle(g: &egui::Galley) -> Pos2 {
     let drawn = g.rows.first().and_then(|placed| {
         let glyph = placed.row.glyphs.first()?;
         (!glyph.uv_rect.is_nothing()).then(|| Rect::from_min_size(placed.pos + glyph.pos.to_vec2() + glyph.uv_rect.offset, glyph.uv_rect.size))
     });
-    let middle = drawn.map_or_else(|| g.rect.center(), |r| r.center());
-    words::paint(painter, centre - middle.to_vec2(), g, colour);
+    drawn.map_or_else(|| g.rect.center(), |r| r.center())
 }
 
 /// A row of bits laid out in `rect`: measured, the room left shared by the `Fill`s, each centred across.

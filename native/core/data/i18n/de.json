@@ -752,5 +752,10 @@
  "No browser could be opened": "Es konnte kein Browser geöffnet werden",
  "Copy the link, open it in your browser, then come back here.": "Kopiere den Link, öffne ihn in deinem Browser und komm dann zurück.",
  "The video shows {0}": "Das Video zeigt {0}",
- "Ember": "Glut"
+ "Ember": "Glut",
+ "Look for an update": "Nach Updates suchen",
+ "Version of {0}": "Version vom {0}",
+ "You have the latest version": "Du hast die neueste Version",
+ "The site does not answer, try again": "Keine Antwort, versuch es erneut",
+ "New version": "Neue Version"
 }

@@ -10,7 +10,8 @@ use crate::surface::{draw_surface, fill};
 use crate::theme::*;
 use crate::turn::{Part, Reach, Turn};
 use egui::{Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
-use qbix_core::t;
+use crate::ctx::{Search, Update};
+use qbix_core::{t, tf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -82,6 +83,8 @@ pub struct Frame<'a, M> {
     /// The mix of colours chosen, and what takes another, from a phone's menu.
     pub mix: &'a str,
     pub on_mix: fn(&'static str) -> M,
+    /// The app's own build, where a newer one can come: the search for it, it once there is one, and what goes on with it.
+    pub version: Option<(Search, Option<Update>, M)>,
     pub user: String,
     pub signed_in: bool,
     pub stand: &'a Standing,
@@ -174,7 +177,7 @@ fn words(ui: &Ui, title: &str, say: Option<&str>, width: f32, size: f32, a: f32)
 }
 
 pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
-    let Frame { section, view, turn, motion, phone, toast, toast_close, go, sync, menu, on_menu, pick, mix, on_mix, user, signed_in, stand } = f;
+    let Frame { section, view, turn, motion, phone, toast, toast_close, go, sync, menu, on_menu, pick, mix, on_mix, version, user, signed_in, stand } = f;
     let a = view.chrome;
     // The whole window, under the notch and the home line too; what is placed in it keeps clear of them.
     let window = ui.ctx().viewport_rect();
@@ -383,7 +386,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         } else if let Some((s, a)) = ui.data(|d| d.get_temp::<(Section, Option<(String, String)>)>(key)) {
             (section, about) = (s, a.map(|(n, v)| (n, v, on_menu(Menu::Closed))));
         }
-        popover(ui, true, motion.menu, on_menu(Menu::Closed), 0.0, 0.0, out, |ui, out| sections(ui, section, user, signed_in, sync, about, |s| pick(go(s)), (mix, on_mix), out));
+        popover(ui, true, motion.menu, on_menu(Menu::Closed), 0.0, 0.0, out, |ui, out| sections(ui, section, user, signed_in, sync, about, |s| pick(go(s)), (mix, on_mix), version, out));
     } else if let Some((tabs, at, wide)) = pages_list {
         popover(ui, phone, motion.menu, on_menu(Menu::Closed), at.y, at.x, out, |ui, out| {
             if !phone { ui.set_width(wide) }
@@ -469,7 +472,7 @@ fn phone_row<M: Clone>(ui: &mut Ui, row: Rect, tabs: Vec<(String, M, bool)>, too
 /// What a phone's round button opens: who is here, then the sections that are not in the capsule, the one shown
 /// marked.
 #[allow(clippy::too_many_arguments)]
-fn sections<M>(ui: &mut Ui, section: Section, user: String, signed_in: bool, sync: Option<(char, String)>, more: Option<(String, String, M)>, go: impl Fn(Section) -> M, mix: (&str, fn(&'static str) -> M), out: &mut Vec<M>) {
+fn sections<M>(ui: &mut Ui, section: Section, user: String, signed_in: bool, sync: Option<(char, String)>, more: Option<(String, String, M)>, go: impl Fn(Section) -> M, mix: (&str, fn(&'static str) -> M), version: Option<(Search, Option<Update>, M)>, out: &mut Vec<M>) {
     let status = sync.map_or_else(|| if signed_in { t("Synchronized") } else { t("Sign in to keep your times everywhere") }, |s| s.1);
     egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 4)).show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -501,6 +504,11 @@ fn sections<M>(ui: &mut Ui, section: Section, user: String, signed_in: bool, syn
     for &(s, g, name, sub) in REST.iter().filter(|r| r.0 != Section::Profile) {
         if entry(t(name), t(sub), g, s == section, true).show(ui).clicked() { out.push(go(s)) }
     }
+    if let Some((search, update, m)) = version
+        && build(ui, search, update)
+    {
+        out.push(m)
+    }
     // The mixes of colours, tried from here: the page over the sheet wears them at once.
     ui.add_space(8.0);
     let per = 6;
@@ -526,6 +534,38 @@ fn sections<M>(ui: &mut Ui, section: Section, user: String, signed_in: bool, syn
         crate::system::open_url(COFFEE);
     }
     ui.add_space(6.0);
+}
+
+/// The menu's line about the app itself: which build it is, the search for a newer one, how far that one is, then the
+/// button that puts it in its place. Whether it was pressed.
+fn build(ui: &mut Ui, search: Search, update: Option<Update>) -> bool {
+    let row = |look: Look, bits: Vec<Bit>| press(look, bits).width(W::Fill).height(60.0).padding(16.0, 0.0).spacing(14.0).id("menu-build");
+    let lines = |name: String, sub: String| Bit::Lines(vec![(name, 16.0, 500, ink()), (sub, 13.0, 400, ink3())], 1.0);
+    if let Some(coming) = update.and_then(|u| u.coming()) {
+        let end = Bit::Text(format!("{coming} %"), 15.0, 600, ink());
+        let r = row(Look::Tab { on: false }, vec![Bit::Icon(icon::REFRESH, 20.0, ink3()), lines(t("New version"), " ".into()), Bit::Fill, end]).show(ui);
+        // Where the other lines say what they are.
+        let bar = Rect::from_min_max(pos2(r.rect.left() + 50.0, r.rect.center().y + 9.0), pos2(r.rect.right() - 74.0, r.rect.center().y + 15.0));
+        area(ui, bar, bar, |ui| kit::bar(ui, f32::from(coming) / 100.0, acc(), 6.0));
+        return false;
+    }
+    if let Some(u) = update {
+        let bits = vec![Bit::Icon(icon::REFRESH, 20.0, on_acc()), Bit::Text(t("New version"), 16.0, 600, on_acc()), Bit::Fill, Bit::Text(t(u.action()), 16.0, 600, on_acc()), Bit::Icon(icon::CHEVRON_RIGHT, 16.0, on_acc())];
+        return row(Look::Primary, bits).show(ui).clicked();
+    }
+    let made = qbix_core::date::with_time(crate::system::build() as i64 * 60_000);
+    let (sub, end) = match search {
+        Search::Idle => (tf("Version of {0}", &[&made]), Some((icon::CHEVRON_RIGHT, ink3()))),
+        Search::Asking => (t("Searching…"), None),
+        Search::Newest => (t("You have the latest version"), Some((icon::CHECK, ok()))),
+        Search::Lost => (t("The site does not answer, try again"), Some((icon::ALERT, bad()))),
+        Search::Failed => (t("The update could not be installed"), Some((icon::ALERT, bad()))),
+    };
+    // Its arrows turn while it looks.
+    let first = if search == Search::Asking { kit::turning(ui, icon::REFRESH, 20.0, ink3()) } else { Bit::Icon(icon::REFRESH, 20.0, ink3()) };
+    let mut bits = vec![first, lines(t("Look for an update"), sub), Bit::Fill];
+    bits.extend(end.map(|(g, colour)| Bit::Icon(g, 16.0, colour)));
+    row(Look::Tab { on: false }, bits).show(ui).clicked()
 }
 
 /// Where a coffee is offered to the one making the app.

@@ -409,6 +409,13 @@ pub fn icon_at(painter: &egui::Painter, at: egui::Pos2, g: char, size: f32, colo
     press::paint_icon(painter, at, words::icon(painter.ctx(), g, size), colour);
 }
 
+/// An icon that turns on itself while something is looked for: a piece of a button or of a row.
+pub fn turning(ui: &Ui, g: char, size: f32, colour: Color) -> press::Bit {
+    ui.ctx().request_repaint();
+    let turn = (ui.input(|i| i.time) % 1.0) as f32 * std::f32::consts::TAU;
+    press::Bit::Paint(egui::Vec2::splat(size), Box::new(move |p, r| press::paint_turned(p, r.center(), words::icon(p.ctx(), g, size), colour, turn)))
+}
+
 /// A line of text to type in, in the app's style.
 pub fn field(ui: &mut Ui, placeholder: &str, value: &mut String) -> Response { field_of(ui, placeholder, value, 15.0, Margin::symmetric(12, 10)) }
 

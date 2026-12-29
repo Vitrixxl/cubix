@@ -752,5 +752,10 @@
  "No browser could be opened": "Non è stato possibile aprire un browser",
  "Copy the link, open it in your browser, then come back here.": "Copia il link, aprilo nel browser, poi torna qui.",
  "The video shows {0}": "Il video mostra {0}",
- "Ember": "Brace"
+ "Ember": "Brace",
+ "Look for an update": "Cerca aggiornamenti",
+ "Version of {0}": "Versione del {0}",
+ "You have the latest version": "Hai l’ultima versione",
+ "The site does not answer, try again": "Il sito non risponde, riprova",
+ "New version": "Nuova versione"
 }

@@ -119,6 +119,20 @@ impl Update {
     pub fn action(&self) -> &'static str { if self.here.is_some() { "Install" } else { "Update" } }
 }
 
+/// How the search for a newer build stands, when it is asked for from the menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Search {
+    #[default]
+    Idle,
+    Asking,
+    /// This one is the newest.
+    Newest,
+    /// The site did not answer.
+    Lost,
+    /// There is one, which could not come.
+    Failed,
+}
+
 /// The smart cube: what the radio sees and, once one is connected, its state as it turns.
 #[derive(Default)]
 pub struct Smart {
@@ -147,6 +161,7 @@ pub struct Ctx {
     pub toast: Option<(String, Option<ToastAction>)>,
     /// The newer build the server offers, if it does.
     pub update: Option<Update>,
+    pub search: Search,
     /// The account's changes should come down now (a sign-in).
     pub pull: bool,
     /// The app's socket, once connected (messages sent while it is down are dropped).
@@ -173,7 +188,7 @@ impl Ctx {
             stats.refresh(&copy);
             let _ = ready.set(stats);
         });
-        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: None, pull: false, live: None, online: false, ble: None, smart: Smart::default(), stats: Default::default(), first, wake: Default::default() }
+        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: None, search: Search::Idle, pull: false, live: None, online: false, ble: None, smart: Smart::default(), stats: Default::default(), first, wake: Default::default() }
     }
 
     /// The store changed: it is written now (on its own thread, which says what it cannot write), and goes up at the next

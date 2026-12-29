@@ -753,5 +753,10 @@
  "No browser could be opened": "Aucun navigateur n’a pu être ouvert",
  "Copy the link, open it in your browser, then come back here.": "Copie le lien, ouvre-le dans ton navigateur, puis reviens ici.",
  "The video shows {0}": "La vidéo montre {0}",
- "Ember": "Braise"
+ "Ember": "Braise",
+ "Look for an update": "Chercher une mise à jour",
+ "Version of {0}": "Version du {0}",
+ "You have the latest version": "Tu as la dernière version",
+ "The site does not answer, try again": "Le site ne répond pas, réessaie",
+ "New version": "Nouvelle version"
 }
