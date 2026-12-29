@@ -29,11 +29,23 @@ pub fn set_language(language: &str) { CURRENT.store(LANGUAGES.iter().position(|l
 pub fn language() -> &'static str { LANGUAGES[CURRENT.load(Relaxed)].0 }
 
 /// The system's language, when it is one of the app's.
+#[cfg(not(windows))]
 pub fn system_language() -> &'static str {
     said_by(|name| std::env::var(name).ok())
 }
 
+/// Windows says the language of its own interface as a number, whose ten low bits are the language without its country.
+#[cfg(windows)]
+pub fn system_language() -> &'static str {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        safe fn GetUserDefaultUILanguage() -> u16;
+    }
+    match GetUserDefaultUILanguage() & 0x3ff { 0x0c => "fr", 0x0a => "es", 0x10 => "it", 0x07 => "de", _ => "en" }
+}
+
 /// One that is set to nothing says nothing: the next does.
+#[cfg(any(test, not(windows)))]
 fn said_by(var: impl Fn(&str) -> Option<String>) -> &'static str {
     let lang = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().filter_map(var).find(|v| !v.is_empty()).unwrap_or_default();
     LANGUAGES.iter().find(|l| lang.starts_with(l.0)).map_or("en", |l| l.0)

@@ -16,12 +16,14 @@ path = "src/main.rs"
 # `vm`: a newer build is run as it comes from the site, without the system's installer (native/vm). Android's; the desktop's
 # app is built where it runs, and has it to try one (QBIX_WASM=target/app.wasm).
 [features]
-vm = ["dep:qbix-vm", "dep:qbix-core"]
+vm = ["dep:qbix-vm"]
 
 [dependencies]
 qbix-ui = { path = "../ui" }
 qbix-vm = { path = "../vm", optional = true }
-qbix-core = { path = "../core", optional = true }
+qbix-served = { path = "../served" }
+serde = { workspace = true }
+qbix-core = { path = "../core" }
 egui = { version = "0.38", default-features = false }
 egui-wgpu = { version = "0.38", features = ["winit"] }
 winit = { version = "0.30", default-features = false }
@@ -31,9 +33,19 @@ pollster = "0.4"
 winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita", "rwh_06"] }
 egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 
+[target.'cfg(windows)'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "links"] }
+# wgpu's, for the shortcut in the Start menu.
+windows = { version = "0.62", features = ["Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
 egui-winit = { version = "0.38", default-features = false, features = ["android-native-activity"] }
+
+# A site of its own, for the tests of what replaces the desktop's program.
+[dev-dependencies]
+ring = "0.17"
 
 # The iPhone (and a Mac): UIKit's window and Metal, through winit and wgpu.
 [target.'cfg(target_vendor = "apple")'.dependencies]

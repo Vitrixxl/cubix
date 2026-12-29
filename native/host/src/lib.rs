@@ -1,6 +1,11 @@
 //! The host: the app (native/ui) in a window of its own. winit gives the window, touch and keys, egui-winit turns
 //! them into egui's input, the app draws its frame, egui-wgpu puts it on the GPU. What the stores ship.
+#[cfg(target_os = "linux")]
+pub mod card;
 mod program;
+/// Where the program is one file in the person's own folder.
+#[cfg(any(target_os = "linux", windows))]
+pub mod updates;
 
 use egui::{TextureId, ViewportId};
 use program::{Program, Shown};
@@ -32,6 +37,9 @@ pub enum Wake {
     /// The newer build that came is to take the app's place.
     #[cfg(feature = "vm")]
     Renew,
+    /// The program ends, for the one that took its place to run.
+    #[cfg(any(target_os = "linux", windows))]
+    Leave,
 }
 
 struct Host {
@@ -111,6 +119,8 @@ impl Host {
                 self.app.lost();
                 PACE
             } else {
+                #[cfg(any(target_os = "linux", windows))]
+                updates::shown();
                 Duration::ZERO
             }
         } else {
@@ -167,13 +177,24 @@ impl ApplicationHandler<Wake> for Host {
                 // The window's class on Linux, which the launcher and the window rules match.
                 #[cfg(target_os = "linux")]
                 let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(attributes, "qbix", "qbix");
+                // The program's own icon (desktop/build.sh), which Windows gives no window by itself.
+                #[cfg(windows)]
+                let attributes = {
+                    use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+                    let icon = |side| winit::window::Icon::from_resource(1, Some(winit::dpi::PhysicalSize::new(side, side))).ok();
+                    attributes.with_window_icon(icon(32)).with_taskbar_icon(icon(64))
+                };
                 let window = Arc::new(event_loop.create_window(attributes).expect("a window"));
                 let state = Self::heard(&self.app, &window);
                 self.window = Some((window.clone(), state));
                 window
             }
         };
-        pollster::block_on(self.painter.set_window(ROOT, Some(window.clone()))).expect("a GPU surface");
+        if let Err(e) = pollster::block_on(self.painter.set_window(ROOT, Some(window.clone()))) {
+            #[cfg(target_os = "linux")]
+            card::start_again();
+            panic!("no card draws the window: {e}");
+        }
         if let Some((_, state)) = &mut self.window { Self::letters(state, &self.painter) }
         self.shown = true;
         self.app.lost();
@@ -188,11 +209,13 @@ impl ApplicationHandler<Wake> for Host {
         let _ = pollster::block_on(self.painter.set_window(ROOT, None));
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, wake: Wake) {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, wake: Wake) {
         match wake {
             Wake::Frame(delay) => self.ask(Instant::now(), delay),
             #[cfg(feature = "vm")]
             Wake::Renew => if self.app.renew() { self.renewed() },
+            #[cfg(any(target_os = "linux", windows))]
+            Wake::Leave => _event_loop.exit(),
         }
     }
 
@@ -251,6 +274,18 @@ pub fn run(event_loop: EventLoop<Wake>, system: impl Fn() + 'static) {
     let again = proxy.clone();
     // One frame waiting for the screen and no more: what is pressed shows on the next one.
     let mut config = egui_wgpu::WgpuConfiguration::default().with_surface_config(egui_wgpu::SurfaceConfig::LOW_LATENCY);
+    // No more is asked of the card than it has, which an older driver would refuse whole: the app draws with far less.
+    if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup {
+        // OpenGL finds no card for the window there unless it knows of its display.
+        #[cfg(target_os = "linux")]
+        { setup.display_handle = Some(Box::new(event_loop.owned_display_handle())); }
+        let usual = setup.device_descriptor.clone();
+        setup.device_descriptor = Arc::new(move |adapter| {
+            let mut asked = usual(adapter);
+            asked.required_limits = asked.required_limits.or_worse_values_from(&adapter.limits());
+            asked
+        });
+    }
     // A frame that found no surface is painted again, at once when the surface only had to be made anew.
     let (missed, usual) = (Arc::new(AtomicBool::new(false)), config.on_surface_status);
     config.on_surface_status = Arc::new({

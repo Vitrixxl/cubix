@@ -120,8 +120,8 @@ if (api) {
   }
   console.log(`Server runs ${head.slice(0, 7)}.`);
 }
-// The server must give this build's app: what runs without being installed, the APK, or both.
-for (const file of ["app.json", "qbix.json"].filter((name) => sums.has(`download/${name}`))) {
+// The server must give this build's app: what runs without being installed, the APK, the computers' programs.
+for (const file of ["app.json", "qbix.json", "linux-x86_64.json", "windows-x86_64.json", "apt/InRelease"].filter((name) => sums.has(`download/${name}`))) {
   if ((await offered(file)) !== readFileSync(resolve(WEB, "download", file), "utf8")) { console.error(`${ORIGIN}/download/${file} is not this build's.`); process.exit(1); }
 }
 console.log("App served.");

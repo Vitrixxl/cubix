@@ -21,7 +21,7 @@ pub fn open_page(url: &str) -> bool { app_window(url) || open_url(url) }
 /// The page closes its own window.
 pub fn close_page() {}
 
-// ponytail: Linux alone, where the desktop app is built for now; macOS and Windows open the browser.
+// ponytail: Linux alone; Windows and macOS open the browser.
 #[cfg(not(target_os = "linux"))]
 fn app_window(_url: &str) -> bool { false }
 
@@ -78,7 +78,19 @@ pub fn open_url(url: &str) -> bool {
 }
 
 /// A short beep (the inspection's alerts at 8 and 12 seconds).
+#[cfg(windows)]
+pub fn beep() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        safe fn Beep(hertz: u32, ms: u32) -> i32;
+    }
+    // It returns once the beep is over.
+    std::thread::spawn(|| Beep(880, 150));
+}
+
+/// A short beep (the inspection's alerts at 8 and 12 seconds).
 // ponytail: played by the system's own player (PipeWire, PulseAudio or ALSA), no audio library; one if a desktop without any turns up.
+#[cfg(not(windows))]
 pub fn beep() {
     std::thread::spawn(|| {
         let path = std::env::temp_dir().join("qbix-beep.wav");
@@ -115,7 +127,7 @@ pub fn beep() {
 pub fn apk_here(_build: u64) -> Option<u8> { None }
 
 /// Offers the page that downloads it.
-pub fn apk_begin(server: &str, _build: u64) -> bool { open_url(&qbix_core::api::apk(server)) }
+pub fn apk_begin(server: &str, _build: u64) -> bool { open_url(server) }
 
 pub fn apk_finish(_build: u64) -> bool { true }
 

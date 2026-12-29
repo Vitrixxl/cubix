@@ -87,6 +87,8 @@ pub trait Updates: Send + Sync {
     fn here(&self, build: u64) -> Option<u8>;
     /// Runs it in place of this one.
     fn finish(&self, build: u64) -> bool;
+    /// The folder where it is not allowed to put one, once it tried.
+    fn locked(&self) -> Option<std::path::PathBuf> { None }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -100,6 +102,19 @@ pub fn set_updates(updates: Box<dyn Updates>) { let _ = UPDATES.set(updates); }
 pub fn quiet() -> bool { UPDATES.get().is_some() }
 #[cfg(target_family = "wasm")]
 pub use asked::quiet;
+
+/// Whether the app looks for its newer builds itself: made to be served, and not left to the system by a package that says
+/// where it comes from (desktop/pack.sh's .deb).
+pub fn looks() -> bool { build() > 0 && (quiet() || !cfg!(target_os = "linux") || !std::path::Path::new("/etc/apt/sources.list.d/qbix.sources").exists()) }
+
+/// Whether a build that came has this program's place, and runs once this one is closed: the desktop's.
+pub fn restarts() -> bool { qbix_core::api::SYSTEM.is_some() && build() > 0 && quiet() }
+
+/// The folder that has to be written in for a newer build to come, when it may not be.
+#[cfg(not(target_family = "wasm"))]
+pub fn locked() -> Option<std::path::PathBuf> { UPDATES.get()?.locked() }
+#[cfg(target_family = "wasm")]
+pub fn locked() -> Option<std::path::PathBuf> { None }
 
 /// How much of a build is here (`Update::here`).
 pub fn downloaded(build: u64) -> Option<u8> {

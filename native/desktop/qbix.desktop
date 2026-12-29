@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Qbix
+Comment=Speedcubing timer and algorithm trainer
+Exec=qbix
+Icon=qbix
+Categories=Game;Utility;
+Terminal=false

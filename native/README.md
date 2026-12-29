@@ -16,14 +16,16 @@ on wgpu, drawn by the app itself, no web view. It talks to the same API as the w
   button for the rest, down the left of the desktop; a section's pages as a segmented control on the title's line, or
   as a menu at its right on a phone), the pages (Timer, Training, Algs, Challenges, Social, Profile, Settings, Guides,
   Smart cubes), their shared pieces (`kit.rs`: sections, lines under hairlines, stats, cards, two columns), the look
-  (`theme.rs`: a ground and one colour, out of seventeen mixes, by night or by day; `shape.rs`: everything is a pebble,
+  (`theme.rs`: a ground and one colour, out of eighteen mixes, by night or by day; `shape.rs`: everything is a pebble,
   and what belongs together melts into one shape; `block.rs`: the colour the page stands on; Onest, no glow), the 3D cube and the case diagrams (the other puzzles', `assets/cases`, embedded by `build.rs` as shapes, a hundredth of
   their pixels' weight), the icons (Lucide's font cut to those of `icon.rs`, `bun desktop/scripts/cut-icons.ts`), the Bluetooth radio (btleplug, desktop only).
 - `bench/`: the workshop's tool, in nothing that ships (below).
 - `guest/`: the app (`ui/`, `core/`) as WebAssembly, the only one a phone has; `vm/`: what runs it there; `compile/`: what
-  compiles it for the phone's processor (« Updates without the installer », below).
+  compiles it for the phone's processor (« Updates without the installer », below); `served/`: how a newer build is fetched
+  and checked, on a phone as on a computer.
 - `host/`: the app in a window of its own (winit, egui-winit, egui-wgpu), on the desktop and as Android's
   NativeActivity; the desktop binary is `qbix`.
+- `desktop/`: the programs people download for a computer, and what they are packed in (« Desktop », below).
 - `core/data/`: the methods and the guides exported from `src/` (`bun native/core/data/export-methods.ts`,
   `export-guides.ts`); the interface's translations are read from `src/client/i18n`, then from `core/data/i18n`
   for the texts only this app has.
@@ -98,7 +100,7 @@ QBIX_WASM=target/app.wasm cargo run --release -p qbix-host --features vm    # a 
 ```
 
 The site's Android app is that host; the Play Store's has the app compiled into it for now (its rules allow code run by a
-virtual machine), as has the desktop's, built where it runs. An iPhone lets no app compile: wasmtime's interpreter (Pulley) would run it there, far
+virtual machine), as has the desktop's, which replaces itself whole (« Desktop », below). An iPhone lets no app compile: wasmtime's interpreter (Pulley) would run it there, far
 slower.
 
 ## What it weighs
@@ -112,6 +114,41 @@ slower.
   marked `Qbix`.
 - `memory` in `qbix-bench` says what the app holds; the letters a phone remembers are not a desktop's, and count for much: give
   it a folder with a phone's `letters`.
+
+## Desktop
+
+```sh
+./desktop/build.sh <folder> [linux|windows|all]   # compiles, on any machine: qbix, qbix.exe and their number
+./desktop/pack.sh <folder>                        # packs and signs them, where the keys are: the folder is then what the site offers
+./desktop/pack.sh key                             # the apt repository's key, made once (done: desktop/qbix.gpg is its public half)
+```
+
+One program for each system, both made from Linux by zig (`cargo-zigbuild`): Linux's asks for glibc 2.28 and nothing else (what
+speaks Bluetooth is built in; the window's, the keyboard's, Vulkan's and the file dialog's libraries are looked for as it runs), Windows' for what comes with
+Windows 10. `build.sh` refuses one that asks for more. `qbix --build` says a program's number and opens nothing.
+
+- **Any Linux**: `qbix-x86_64.AppImage`, which the app replaces by the next one itself (`linux-x86_64.json` says which, signed
+  with `ota.pem`).
+- **Debian 11, Ubuntu 20.04 and later**: `apt/qbix_amd64.deb`. It brings `/etc/apt/sources.list.d/qbix.sources` and the key
+  of the repository it is in (`apt/`), so the system updates it with the rest; both go with the package. A library that a
+  dependency opens as it runs has to be added to its `Depends`, and to the `PKGBUILD`'s: nothing else would say it is missing.
+- **Arch**: `PKGBUILD` (from `PKGBUILD.in`) and `qbix-linux-x86_64.tar.gz`, by `makepkg -si`. Not on the AUR.
+- **Windows**: `qbix-windows-x86_64.exe`, which replaces itself by `windows-x86_64.bin`, as the AppImage does. It is not signed as
+  Windows understands it: SmartScreen warns of it.
+
+**How the AppImage and Windows' program replace themselves** (`host/src/updates.rs`): as it opens, then every six hours, and when it is asked at the foot of
+the settings, the app reads which build the site has. A newer one, signed, is fetched into `.qbix` beside the program, checked, started once with
+`--build` to see that it runs on this machine, and given the program's place; the old one stays in `.qbix` meanwhile. « Restart Qbix » runs the new
+one at once; left alone, it is the one that opens the next time. It has lasted after ten seconds on the screen, or once closed as it
+should be, and the old one goes; started three times without lasting, it gives the place back and is never fetched again. On Windows, a program
+opened from anywhere else first goes to `%LOCALAPPDATA%\Programs\Qbix`, with its shortcut in the Start menu; an AppImage stays where it is
+put, and writes its entry in the menu. To remove Qbix: that folder and its shortcut, or the AppImage and `~/.local/share/applications/qbix.desktop`.
+A program built where it runs (`install.sh`) has no number, and is never replaced.
+
+Debian's tools (mksquashfs, dpkg-deb, apt-ftparchive, gpg) run in a container that `pack.sh` makes the first time. The two keys are in
+`~/.local/share/qbix-toolchain` alone: `ota.pem`, and `apt/` for the repository. Keep a copy of both: without the second, whoever installed the
+.deb has to install another by hand. `QBIX_SITE=http://127.0.0.1:8000` packs for another site, and `QBIX_BUILD=5` compiles a number
+that never replaces a real one, to try all of it.
 
 ## Android
 

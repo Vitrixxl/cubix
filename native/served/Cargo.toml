@@ -1,0 +1,15 @@
+[package]
+name = "qbix-served"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+# What the site serves of the app, as the app fetches it: signed, checked, kept whole. A phone's (native/vm) and the
+# desktop's (native/host) both read their newer builds with it.
+[dependencies]
+qbix-core = { path = "../core" }
+serde = { workspace = true }
+serde_json.workspace = true
+flate2 = "1"
+# Already there for HTTPS: what a build is signed with.
+ring = "0.17"

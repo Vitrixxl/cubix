@@ -9,12 +9,10 @@ publish = false
 [dependencies]
 qbix-compile = { path = "../compile" }
 qbix-core = { path = "../core" }
+qbix-served = { path = "../served" }
 qbix-ui = { path = "../ui" }
 egui = { version = "0.38", default-features = false }
 wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "parallel-compilation", "threads", "std"] }
 serde = { workspace = true }
-serde_json.workspace = true
-flate2 = "1"
-# Already there for HTTPS and for wasmtime: what a build is signed with, and the threads that compile it.
-ring = "0.17"
+# Already there for wasmtime: the threads that compile a build.
 rayon = "1"

@@ -2,27 +2,11 @@
 //! phone's processor while the app is used, kept, and run in place of the one that came with the host, at once if the person
 //! asks for it, else the next time the app is opened. The host's comes back as soon as it is as new, or if that one fails.
 //!
-//! The site's `download/app.json` says which build `download/app.bin` is, gzipped, with its signature: only what is made
-//! with the key of `ota.pub` is run, whoever holds the site.
-use qbix_core::net;
-use ring::digest::{SHA256, digest};
-use ring::signature::{ED25519, UnparsedPublicKey};
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+//! The site's `download/app.json` says which build `download/app.bin` is, gzipped, with its signature (native/served).
+use qbix_served::{self as served, TRIES, keep};
+use std::fs;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-
-/// The key a build is signed with (its public half, in hexadecimal).
-const KEY: &str = include_str!("../ota.pub");
-/// The most a build weighs, on the site and unpacked.
-const MOST: u64 = 64 << 20;
-/// How many times a build is started without lasting before it is given up.
-const TRIES: u32 = 3;
-
-fn bytes(hex: &str) -> Option<Vec<u8>> {
-    let hex = hex.trim();
-    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect()
-}
 
 /// What the site says of the build it has.
 #[derive(serde::Deserialize)]
@@ -38,19 +22,6 @@ struct Offer {
 impl Offer {
     /// What is signed: nothing of it can be told of another build.
     fn said(&self) -> String { format!("qbix app {} {} {}", self.build, self.version, self.sha256) }
-
-    fn genuine(&self, key: &str) -> bool { bytes(key).zip(bytes(&self.signature)).is_some_and(|(key, signature)| UnparsedPublicKey::new(&ED25519, key).verify(self.said().as_bytes(), &signature).is_ok()) }
-
-    fn is(&self, file: &[u8]) -> bool { bytes(&self.sha256).is_some_and(|d| d == digest(&SHA256, file).as_ref()) }
-}
-
-/// Written whole or not at all.
-fn keep(to: &Path, bytes: &[u8]) -> io::Result<()> {
-    let new = to.with_extension("new");
-    let mut file = File::create(&new)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(new, to)
 }
 
 /// Compiles a build on half the cores, after everything else: the person may be solving.
@@ -82,7 +53,7 @@ impl Updates {
 
     fn file(&self, build: u64) -> PathBuf { self.0.folder.join(format!("app-{build}.run")) }
 
-    fn number(&self, name: &str) -> Vec<u64> { fs::read_to_string(self.0.folder.join(name)).unwrap_or_default().split_whitespace().filter_map(|n| n.parse().ok()).collect() }
+    fn number(&self, name: &str) -> Vec<u64> { served::numbers(&self.0.folder.join(name)) }
 
     /// The builds kept, the newest first.
     fn kept(&self) -> Vec<u64> {
@@ -102,7 +73,7 @@ impl Updates {
             if build <= own || found.is_some() { let _ = fs::remove_file(self.file(build)); } else { found = Some(build) }
         }
         let build = found?;
-        let tries = match self.number("trying")[..] { [b, n] if b == build => n as u32, _ => 0 };
+        let tries = match self.number("trying")[..] { [b, n] if b == build => n, _ => 0 };
         if tries >= TRIES {
             self.refuse(build);
             return None;
@@ -130,20 +101,11 @@ impl Updates {
     fn fetch(&self, server: &str, offer: &Offer) -> Result<(), String> {
         let at = |percent: u64| *self.lock() = Some((offer.build, percent.min(99) as u8));
         // Compiling is told as the last tenth.
-        let url = format!("{server}/download/app.bin?{}", offer.build);
-        let mut tried = 0;
-        let packed = loop {
-            tried += 1;
-            match net::download(&url, MOST, |here, all| at(if all > 0 { here * 90 / all } else { 0 })) {
-                Ok(b) => break b,
-                Err(e) if tried == 5 => return Err(e),
-                Err(_) => std::thread::sleep(std::time::Duration::from_secs(tried * 3)),
-            }
-        };
-        if !offer.is(&packed) { return Err("it is not the build that is offered".into()) }
+        let packed = served::fetch(server, "app.bin", offer.build, |share| at(share * 9 / 10))?;
+        if !served::is(&offer.sha256, &packed) { return Err("it is not the build that is offered".into()) }
         at(90);
         let mut wasm = vec![];
-        flate2::read::GzDecoder::new(&packed[..]).take(MOST).read_to_end(&mut wasm).map_err(|e| e.to_string())?;
+        served::unpack(&packed, &mut wasm).map_err(|e| e.to_string())?;
         let compiled = compile(&wasm)?;
         fs::create_dir_all(&self.0.folder).and_then(|()| keep(&self.file(offer.build), &compiled)).map_err(|e| e.to_string())
     }
@@ -151,10 +113,8 @@ impl Updates {
 
 impl qbix_ui::system::Updates for Updates {
     fn begin(&self, server: &str, build: u64) -> bool {
-        let server = server.trim_end_matches('/');
-        let ask = net::Request { method: "GET", url: &format!("{server}/download/app.json"), token: None, body: None, seconds: 15 };
-        let Some(offer) = net::fetch(&ask).ok().filter(|r| r.status == 200).and_then(|r| serde_json::from_slice::<Offer>(&r.body.ok()?).ok()) else { return false };
-        if offer.build < build || offer.version != qbix_ui::frame::VERSION || self.number("refused").contains(&offer.build) || !offer.genuine(KEY) { return false }
+        let Some(offer) = served::offer::<Offer>(server, "app.json") else { return false };
+        if offer.build < build || offer.version != qbix_ui::frame::VERSION || self.number("refused").contains(&offer.build) || !served::genuine(served::KEY, &offer.said(), &offer.signature) { return false }
         // It is told of as the one asked for.
         let offer = Offer { build: offer.build, ..offer };
         {
@@ -185,7 +145,6 @@ impl qbix_ui::system::Updates for Updates {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::signature::{Ed25519KeyPair, KeyPair};
 
     struct Folder(PathBuf);
     impl Folder {
@@ -198,22 +157,6 @@ mod tests {
     }
     impl Drop for Folder {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-    }
-
-    fn hex(b: &[u8]) -> String { b.iter().map(|b| format!("{b:02x}")).collect() }
-
-    #[test]
-    fn only_what_the_key_signed_is_genuine() {
-        let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
-        let key = hex(pair.public_key().as_ref());
-        let mut offer = Offer { build: 9, version: 1, sha256: hex(digest(&SHA256, b"app").as_ref()), signature: String::new() };
-        assert!(!offer.genuine(&key));
-        offer.signature = hex(pair.sign(offer.said().as_bytes()).as_ref());
-        assert!(offer.genuine(&key) && offer.is(b"app") && !offer.is(b"apq"));
-        assert!(!offer.genuine(KEY), "another key's");
-        offer.build = 10;
-        assert!(!offer.genuine(&key), "said of another build");
-        assert_eq!(bytes(KEY).map(|k| k.len()), Some(32));
     }
 
     #[test]

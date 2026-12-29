@@ -12,7 +12,14 @@ pub struct Program {
 }
 
 impl Program {
-    pub fn new(proxy: EventLoopProxy<Wake>) -> Self { Self { engine: Engine::new(move |delay| { let _ = proxy.send_event(Wake::Frame(delay)); }), triangles: vec![] } }
+    pub fn new(proxy: EventLoopProxy<Wake>) -> Self {
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let proxy = proxy.clone();
+            if let Some(u) = crate::updates::Updates::new(move || { let _ = proxy.send_event(Wake::Leave); }) { qbix_ui::system::set_updates(Box::new(u)) }
+        }
+        Self { engine: Engine::new(move |delay| { let _ = proxy.send_event(Wake::Frame(delay)); }), triangles: vec![] }
+    }
 
     pub fn context(&self) -> &egui::Context { self.engine.context() }
 

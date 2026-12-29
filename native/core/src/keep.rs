@@ -222,7 +222,8 @@ pub struct Alone { _file: Option<File> }
 pub fn alone(dir: &Path, wait: Duration) -> Option<Alone> {
     let until = Instant::now() + wait;
     let _ = fs::create_dir_all(dir);
-    let Ok(file) = File::options().create(true).append(true).open(dir.join("qbix.lock")) else { return Some(Alone { _file: None }) };
+    // Read as well, which nothing does: Windows locks no file opened to be added to alone.
+    let Ok(file) = File::options().create(true).read(cfg!(windows)).append(true).open(dir.join("qbix.lock")) else { return Some(Alone { _file: None }) };
     loop {
         match file.try_lock() {
             Err(fs::TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),

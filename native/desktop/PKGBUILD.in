@@ -1,0 +1,24 @@
+# Qbix for Arch: `makepkg -si` in a folder with this file. desktop/pack.sh fills it in for each build.
+pkgname=qbix-bin
+pkgver=@version@
+pkgrel=1
+pkgdesc='Speedcubing timer and algorithm trainer'
+arch=(x86_64)
+url='@site@'
+license=(custom)
+# All but glibc are looked for as it runs.
+depends=(dbus glibc libx11 libxcb libxcursor libxi libxkbcommon libxkbcommon-x11 vulkan-driver vulkan-icd-loader wayland)
+optdepends=('bluez: smart cubes'
+            'xdg-desktop-portal: files picked to import times, or to keep a picture')
+provides=(qbix)
+conflicts=(qbix)
+options=(!debug !strip)
+# Kept under its version: the site's has the same name from one build to the next.
+source=("qbix-$pkgver.tar.gz::@site@/download/qbix-linux-x86_64.tar.gz")
+sha256sums=(@sha256@)
+
+package() {
+  install -Dm755 qbix -t "$pkgdir/usr/bin"
+  install -Dm644 qbix.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 qbix.png -t "$pkgdir/usr/share/icons/hicolor/512x512/apps"
+}

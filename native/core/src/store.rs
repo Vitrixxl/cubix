@@ -371,6 +371,9 @@ fn op_id() -> String {
 /// Where the app keeps its file: `QBIX_DATA_DIR`, or the user's data directory.
 pub fn default_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("QBIX_DATA_DIR") { return dir.into() }
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
     let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share")));
     base.unwrap_or_else(|| ".".into()).join("qbix")
 }

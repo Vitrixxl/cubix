@@ -20,8 +20,11 @@ webbrowser = "1"
 # The system's file explorer (the desktop portal on Linux), to pick a file to import.
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 
-# The system's dark mode on Linux (the desktop portal), which winit does not say.
 [target.'cfg(target_os = "linux")'.dependencies]
+# btleplug's, named here to be built in (`vendored`): the program people download would not start where libdbus is missing (rfd
+# looks for it as it runs).
+dbus = { version = "0.9", features = ["vendored"] }
+# The system's dark mode on Linux (the desktop portal), which winit does not say.
 mundy = { version = "0.2", default-features = false, features = ["async-io", "color-scheme"] }
 pollster = "0.4"
 

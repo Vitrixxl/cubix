@@ -51,6 +51,12 @@ fn said(server: &str, file: &str) -> Option<Value> {
 /// The build of the Android app the server offers to install (download/qbix.json, written beside the APK), if it says.
 pub fn latest_build(server: &str) -> Option<u64> { said(server, "qbix.json")?.get("build")?.as_u64() }
 
+/// What the site calls the program it has for this system (native/desktop); None where it has none.
+pub const SYSTEM: Option<&str> = if !cfg!(target_arch = "x86_64") { None } else if cfg!(target_os = "linux") { Some("linux-x86_64") } else if cfg!(windows) { Some("windows-x86_64") } else { None };
+
+/// The build of that program (download/<system>.json).
+pub fn program_build(server: &str) -> Option<u64> { said(server, &format!("{}.json", SYSTEM?))?.get("build")?.as_u64() }
+
 /// The build it offers to run in place of the one installed (download/app.json), by a host of this `version`: often newer
 /// than the APK, which is only made again when the host itself changes.
 pub fn run_build(server: &str, version: u32) -> Option<u64> { said(server, "app.json").and_then(|offer| runs(&offer, version)) }

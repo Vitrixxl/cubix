@@ -116,7 +116,10 @@ impl Update {
     pub fn coming(&self) -> Option<u8> { self.here.filter(|p| *p < 100) }
 
     /// What its button does.
-    pub fn action(&self) -> &'static str { if self.here.is_some() { "Install" } else { "Update" } }
+    pub fn action(&self) -> &'static str { if self.here.is_none() { "Update" } else if crate::system::restarts() { "Restart Qbix" } else { "Install" } }
+
+    /// What is told of it.
+    pub fn told(&self) -> &'static str { if self.here == Some(100) && crate::system::restarts() { "The new version is ready" } else { "A new version is available" } }
 }
 
 /// How the search for a newer build stands, when it is asked for from the settings.
@@ -162,7 +165,7 @@ pub struct Ctx {
     /// The newer build the server offers, if it does.
     pub update: Option<Update>,
     pub search: Search,
-    /// Whether this app has newer builds to look for: it was made to be served.
+    /// Whether this app has newer builds to look for (`system::looks`).
     pub served: bool,
     /// The account's changes should come down now (a sign-in).
     pub pull: bool,
@@ -190,7 +193,7 @@ impl Ctx {
             stats.refresh(&copy);
             let _ = ready.set(stats);
         });
-        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: None, search: Search::Idle, served: crate::system::build() > 0 || std::env::var_os("QBIX_UPDATE").is_some(), pull: false, live: None, online: false, ble: None, smart: Smart::default(), stats: Default::default(), first, wake: Default::default() }
+        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: None, search: Search::Idle, served: crate::system::looks() || std::env::var_os("QBIX_UPDATE").is_some(), pull: false, live: None, online: false, ble: None, smart: Smart::default(), stats: Default::default(), first, wake: Default::default() }
     }
 
     /// The store changed: it is written now (on its own thread, which says what it cannot write), and goes up at the next

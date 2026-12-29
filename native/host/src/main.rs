@@ -1,3 +1,6 @@
+// Opened from Windows' explorer, no console comes with the window.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 fn main() {
     // The iPhone's app keeps its files in its own container, where only its Library is written to.
     #[cfg(target_os = "ios")]
@@ -5,23 +8,21 @@ fn main() {
         // SAFETY: set at the very start, before any other thread exists.
         unsafe { std::env::set_var("QBIX_DATA_DIR", std::path::Path::new(&home).join("Library/Application Support/qbix")) };
     }
+    #[cfg(any(target_os = "linux", windows))]
+    if !qbixhost::updates::start() { return }
     // Two of them on the same data would each undo what the other keeps.
-    let Some(_alone) = qbix_ui::alone() else { return eprintln!("Qbix is already open.") };
+    let Some(alone) = qbix_ui::alone() else { return eprintln!("Qbix is already open.") };
+    #[cfg(any(target_os = "linux", windows))]
+    if !qbixhost::updates::lasts() { return }
     #[cfg(target_os = "linux")]
-    quick_graphics();
+    let ours = qbixhost::card::quick();
+    #[cfg(windows)]
+    let ours = &[];
     qbixhost::run(winit::event_loop::EventLoop::with_user_event().build().expect("an event loop"), || {});
-}
-
-/// A quick start: Vulkan on the integrated card, a sleeping NVIDIA card left asleep (waking it
-/// takes a second, and it hangs presenting in a headless compositor). `QBIX_GPU` or any of these set keeps the system's.
-#[cfg(target_os = "linux")]
-fn quick_graphics() {
-    if std::env::var_os("QBIX_GPU").is_none() && ["WGPU_BACKEND", "WGPU_POWER_PREF", "VK_LOADER_DRIVERS_DISABLE", "VK_DRIVER_FILES", "VK_ICD_FILENAMES"].iter().all(|k| std::env::var_os(k).is_none()) {
-        // SAFETY: set at the very start, before any other thread exists.
-        unsafe {
-            std::env::set_var("WGPU_BACKEND", "vulkan");
-            std::env::set_var("WGPU_POWER_PREF", "low");
-            std::env::set_var("VK_LOADER_DRIVERS_DISABLE", "*nvidia*");
-        }
+    drop(alone);
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        qbixhost::updates::closed();
+        qbixhost::updates::follow(ours);
     }
 }

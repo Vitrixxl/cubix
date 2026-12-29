@@ -70,6 +70,9 @@ enum BleIn {
     Report(ble::Report),
 }
 
+/// How long after the site was asked for a newer build it is asked again.
+const ASK_AGAIN: Duration = Duration::from_secs(6 * 3600);
+
 /// The builds the site offers: the one this app's host runs in its place, and the one to install.
 #[derive(Clone, Copy, Debug)]
 struct Offered {
@@ -212,6 +215,8 @@ pub struct App {
     fell: bool,
     /// The site has not been asked yet whether it offers a newer build.
     build_due: bool,
+    /// When it is asked again, by an app left open for days.
+    build_next: Option<Instant>,
     /// The build asked for from the settings, while it comes by itself.
     coming: Option<u64>,
     // The runtime: messages coming back from threads, and what wakes the window for them.
@@ -343,7 +348,8 @@ impl App {
             news: 0,
             fell: false,
             // A build made to be served asks the server whether it offers a newer one.
-            build_due: system::build() > 0,
+            build_due: system::looks(),
+            build_next: None,
             coming: None,
             tx,
             rx,
@@ -1078,7 +1084,7 @@ impl App {
             }
         };
         self.after();
-        Task::batch([task, self.sync()])
+        Task::batch([task, self.sync(), self.ask_again()])
     }
 
     /// What the radio said: the smart cube's state follows it.
@@ -1179,8 +1185,16 @@ impl App {
 
     /// Asks the site whether it offers a newer build, once; `installed` is the one to install, when the socket said it.
     fn ask_build(&mut self, installed: Option<u64>) -> Task<Message> {
-        if !std::mem::take(&mut self.build_due) { return Task::none() }
+        if !std::mem::take(&mut self.build_due) || self.ctx.update.is_some() { return Task::none() }
+        self.build_next = Some(qbix_core::clock::now() + ASK_AGAIN);
         self.ask_site(installed, Duration::ZERO)
+    }
+
+    /// Asks it again, now and then, for an app that is left open for days.
+    fn ask_again(&mut self) -> Task<Message> {
+        if self.build_next.is_none_or(|at| qbix_core::clock::now() < at) { return Task::none() }
+        (self.build_next, self.build_due) = (None, true);
+        self.ask_build(None)
     }
 
     /// Asks the site which builds it offers. An answer takes `least` to come: one asked for is seen being looked for.
@@ -1188,9 +1202,15 @@ impl App {
         let (server, quiet) = (self.ctx.store.settings.server.clone(), system::quiet());
         Task::perform(ctx::spawn(move || {
             let begun = Instant::now();
-            let offered = Offered {
-                run: if quiet { qbix_core::api::run_build(&server, frame::VERSION) } else { None },
-                installed: installed.or_else(|| qbix_core::api::latest_build(&server)),
+            let offered = if qbix_core::api::SYSTEM.is_some() && system::build() > 0 {
+                // The desktop's program, which takes this one's place; the page to download it from where it cannot.
+                let program = qbix_core::api::program_build(&server);
+                Offered { run: program.filter(|_| quiet), installed: program.filter(|_| !quiet) }
+            } else {
+                Offered {
+                    run: if quiet { qbix_core::api::run_build(&server, frame::VERSION) } else { None },
+                    installed: installed.or_else(|| qbix_core::api::latest_build(&server)),
+                }
             };
             std::thread::sleep(least.saturating_sub(begun.elapsed()));
             offered
@@ -1206,9 +1226,10 @@ impl App {
 
     /// Says that a newer build is served, and how much of it is here: where it was asked for, or wherever one is.
     fn offer(&mut self, build: u64, asked: bool) {
-        self.ctx.update = Some(ctx::Update { build, here: system::downloaded(build) });
+        let update = ctx::Update { build, here: system::downloaded(build) };
+        self.ctx.update = Some(update);
         if asked && self.section == Section::Settings { return }
-        self.ctx.toast_with(qbix_core::t("A new version is available"), ToastAction::Update);
+        self.ctx.toast_with(qbix_core::t(update.told()), ToastAction::Update);
     }
 
     /// Downloads the build offered if it is not here, and shows it to the system's installer.

@@ -268,17 +268,22 @@ impl Page {
             kit::rows(ui, |ui| {
                 kit::line(t("Licences")).sub("Onest, Noto Emoji (OFL) · Lucide (ISC)").show(ui);
                 let (number, build) = (env!("CARGO_PKG_VERSION"), crate::system::build());
+                // A served build says when it was made: what tells two of them apart.
+                let made = || format!("{number} · {}", qbix_core::date::with_time(build as i64 * 60_000));
                 if !ctx.served && ctx.update.is_none() {
-                    kit::line(t("Version")).value(number).show(ui);
+                    // One that a package brought is the system's to update.
+                    if build > 0 { kit::line(t("Version")).sub(t("Updated with your system")).value(made()).show(ui) } else { kit::line(t("Version")).value(number).show(ui) };
                     return;
                 }
                 let said = match (ctx.update, ctx.search) {
-                    (Some(u), _) => u.coming().map_or_else(|| t("A new version is available"), |coming| format!("{} {coming} %", t("Downloading the update…"))),
+                    (Some(u), _) => u.coming().map_or_else(|| t(u.told()), |coming| format!("{} {coming} %", t("Downloading the update…"))),
                     (_, Search::Newest) => t("You have the latest version"),
                     (_, Search::Lost) => t("The site does not answer, try again"),
-                    (_, Search::Failed) => t("The update could not be installed"),
-                    // A served build says when it was made: what tells two of them apart.
-                    _ => format!("{number} · {}", qbix_core::date::with_time(build as i64 * 60_000)),
+                    (_, Search::Failed) => match crate::system::locked() {
+                        Some(folder) => format!("{} {}", t("Qbix may not write in its folder. Allow it to, then try again:"), folder.display()),
+                        None => t("The update could not be installed"),
+                    },
+                    _ => made(),
                 };
                 stacked(ui, t("Version"), Some(said), |ui| {
                     let whole = |b: crate::press::Press, ui: &mut Ui| b.width(W::Fill).show(ui).clicked();
@@ -371,7 +376,7 @@ fn field_row(ui: &mut Ui, placeholder: &str, value: String, button: String, read
 
 /// Writes every solve to the Downloads folder (the data folder where there is none).
 fn export(store: &Store, name: &str, kind: &str) -> Result<String, String> {
-    let dir = std::env::var_os("XDG_DOWNLOAD_DIR").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("Downloads"))).filter(|d| d.is_dir()).unwrap_or_else(qbix_core::store::default_dir);
+    let dir = std::env::var_os("XDG_DOWNLOAD_DIR").map(std::path::PathBuf::from).or_else(|| std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| std::path::Path::new(&h).join("Downloads"))).filter(|d| d.is_dir()).unwrap_or_else(qbix_core::store::default_dir);
     let day = qbix_core::date::iso(qbix_core::store::now_ms() as i64)[..10].to_string();
     let path = dir.join(format!("qbix-{}-{day}.{kind}", name.to_lowercase()));
     let text = if kind == "json" {

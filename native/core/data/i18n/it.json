@@ -390,7 +390,6 @@
  "{0} cubes, {0} scrambles": "{0} cubi, {0} scramble",
  "{0} day": "{0} giorno",
  "{0} day practised": "{0} giorno di pratica",
- "{0} days": "{0} giorni",
  "{0} days practised": "{0} giorni di pratica",
  "{0} faster than your record": "{0} più veloce del tuo record",
  "{0} friend": "{0} amico",
@@ -577,7 +576,6 @@
  "New personal best": "Nuovo record personale",
  "White on the bottom, green in front": "Bianco sotto, verde davanti",
  "A new streak starts today": "Oggi inizia una nuova serie",
- "Sky": "Cielo",
  "Aubergine": "Melanzana",
  "Fir": "Abete",
  "Five solves make your level.": "Cinque solve danno il tuo livello.",
@@ -752,8 +750,11 @@
  "No browser could be opened": "Non è stato possibile aprire un browser",
  "Copy the link, open it in your browser, then come back here.": "Copia il link, aprilo nel browser, poi torna qui.",
  "The video shows {0}": "Il video mostra {0}",
- "Ember": "Brace",
  "Look for an update": "Cerca aggiornamenti",
  "You have the latest version": "Hai l’ultima versione",
- "The site does not answer, try again": "Il sito non risponde, riprova"
+ "The site does not answer, try again": "Il sito non risponde, riprova",
+ "The new version is ready": "La nuova versione è pronta",
+ "Restart Qbix": "Riavvia Qbix",
+ "Qbix may not write in its folder. Allow it to, then try again:": "Qbix non può scrivere nella sua cartella. Dagli il permesso, poi riprova:",
+ "Updated with your system": "Si aggiorna con il tuo sistema"
 }
