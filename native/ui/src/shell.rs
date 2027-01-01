@@ -616,7 +616,8 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
     fill(ui.painter(), window, 0.0, fade(Color::BLACK, 0.45 * o.min(1.0) * (1.0 - by / pane.height()).max(0.0)));
     let pane = pane.translate(vec2(0.0, by));
     draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
-    let inner = Rect::from_min_max(pane.min + vec2(20.0, 12.0), pane.max - vec2(20.0, (bars(ui).1 + 10.0).max(28.0) + 2.0 * FOOT));
+    // What it shows ends right over the system's bar, no further from the screen's foot than from its sides where there is none.
+    let inner = Rect::from_min_max(pane.min + vec2(20.0, 12.0), pane.max - vec2(20.0, bars(ui).1.max(20.0) + FOOT));
     let ctx = ui.ctx().clone();
     kit::modal(&ctx, || {
         // As wide as the pane: a band in it reaches its sides.
