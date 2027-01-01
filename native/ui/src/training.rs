@@ -1740,8 +1740,8 @@ impl Page {
     fn rest(&self, ctx: &Ctx, module: Option<&str>) -> f32 {
         let phone = ctx.phone;
         // What is left under what lies there, as the shell leaves it: past the system's bar.
-        let foot = if phone { (ctx.foot + 8.0).max(20.0) } else { 24.0 + ctx.foot };
-        if self.recap { return if phone { 50.0 + 20.0 + foot } else { Self::ended_rest(ctx) } }
+        let foot = block::foot() + block::pad();
+        if self.recap { return if phone { 50.0 + block::pad() + foot } else { Self::ended_rest(ctx) } }
         if self.whole(ctx) { return foot + self.whole_rest(ctx) }
         if self.timed(ctx, module) {
             let alone = module == Some("learn") && routine::today(&ctx.store).learn < routine::LEARN_ALONE;
@@ -1758,7 +1758,7 @@ impl Page {
             return if phone { foot + self.foot(ctx) + 40.0 + self.digits(ctx) * 0.74 + 30.0 + words } else { foot + self.foot(ctx) + 26.0 + self.digits(ctx) * 0.74 + 30.0 + if self.acts(ctx) == Kind::Steps { words } else if Self::narrow(ctx) && self.acts(ctx) != Kind::Average { 60.0 } else { 0.0 } };
         }
         match (self.acts(ctx), module) {
-            (Kind::Blind, _) => foot + 56.0 + 22.0 + if !self.revealed { 0.0 } else if Self::low(ctx) { 88.0 } else { 196.0 },
+            (Kind::Blind, _) => foot + 56.0 + if !self.revealed { block::pad() } else if Self::low(ctx) { 110.0 } else { 218.0 },
             // Planned: what is asked, its solutions, found or not.
             _ if module == Some("cross") || self.planned(ctx) => foot + 56.0 + 10.0 + 32.0 + 58.0 + if self.answered(ctx) && !Self::beside(ctx) { self.listed() } else { 0.0 },
             _ => foot + self.digits(ctx) * 0.74 + 30.0 + 16.0,
@@ -2651,7 +2651,7 @@ impl Page {
     fn ending(ui: &mut Ui, id: &str, buttons: Vec<(String, Look, Msg)>, out: &mut Vec<Msg>, tells: impl FnOnce(&mut Ui)) {
         let room = kit::rest(ui);
         // The buttons lie on the page's colour, what is told stops over it.
-        kit::place(ui, room, Align::Min, |ui| kit::with_foot(ui, (id, "foot"), 34.0, out, |ui, out| lying(ui, |ui| kit::row(ui, 8.0, |ui| {
+        kit::place(ui, room, Align::Min, |ui| kit::with_foot(ui, (id, "foot"), block::pad() + 10.0, out, |ui, out| lying(ui, |ui| kit::row(ui, 8.0, |ui| {
             let w = (ui.available_width() - 8.0 * (buttons.len() - 1) as f32) / buttons.len() as f32;
             for (name, look, m) in buttons {
                 if kit::button(look, None, name, false).width(W::Fixed(w)).height(50.0).show(ui).clicked() { out.push(m) }

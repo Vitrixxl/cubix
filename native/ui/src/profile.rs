@@ -589,7 +589,7 @@ impl Page {
         // Going on under the controls, the last one fills their round corner.
         let (seen, end) = (ui.clip_rect().bottom(), places.at(last as f32));
         if rect.bottom() >= seen && rect.bottom() - tall_of(last as f32) < seen {
-            crate::block::painter(ui).rect_filled(egui::Rect::from_min_max(pos2(end.0, seen - 1.0), pos2(end.1, seen + 60.0)), 0.0, shade_of(1.0));
+            crate::block::painter(ui).rect_filled(egui::Rect::from_min_max(pos2(end.0, seen - 1.0), pos2(end.1, seen + 42.0)), 0.0, shade_of(1.0));
         }
         // Whose record is told: a ball on its step.
         let x = kit::glide(ui.ctx(), id.with("x"), at as f32, Some(at as f32), |v| Spring::with(v, 300.0, 0.7));

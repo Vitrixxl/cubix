@@ -37,6 +37,8 @@ pub enum Msg {
     Back,
     Forward,
     Restart,
+    /// Every case's algorithms the other way, which makes the case; or as they are.
+    Inverse,
     /// The player stopped after this many moves (a move of the written algorithm pressed).
     Seek(usize),
     Speed,
@@ -498,13 +500,16 @@ impl Page {
         self.load_player(ctx);
     }
 
-    fn player_of(c: &Case, alg: &str) -> Option<Player> { Some(Player::new(c.size()?, &c.setup, alg, crate::cube3d::Mask::for_stage(&c.stage))) }
+    fn player_of(ctx: &Ctx, c: &Case, alg: &str) -> Option<Player> {
+        let p = Player::new(c.size()?, &c.setup, alg, crate::cube3d::Mask::for_stage(&c.stage));
+        Some(if inverse(ctx) { p.undone() } else { p })
+    }
 
     fn load_player(&mut self, ctx: &Ctx) {
         (self.goal, self.back, self.next, self.play_next) = (None, None, None, false);
         let case = self.case.as_deref().and_then(|id| catalog().case(id));
         self.alg = case.and_then(|c| chosen(ctx, c)).unwrap_or_default();
-        self.player = case.and_then(|c| Self::player_of(c, &self.alg));
+        self.player = case.and_then(|c| Self::player_of(ctx, c, &self.alg));
         if let Some(p) = &mut self.player { p.speed = self.speed }
     }
 
@@ -513,7 +518,7 @@ impl Page {
         let Some(c) = self.case.as_deref().and_then(|id| catalog().case(id)) else { return };
         let alg = chosen(ctx, c).unwrap_or_default();
         if alg == self.alg { return }
-        self.next = Self::player_of(c, &alg).map(|p| p.moves);
+        self.next = Self::player_of(ctx, c, &alg).map(|p| p.moves);
         self.alg = alg;
         self.play_next = false;
         self.go(0);
@@ -676,6 +681,12 @@ impl Page {
                 ctx.store.set_learned(&id, true, algs);
                 ctx.changed();
                 self.follow(ctx);
+            }
+            Msg::Inverse => {
+                let on = if inverse(ctx) { "off" } else { "on" };
+                ctx.store.settings.set_pref("algs.inverse", on);
+                ctx.changed();
+                self.load_player(ctx);
             }
             Msg::Play => {
                 let (at, all) = self.done().unwrap_or_default();
@@ -1436,15 +1447,22 @@ impl Page {
         // The algorithm in full, its moves wrapping: the one just played on the accent, those before it muted.
         // Its video at the end of its line, or the case's, which says what it shows.
         let video = c.video(&current);
-        let mut watch = |ui: &mut Ui| if let Some(url) = video.and_then(|a| a.youtube.as_deref()) && kit::button(Look::Soft, Some(icon::YOUTUBE), t("Video"), true).height(if ctx.phone { 40.0 } else { 32.0 }).show(ui).clicked() { crate::system::open_url(url); };
+        let (h, back, flipped) = (if ctx.phone { 40.0 } else { 32.0 }, inverse(ctx), std::cell::Cell::new(false));
+        let mut watch = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if let Some(url) = video.and_then(|a| a.youtube.as_deref()) && kit::button(Look::Soft, Some(icon::YOUTUBE), t("Video"), true).height(h).show(ui).clicked() { crate::system::open_url(url); }
+            let words = vec![Bit::Text(t("Inverse"), 13.0, 600, on_chosen(back, ink()))];
+            if press(Look::Chip { on: back }, words).height(h).padding(12.0, 0.0).id("alg-inverse").show(ui).clicked() { flipped.set(true) }
+        };
         kit::sec(ui, t("Algorithm"), Some(&mut watch), |ui| {
             // As it is written, its brackets kept: the move being played on the accent, those before it muted.
-            let written = c.algorithms.iter().find(|a| a.executable() == current).map_or_else(|| qbix_core::alg::triggers(&current), |a| a.display());
+            let written = if back { undone(&current) } else { c.algorithms.iter().find(|a| a.executable() == current).map_or_else(|| qbix_core::alg::triggers(&current), |a| a.display()) };
             self.written_view(ui, egui::Id::unique(("case-alg", &c.id)), written, out);
             if let Some(p) = &c.probability { kit::small(ui, tf("Probability {0}", &[p])); }
             if let Some(other) = video.filter(|a| a.executable() != current) { kit::small(ui, tf("The video shows {0}", &[&other.display()])); }
             if let Some(n) = &c.notes { kit::small(ui, t(n)); }
         });
+        if flipped.get() { out.push(Msg::Inverse) }
     }
 
     /// An algorithm as it is written, large, followed as the cube makes it.
@@ -1507,7 +1525,7 @@ impl Page {
                         // As wide whether it is the main one or can be: the words beside it stay where they are.
                         let (main, make, phone) = (t("Main"), t("Make main"), kit::phone());
                         let (w, h) = (width_of(ui, make.clone(), 13.0) + 24.0, if phone { 40.0 } else { 32.0 });
-                        kit::alg_line(a.display()).sub(meta.join(" · ")).right(|ui| {
+                        kit::alg_line(if inverse(ctx) { undone(&a.executable()) } else { a.display() }).sub(meta.join(" · ")).right(|ui| {
                             // Its video, said where there is room for it.
                             if let Some(url) = &a.youtube {
                                 let watch = if phone { press(Look::Soft, vec![Bit::Icon(icon::YOUTUBE, 18.0, ink2())]).padding(0.0, 0.0).width(W::Fixed(h + 6.0)) } else { kit::button(Look::Soft, Some(icon::YOUTUBE), t("Video"), true) };
@@ -1532,6 +1550,12 @@ impl Page {
         }
     }
 }
+
+/// Whether the cases' algorithms are shown the other way: from the solved cube to the case.
+fn inverse(ctx: &Ctx) -> bool { ctx.store.settings.pref("algs.inverse") == Some("on") }
+
+/// An algorithm undone, in the pieces it is learned in.
+fn undone(alg: &str) -> String { qbix_core::alg::triggers(&qbix_core::alg::invert(alg)) }
 
 /// Which of the things to know of a step are, from the setting they are kept in.
 fn known(ctx: &Ctx, key: &str) -> Vec<usize> { ctx.store.settings.pref(key).unwrap_or_default().split(' ').filter_map(|i| i.parse().ok()).collect() }

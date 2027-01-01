@@ -175,6 +175,13 @@ impl Player {
         Self { start, moves, at: 0, progress: 0.0, playing: false, speed: 1.0, mask, about, scheme: cube3d::CASE, yaw: Spring::smooth(view.yaw), pitch: Spring::smooth(view.pitch) }
     }
 
+    /// The same the other way: from the cube as the algorithm leaves it, its moves undone one by one, back to the case.
+    pub fn undone(mut self) -> Self {
+        for m in &self.moves { self.start.apply(m); }
+        self.moves = self.moves.iter().rev().map(|m| alg::invert_token(m)).collect();
+        self
+    }
+
     pub fn play(&mut self) {
         if self.at >= self.moves.len() {
             self.at = 0;
@@ -299,4 +306,21 @@ pub fn controls(ui: &mut Ui, plays: bool, speed: f32) -> Option<Control> {
         if kit::button(Look::Soft, None, format!("{speed}×"), true).padding(10.0, 0.0).width(W::Fixed(speeds)).height(if kit::phone() { 44.0 } else { 32.0 }).show(ui).clicked() { asked.set(Some(Control::Speed)) }
     });
     asked.get()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The other way, every case's algorithm leads from the cube it solves back to the case, as its picture shows it.
+    #[test]
+    fn an_algorithm_undone_makes_its_case() {
+        for id in ["PLL T", "OLL 21", "F2L 1"] {
+            let c = qbix_core::catalog::catalog().case(id).unwrap();
+            let made = || Player::new(3, &c.setup, &c.algorithms[0].executable(), Mask::for_stage(&c.stage));
+            let (case, back) = (made(), made().undone());
+            let after = |p: &Player| { let mut cube = p.start.clone(); for m in &p.moves { cube.apply(m); } cube };
+            assert!(after(&back).same_up_to_turning(&case.start) && back.start.same_up_to_turning(&after(&case)) && !back.start.same_up_to_turning(&case.start) && back.moves.len() == case.moves.len(), "{id}");
+        }
+    }
 }

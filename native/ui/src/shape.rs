@@ -112,7 +112,10 @@ impl Row {
         let rect = Rect::from_min_max(pos2(left, top), pos2(right, bottom.max(top)));
         if melts > 0.0 && free <= 0.0 {
             // Down over the corner of what it stands on.
-            let under = if right >= self.to - 1.0 { 60.0 } else { 1.0 };
+            let under = if right >= self.to - 1.0 {
+                let (body, r) = crate::block::body(painter.ctx().viewport_rect(), floor);
+                (r + 2.0).min(body.height() - r).max(1.0)
+            } else { 1.0 };
             melted(painter, Rect::from_min_max(rect.min, pos2(right, floor + under)), floor, joined, colour);
         } else {
             let r = (rect.width() / 2.0).min(64.0).min(rect.height() / 2.0);

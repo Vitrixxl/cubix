@@ -981,7 +981,7 @@ pub fn shore<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let (rect, seen) = (inner.response.rect.shrink2(vec2(crate::block::float(), 0.0)), ui.clip_rect());
     ui.painter().set(ground, egui::epaint::RectShape::filled(rect, crate::surface::radius(if phone() { 36.0 } else { 56.0 }), shade_of(1.0)));
     // Going on under the controls, it is one with their colour: nothing shows between the two, whose corners are filled.
-    let past = (rect.bottom() - seen.bottom()).clamp(0.0, 30.0);
+    let past = (rect.bottom() - seen.bottom()).clamp(0.0, 42.0);
     if past > 0.0 && rect.top() < seen.bottom() {
         let foot = Rect::from_min_max(egui::pos2(rect.left(), seen.bottom() - 1.0), egui::pos2(rect.right(), seen.bottom() + past));
         crate::block::painter(ui).rect_filled(foot, 0.0, shade_of(1.0));

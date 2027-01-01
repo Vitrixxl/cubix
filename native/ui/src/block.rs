@@ -32,13 +32,33 @@ impl Block {
     pub fn tall(height: f32) -> Self { Self { height: Some(height), ..Self::default() } }
 }
 
-/// How far from the window's sides, and from its foot, what stands there floats.
-pub fn float() -> f32 { if crate::kit::phone() { 8.0 } else { 14.0 } }
+/// How what stands at the window's foot floats: how far from its sides, how far from its foot, over the system's bar; and
+/// the room in it around what is pressed there, the same under it, over it and (to what a page's margin leaves) beside it.
+#[derive(Clone, Copy)]
+struct Float {
+    side: f32,
+    foot: f32,
+    pad: f32,
+}
+
+thread_local! {
+    static FLOAT: Cell<Float> = const { Cell::new(Float { side: 14.0, foot: 14.0, pad: 22.0 }) };
+}
+
+/// Says what window this frame is of: a phone's, or a wide one that may have little height; `bar`, what the system covers of
+/// its foot.
+pub fn set_float(phone: bool, height: f32, bar: f32) {
+    FLOAT.set(if phone { Float { side: 8.0, foot: bar.max(8.0), pad: 12.0 } } else if height < 480.0 { Float { side: 8.0, foot: bar + 8.0, pad: 10.0 } } else { Float { side: 14.0, foot: bar + 14.0, pad: 22.0 } });
+}
+
+pub fn float() -> f32 { FLOAT.get().side }
+pub fn foot() -> f32 { FLOAT.get().foot }
+pub fn pad() -> f32 { FLOAT.get().pad }
 
 /// What it covers, its edge at `edge`, and how round it is: it floats, less and less as it comes to fill the window.
 pub fn body(window: Rect, edge: f32) -> (Rect, f32) {
-    let off = float() * ((edge - window.top()) / 60.0).clamp(0.0, 1.0);
-    let at = Rect::from_min_max(pos2(window.left() + off, edge), window.max - vec2(off, off));
+    let k = ((edge - window.top()) / 60.0).clamp(0.0, 1.0);
+    let at = Rect::from_min_max(pos2(window.left() + float() * k, edge), window.max - vec2(float(), foot()) * k);
     (at, corner(window, edge).min(at.height() / 2.0).max(0.0))
 }
 

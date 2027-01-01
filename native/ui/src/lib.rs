@@ -488,7 +488,8 @@ impl App {
         self.follow(ui);
         self.subscriptions();
         let now = qbix_core::clock::now();
-        self.ctx.foot = system::bars(ui.ctx())[3];
+        let (whole, safe) = (ui.ctx().viewport_rect(), ui.ctx().content_rect());
+        block::set_float(self.ctx.phone, whole.height(), if system::android() { system::bars(ui.ctx())[3] } else { (whole.bottom() - safe.bottom()).max(0.0) });
         let size = ui.max_rect().size();
         if size != self.size {
             // A menu lies where the window it was opened in had room for it: another may not show it at all.

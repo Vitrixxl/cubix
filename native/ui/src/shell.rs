@@ -108,11 +108,11 @@ fn afloat<R>(ui: &mut Ui, rect: Rect, clip: Rect, f: impl FnOnce(&mut Ui) -> R) 
 /// line), a phone-sized window's margins.
 fn bars(ui: &Ui) -> (f32, f32) {
     if crate::system::android() {
-        let [_, top, _, foot] = crate::system::bars(ui.ctx());
-        return ((top + 8.0).max(40.0), if foot > 0.0 { foot + 8.0 } else { 18.0 })
+        let [_, top, ..] = crate::system::bars(ui.ctx());
+        return ((top + 8.0).max(40.0), block::foot() + block::pad())
     }
     let (whole, safe) = (ui.ctx().viewport_rect(), ui.ctx().content_rect());
-    ((safe.top() - whole.top()).max(0.0) + 12.0, (whole.bottom() - safe.bottom()).max(0.0) + 16.0)
+    ((safe.top() - whole.top()).max(0.0) + 12.0, block::foot() + block::pad())
 }
 
 /// A wide window but for what Android's bars cover of it, on any of its sides: what is pressed keeps its margins from the
@@ -145,10 +145,10 @@ fn lay(window: Rect, phone: bool, bottom: f32, start: bool, row: bool) -> Lay {
     let across = |top: f32, bottom: f32| Rect::from_min_max(pos2(window.left() + side, top), pos2(window.right() - side, bottom));
     if !phone {
         let low = low(window);
-        let nav = across(window.bottom() - 44.0, window.bottom()).translate(vec2(0.0, if low { -10.0 } else { -18.0 }));
+        let nav = across(window.bottom() - 44.0, window.bottom()).translate(vec2(0.0, -block::float() - block::pad()));
         let gap = if low { 8.0 } else { 12.0 };
         let start = start.then(|| across(nav.top() - gap - if low { 46.0 } else { 54.0 }, nav.top() - gap));
-        return Lay { nav, row: None, start, floor: start.map_or(nav.top() - if low { 8.0 } else { 14.0 }, |s| s.top() - if low { 10.0 } else { 16.0 }) };
+        return Lay { nav, row: None, start, floor: start.map_or(nav.top(), |s| s.top()) - block::pad() };
     }
     let mut y = window.bottom() - bottom;
     let mut take = |h: f32, gap: f32| {
@@ -159,7 +159,7 @@ fn lay(window: Rect, phone: bool, bottom: f32, start: bool, row: bool) -> Lay {
     let nav = take(48.0, 12.0);
     let row = row.then(|| take(44.0, 10.0));
     let start = start.then(|| take(54.0, 10.0));
-    Lay { nav, row, start, floor: y - if start.is_some() { 8.0 } else { 4.0 } }
+    Lay { nav, row, start, floor: start.or(row).unwrap_or(nav).top() - block::pad() }
 }
 
 /// How large a phone's page says its title.
@@ -201,7 +201,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     if solo {
         stand.draw(ui.painter(), window, &block, 0.0, turn.fresh());
         block::set_start_room(ui, None);
-        let (top, bottom, sides) = if !phone { (if low(window) { 12.0 } else { 30.0 }, 24.0, 40.0) } else if crate::system::android() { (bars(ui).0, bars(ui).1.max(20.0), 20.0) } else { (12.0, 16.0, 20.0) };
+        let (top, bottom, sides) = if !phone { (if low(window) { 12.0 } else { 30.0 }, block::float() + block::pad(), 40.0) } else if crate::system::android() { (bars(ui).0, bars(ui).1, 20.0) } else { (12.0, bars(ui).1, 20.0) };
         let room = if phone { window } else { clear(ui, window) };
         let rect = Rect::from_min_max(room.min + vec2(sides, top), room.max - vec2(sides, bottom));
         show(ui, rect, out);
@@ -575,9 +575,6 @@ fn drawer_head<M: Clone>(ui: &mut Ui, pane: &str, title: String, sub: Option<Str
 /// A drawer's dialog, as wide as it is (on the desktop), or wider for what is seen better large.
 const DRAWER: f32 = 540.0;
 const DRAWER_WIDE: f32 = 760.0;
-/// How far under the screen a phone's sheet ends: it floats over its foot, and as far from its sides.
-const FOOT: f32 = -8.0;
-
 /// A page's drawer on the desktop: a dialog over the page, its title and the way back at its top, what it shows under
 /// them; it comes in from 0.8 of its size, transparent, and leaves the same way, as every dialog does.
 fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32, out: &mut Vec<M>) {
@@ -609,8 +606,9 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
     if o <= 0.002 { return }
     if o > 0.5 { SHEET.set(true) }
     // It floats, as far from the screen's sides as from its foot.
-    let top = window.top() + window.height() / 8.0 + FOOT + window.height() * 0.9 * (1.0 - o);
-    let pane = Rect::from_min_max(pos2(window.left() - FOOT, top), pos2(window.right() + FOOT, window.bottom() + FOOT));
+    let (side, foot) = (block::float(), block::foot());
+    let top = window.top() + window.height() / 8.0 + window.height() * 0.9 * (1.0 - o);
+    let pane = Rect::from_min_max(pos2(window.left() + side, top), pos2(window.right() - side, window.bottom() - foot));
     let veil = ui.interact(window, egui::Id::unique("sheet-scrim"), Sense::click()).clicked();
     let (by, shut) = pull(ui, egui::Id::unique("sheet-pane"), pane);
     if veil || shut { out.push(d.close.clone()) }
@@ -618,7 +616,7 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
     let pane = pane.translate(vec2(0.0, by));
     draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
     // What it shows ends right over the system's bar, no further from the screen's foot than from its sides where there is none.
-    let inner = Rect::from_min_max(pane.min + vec2(20.0 + FOOT, 12.0), pane.max - vec2(20.0 + FOOT, bars(ui).1.max(20.0) + FOOT));
+    let inner = Rect::from_min_max(pane.min + vec2(block::pad(), 12.0), pane.max - vec2(block::pad(), block::pad()));
     let ctx = ui.ctx().clone();
     kit::modal(&ctx, || {
         // As wide as the pane: a band in it reaches its sides.
@@ -768,16 +766,16 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
         let id = spot("menu");
         let veil = ui.interact(window, id.with("scrim"), Sense::click()).clicked();
         if m > 0.5 { SHEET.set(true) }
-        let foot = if crate::system::android() { bars(ui).1.max(20.0) } else { 16.0 } + FOOT;
+        let (side, under, foot) = (block::float(), block::foot(), block::pad());
         // Measured first: it rises from under the screen, whole, and leaves the same way.
-        let (measured, most) = (grown(ui, id, Vec2::INFINITY).y, window.height() * 0.875 + FOOT);
+        let (measured, most) = (grown(ui, id, Vec2::INFINITY).y, window.height() * 0.875 - under);
         let h = measured.min(most);
         // Closed, it is under the screen with its shadow: neither is there one frame and gone the next.
-        let y = window.bottom() + FOOT + bottom_surface().blur * (1.0 - m) - h * m;
-        let (by, shut) = pull(ui, id.with("pane"), Rect::from_min_max(pos2(window.left() - FOOT, y), pos2(window.right() + FOOT, y + h)));
+        let y = window.bottom() - under + under * (1.0 - m) + bottom_surface().blur * (1.0 - m) - h * m;
+        let (by, shut) = pull(ui, id.with("pane"), Rect::from_min_max(pos2(window.left() + side, y), pos2(window.right() - side, y + h)));
         if veil || shut { out.push(close) }
         fill(ui.painter(), window, 0.0, fade(Color::BLACK, 0.45 * m * (1.0 - by / h).max(0.0)));
-        let pane = Rect::from_min_max(pos2(window.left() - FOOT, y + by), pos2(window.right() + FOOT, y + by + h));
+        let pane = Rect::from_min_max(pos2(window.left() + side, y + by), pos2(window.right() - side, y + by + h));
         draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
         let inner = Rect::from_min_max(pane.min + vec2(12.0, 12.0), pos2(pane.right() - 12.0, pane.bottom() - foot));
         let ctx = ui.ctx().clone();
