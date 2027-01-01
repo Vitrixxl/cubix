@@ -1047,7 +1047,7 @@ impl Page {
         // No room for them under a long scramble.
         if room.height() < 84.0 || (list.is_empty() && row.is_empty()) { return None }
         // From the page's margin to the window's side, where the last one stands.
-        let places = Row::new(room.left(), room.right() + kit::margin(), n);
+        let places = Row::new(room.left(), room.right() + kit::margin() - crate::block::float(), n);
         let (lo, hi) = list.iter().filter_map(|s| s.value()).fold((f64::MAX, 0.0f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
         // How they compare: a fifth between the fastest and the slowest fills the room, less keeps them close.
         let hi = hi.max(lo * 1.2);

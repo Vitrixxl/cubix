@@ -32,6 +32,16 @@ impl Block {
     pub fn tall(height: f32) -> Self { Self { height: Some(height), ..Self::default() } }
 }
 
+/// How far from the window's sides, and from its foot, what stands there floats.
+pub fn float() -> f32 { if crate::kit::phone() { 8.0 } else { 14.0 } }
+
+/// What it covers, its edge at `edge`, and how round it is: it floats, less and less as it comes to fill the window.
+pub fn body(window: Rect, edge: f32) -> (Rect, f32) {
+    let off = float() * ((edge - window.top()) / 60.0).clamp(0.0, 1.0);
+    let at = Rect::from_min_max(pos2(window.left() + off, edge), window.max - vec2(off, off));
+    (at, corner(window, edge).min(at.height() / 2.0).max(0.0))
+}
+
 /// How round its two top corners are, its edge at `edge`: less where it is low, and none once it fills the window.
 pub fn corner(window: Rect, edge: f32) -> f32 {
     let r: f32 = if window.width() < 700.0 { 36.0 } else { 56.0 };
@@ -76,9 +86,10 @@ impl Standing {
         let edge = window.bottom() - top;
         EDGE.set(edge);
         if top <= -4.0 + 0.5 { return }
-        let (c, r) = (shade_of(tone), corner(window, edge));
-        painter.rect_filled(Rect::from_min_max(pos2(window.left(), edge), window.max + vec2(0.0, 2.0)), crate::shape::corners(r, 0.0), c);
-        if hill > 0.5 { crate::shape::hill(painter, Rect::from_min_max(pos2(window.left(), edge - hill), pos2(window.left() + window.width() * block.hill.1, edge)), c) }
+        let (c, (at, r)) = (shade_of(tone), body(window, edge));
+        if at.height() <= 0.0 { return }
+        painter.rect_filled(at, crate::surface::radius(r), c);
+        if hill > 0.5 { crate::shape::hill(painter, Rect::from_min_max(pos2(at.left(), edge - hill), pos2(window.left() + window.width() * block.hill.1, edge)), c) }
     }
 }
 

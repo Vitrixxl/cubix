@@ -572,7 +572,7 @@ impl Page {
         let n = climb.len();
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), high), egui::Sense::click());
         // From the page's margin to the window's side, where the last one stands.
-        let places = Row::new(rect.left() + kit::margin(), rect.right(), n);
+        let places = Row::new(rect.left() + kit::margin(), rect.right() - crate::block::float(), n);
         let of = |i: usize| { let (a, b) = places.at(i as f32); (a + b) / 2.0 };
         // The lowest has room for its two lines.
         let low = (62.0 / (high - 34.0)).max(0.3);

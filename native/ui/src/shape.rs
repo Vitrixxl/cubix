@@ -17,12 +17,6 @@ pub fn corners(top: f32, bottom: f32) -> CornerRadius {
 /// A pebble: `rect` with the corners its size asks for.
 pub fn pebble(painter: &Painter, rect: Rect, colour: Color) { crate::surface::fill(painter, rect, round(rect.height().min(rect.width())), colour) }
 
-/// The same, its corners of `r`, cut off by the window at its right.
-pub fn pebble_of(painter: &Painter, rect: Rect, r: f32, colour: Color) {
-    let q = r.min(rect.height() / 2.0) as u8;
-    painter.rect_filled(rect, CornerRadius { nw: q, sw: q, ne: 0, se: q }, colour);
-}
-
 /// Adds to a mesh what lies between two lines of points, `far` left out of the colour when `soft`.
 fn strip(mesh: &mut Mesh, near: &[Pos2], far: &[Pos2], colour: Color32, soft: bool) {
     let from = mesh.vertices.len() as u32;

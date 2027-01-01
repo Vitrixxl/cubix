@@ -408,7 +408,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
 
 /// What is under the controls from `top` down, while its colour changes: `tone` of the page's.
 fn strip(ui: &Ui, window: Rect, top: f32, tone: f32) {
-    ui.painter().rect_filled(Rect::from_min_max(pos2(window.left(), top), window.max + vec2(0.0, 2.0)), crate::shape::corners(block::corner(window, top), 0.0), shade_of(tone));
+    let (at, r) = block::body(window, top);
+    ui.painter().rect_filled(at, crate::surface::radius(r), shade_of(tone));
 }
 
 /// Draws controls whose middle is at `y`: on what the page stands on there, or on `tone` of its colour while it changes.
@@ -574,8 +575,8 @@ fn drawer_head<M: Clone>(ui: &mut Ui, pane: &str, title: String, sub: Option<Str
 /// A drawer's dialog, as wide as it is (on the desktop), or wider for what is seen better large.
 const DRAWER: f32 = 540.0;
 const DRAWER_WIDE: f32 = 760.0;
-/// How far a phone's sheet hangs under the screen: its bottom corners are never seen.
-const FOOT: f32 = 24.0;
+/// How far under the screen a phone's sheet ends: it floats over its foot, and as far from its sides.
+const FOOT: f32 = -8.0;
 
 /// A page's drawer on the desktop: a dialog over the page, its title and the way back at its top, what it shows under
 /// them; it comes in from 0.8 of its size, transparent, and leaves the same way, as every dialog does.
@@ -607,9 +608,9 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
     let o = open.clamp(0.0, 1.2);
     if o <= 0.002 { return }
     if o > 0.5 { SHEET.set(true) }
-    // Across the whole screen and against its bottom: only its top corners show, its foot hangs under the screen.
+    // It floats, as far from the screen's sides as from its foot.
     let top = window.top() + window.height() / 8.0 + FOOT + window.height() * 0.9 * (1.0 - o);
-    let pane = Rect::from_min_max(pos2(window.left(), top), pos2(window.right(), window.bottom() + FOOT));
+    let pane = Rect::from_min_max(pos2(window.left() - FOOT, top), pos2(window.right() + FOOT, window.bottom() + FOOT));
     let veil = ui.interact(window, egui::Id::unique("sheet-scrim"), Sense::click()).clicked();
     let (by, shut) = pull(ui, egui::Id::unique("sheet-pane"), pane);
     if veil || shut { out.push(d.close.clone()) }
@@ -617,7 +618,7 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
     let pane = pane.translate(vec2(0.0, by));
     draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
     // What it shows ends right over the system's bar, no further from the screen's foot than from its sides where there is none.
-    let inner = Rect::from_min_max(pane.min + vec2(20.0, 12.0), pane.max - vec2(20.0, bars(ui).1.max(20.0) + FOOT));
+    let inner = Rect::from_min_max(pane.min + vec2(20.0 + FOOT, 12.0), pane.max - vec2(20.0 + FOOT, bars(ui).1.max(20.0) + FOOT));
     let ctx = ui.ctx().clone();
     kit::modal(&ctx, || {
         // As wide as the pane: a band in it reaches its sides.
@@ -773,10 +774,10 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
         let h = measured.min(most);
         // Closed, it is under the screen with its shadow: neither is there one frame and gone the next.
         let y = window.bottom() + FOOT + bottom_surface().blur * (1.0 - m) - h * m;
-        let (by, shut) = pull(ui, id.with("pane"), Rect::from_min_max(pos2(window.left(), y), pos2(window.right(), y + h)));
+        let (by, shut) = pull(ui, id.with("pane"), Rect::from_min_max(pos2(window.left() - FOOT, y), pos2(window.right() + FOOT, y + h)));
         if veil || shut { out.push(close) }
         fill(ui.painter(), window, 0.0, fade(Color::BLACK, 0.45 * m * (1.0 - by / h).max(0.0)));
-        let pane = Rect::from_min_max(pos2(window.left(), y + by), pos2(window.right(), y + by + h));
+        let pane = Rect::from_min_max(pos2(window.left() - FOOT, y + by), pos2(window.right() + FOOT, y + by + h));
         draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
         let inner = Rect::from_min_max(pane.min + vec2(12.0, 12.0), pos2(pane.right() - 12.0, pane.bottom() - foot));
         let ctx = ui.ctx().clone();

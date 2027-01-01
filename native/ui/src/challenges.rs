@@ -942,12 +942,15 @@ impl Page {
         let (p, r, c) = (block::painter(ui), crate::shape::soft(), shade_of(TONES[2]));
         let from = window.left() + window.width() * self.border(ctx) + gap;
         let top = if ctx.phone { if up { high - 96.0 } else { high + gap } } else { high };
-        let body = Rect::from_min_max(pos2(from, top), pos2(window.right(), low));
-        crate::shape::pebble_of(&p, body, r, c);
+        // It floats, as one's own does.
+        let (side, off) = (window.right() - block::float(), block::float());
+        let body = Rect::from_min_max(pos2(from, top), pos2(side, low));
+        let q = r.min(body.height() / 2.0) as u8;
+        p.rect_filled(body, egui::CornerRadius { nw: q, sw: q, ne: if ctx.phone { q } else { 0 }, se: q }, c);
         if ctx.phone { return body }
         // Its way up, narrower: hollow where it widens.
-        let up = Rect::from_min_max(pos2(from + (window.right() - from) * 0.31, window.top()), pos2(window.right(), top + r + 1.0));
-        p.rect_filled(up, egui::CornerRadius { sw: 0, se: 0, ne: 0, nw: r as u8 }, c);
+        let up = Rect::from_min_max(pos2(from + (side - from) * 0.31, window.top() + off), pos2(side, top + r + 1.0));
+        p.rect_filled(up, egui::CornerRadius { sw: 0, se: 0, ne: r as u8, nw: r as u8 }, c);
         crate::shape::fillet(&p, pos2(up.left(), top), r, vec2(-1.0, -1.0), c);
         Rect::from_min_max(up.min, body.max)
     }
