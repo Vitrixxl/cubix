@@ -75,7 +75,7 @@ enum BleIn {
 const SETTLES: Duration = Duration::from_millis(600);
 
 /// How long after the site was asked for a newer build it is asked again.
-const ASK_AGAIN: Duration = Duration::from_secs(6 * 3600);
+const ASK_AGAIN: Duration = Duration::from_secs(600);
 
 /// The builds the site offers: the one this app's host runs in its place, and the one to install.
 #[derive(Clone, Copy, Debug)]
