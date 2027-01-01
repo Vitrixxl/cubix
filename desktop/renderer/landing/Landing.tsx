@@ -17,7 +17,7 @@ import { CaseCube } from "./CaseCube";
 import { HeroCube, useInView } from "./HeroCube";
 import { Ball, Letters, Spot, burst, call, clamp, put, reduced, useMoves, useScrub } from "./moves";
 import { LanguagePicker } from "./LanguagePicker";
-import { Action, Downloads, Get } from "./Downloads";
+import { Downloads, Get } from "./Downloads";
 import { Figures, TimerDemo } from "./TimerDemo";
 import { MIXES, SIDE_BY_SIDE, slice, theme, type Mix } from "./mixes";
 import { EVENTS } from "../../../src/shared/puzzles";
