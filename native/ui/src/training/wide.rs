@@ -3,6 +3,7 @@
 //! starts it. A phone, or a window too small
 //! for that, has them one under the other (`Page::config`).
 use super::*;
+use crate::flow::Flow;
 
 /// What stands on the page's colour: how much, large; what of; and what more there is to say of it.
 pub(super) struct Sum {
@@ -80,6 +81,53 @@ fn tile(ui: &mut Ui, at: Rect, id: &str, on: bool, name: String, sub: String, co
     if let Some(n) = count { bits.extend([Bit::Text(n, most, 600, on_chosen(on, ink3()))]) }
     joined(ui, egui::Id::unique(("tile", id)), at, on);
     press(Look::Chip { on }, bits).padding(pad, 0.0).id(("tile", id)).show_at(ui, at).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// Tiles of which one is chosen, the colour going from the one to the other as a liquid does (flow.rs).
+struct Pick(Flow);
+
+impl Pick {
+    fn of(ui: &mut Ui, id: &str, draw: impl FnOnce(&mut Ui, &Pick)) {
+        let pick = Pick(Flow::begin(ui, ("pick", id)));
+        draw(ui, &pick);
+        pick.0.end(ui);
+    }
+
+    /// One of them: its name, what it says, how many of it there are; whether it was pressed.
+    #[allow(clippy::too_many_arguments)]
+    fn tile(&self, ui: &mut Ui, at: Rect, id: &str, on: bool, name: String, sub: String, count: Option<String>) -> bool {
+        // Closer and smaller where a long word would not hold.
+        let (size, most, pad) = if at.width() < 190.0 { (14.0, 18.0, 12.0) } else { (16.0, 22.0, 18.0) };
+        let pad = crate::press::inset(at.width(), at.height().min(at.width()), pad);
+        let (pressed, words) = self.under(ui, at, id, on);
+        let write = |g: std::sync::Arc<egui::Galley>, at: egui::Pos2, off: Color, on: Color| words.write(ui.painter(), at, g, off, on);
+        let laid = |s: String, size: f32, weight: u16, wide: f32| crate::words::laid(ui.ctx(), &s, size, weight, crate::words::Fit::Wrap(wide));
+        let count = count.map(|n| laid(n, most, 600, f32::INFINITY));
+        let wide = at.width() - 2.0 * pad - count.as_ref().map_or(0.0, |n| n.size().x + 7.0);
+        let (name, sub) = (laid(name, size, 600, wide), (!sub.is_empty()).then(|| laid(sub, 13.0, 400, wide)));
+        let tall = name.size().y + sub.as_ref().map_or(0.0, |s| s.size().y + 2.0);
+        let (x, y, under) = (at.left() + pad, at.center().y - tall / 2.0, at.center().y + tall / 2.0);
+        write(name, pos2(x, y), ink(), on_acc());
+        if let Some(sub) = sub { let at = pos2(x, under - sub.size().y); write(sub, at, ink3(), acc_mute()) }
+        if let Some(n) = count { let at = pos2(at.right() - pad - n.size().x, at.center().y - n.size().y / 2.0); write(n, at, ink3(), on_acc()) }
+        pressed
+    }
+
+    /// One that is a figure alone, in its middle or at its left.
+    fn figure(&self, ui: &mut Ui, at: Rect, id: usize, on: bool, figure: String, left: bool) -> bool {
+        let (pressed, words) = self.under(ui, at, id, on);
+        let g = crate::words::laid(ui.ctx(), &figure, 26.0, 600, crate::words::Fit::Line);
+        let x = if left { at.left() + crate::press::inset(at.width(), at.height().min(at.width()), 18.0) } else { at.center().x - g.size().x / 2.0 };
+        let y = at.center().y - g.size().y / 2.0;
+        words.write(ui.painter(), pos2(x, y), g, ink3(), on_acc());
+        pressed
+    }
+
+    /// The tile under what is written: a little lighter under the pointer; whether it was pressed.
+    fn under(&self, ui: &mut Ui, at: Rect, id: impl std::hash::Hash + std::fmt::Debug, on: bool) -> (bool, crate::flow::Ink) {
+        let ink = self.0.tile(&id, at, on);
+        (press(Look::Tab { on: false }, vec![]).padding(0.0, 0.0).id((self.0.id(), id)).show_at(ui, at).on_hover_cursor(egui::CursorIcon::PointingHand).clicked(), ink)
+    }
 }
 
 /// A quantity, large, and the line it slides on.
@@ -225,10 +273,10 @@ impl Page {
         kit::sec(ui, t("Draw order"), None, |ui| {
             let orders = [("random", "Random"), ("least", "Least practised first"), ("slowest", "Slowest first"), ("due", "Due for review")];
             let known = orders.iter().any(|o| o.0 == order);
-            grid(ui, 4, 2, if tall || standing(ctx) { 56.0 } else { 44.0 }, |ui, i, r| {
+            Pick::of(ui, "order", |ui, pick| grid(ui, 4, 2, if tall || standing(ctx) { 56.0 } else { 44.0 }, |ui, i, r| {
                 let (id, name) = orders[i];
-                if tile(ui, r, id, order == id || (i == 0 && !known), t(name), String::new(), None) { out.push(Msg::Order(id.into())) }
-            });
+                if pick.tile(ui, r, id, order == id || (i == 0 && !known), t(name), String::new(), None) { out.push(Msg::Order(id.into())) }
+            }));
         });
         let (setup, solution, auf) = (Self::setup_shown(ctx), Self::solution_shown(ctx), ctx.store.settings.pref("training.auf") != Some("off"));
         let flip = |key: &'static str, on: bool| Msg::Set(key, if on { "off" } else { "on" }.into());
@@ -247,18 +295,17 @@ impl Page {
     /// The steps, by method, and how many moves the state asks for.
     fn steps_wide(&self, ui: &mut Ui, ctx: &Ctx, cols: usize, h: f32, out: &mut Vec<Msg>) {
         let (spec, _) = self.target(ctx);
-        for method in ["CFOP", "ZZ", "Roux", "Petrus"] {
+        Pick::of(ui, "steps", |ui, pick| for method in ["CFOP", "ZZ", "Roux", "Petrus"] {
             let specs: Vec<&steps::Spec> = steps::specs().iter().filter(|s| s.method == method).collect();
-            kit::sec(ui, method, None, |ui| grid(ui, specs.len(), cols, h, |ui, i, r| if tile(ui, r, specs[i].id, specs[i].id == spec.id, t(specs[i].label), String::new(), None) { out.push(Msg::Target(specs[i].id.to_string())) }));
-        }
+            kit::sec(ui, method, None, |ui| grid(ui, specs.len(), cols, h, |ui, i, r| if pick.tile(ui, r, specs[i].id, specs[i].id == spec.id, t(specs[i].label), String::new(), None) { out.push(Msg::Target(specs[i].id.to_string())) }));
+        });
     }
 
     fn moves_wide(&self, ui: &mut Ui, ctx: &Ctx, h: f32, out: &mut Vec<Msg>) {
         let (spec, n) = self.target(ctx);
-        fold(ui, "moves", spec.moves, |ui| if !spec.moves.is_empty() { kit::sec(ui, t("Exact number of moves"), None, |ui| grid(ui, spec.moves.len(), spec.moves.len(), h, |ui, i, r| {
-            let on = spec.moves[i] == n;
-            if press(Look::Chip { on }, vec![Bit::Text(spec.moves[i].to_string(), 26.0, 600, on_chosen(on, ink3()))]).id(("moves", i)).show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::Moves(spec.moves[i])) }
-        })) });
+        fold(ui, "moves", spec.moves, |ui| if !spec.moves.is_empty() { kit::sec(ui, t("Exact number of moves"), None, |ui| Pick::of(ui, "moves", |ui, pick| grid(ui, spec.moves.len(), spec.moves.len(), h, |ui, i, r| {
+            if pick.figure(ui, r, i, spec.moves[i] == n, spec.moves[i].to_string(), false) { out.push(Msg::Moves(spec.moves[i])) }
+        }))) });
     }
 
     pub(super) fn cases_wide(&self, ui: &mut Ui, ctx: &Ctx, start: (String, bool, Msg), out: &mut Vec<Msg>) {
@@ -282,18 +329,37 @@ impl Page {
         let room = Self::bench(ui, ctx, out, sum, start);
         let [a, b, c] = panes(ctx, room, [1.0, 1.0, 1.1], 0.5);
         kit::place(ui, a, Align::Min, |ui| Self::chosen_cases(ui, &choice, out));
-        kit::place(ui, b, Align::Min, |ui| kit::column(ui, 40.0, |ui| {
-            // Both times as large as the order under them lets them be.
-            Self::pace_wide(ui, ctx, ((b.height() - 295.0) / 2.6).min(b.height() * 0.16).clamp(36.0, 84.0), out);
-            Self::recog_order_wide(ui, ctx, out);
-        }));
+        // Both times as large as what is under them lets them be; in a low window, all of it in lines, as on a phone.
+        let gap = if b.height() < 620.0 { 28.0 } else { 40.0 };
+        let size = (b.height() - 360.0 - 3.0 * gap) / 2.0;
+        kit::place(ui, b, Align::Min, |ui| if size >= 30.0 {
+            kit::column(ui, gap, |ui| {
+                Self::pace_wide(ui, ctx, size.min(b.height() * 0.16).min(84.0), out);
+                Self::recog_check_wide(ui, ctx, out);
+                Self::recog_order_wide(ui, ctx, out);
+            })
+        } else {
+            tall_column(ui, "recognition-how", 18.0, |ui| {
+                Self::pace(ui, ctx, out);
+                Self::recog_check(ui, ctx, out);
+                Self::recog_order(ui, ctx, out);
+            })
+        });
         self.preview(ui, ctx, c, ids, out);
     }
 
     fn recog_order_wide(ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         kit::sec(ui, t("Draw order"), None, |ui| {
             let orders = Self::recog_orders(ctx);
-            grid(ui, 2, 2, 56.0, |ui, i, r| if tile(ui, r, ["random", "slowest"][i], orders[i].1, orders[i].0.clone(), String::new(), None) { out.push(orders[i].2.clone()) });
+            Pick::of(ui, "recog-order", |ui, pick| grid(ui, 2, 2, 56.0, |ui, i, r| if pick.tile(ui, r, ["random", "slowest"][i], orders[i].1, orders[i].0.clone(), String::new(), None) { out.push(orders[i].2.clone()) }));
+        });
+    }
+
+    fn recog_check_wide(ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        kit::sec(ui, t("Verification"), None, |ui| {
+            let (checks, said) = Self::recog_checks(ctx);
+            Pick::of(ui, "recog-check", |ui, pick| grid(ui, 3, 3, 56.0, |ui, i, r| if pick.tile(ui, r, ["after", "never", "before"][i], checks[i].1, checks[i].0.clone(), String::new(), None) { out.push(checks[i].2.clone()) }));
+            kit::small(ui, said);
         });
     }
 
@@ -301,9 +367,10 @@ impl Page {
     fn pace_wide(ui: &mut Ui, ctx: &Ctx, size: f32, out: &mut Vec<Msg>) {
         let seconds = Self::seconds(ctx);
         if let Some(s) = dial(ui, size, t("Time per case"), if seconds == 0 { t("No limit") } else { format!("{seconds} s") }, seconds as f32, 0.0..=20.0, 1.0) { out.push(Msg::Seconds(s as u32)) }
-        // Without a limit, the next case waits to be asked for.
-        fold(ui, "pause", seconds > 0, |ui| {
-            if seconds == 0 { return }
+        // Without a limit, the next case waits to be asked for; without an answer to look at, it does not wait.
+        let pauses = seconds > 0 && !Self::direct(ctx);
+        fold(ui, "pause", pauses, |ui| {
+            if !pauses { return }
             let pause = Self::pause(ctx).as_secs_f32();
             if let Some(s) = dial(ui, size, t("Time between cases"), format!("{pause:.1} s"), pause, 0.0..=10.0, 0.5) { out.push(Msg::Set("training.pause", s.to_string())) }
         });
@@ -430,10 +497,9 @@ impl Page {
                 let [a, b] = cut(body, [1.0, 2.0]);
                 let offered: Vec<_> = s.offered().collect();
                 let h = ((body.height() - LABEL) / 3.0 - CLOSE).clamp(64.0, if standing(ctx) { 170.0 } else { 120.0 });
-                kit::place(ui, a, Align::Min, |ui| kit::sec(ui, t("Time a day"), None, |ui| grid(ui, 3, 1, h, |ui, i, r| {
-                    let on = s.time == i as u8;
-                    if press(Look::Chip { on }, vec![Bit::Text(time[i].into(), 26.0, 600, on_chosen(on, ink3())), Bit::Fill]).padding(18.0, 0.0).id(("setup-time", i)).show_at(ui, r).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::SetupTime(i as u8)) }
-                })));
+                kit::place(ui, a, Align::Min, |ui| kit::sec(ui, t("Time a day"), None, |ui| Pick::of(ui, "setup-time", |ui, pick| grid(ui, 3, 1, h, |ui, i, r| {
+                    if pick.figure(ui, r, i, s.time == i as u8, time[i].into(), true) { out.push(Msg::SetupTime(i as u8)) }
+                }))));
                 kit::place(ui, b, Align::Min, |ui| kit::sec(ui, t("What to train"), None, |ui| grid(ui, offered.len(), 2, h, |ui, i, r| {
                     let (m, name) = offered[i];
                     let (what, can) = s.about(m);
@@ -481,15 +547,15 @@ impl Page {
             // As they are whatever the kind, and with room for what chooses the cases: nothing moves as one is taken for another.
             let one = tall;
             let h = ((a.height() - 2.0 * LABEL - 28.0 - 60.0) / if one { 8.0 } else { 4.0 } - CLOSE).clamp(48.0, if one { 72.0 } else { 84.0 });
-            kit::sec(ui, t("What it trains"), None, |ui| grid(ui, kinds.len(), if one { 1 } else { 2 }, h, |ui, i, r| if tile(ui, r, kinds[i].0, kinds[i].0 == m.kind, t(kinds[i].1), if h < if one { 60.0 } else { 76.0 } || !(one || a.width() > 380.0) { String::new() } else { t(kinds[i].2) }, None) { change(out, &|m| m.kind = kinds[i].0.into()) }));
+            kit::sec(ui, t("What it trains"), None, |ui| Pick::of(ui, "module-kind", |ui, pick| grid(ui, kinds.len(), if one { 1 } else { 2 }, h, |ui, i, r| if pick.tile(ui, r, kinds[i].0, kinds[i].0 == m.kind, t(kinds[i].1), if h < if one { 60.0 } else { 76.0 } || !(one || a.width() > 380.0) { String::new() } else { t(kinds[i].2) }, None) { change(out, &|m| m.kind = kinds[i].0.into()) })));
             fold(ui, "module-cases", if m.has_cases() { "cases" } else { &m.kind }, |ui| if m.has_cases() {
                 kit::sec(ui, t("Cases"), None, |ui| {
                     ui.spacing_mut().item_spacing.y = CLOSE;
-                    grid(ui, 4, if one { 1 } else { 2 }, h, |ui, i, r| if tile(ui, r, FROM[i].0, i == from, t(FROM[i].1), String::new(), Some(pools[i].len().to_string())) {
+                    Pick::of(ui, "module-from", |ui, pick| grid(ui, 4, if one { 1 } else { 2 }, h, |ui, i, r| if pick.tile(ui, r, FROM[i].0, i == from, t(FROM[i].1), String::new(), Some(pools[i].len().to_string())) {
                         change(out, &|m| m.from = FROM[i].0.into());
                         // Nothing chosen yet: that comes first.
                         if i == 3 && pools[3].is_empty() { out.push(Msg::Drawer(Some(Pane::Choose))) }
-                    });
+                    }));
                     fold(ui, "module-from", from == 3, |ui| if from == 3 && kit::pick(ui, t("Choose cases"), qbix_core::i18n::plural(pools[3].len(), "{0} case", "{0} cases")) { out.push(Msg::Drawer(Some(Pane::Choose))) });
                 });
             } else if m.kind == "steps" { self.step_list(ui, ctx, out) });
@@ -499,18 +565,20 @@ impl Page {
             fold(ui, "module-kind", &m.kind, |ui| match m.kind.as_str() {
                 "recognition" if tall => kit::column(ui, 30.0, |ui| {
                     Self::pace_wide(ui, ctx, size, out);
+                    Self::recog_check_wide(ui, ctx, out);
                     Self::recog_order_wide(ui, ctx, out);
                 }),
                 // Closer in a low window, for what ends it to keep its room.
                 "recognition" => kit::column(ui, 18.0, |ui| {
                     Self::pace(ui, ctx, out);
+                    Self::recog_check(ui, ctx, out);
                     Self::recog_order(ui, ctx, out);
                 }),
                 "cases" => Self::order_wide(ui, ctx, tall, out),
                 "steps" => {
                     self.moves_wide(ui, ctx, 56.0, out);
                     let check = ctx.store.settings.pref("training.check") == Some("on");
-                    kit::sec(ui, t("How it goes"), None, |ui| grid(ui, 2, 2, 56.0, |ui, i, r| if tile(ui, r, ["timed", "head"][i], check == (i == 1), t(["Against the time", "In the head"][i]), String::new(), None) { out.push(Msg::Set("training.check", if i == 1 { "on" } else { "off" }.into())) }));
+                    kit::sec(ui, t("How it goes"), None, |ui| Pick::of(ui, "module-check", |ui, pick| grid(ui, 2, 2, 56.0, |ui, i, r| if pick.tile(ui, r, ["timed", "head"][i], check == (i == 1), t(["Against the time", "In the head"][i]), String::new(), None) { out.push(Msg::Set("training.check", if i == 1 { "on" } else { "off" }.into())) })));
                 }
                 _ => {}
             });

@@ -71,12 +71,18 @@ impl Page {
         }).collect();
         // The one just made stands up as it comes in.
         let g = if just { kit::glide(ui.ctx(), egui::Id::unique(("evolution", tries[tries.len() - 1].0, tries.len())), 0.2, Some(1.0), Spring::smooth) } else { 1.0 };
-        stand(&p, r, n, foot, &last, |age, k| match (told, age) {
-            (true, 0) => (acc(), on_acc()),
-            (true, _) => (mix(shade_of(1.0), ink(), 0.24 - 0.16 * k), ink()),
-            (false, 0) => (shade_of(1.0), on_shade(1.0)),
-            (false, _) => (shade_of(0.52 - 0.34 * k), on_shade(0.52 - 0.34 * k)),
-        }, g, a);
+        stand(&p, r, n, foot, &last, |age, k| shades(told, age, k), g, a);
+    }
+}
+
+/// What a try is filled with and written in, `age` tries after it, `k` of those there is room for: on the page's colour
+/// (`lying`) or over it.
+pub(super) fn shades(lying: bool, age: usize, k: f32) -> (Color, Color) {
+    match (lying, age) {
+        (true, 0) => (acc(), on_acc()),
+        (true, _) => (mix(shade_of(1.0), ink(), 0.24 - 0.16 * k), ink()),
+        (false, 0) => (shade_of(1.0), on_shade(1.0)),
+        (false, _) => (shade_of(0.52 - 0.34 * k), on_shade(0.52 - 0.34 * k)),
     }
 }
 

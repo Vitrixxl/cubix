@@ -15,6 +15,7 @@ mod devices;
 mod diagram;
 mod drawn;
 pub mod engine;
+mod flow;
 pub mod frame;
 mod help;
 mod intro;
@@ -69,6 +70,9 @@ enum BleIn {
     Started(ble::Handle),
     Report(ble::Report),
 }
+
+/// How long what is chosen to train stays as it is before the account is told.
+const SETTLES: Duration = Duration::from_millis(600);
 
 /// How long after the site was asked for a newer build it is asked again.
 const ASK_AGAIN: Duration = Duration::from_secs(6 * 3600);
@@ -209,6 +213,10 @@ pub struct App {
     /// An account just signed in: all it has comes down before anything goes up, which may be there already.
     behind: bool,
     pull_due: bool,
+    /// What is chosen to train as it was last compared with the account's (the settings, the account's entries); changed
+    /// since, when it is compared again.
+    agreed: (u64, u64),
+    agree_at: Option<((u64, u64), Instant)>,
     /// The account's cursor as the socket last said it: past this device's, there is something to read.
     news: i64,
     /// The socket went down since it was last up: what was said meanwhile is not known.
@@ -345,6 +353,8 @@ impl App {
             single: 0,
             behind: false,
             pull_due: false,
+            agreed: (0, 0),
+            agree_at: None,
             news: 0,
             fell: false,
             // A build made to be served asks the server whether it offers a newer one.
@@ -538,7 +548,7 @@ impl App {
         for file in ui.input(|i| i.raw.dropped_files.clone()) {
             self.queue.push_back(Message::Dropped(file.path().to_path_buf()))
         }
-        if self.moving || self.beat().is_some() || self.toast_until.is_some_and(|u| now >= u) { self.queue.push_back(Message::Frame(now)) }
+        if self.moving || self.beat().is_some() || self.toast_until.is_some_and(|u| now >= u) || self.agree_at.is_some_and(|a| now >= a.1) { self.queue.push_back(Message::Frame(now)) }
         self.drain();
         if self.section == Section::Profile { self.profile.refresh(&self.ctx) }
 
@@ -574,7 +584,7 @@ impl App {
         }
         // At rest, a frame only when something is due: the time that counts, the end of what the app had to say.
         let gone = qbix_core::clock::now() - now;
-        for due in [self.beat(), self.toast_until.map(|u| u - now)].into_iter().flatten() { ui.ctx().request_repaint_after(due.saturating_sub(gone)) }
+        for due in [self.beat(), self.toast_until.map(|u| u - now), self.agree_at.map(|a| a.1 - now)].into_iter().flatten() { ui.ctx().request_repaint_after(due.saturating_sub(gone)) }
     }
 
     /// Whether the next frame is due now, for something on the page moves.
@@ -1161,8 +1171,33 @@ impl App {
         }
     }
 
+    /// What is chosen to train is the account's too (choices.rs): told once it has settled, a slider moved being many
+    /// choices; taken only while nothing is trained here, which it would change under the one who trains.
+    fn agree(&mut self) {
+        let store = &self.ctx.store;
+        let now = (store.settings.version(), store.journey.version());
+        let current = store.signed_in() && self.ctx.sync == SyncState::Synced && !self.syncing && !self.behind && !self.pull_due && self.news <= store.cursor;
+        if now == self.agreed || !current || !self.training.settled(&self.ctx) {
+            self.agree_at = None;
+            return;
+        }
+        let at = qbix_core::clock::now();
+        match self.agree_at {
+            Some((seen, due)) if seen == now && at >= due => {}
+            Some((seen, _)) if seen == now => return,
+            _ => {
+                self.agree_at = Some((now, at + SETTLES));
+                return;
+            }
+        }
+        self.agree_at = None;
+        if qbix_core::choices::agree(&mut self.ctx.store) { self.ctx.changed() }
+        self.agreed = (self.ctx.store.settings.version(), self.ctx.store.journey.version());
+    }
+
     /// Starts the next synchronisation step, if one is due and none runs.
     fn sync(&mut self) -> Task<Message> {
+        self.agree();
         if std::mem::take(&mut self.ctx.pull) {
             (self.pull_due, self.behind, self.single) = (true, true, 0);
             self.ctx.sync = SyncState::Synced;

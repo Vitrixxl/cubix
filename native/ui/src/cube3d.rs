@@ -162,12 +162,16 @@ impl View3 {
 }
 
 /// How large the cube is drawn where the far sides' stickers may float beside it.
-const ROOM: f32 = 0.74;
+const ROOM: f32 = 0.84;
+/// Where they float: how far from the cube's middle (its sides are at 1), and where the foot of the top row's is: as close
+/// to the cube's edge, seen from the front, as its own stickers are to each other.
+const FAR: f32 = 2.0;
+const FAR_FOOT: f32 = 0.46;
 
 /// What a cube reaches of the square it is drawn in, across and down: turned any way across and at the usual angle
 /// down, and, with the room of the far sides' stickers kept, those stickers with it.
 pub const REACH: egui::Vec2 = egui::vec2(0.9, 0.84);
-pub const REACH_ROOM: egui::Vec2 = egui::vec2(0.88, 0.67);
+pub const REACH_ROOM: egui::Vec2 = egui::vec2(0.87, 0.78);
 
 /// Turned about an axis by an angle, given by its sine and cosine.
 fn rotate(v: [f32; 3], axis: usize, (s, c): (f32, f32)) -> [f32; 3] {
@@ -332,12 +336,16 @@ pub fn shapes(rect: Rect, cube: &Cube, scheme: &[Color; 6], mask: Mask, view: &V
             let how = shows(mask, piece, colour_of);
             if !view.hints || normal[1] == -1 || matches!(how, Shows::Hidden | Shows::Lost) || (!piece.last && own.solved) { continue }
             let fill = colour(scheme, how, colour_of);
-            const SHRINK: f32 = 0.85;
+            const SHRINK: f32 = 0.9;
+            // No taller than the room over the cube: a 2×2's are a little smaller.
+            let half = (unit * 0.86 * SHRINK).min(0.335);
             let mut centre = pos.map(|v| v as f32 * unit * SHRINK);
-            centre[axis] = normal[axis] as f32 * 2.6;
+            // The rows go down from the top one, which stands right over the cube's edge.
+            centre[1] = FAR_FOOT + half - (edge - pos[1]) as f32 * unit * SHRINK;
+            centre[axis] = normal[axis] as f32 * FAR;
             let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
             let far = [99; 3];
-            shapes.push(Face { depth: eye(centre)[2], points: outline(far, centre, u, v, [unit * 0.86 * SHRINK; 4], [unit * 0.2; 4]), fill, line: false });
+            shapes.push(Face { depth: eye(centre)[2], points: outline(far, centre, u, v, [half; 4], [unit * 0.2; 4]), fill, line: false });
             continue;
         }
         let centre = pos.map(|v| v as f32 * unit);
@@ -470,13 +478,17 @@ mod tests {
     fn a_case_keeps_to_its_reach() {
         let rect = Rect::from_center_size(Point::ZERO, egui::vec2(1000.0, 1000.0));
         let within = Rect::from_center_size(Point::ZERO, REACH_ROOM * 1000.0);
+        let mut all = Rect::NOTHING;
         for c in qbix_core::catalog::catalog().cases.iter().filter(|c| c.size().is_some_and(|n| n <= 3)) {
             let mut cube = Cube::solved(c.size().unwrap());
             cube.apply(&qbix_core::alg::expand(&c.setup));
             for s in shapes(rect, &cube.facing_front(), &CASE, Mask::for_stage(&c.stage), &View3::hinted(true, true)) {
                 let b = s.visual_bounding_rect();
                 assert!(!b.is_positive() || within.contains_rect(b), "{}: {b:?}", c.id);
+                if b.is_positive() { all = all.union(b) }
             }
         }
+        // And it is no larger than it has to be: the cube is drawn as large as they let it.
+        assert!(all.width() > within.width() - 40.0 && all.height() > within.height() - 40.0, "{all:?}");
     }
 }

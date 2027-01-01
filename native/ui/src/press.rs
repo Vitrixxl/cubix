@@ -197,6 +197,9 @@ impl RowLayout {
     }
 }
 
+/// The room at the sides of a button `w` by `h` that asks for `least`.
+pub fn inset(w: f32, h: f32, least: f32) -> f32 { least.max(crate::shape::round(h) * 0.62 * (w / 220.0).powi(2).min(1.0)) }
+
 pub struct Press {
     look: Look,
     bits: Vec<Bit>,
@@ -252,7 +255,7 @@ impl Press {
 
     /// The room around the content of a button `w` by `h`: what begins at its side keeps clear of its round end, as much
     /// as a narrow one lets it.
-    fn padded(&self, w: f32, h: f32) -> Vec2 { vec2(if self.padding.x > 0.0 { self.padding.x.max(crate::shape::round(h) * 0.62 * (w / 220.0).powi(2).min(1.0)) } else { 0.0 }, self.padding.y) }
+    fn padded(&self, w: f32, h: f32) -> Vec2 { vec2(if self.padding.x > 0.0 { inset(w, h, self.padding.x) } else { 0.0 }, self.padding.y) }
 
     /// Lays the button out where the `ui` places the next widget.
     pub fn show(self, ui: &mut Ui) -> Response {

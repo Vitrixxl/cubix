@@ -249,6 +249,8 @@ pub struct Settings {
     pub modules: Vec<crate::modules::Module>,
     /// The trainings made here, each of several modules.
     pub trainings: Vec<crate::modules::Training>,
+    /// Which of all this, chosen to train, the account has too (choices.rs).
+    pub agreed: crate::choices::Agreed,
     /// The module running, or being edited: its settings stand over the training's own.
     #[serde(skip)]
     pub module: Option<crate::modules::Module>,
@@ -296,6 +298,7 @@ impl Default for Settings {
             prefs: Prefs::default(),
             modules: Vec::new(),
             trainings: Vec::new(),
+            agreed: Default::default(),
             module: None,
         }
     }
@@ -332,7 +335,7 @@ pub struct Store {
     pub recognition: Rows<crate::training::RecogSession>,
     /// The order of the learning groups of each track (F2L, OLL, PLL).
     pub group_order: Shared<BTreeMap<String, Vec<String>>>,
-    /// The account's personal entries (the onboarding's answers, goals…), by key.
+    /// The account's personal entries (the onboarding's answers, what it chose to train…), by key.
     pub journey: Shared<BTreeMap<String, Value>>,
     pub outbox: Rows<Op>,
     pub cursor: i64,

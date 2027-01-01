@@ -65,17 +65,20 @@ impl Page {
         kit::place(ui, at, Align::Min, |ui| Self::named_in(ui, name, alg, size));
     }
 
-    /// Recognition: under the time that runs, the last cases recognised; once answered, the case, and what says it missed.
+    /// Recognition: under the time that runs, the last cases recognised; once answered, or from the start where that is asked
+    /// for, the case, and what says it missed.
     pub(super) fn whole_recog(&self, ui: &mut Ui, ctx: &Ctx, room: Rect, c: &Case, time: Time, hint: Option<String>, out: &mut Vec<Msg>) {
-        let key = time.key;
+        let (key, check) = (time.key, Self::check(ctx));
         let (told, row) = self.whole_time(ui, ctx, room, time);
         swap(ui, "words", key, told.top(), self.cuts(), |ui| {
-            if self.revealed {
+            if self.revealed || (check == Check::Before && hint.is_some()) {
                 Self::whole_named(ui, told, format!("{}{}", c.said(), c.detail().map_or_else(String::new, |d| format!(" · {}", qbix_core::i18n::said(d)))), Self::alg_of(ctx, c));
                 self.whole_next(ui, row, hint, out);
             } else if let Some(hint) = hint {
                 crate::press::label_at(ui.painter(), told.min, egui::Align2::LEFT_TOP, hint, 15.0, 500, ink2());
-                self.lately(ui, ctx, Rect::from_min_max(pos2(told.left(), told.top() + LINE), row.max));
+                // Nothing shows after it: what says it missed is there as it runs.
+                let end = if check == Check::Never { self.whole_missed(ui, row, out).left() - 12.0 } else { row.right() };
+                self.lately(ui, ctx, Rect::from_min_max(pos2(told.left(), told.top() + LINE), pos2(end, row.bottom())), false);
             } else {
                 kit::place(ui, told, Align::Min, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
@@ -95,18 +98,24 @@ impl Page {
 
     /// What a press anywhere does now and, at the end of its line, what says the case was missed.
     fn whole_next(&self, ui: &mut Ui, row: Rect, hint: Option<String>, out: &mut Vec<Msg>) {
-        let Some(missed) = self.tried.and_then(|i| self.tries.get(i)).map(|x| x.2) else { return };
-        let size = vec2((crate::press::width(ui, &t("Missed"), 14.0, 600) + 36.0).max(88.0), ROW);
-        let button = Rect::from_min_size(row.max - size, size);
+        let button = self.whole_missed(ui, row, out);
         if let Some(hint) = hint {
             let g = crate::press::galley(ui, hint, 15.0, 600, acc_ink(), button.left() - 12.0 - row.left());
             ui.painter().galley(pos2(row.left(), row.center().y - g.size().y / 2.0), g, egui::Color32::WHITE);
         }
-        if press(if missed { Look::Primary } else { Look::Soft }, vec![Bit::Text(t("Missed"), 14.0, 600, if missed { on_acc() } else { ink() })]).padding(0.0, 0.0).id("missed").show_at(ui, button).clicked() { out.push(Msg::Missed) }
     }
 
-    /// The last cases recognised, those of the trainings before too: how long each took, and which it was.
-    fn lately(&self, ui: &Ui, ctx: &Ctx, r: Rect) {
+    fn whole_missed(&self, ui: &mut Ui, row: Rect, out: &mut Vec<Msg>) -> Rect {
+        let missed = self.tried.and_then(|i| self.tries.get(i)).is_some_and(|x| x.2);
+        let size = vec2((crate::press::width(ui, &t("Missed"), 14.0, 600) + 36.0).max(88.0), ROW);
+        let button = Rect::from_min_size(row.max - size, size);
+        if press(if missed { Look::Primary } else { Look::Soft }, vec![Bit::Text(t("Missed"), 14.0, 600, if missed { on_acc() } else { ink() })]).padding(0.0, 0.0).id("missed").show_at(ui, button).clicked() { out.push(Msg::Missed) }
+        button
+    }
+
+    /// The last cases recognised, those of the trainings before too: how long each took, and which it was. `lying` on the
+    /// page's colour, they are in its shades.
+    pub(super) fn lately(&self, ui: &Ui, ctx: &Ctx, r: Rect, lying: bool) {
         // The first one begins on the margin.
         let r = r.with_min_x(r.left() - 8.0);
         let n = (r.width() / 64.0).floor().clamp(4.0, 8.0) as usize;
@@ -115,10 +124,7 @@ impl Page {
             Stood { value, time: value.map_or_else(|| "–".into(), |v| fmt_time(Some(v))), by: catalog().case(&x.0).map(Case::said) }
         }).collect();
         last.reverse();
-        stand(ui.painter(), r, n, r.bottom(), &last, |age, k| {
-            let tone = if age == 0 { 1.0 } else { 0.52 - 0.34 * k };
-            (shade_of(tone), on_shade(tone))
-        }, 1.0, 1.0);
+        stand(ui.painter(), r, n, r.bottom(), &last, |age, k| evolution::shades(lying, age, k), 1.0, 1.0);
     }
 
     /// An algorithm to do again and again: how many times it was done, what it is, and a mark for each time.

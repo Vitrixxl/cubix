@@ -198,8 +198,8 @@ pub fn migrate(db: &Connection) -> Result<()> {
     // Installed after context migrations so existing databases get the same indexes.
     db.execute_batch(include_str!("query-indexes.sql"))?;
     db.execute_batch("PRAGMA optimize=0x10002;")?;
-    // Personal goals were retired: what is left of them goes.
-    exec(db, "DELETE FROM personal_entries WHERE key!='profile'", [])?;
+    // Personal goals were retired: what is left of them goes, not the profile nor what each chose to train (journey.rs).
+    exec(db, "DELETE FROM personal_entries WHERE key!='profile' AND key NOT LIKE 'choice:%'", [])?;
     // Sign-in moved to Google: an account is its Google subject (none for those of the seed and the dev sign-in).
     add_column(db, "users", "google_sub", "TEXT")?;
     db.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google ON users(google_sub) WHERE google_sub IS NOT NULL")?;

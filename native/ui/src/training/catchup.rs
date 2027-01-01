@@ -232,7 +232,7 @@ impl Page {
         let hint = t(if kit::touched(ui) { "Tap anywhere each time you have done it" } else { "Press Space each time you have done it" });
         let (times, key) = (Self::catch_times(ctx), egui::util::hash((i, "catch-up")));
         if self.whole(ctx) { return self.whole_algs(ui, ctx, room, c, (n, times), super::whole::Time { digits: n.to_string(), running: false, of: Some(format!("/ {times}")), change: None, key }, hint) }
-        let board = Board { digits: format!("{n}/{times}"), running: false, key, tries: vec![], just: false, change: None, share: 0.24, foot: room.bottom(), hint: Some((hint, true)), mark: false };
+        let board = Board { digits: format!("{n}/{times}"), running: false, key, tries: vec![], just: false, change: None, share: 0.24, lately: false, foot: room.bottom(), hint: Some((hint, true)), mark: false };
         self.board(ui, ctx, room, edge, board, ink, |ui| Self::named(ui, ctx, c.said(), Self::alg_of(ctx, c)));
     }
 }

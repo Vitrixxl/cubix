@@ -319,6 +319,10 @@ impl Setup {
     }
 }
 
+/// When recognition shows a case's algorithm: once it is answered, to check it; never; or with the case.
+#[derive(Clone, Copy, PartialEq)]
+enum Check { After, Never, Before }
+
 /// What lies on the colour with a time (`Page::board`).
 struct Board {
     digits: String,
@@ -329,8 +333,9 @@ struct Board {
     tries: Vec<(i64, Option<f64>)>,
     just: bool,
     change: Option<(String, fn() -> Color)>,
-    /// How much of the width the tries have.
+    /// How much of the width the tries have; the last cases, whichever they were, have it in their place (`lately`).
     share: f32,
+    lately: bool,
     /// Where the words end, on a phone.
     foot: f32,
     /// What to do next, and whether it is what a press does now; with a button beside it (`mark`), which has its room.
@@ -933,6 +938,17 @@ impl Page {
     /// With a time per case, how long its answer stays before the next one comes.
     fn pause(ctx: &Ctx) -> Duration { Duration::from_secs_f32(ctx.store.settings.pref("training.pause").and_then(|s| s.parse().ok()).filter(|s| (0.0..=60.0).contains(s)).unwrap_or(1.5)) }
 
+    /// When recognition shows a case's algorithm.
+    fn check(ctx: &Ctx) -> Check {
+        match ctx.store.settings.pref("training.recog-check") { Some("never") => Check::Never, Some("before") => Check::Before, _ => Check::After }
+    }
+
+    /// Whether a case recognised goes straight to the next one: there is nothing to look at after it.
+    fn direct(ctx: &Ctx) -> bool { Self::check(ctx) != Check::After }
+
+    /// A press that comes as a case does was meant for the one before.
+    fn too_soon(&self, now: Instant, ctx: &Ctx) -> bool { Self::direct(ctx) && now < self.shown_at + Duration::from_millis(250) }
+
     /// The cube once a case is set up on a solved one.
     fn case_state(scramble: &str) -> qbix_core::cube::Cube {
         let mut cube = qbix_core::cube::Cube::solved(3);
@@ -940,10 +956,12 @@ impl Page {
         cube
     }
 
-    /// A recognition case stopped, or its seconds gone (`out`): its answer shows, its time counted.
+    /// A recognition case stopped, or missed (`out`: said so, or its seconds are gone): its time is counted, then its answer
+    /// shows or, where nothing is checked, the next one comes.
     fn recognised(&mut self, now: Instant, out: bool, ctx: &mut Ctx) -> Task<Msg> {
         let Some(case) = self.current.clone().filter(|_| !self.revealed) else { return Task::none() };
-        let ms = if out { Self::seconds(ctx) as u64 * 1000 } else { (now - self.shown_at).as_millis() as u64 };
+        let most = match Self::seconds(ctx) { 0 => u64::MAX, s => s as u64 * 1000 };
+        let ms = ((now - self.shown_at).as_millis() as u64).min(most);
         (self.revealed, self.answered_at, self.took) = (true, now, Some((ms, out)));
         // Kept with those before from its first case on: a session cut short is not lost.
         if self.tries.is_empty() { ctx.store.recognition.push(training::RecogSession { at: qbix_core::store::now_ms() as i64, tries: vec![] }) }
@@ -960,6 +978,7 @@ impl Page {
             routine::settle(&mut ctx.store);
         }
         ctx.changed();
+        if Self::direct(ctx) { return self.recog_next(ctx) }
         Task::none()
     }
 
@@ -1177,7 +1196,10 @@ impl Page {
                 }
             }
             Msg::Solutions(asked, r) => if asked == self.asked { self.solutions = Some(r) },
+            Msg::Recognised | Msg::Missed if !self.revealed && self.too_soon(now, ctx) => {}
             Msg::Recognised => task = self.recognised(now, false, ctx),
+            // Nothing is shown after the case: it is said before.
+            Msg::Missed if !self.revealed && self.acts(ctx) == Kind::Recognition && Self::direct(ctx) => task = self.recognised(now, true, ctx),
             Msg::Missed => if let Some(x) = self.tried.and_then(|i| self.tries.get_mut(i)) {
                 x.2 = !x.2;
                 if let Some(s) = ctx.store.recognition.last_mut() { s.tries.clone_from(&self.tries) }
@@ -1448,7 +1470,7 @@ impl Page {
                 } else if self.acts(ctx) == Kind::Recognition {
                     match &key {
                         Key::Named(Named::Space) | Key::Named(Named::Enter) => return self.update(if self.revealed { Msg::Next } else { Msg::Recognised }, ctx),
-                        Key::Character(c) if c == "x" && self.revealed => return self.update(Msg::Missed, ctx),
+                        Key::Character(c) if c == "x" && (self.revealed || Self::direct(ctx)) => return self.update(Msg::Missed, ctx),
                         _ => {}
                     }
                 } else if self.catch_algs() {
@@ -1734,6 +1756,9 @@ impl Page {
         if self.acts(ctx) == Kind::Average || Self::low(ctx) { 44.0 } else if ctx.phone { 52.0 + if self.tried(ctx) { 8.0 + 44.0 } else { 0.0 } } else { 44.0 + 8.0 + 44.0 }
     }
 
+    /// Whether nothing is trained nor made here, which a choice made on another device would change meanwhile.
+    pub fn settled(&self, ctx: &Ctx) -> bool { ctx.store.settings.module.is_none() && self.module.is_none() && self.draft.is_none() && self.setup.is_none() && !self.zen && !self.editing }
+
     /// Whether there is a last try to judge.
     fn tried(&self, ctx: &Ctx) -> bool { if self.acts(ctx) == Kind::Average { self.revealed && !routine::today(&ctx.store).avg.is_empty() } else { self.last.and_then(|id| ctx.store.get(id)).is_some() } }
 
@@ -1944,9 +1969,10 @@ impl Page {
         kit::column(ui, 16.0, |ui| {
             let text = if seconds == 0 { t("No limit") } else { format!("{seconds} s") };
             if let Some(s) = kit::slider(ui, t("Time per case"), text, seconds as f32, 0.0..=20.0, 1.0) { out.push(Msg::Seconds(s as u32)) }
-            // Without a limit, the next case waits to be asked for.
-            fold(ui, "pause", seconds > 0, |ui| {
-                if seconds == 0 { return }
+            // Without a limit, the next case waits to be asked for; without an answer to look at, it does not wait.
+            let pauses = seconds > 0 && !Self::direct(ctx);
+            fold(ui, "pause", pauses, |ui| {
+                if !pauses { return }
                 let pause = Self::pause(ctx).as_secs_f32();
                 if let Some(s) = kit::slider(ui, t("Time between cases"), format!("{pause:.1} s"), pause, 0.0..=10.0, 0.5) { out.push(Msg::Set("training.pause", s.to_string())) }
             });
@@ -1970,6 +1996,27 @@ impl Page {
         });
     }
 
+    /// When a case's algorithm is looked at: the choices, what the one taken does, and the messages that take them.
+    fn recog_checks(ctx: &Ctx) -> ([(String, bool, Msg); 3], String) {
+        let check = Self::check(ctx);
+        let all = [("after", "With", Check::After), ("never", "Without", Check::Never), ("before", "Algorithm first", Check::Before)];
+        let said = match check {
+            Check::After => "The algorithm shows after each case.",
+            Check::Never => "Each case goes straight to the next one.",
+            Check::Before => "The algorithm shows with each case.",
+        };
+        (all.map(|(id, name, c)| (t(name), c == check, Msg::Set("training.recog-check", id.into()))), t(said))
+    }
+
+    fn recog_check(ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        kit::sec(ui, t("Verification"), None, |ui| {
+            let (checks, said) = Self::recog_checks(ctx);
+            let items: Vec<(String, bool)> = checks.iter().map(|o| (o.0.clone(), o.1)).collect();
+            if let Some(i) = kit::segments_of(ui, &items, true) { out.push(checks[i].2.clone()) }
+            kit::small(ui, said);
+        });
+    }
+
     /// Recognition: the time each case is shown, their order, the cases; started, flash cards.
     fn recognition_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let pool = self.choice(ctx).pool.len();
@@ -1977,6 +2024,7 @@ impl Page {
         if Self::wide(ctx) { return self.recognition_wide(ui, ctx, start, out) }
         Self::config(ui, "recognition", out, start, |ui, out| {
             Self::pace(ui, ctx, out);
+            Self::recog_check(ui, ctx, out);
             Self::view_settings(ui, ctx, out);
             Self::recog_order(ui, ctx, out);
             if kit::pick(ui, t("Cases"), qbix_core::i18n::plural(pool, "{0} case", "{0} cases")) { out.push(Msg::Drawer(Some(Pane::Choose))) }
@@ -2816,6 +2864,7 @@ impl Page {
             fold(ui, "module-kind", m.kind.as_str(), |ui| match m.kind.as_str() {
                 "recognition" => {
                     Self::pace(ui, ctx, out);
+                    Self::recog_check(ui, ctx, out);
                     Self::view_settings(ui, ctx, out);
                     Self::recog_order(ui, ctx, out);
                 }
@@ -3106,7 +3155,7 @@ impl Page {
             kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "stage-picture", |ui| picture(ui, over.size())));
         });
         let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { last.clone().unwrap_or_else(|| "0.00".into()) };
-        let board = Board { digits, running, key: egui::util::hash((self.asked, last, self.timer.phase == Phase::Stopped, self.revealed, Self::solution_shown(ctx), self.solutions.is_some())), tries: if share.is_some() { tries.clone() } else { vec![] }, change: Self::change_of(&tries, just && !running), share: 0.36, foot: if tried { judge.top() } else { next.top() }, hint: Some((self.pad_hint(ui, ctx), self.goes_on())), just, mark: false };
+        let board = Board { digits, running, key: egui::util::hash((self.asked, last, self.timer.phase == Phase::Stopped, self.revealed, Self::solution_shown(ctx), self.solutions.is_some())), tries: if share.is_some() { tries.clone() } else { vec![] }, change: Self::change_of(&tries, just && !running), share: 0.36, lately: false, foot: if tried { judge.top() } else { next.top() }, hint: Some((self.pad_hint(ui, ctx), self.goes_on())), just, mark: false };
         self.board(ui, ctx, room, edge, board, || mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value), told);
         lying(ui, |ui| swap(ui, "foot", (tried, self.revealed), 0.0, self.cuts(), |ui| {
             if tried { kit::place(ui, judge, Align::Min, |ui| self.judged(ui, ctx, out)); }
@@ -3127,12 +3176,12 @@ impl Page {
         let (aside, end) = (Self::aside(ctx, room, full), room.left() + kit::digits_width(ui, &b.digits, size, b.running) + 24.0);
         let hidden = !ctx.phone && b.running && end > aside;
         let aside = if b.running { aside } else { aside.max(end) };
-        let steps = Self::steps_room(ctx, room, b.share, aside, edge, room.bottom()).filter(|_| !b.tries.is_empty());
+        let steps = Self::steps_room(ctx, room, b.share, aside, edge, room.bottom()).filter(|_| b.lately || !b.tries.is_empty());
         let words = if ctx.phone { Rect::from_min_max(pos2(room.left(), y + full * 0.37 + 12.0), pos2(room.right(), b.foot - 12.0)) } else { Rect::from_min_max(pos2(aside, edge + 24.0), pos2(steps.map_or(room.right(), |r| r.left() - 40.0), room.bottom())) };
         // On a phone they come from behind the buttons as the colour rises.
         let clip = Rect::from_min_max(ui.clip_rect().min, pos2(f32::INFINITY, if ctx.phone { b.foot - 6.0 } else { f32::INFINITY })).intersect(ui.clip_rect());
         let used = lying(ui, |ui| swap(ui, "words", b.key, edge, cut, |ui| {
-            if let Some(r) = steps { self.evolution(ui, r, &b.tries, b.just, true, 1.0) }
+            if let Some(r) = steps { if b.lately { self.lately(ui, ctx, r, true) } else { self.evolution(ui, r, &b.tries, b.just, true, 1.0) } }
             // At the end of a phone's line, over what is told of the try on the desktop.
             if ctx.phone && let Some((by, colour)) = &b.change && kit::digits_width(ui, &b.digits, size, false) + 120.0 < room.width() {
                 crate::press::label_at(ui.painter(), pos2(room.right(), y + size * 0.37 + 4.0), egui::Align2::RIGHT_BOTTOM, by, 21.0, 600, colour());
@@ -3237,15 +3286,19 @@ impl Page {
         let hint = if !self.revealed { (!waits).then(|| (if smart { t("Solve it: the cube stops the time") } else { done }, false)) } else { Some((self.next_hint(ui, ctx), true)) };
         let key = egui::util::hash((self.asked, self.revealed, waits));
         if self.whole(ctx) { return self.whole_recog(ui, ctx, room, c, whole::Time { digits, running: !self.revealed, of: None, change, key }, hint.map(|h| h.0), out) }
-        let board = Board { digits, running: !self.revealed, key, tries, just, change, share: 0.24, foot: room.bottom(), hint, mark: self.revealed };
-        let hint = self.board(ui, ctx, room, edge, board, ink, |ui| if self.revealed {
+        // What says it missed: once it is answered or, where nothing shows after it, as it runs.
+        let direct = !waits && !self.revealed && Self::direct(ctx);
+        let missed = if direct { Some(false) } else { self.tried.and_then(|i| self.tries.get(i)).map(|x| x.2).filter(|_| self.revealed) };
+        // Each goes straight to the next: how long the last ones took stands where a case's own times do.
+        let board = Board { digits, running: !self.revealed, key, tries, just, change, share: 0.24, lately: direct, foot: room.bottom(), hint, mark: missed.is_some() };
+        let hint = self.board(ui, ctx, room, edge, board, ink, |ui| if self.revealed || (direct && Self::check(ctx) == Check::Before) {
             Self::named(ui, ctx, format!("{}{}", c.said(), c.detail().map_or_else(String::new, |d| format!(" · {}", qbix_core::i18n::said(d)))), Self::alg_of(ctx, c));
         } else if waits {
             tx(ui, t("Set the case up on your cube"), 15.0, 500, ink3());
             tx(ui, self.scramble.clone(), 20.0, 600, ink());
         });
         // Beside what is next, what says it missed: in the corner where nothing is said of it.
-        if let Some(missed) = self.tried.and_then(|i| self.tries.get(i)).map(|x| x.2).filter(|_| self.revealed) {
+        if let Some(missed) = missed {
             let size = vec2(crate::press::width(ui, &t("Missed"), 14.0, 600) + 36.0, 36.0);
             let at = match hint {
                 Some(h) => pos2(h.right() + 20.0, (h.center().y - size.y / 2.0).min(room.bottom() - size.y)),
@@ -3499,6 +3552,40 @@ mod tests {
 
     /// What was missed in a recognition is offered at its end: its algorithms as many times as chosen, each of its cases
     /// once, those missed again offered again; then what the recognition came to, as it was.
+    /// Checked, a case shows its answer before the next one; not checked, or its algorithm shown with it, it goes straight on.
+    #[test]
+    fn a_recognition_is_checked_or_goes_straight_on() {
+        let ids = ["PLL T", "PLL H", "PLL Z"];
+        let before = |page: &mut Page, ms: u64| page.shown_at = qbix_core::clock::now() - Duration::from_millis(ms);
+        for check in ["never", "before"] {
+            let (mut ctx, mut page) = made(&[("training.kind", "recognition"), ("training.recog-check", check)], &ids, &ids);
+            let _ = page.update(Msg::Begin, &mut ctx);
+            let first = page.current.clone();
+            // A press as the case comes is not for it.
+            for m in [Msg::Recognised, Msg::Missed] { let _ = page.update(m, &mut ctx); }
+            assert!(page.tries.is_empty() && page.current == first);
+            before(&mut page, 2000);
+            let _ = page.update(Msg::Recognised, &mut ctx);
+            assert!(!page.revealed && page.current != first && page.tries.len() == 1 && !page.tries[0].2);
+            // Missed is said as it runs, and its time is the one it took.
+            before(&mut page, 3000);
+            let _ = page.update(Msg::Missed, &mut ctx);
+            assert!(!page.revealed && page.tries.len() == 2 && page.tries[1].2 && (3000..3900).contains(&page.tries[1].1), "{:?}", page.tries);
+            // Gone back to, a case shows its answer, and is judged there.
+            let _ = page.update(Msg::Back, &mut ctx);
+            assert!(page.revealed && page.current.as_ref() == Some(&page.tries[1].0));
+            let _ = page.update(Msg::Missed, &mut ctx);
+            assert!(!page.tries[1].2 && ctx.store.recognition.last().unwrap().tries == page.tries);
+            // Out of time, the next one comes at once too.
+            page.answered_at = qbix_core::clock::now() - Duration::from_secs(1);
+            let _ = page.update(Msg::Next, &mut ctx);
+            ctx.store.settings.set_pref("training.seconds", "4");
+            before(&mut page, 4100);
+            let _ = page.step(0.016, qbix_core::clock::now(), &mut ctx);
+            assert!(!page.revealed && page.tries.len() == 3 && (page.tries[2].1, page.tries[2].2) == (4000, true));
+        }
+    }
+
     #[test]
     fn what_was_missed_is_made_up_for() {
         let ids = ["OLL 21", "OLL 22", "OLL 23", "OLL 24"];

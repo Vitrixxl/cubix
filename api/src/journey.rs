@@ -1,4 +1,5 @@
-//! Personal setup: the puzzles and methods the player can solve, and the best time they already had on each.
+//! Personal setup: the puzzles and methods the player can solve, and the best time they already had on each; and what they
+//! chose to train, an entry a choice, which each of their devices takes from the others.
 
 use crate::{
     accounts::DAY_MS,
@@ -32,12 +33,28 @@ fn puzzles(value: &Value) -> Result<&[Value]> {
     Ok(puzzles)
 }
 
+/// What comes before a training choice's name in its key. What it holds is the app's own (native/core/src/choices.rs).
+const CHOICE: &str = "choice:";
+/// The most an account keeps of them, and the largest: every case of the catalogue, chosen one by one.
+const CHOICES: i64 = 500;
+const CHOICE_BYTES: usize = 64 << 10;
+
+fn put_choice(db: &Connection, uid: &str, key: &str, value: &Value) -> Result<()> {
+    check(key.len() > CHOICE.len() && value.to_bytes().len() <= CHOICE_BYTES)?;
+    let kept = "SELECT count(*) FROM personal_entries WHERE user_id=?1 AND key!=?2 AND key LIKE 'choice:%'";
+    check(cell(db, kept, [uid, key])?.as_i64().unwrap_or(0) < CHOICES)
+}
+
 /// `vouched`: the WCA's sign-in is set up, and says whose a WCA ID is.
 pub fn put(db: &Connection, uid: &str, body: &Value, vouched: bool) -> Result<Value> {
     let key = string(body, "key", 1, 64)?;
-    // The profile is the one entry left: personal goals were retired.
-    check(key == "profile")?;
     let mut v = body.get("value").ok_or_else(ApiError::validation)?.clone();
+    if key.starts_with(CHOICE) {
+        put_choice(db, uid, key, &v)?;
+        return keep(db, uid, key, v);
+    }
+    // The profile is the one other entry left: personal goals were retired.
+    check(key == "profile")?;
     check(v.to_bytes().len() <= 2048 && v["kind"] == "profile")?;
     // The level is optional: older profiles kept one, setup no longer asks for it.
     check(v.get("level").is_none_or(|level| matches!(level.text(), "new" | "beginner" | "intermediate" | "advanced")))?;
@@ -82,6 +99,10 @@ pub fn put(db: &Connection, uid: &str, body: &Value, vouched: bool) -> Result<Va
             v.as_object_mut().and_then(|v| v.remove("wcaId"));
         }
     }
+    keep(db, uid, key, v)
+}
+
+fn keep(db: &Connection, uid: &str, key: &str, v: Value) -> Result<Value> {
     // Separate statements keep the change-feed trigger's REPLACE policy effective on updates.
     let text = v.to_string();
     if one(db, "SELECT id FROM personal_entries WHERE user_id=? AND key=?", [uid, key])?.is_some() {
@@ -121,6 +142,31 @@ mod tests {
         exec(&db, "UPDATE users SET wca_id='2009ZEMD01'", []).unwrap();
         assert_eq!(kept(true), "2009ZEMD01");
         assert_eq!(cell(&db, "SELECT json_extract(value,'$.wcaId') FROM personal_entries WHERE user_id='u'", []).unwrap(), "2009ZEMD01");
+    }
+
+    /// A training choice is kept as it comes, changed and taken back, up to so many and so large.
+    #[test]
+    fn a_training_choice_is_kept() {
+        let db = memory();
+        exec(&db, "INSERT INTO users(id,username) VALUES('u','sam'),('v','lena')", []).unwrap();
+        let save = |uid: &str, key: &str, value: Value| put(&db, uid, &json!({"key": key, "value": value}), false);
+        for value in [json!("5"), json!(["OLL 1", "OLL 2"]), Value::Null] {
+            assert_eq!(save("u", "choice:training.seconds", value.clone()).unwrap()["value"], value);
+        }
+        assert_eq!(cell(&db, "SELECT count(*) FROM personal_entries", []).unwrap().as_i64(), Some(1));
+        for (key, value) in [("choice:", json!("5")), ("goal", json!("5")), ("choice:picked", json!("x".repeat(CHOICE_BYTES)))] {
+            assert_eq!(save("u", key, value).unwrap_err().status, 422, "{key}");
+        }
+        for i in 1..CHOICES {
+            save("u", &format!("choice:module:{i}"), json!({})).unwrap();
+        }
+        // Full, it still changes what it has; another account has its own.
+        assert!(save("u", "choice:one.more", json!("5")).is_err());
+        save("u", "choice:training.seconds", json!("6")).unwrap();
+        save("v", "choice:one.more", json!("5")).unwrap();
+        // They are still there once the server starts again.
+        crate::db::migrate(&db).unwrap();
+        assert_eq!(cell(&db, "SELECT count(*) FROM personal_entries", []).unwrap().as_i64(), Some(CHOICES + 1));
     }
 
     #[test]
