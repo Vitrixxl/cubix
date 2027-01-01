@@ -201,7 +201,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     if solo {
         stand.draw(ui.painter(), window, &block, 0.0, turn.fresh());
         block::set_start_room(ui, None);
-        let (top, bottom, sides) = if !phone { (if low(window) { 12.0 } else { 30.0 }, 24.0, 40.0) } else if crate::system::android() { (bars(ui).0, bars(ui).1 + 12.0, 20.0) } else { (12.0, 16.0, 20.0) };
+        let (top, bottom, sides) = if !phone { (if low(window) { 12.0 } else { 30.0 }, 24.0, 40.0) } else if crate::system::android() { (bars(ui).0, bars(ui).1.max(20.0), 20.0) } else { (12.0, 16.0, 20.0) };
         let room = if phone { window } else { clear(ui, window) };
         let rect = Rect::from_min_max(room.min + vec2(sides, top), room.max - vec2(sides, bottom));
         show(ui, rect, out);
@@ -767,7 +767,7 @@ pub fn popover<M>(ui: &mut Ui, phone: bool, m: f32, close: M, top: f32, right: f
         let id = spot("menu");
         let veil = ui.interact(window, id.with("scrim"), Sense::click()).clicked();
         if m > 0.5 { SHEET.set(true) }
-        let foot = if crate::system::android() { bars(ui).1 + 12.0 } else { 16.0 } + FOOT;
+        let foot = if crate::system::android() { bars(ui).1.max(20.0) } else { 16.0 } + FOOT;
         // Measured first: it rises from under the screen, whole, and leaves the same way.
         let (measured, most) = (grown(ui, id, Vec2::INFINITY).y, window.height() * 0.875 + FOOT);
         let h = measured.min(most);

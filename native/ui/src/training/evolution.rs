@@ -62,34 +62,53 @@ impl Page {
         }
         let n = (r.width() / if told { 88.0 } else { 72.0 }).floor().clamp(4.0, 12.0) as usize;
         let from = tries.len().saturating_sub(n);
-        let (lo, hi) = tries[from..].iter().filter_map(|x| x.1).fold((f64::MAX, 0.0f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
-        // How they compare: a fifth between the fastest and the slowest fills the room, less keeps them close.
-        let hi = hi.max(lo * 1.2);
-        let wide = r.width() / n as f32;
-        for (i, (id, value)) in tries.iter().enumerate().skip(from) {
-            let age = tries.len() - 1 - i;
-            // The one just made stands up as it comes in.
-            let g = if age == 0 && just { kit::glide(ui.ctx(), egui::Id::unique(("evolution", *id, tries.len())), 0.2, Some(1.0), Spring::smooth) } else { 1.0 };
-            let share = value.map_or(1.0, |v| 0.4 + 0.6 * ((v - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0) as f32);
-            let tall = (r.height() * share).max(44.0) * g;
-            let right = r.right() - wide * age as f32;
-            // Over the colour's edge, not on it.
-            let foot = r.bottom() - if told { 0.0 } else { 12.0 };
-            let step = Rect::from_min_max(pos2(right - wide + 8.0, (r.bottom() - tall).min(foot - 44.0)), pos2(right, foot));
-            // From what they stand on to the full colour, the older the fainter.
-            let k = age as f32 / n as f32;
-            let (fill, ink) = match (told, age) {
-                (true, 0) => (acc(), on_acc()),
-                (true, _) => (mix(shade_of(1.0), ink(), 0.24 - 0.16 * k), ink()),
-                (false, 0) => (shade_of(1.0), on_shade(1.0)),
-                (false, _) => (shade_of(0.52 - 0.34 * k), on_shade(0.52 - 0.34 * k)),
-            };
-            crate::surface::fill(&p, step, step.width() / 2.0, fade(fill, a));
-            let by = since(&tries[..=i]).map(|(now, was)| change(now, was).0.replace(" s", ""));
-            let time = value.map_or_else(|| "DNF".into(), |v| fmt_time(Some(v)));
-            crate::press::label_at(&p, pos2(step.center().x, step.top() + 13.0), egui::Align2::CENTER_TOP, time, (wide * 0.2).clamp(13.0, 17.0), 600, fade(ink, a * g));
-            if let Some(by) = by { crate::press::label_at(&p, pos2(step.center().x, step.top() + 31.0), egui::Align2::CENTER_TOP, by, 12.0, 500, fade(ink, 0.8 * a * g)); }
-        }
+        // Over the colour's edge, not on it.
+        let foot = r.bottom() - if told { 0.0 } else { 12.0 };
+        let last: Vec<Stood> = (from..tries.len()).map(|i| Stood {
+            value: tries[i].1,
+            time: tries[i].1.map_or_else(|| "DNF".into(), |v| fmt_time(Some(v))),
+            by: since(&tries[..=i]).map(|(now, was)| change(now, was).0.replace(" s", "")),
+        }).collect();
+        // The one just made stands up as it comes in.
+        let g = if just { kit::glide(ui.ctx(), egui::Id::unique(("evolution", tries[tries.len() - 1].0, tries.len())), 0.2, Some(1.0), Spring::smooth) } else { 1.0 };
+        stand(&p, r, n, foot, &last, |age, k| match (told, age) {
+            (true, 0) => (acc(), on_acc()),
+            (true, _) => (mix(shade_of(1.0), ink(), 0.24 - 0.16 * k), ink()),
+            (false, 0) => (shade_of(1.0), on_shade(1.0)),
+            (false, _) => (shade_of(0.52 - 0.34 * k), on_shade(0.52 - 0.34 * k)),
+        }, g, a);
+    }
+}
+
+/// A try standing among the last ones: its time, and what is said under it.
+pub(super) struct Stood {
+    pub value: Option<f64>,
+    pub time: String,
+    pub by: Option<String>,
+}
+
+/// The last `tries` standing in `r`, on `foot`, with room for `n` of them, each 8 points after the one before: the slower the higher, the newest at the right,
+/// `g` of the way up. `colours`, from how many came since and the share of `n` it is: what it is filled with, and written in.
+pub(super) fn stand(p: &egui::Painter, r: Rect, n: usize, foot: f32, tries: &[Stood], colours: impl Fn(usize, f32) -> (Color, Color), g: f32, a: f32) {
+    let (lo, hi) = tries.iter().filter_map(|x| x.value).fold((f64::MAX, 0.0f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    // How they compare: a fifth between the fastest and the slowest fills the room, less keeps them close.
+    let hi = hi.max(lo * 1.2);
+    let wide = r.width() / n as f32;
+    for (i, x) in tries.iter().enumerate() {
+        let age = tries.len() - 1 - i;
+        let g = if age == 0 { g } else { 1.0 };
+        let share = x.value.map_or(1.0, |v| 0.4 + 0.6 * ((v - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0) as f32);
+        // As high at least as what is written in it, which a low one has in its middle.
+        let least = if x.by.is_some() { 50.0 } else { 44.0 };
+        let tall = (r.height() * share).max(least) * g;
+        let right = r.right() - wide * age as f32;
+        let step = Rect::from_min_max(pos2(right - wide + 8.0, (r.bottom() - tall).min(foot - least)), pos2(right, foot));
+        // From what they stand on to the full colour, the older the fainter.
+        let (fill, ink) = colours(age, age as f32 / n as f32);
+        crate::surface::fill(p, step, step.width() / 2.0, fade(fill, a));
+        let top = step.top() + ((step.height() - if x.by.is_some() { 33.0 } else { 18.0 }) / 2.0).min(13.0);
+        crate::press::label_at(p, pos2(step.center().x, top), egui::Align2::CENTER_TOP, &x.time, (wide * 0.2).clamp(13.0, 17.0), 600, fade(ink, a * g));
+        if let Some(by) = &x.by { crate::press::label_at(p, pos2(step.center().x, top + 18.0), egui::Align2::CENTER_TOP, by, 12.0, 500, fade(ink, 0.8 * a * g)); }
     }
 }
 

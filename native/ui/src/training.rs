@@ -31,6 +31,7 @@ mod catchup;
 mod ending;
 mod evolution;
 mod swap;
+mod whole;
 mod wide;
 
 use swap::{lying, swap};
@@ -1595,7 +1596,7 @@ impl Page {
             view.solo = true;
             view.depth = self.depth;
             // As high as what lies on it, which goes with it (`follow`), less what a hold or a count has emptied.
-            view.block = Block { live: Some(self.fill.value), ..Block::tall(self.high.value) };
+            view.block = if self.whole(ctx) { Block::none() } else { Block { live: Some(self.fill.value), ..Block::tall(self.high.value) } };
             return view;
         }
         let wide = Self::wide(ctx);
@@ -1702,8 +1703,9 @@ impl Page {
     fn rest(&self, ctx: &Ctx, module: Option<&str>) -> f32 {
         let phone = ctx.phone;
         // What is left under what lies there, as the shell leaves it: past the system's bar.
-        let foot = if phone { (ctx.foot + 20.0).max(30.0) } else { 24.0 + ctx.foot };
+        let foot = if phone { (ctx.foot + 8.0).max(20.0) } else { 24.0 + ctx.foot };
         if self.recap { return if phone { 50.0 + 20.0 + foot } else { Self::ended_rest(ctx) } }
+        if self.whole(ctx) { return foot + self.whole_rest(ctx) }
         if self.timed(ctx, module) {
             let alone = module == Some("learn") && routine::today(&ctx.store).learn < routine::LEARN_ALONE;
             let words = match self.acts(ctx) {
@@ -1722,8 +1724,7 @@ impl Page {
             (Kind::Blind, _) => foot + 56.0 + 22.0 + if !self.revealed { 0.0 } else if Self::low(ctx) { 88.0 } else { 196.0 },
             // Planned: what is asked, its solutions, found or not.
             _ if module == Some("cross") || self.planned(ctx) => foot + 56.0 + 10.0 + 32.0 + 58.0 + if self.answered(ctx) && !Self::beside(ctx) { self.listed() } else { 0.0 },
-            // On a phone, two lines of an algorithm, then what is next and what says it missed.
-            _ => foot + self.digits(ctx) * 0.74 + 30.0 + if phone { 148.0 } else { 16.0 },
+            _ => foot + self.digits(ctx) * 0.74 + 30.0 + 16.0,
         }
     }
 
@@ -2052,10 +2053,15 @@ impl Page {
 
     /// A case told: its name, then its algorithm, large enough to be read while the cube is in the hands.
     fn named(ui: &mut Ui, ctx: &Ctx, name: String, alg: String) {
+        let size = if ctx.phone || Self::low(ctx) || ui.available_width() < 420.0 { 22.0 } else if ui.available_width() < 620.0 { 28.0 } else { 36.0 };
+        Self::named_in(ui, name, alg, size)
+    }
+
+    fn named_in(ui: &mut Ui, name: String, alg: String, size: f32) {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             tx(ui, name, 18.0, 600, ink3());
-            tx(ui, alg, if ctx.phone || Self::low(ctx) || ui.available_width() < 420.0 { 22.0 } else if ui.available_width() < 620.0 { 28.0 } else { 36.0 }, 600, ink());
+            tx(ui, alg, size, 600, ink());
         });
     }
 
@@ -2163,6 +2169,8 @@ impl Page {
     fn last_one(&self, ctx: &Ctx) -> bool { self.ended || self.reached(ctx) }
 
     fn next_hint(&self, ui: &Ui, ctx: &Ctx) -> String {
+        // A recognition is pressed anywhere, which nothing else would say.
+        if self.acts(ctx) == Kind::Recognition && kit::touched(ui) { return t(if self.last_one(ctx) { "Tap anywhere to finish" } else { "Tap anywhere for the next one" }) }
         t(match (self.last_one(ctx), kit::touched(ui)) {
             (false, true) => "Tap for the next one",
             (false, false) => "Press Space for the next one",
@@ -3078,8 +3086,9 @@ impl Page {
         let share = Self::steps_room(ctx, room, 0.36, Self::aside(ctx, room, self.digits(ctx)), edge, room.bottom()).map(|_| 0.36);
         let standing = if share.is_none() && !tries.is_empty() && to - room.top() > 220.0 { ((to - room.top()) * 0.26).clamp(72.0, 130.0) } else { 0.0 };
         swap(ui, "steps", (self.asked, standing > 0.0), edge, self.cuts(), |ui| if standing > 0.0 {
-            let window = ui.ctx().viewport_rect();
-            self.evolution(ui, Rect::from_min_max(pos2(window.left(), edge - standing), pos2(window.right(), edge)), &tries, just, false, a);
+            // On a phone, between the page's margins.
+            let (window, side) = (ui.ctx().viewport_rect(), if ctx.phone { kit::margin() } else { 0.0 });
+            self.evolution(ui, Rect::from_min_max(pos2(window.left() + (side - 8.0).max(0.0), edge - standing), pos2(window.right() - side, edge)), &tries, just, false, a);
         });
         let over = Rect::from_min_max(room.min, pos2(room.right(), edge - 14.0 - standing));
         if began { out.push(Msg::Press) }
@@ -3211,12 +3220,13 @@ impl Page {
         let shown = Self::shown(ctx);
         // With a smart cube, the case is first set up on it: its time runs once it stands there, until it is solved.
         let smart = seconds == 0 && ctx.smart.cube.is_some();
-        let done = if kit::touched(ui) { t("Tap once it is solved") } else { t("Space once it is solved") };
+        let done = if kit::touched(ui) { t("Tap anywhere once it is solved") } else { t("Space once it is solved") };
         self.live_options(ui, ctx, c, false, out);
         let ui = &mut Self::under(ui, "stage");
         let room = kit::rest(ui);
         let edge = ui.ctx().viewport_rect().bottom() - self.high.value;
         let over = Rect::from_min_max(pos2(room.left(), room.top() + 8.0), pos2(room.right(), edge - 14.0));
+        let (over, room) = if self.whole(ctx) { self.whole_rooms(ctx, room, edge) } else { (over, room) };
         swap(ui, "picture", (self.asked, &c.id, shown.solid, shown.hints), over.center().y, false, |ui| kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "recog-case", |ui| { diagram::case_in(ui, c, over.size(), shown); })));
         // Its time on the page's colour: the one it took once answered, else the one that runs (or is left).
         let waits = smart && !self.armed && !self.revealed;
@@ -3225,18 +3235,20 @@ impl Page {
         let (tries, just) = if self.revealed { self.tries_shown(ctx) } else { (vec![], false) };
         let change = Self::change_of(&tries, just);
         let hint = if !self.revealed { (!waits).then(|| (if smart { t("Solve it: the cube stops the time") } else { done }, false)) } else { Some((self.next_hint(ui, ctx), true)) };
-        let board = Board { digits, running: !self.revealed, key: egui::util::hash((self.asked, self.revealed, waits)), tries, just, change, share: 0.24, foot: room.bottom(), hint, mark: self.revealed };
+        let key = egui::util::hash((self.asked, self.revealed, waits));
+        if self.whole(ctx) { return self.whole_recog(ui, ctx, room, c, whole::Time { digits, running: !self.revealed, of: None, change, key }, hint.map(|h| h.0), out) }
+        let board = Board { digits, running: !self.revealed, key, tries, just, change, share: 0.24, foot: room.bottom(), hint, mark: self.revealed };
         let hint = self.board(ui, ctx, room, edge, board, ink, |ui| if self.revealed {
             Self::named(ui, ctx, format!("{}{}", c.said(), c.detail().map_or_else(String::new, |d| format!(" · {}", qbix_core::i18n::said(d)))), Self::alg_of(ctx, c));
         } else if waits {
             tx(ui, t("Set the case up on your cube"), 15.0, 500, ink3());
             tx(ui, self.scramble.clone(), 20.0, 600, ink());
         });
-        // Beside what is next, what says it missed: at the end of a phone's line, in the corner where nothing is said of it.
+        // Beside what is next, what says it missed: in the corner where nothing is said of it.
         if let Some(missed) = self.tried.and_then(|i| self.tries.get(i)).map(|x| x.2).filter(|_| self.revealed) {
-            let size = vec2(crate::press::width(ui, &t("Missed"), 14.0, 600) + 36.0, if ctx.phone { 44.0 } else { 36.0 });
+            let size = vec2(crate::press::width(ui, &t("Missed"), 14.0, 600) + 36.0, 36.0);
             let at = match hint {
-                Some(h) => pos2(if ctx.phone { room.right() - size.x } else { h.right() + 20.0 }, (h.center().y - size.y / 2.0).min(room.bottom() - size.y)),
+                Some(h) => pos2(h.right() + 20.0, (h.center().y - size.y / 2.0).min(room.bottom() - size.y)),
                 None => room.max - size,
             };
             let r = lying(ui, |ui| press(if missed { Look::Primary } else { Look::Soft }, vec![Bit::Text(t("Missed"), 14.0, 600, if missed { on_acc() } else { ink2() })]).padding(0.0, 0.0).id("missed").show_at(ui, Rect::from_min_size(at, size)));
@@ -3256,20 +3268,44 @@ impl Page {
     fn live_options(&self, ui: &mut Ui, ctx: &Ctx, c: &Case, solved: bool, out: &mut Vec<Msg>) {
         if Self::low(ctx) { return }
         let shown = Self::shown(ctx);
-        let h = if ctx.phone { 44.0 } else { 40.0 };
-        let chip = |ui: &mut Ui, name: String, on: bool| press(Look::Chip { on }, vec![Bit::Text(name, 14.0, 500, on_chosen(on, ink2()))]).height(h).padding(14.0, 0.0).show(ui).clicked();
-        let row = |ui: &mut Ui| {
-            ui.multiply_opacity(self.chrome());
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            if crate::cube3d::top_view(&c.stage) && let Some(m) = Self::view_choice(ui, shown.solid, false) { out.push(m) }
-            if shown.solid && chip(ui, t("Hidden stickers"), shown.hints) { out.push(Self::hints_toggle(shown.hints)) }
-            if !solved { return }
-            let (setup, solution) = (Self::setup_shown(ctx), Self::solution_shown(ctx));
-            if chip(ui, t("Setup"), setup) { out.push(Msg::Set("training.setup", if setup { "off" } else { "on" }.into())) }
-            if chip(ui, t("Solution"), solution) { out.push(Msg::Set("training.solution", if solution { "off" } else { "on" }.into())) }
+        let top_view = crate::cube3d::top_view(&c.stage);
+        let mut chips = vec![];
+        if shown.solid { chips.push((t("Hidden stickers"), shown.hints, Self::hints_toggle(shown.hints))) }
+        if solved {
+            for (name, key, on) in [(t("Setup"), "training.setup", Self::setup_shown(ctx)), (t("Solution"), "training.solution", Self::solution_shown(ctx))] { chips.push((name, on, Msg::Set(key, if on { "off" } else { "on" }.into()))) }
+        }
+        let chip = |ui: &mut Ui, (name, on, m): (String, bool, Msg), w: Option<f32>, out: &mut Vec<Msg>| {
+            let p = press(Look::Chip { on }, vec![Bit::Text(name, 14.0, 500, on_chosen(on, ink2()))]).height(if ctx.phone { 44.0 } else { 40.0 });
+            if if let Some(w) = w { p.width(W::Fixed(w)).padding(0.0, 0.0) } else { p.padding(14.0, 0.0) }.show(ui).clicked() { out.push(m) }
         };
         ui.add_space(8.0);
-        swap(ui, "options", (crate::cube3d::top_view(&c.stage), shown.solid), 0.0, false, |ui| ui.horizontal_wrapped(row));
+        swap(ui, "options", (top_view, shown.solid), 0.0, false, |ui| {
+            ui.multiply_opacity(self.chrome());
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            if !ctx.phone {
+                ui.horizontal_wrapped(|ui| {
+                    if top_view && let Some(m) = Self::view_choice(ui, shown.solid, false) { out.push(m) }
+                    for x in chips { chip(ui, x, None, out) }
+                });
+                return;
+            }
+            // From one margin to the other: how the case is drawn on a line, the rest shares the next.
+            let full = ui.available_width();
+            if top_view {
+                let beside = (shown.solid).then(|| chips.remove(0));
+                ui.horizontal(|ui| {
+                    let Some(x) = beside else { return out.extend(Self::view_choice(ui, shown.solid, true)) };
+                    let most = full - 8.0 - crate::press::width(ui, &x.0, 14.0, 500) - 28.0;
+                    let used = ui.scope(|ui| {
+                        ui.set_max_width(most);
+                        out.extend(Self::view_choice(ui, shown.solid, false))
+                    }).response.rect.width();
+                    chip(ui, x, Some(full - 8.0 - used), out)
+                });
+            }
+            let n = chips.len() as f32;
+            ui.horizontal(|ui| for x in chips { chip(ui, x, (n > 1.0).then(|| (full - 8.0 * (n - 1.0)) / n), out) });
+        });
     }
 
     /// Whether the last layer's cases show in 3D rather than from above.

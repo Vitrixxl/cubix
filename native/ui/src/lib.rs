@@ -1593,11 +1593,13 @@ mod tests {
     /// A recognition is pressed anywhere: its sides, its corners, the line of its buttons, which keep their own presses.
     #[test]
     fn a_recognition_is_pressed_anywhere() {
-        for size in [vec2(392.0, 844.0), WIDE] {
+        for size in [vec2(392.0, 844.0), vec2(844.0, 390.0), WIDE] {
             let mut w = Window::new(Section::Training, size);
             let _ = w.app.update(Message::Training(training::Msg::Start(Some("ready:pll".into()))));
             // Once it has come in.
             for _ in 0..60 { w.frame([]) }
+            // On a phone, no block of colour that would look like what to press.
+            assert_eq!(block::edge() > size.y, size != WIDE);
             let places = [(0.5, 0.5), (0.005, 0.5), (0.995, 0.5), (0.5, 0.997), (0.003, 0.997), (0.995, 0.003), (0.6, 0.05), (0.97, 0.16), (0.5, 0.85)];
             for (n, (x, y)) in places.into_iter().enumerate() {
                 // Done, then the next case.
@@ -1607,7 +1609,7 @@ mod tests {
                 }
             }
             // What leaves it, at the top left.
-            for pressed in [true, false] { w.touch_at(pos2(if size == WIDE { 62.0 } else { 42.0 }, if size == WIDE { 52.0 } else { 34.0 }), pressed) }
+            for pressed in [true, false] { w.touch_at(pos2(if size.x < 400.0 { 42.0 } else { 62.0 }, if size == WIDE { 52.0 } else { 34.0 }), pressed) }
             assert!(!w.app.training.pad() && w.app.ctx.store.recognition.last().unwrap().tries.len() == places.len());
         }
     }
