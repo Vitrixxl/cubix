@@ -1305,18 +1305,21 @@ impl App {
         // window rises over it, and goes back down.
         use turn::Reach;
         let side = |on: bool| Vec2::new(if on { 1.0 } else { -1.0 }, 0.0);
+        // On a phone what the dock holds goes the way its mark does: to the right for a section further right.
+        let along = if self.ctx.phone && !was.0 && !place.0 { -1.0 } else { 1.0 };
         let change = if self.entered {
-            Some((if was.0 || place.0 { Reach::Window } else { Reach::Page }, Vec2::new(self.way, 0.0)))
+            Some((if was.0 || place.0 { Reach::Window } else { Reach::Page }, Vec2::new(self.way * along, 0.0)))
         } else if place.0 != was.0 {
             Some((Reach::Window, Vec2::new(0.0, if place.0 { 1.0 } else { -1.0 })))
         } else if place.1 != was.1 {
             Some((if place.0 { Reach::Window } else { Reach::Page }, side(place.1 > was.1)))
         } else {
-            (place.2 != was.2).then(|| (Reach::Body, side(place.2 > was.2)))
+            (place.2 != was.2).then(|| (Reach::Body, side(place.2 > was.2) * along))
         };
         if let Some((reach, way)) = change.filter(|c| c.1 != Vec2::ZERO) {
             self.turn.leave(reach, way);
-            self.enter.set(0.0);
+            // A dock that changes its height for the next page's takes a little longer: it is what is looked at.
+            self.enter = if self.ctx.phone && reach < Reach::Window { Spring::with(0.0, 140.0, 0.95) } else { Spring::smooth(0.0) };
             self.enter.to(1.0);
         }
         self.entered = false;

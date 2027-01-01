@@ -68,6 +68,48 @@ pub fn corner(window: Rect, edge: f32) -> f32 {
     r.min((window.bottom() - edge) * 0.46).min((edge - window.top()) * 0.6).max(0.0)
 }
 
+/// How the colour stands in a frame: how high its edge is over the window's bottom, how much higher its left side is and
+/// the share of the window that side has, its tone.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Stands {
+    pub top: f32,
+    pub hill: (f32, f32),
+    pub tone: f32,
+}
+
+impl Stands {
+    /// `k` of the way to `to`. Where one of the two pages has none, it comes out of the ground's colour in its place.
+    pub fn between(self, to: Self, k: f32) -> Self {
+        let none = |s: Self, other: Self| if s.top <= -3.5 { Self { top: other.top, hill: (0.0, other.hill.1), tone: 0.0 } } else { s };
+        let (a, b) = (none(self, to), none(to, self));
+        let at = |a: f32, b: f32| a + (b - a) * k;
+        Self { top: at(a.top, b.top), hill: (at(a.hill.0, b.hill.0), if b.hill.0 > 0.5 { b.hill.1 } else { a.hill.1 }), tone: at(a.tone, b.tone) }
+    }
+
+    /// Whether what is at `p` lies on it.
+    pub fn holds(&self, window: Rect, p: egui::Pos2) -> bool {
+        let edge = window.bottom() - self.top;
+        p.y >= edge || (self.hill.0 > 0.5 && p.y >= edge - self.hill.0 && p.x < window.left() + window.width() * self.hill.1)
+    }
+
+    /// The room it covers, its left side's too.
+    pub fn room(&self, window: Rect) -> Rect {
+        let mut at = body(window, window.bottom() - self.top).0;
+        at.min.y -= self.hill.0;
+        at
+    }
+
+    /// Draws it, `seen` of it: over what lies on it, it hides that much.
+    pub fn draw(&self, painter: &Painter, window: Rect, seen: f32) {
+        if self.top <= -4.0 + 0.5 { return }
+        let edge = window.bottom() - self.top;
+        let (c, (at, r)) = (fade(shade_of(self.tone), seen), body(window, edge));
+        if at.height() <= 0.0 { return }
+        painter.rect_filled(at, crate::surface::radius(r), c);
+        if self.hill.0 > 0.5 { crate::shape::hill(painter, Rect::from_min_max(pos2(at.left(), edge - self.hill.0), pos2(window.left() + window.width() * self.hill.1, edge)), c) }
+    }
+}
+
 /// It as it stands, on its way to the page's: how high its edge is over the window's bottom, its left side's over
 /// it, its tone.
 pub struct Standing {
@@ -91,8 +133,8 @@ impl Standing {
     }
 
     /// Sends it to `block`, its foot `foot` high over the window's bottom, and draws it as it stands. A page that comes in
-    /// (`fresh`), as the window opening, has it already in its place.
-    pub fn draw(&self, painter: &Painter, window: Rect, block: &Block, foot: f32, fresh: bool) {
+    /// (`fresh`), as the window opening, has it already in its place. Answers how it stands.
+    pub fn draw(&self, painter: &Painter, window: Rect, block: &Block, foot: f32, fresh: bool) -> Stands {
         let mut at = self.at.get();
         // Out of the window when there is none, its edge just under it.
         let tall = block.height.map_or(-4.0, |h| foot + h);
@@ -103,13 +145,10 @@ impl Standing {
         self.at.set(at);
         let [top, hill, tone] = at.map(|s| s.value);
         set_tone(tone.clamp(0.0, 1.0));
-        let edge = window.bottom() - top;
-        EDGE.set(edge);
-        if top <= -4.0 + 0.5 { return }
-        let (c, (at, r)) = (shade_of(tone), body(window, edge));
-        if at.height() <= 0.0 { return }
-        painter.rect_filled(at, crate::surface::radius(r), c);
-        if hill > 0.5 { crate::shape::hill(painter, Rect::from_min_max(pos2(at.left(), edge - hill), pos2(window.left() + window.width() * block.hill.1, edge)), c) }
+        EDGE.set(window.bottom() - top);
+        let stands = Stands { top, hill: (hill, block.hill.1), tone };
+        stands.draw(painter, window, 1.0);
+        stands
     }
 }
 

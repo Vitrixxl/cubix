@@ -772,8 +772,9 @@ impl Page {
                 (name, Msg::Step(i), i == step_i)
             }).collect();
         }
-        // Cubes lie on the ground, and their colours are the only ones there: the page's own is for what is learned.
-        view.block = Block { start: ctx.phone && cases, ..Block::none() };
+        // Cubes lie on the ground, and their colours are the only ones there: the page's own is for what is learned, and for
+        // a phone's dock, the same under every page.
+        view.block = if ctx.phone { Block { start: cases, ..Block::default() } } else { Block::none() };
         // Another puzzle or method is another page, on the side of its place in the menu.
         let place = |of: Option<usize>| of.map_or(0, |i| i as i32 + 1);
         view.depth = place(qbix_core::puzzles::puzzles().iter().position(|p| p.id == puzzle)) * 100 + place(method.and_then(|m| methods::of(&puzzle).iter().position(|x| x.id == m.id)));

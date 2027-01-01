@@ -182,6 +182,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     SHEET.set(false);
     let View { title, lead, tabs, tools, body, drawer, overlay, more: about, solo, say, block, .. } = view;
     let e = motion.enter.clamp(0.0, 1.0);
+    turn.dock(phone && !solo);
     let mut pen = turn.frame(ui, window, e);
     // The colour under the controls goes from the page left's to this one's, in their place, as the two slide over it.
     let (own, tone) = (block::under(&block), turn.tone(block::under(&block), e));
@@ -199,7 +200,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     let mut note = toast.filter(|_| motion.toast > 0.002 && a > 0.02).map(|told| Note { told, close: toast_close });
     let telling = motion.toast.clamp(0.0, 1.0) * a;
     if solo {
-        stand.draw(ui.painter(), window, &block, 0.0, turn.fresh());
+        pen.stands(stand.draw(ui.painter(), window, &block, 0.0, turn.fresh()));
+        pen.end(Part::Ground);
         block::set_start_room(ui, None);
         let (top, bottom, sides) = if !phone { (if low(window) { 12.0 } else { 30.0 }, block::float() + block::pad(), 40.0) } else if crate::system::android() { (bars(ui).0, bars(ui).1, 20.0) } else { (12.0, bars(ui).1, 20.0) };
         let room = if phone { window } else { clear(ui, window) };
@@ -216,7 +218,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     } else if phone {
         let (top, bottom) = bars(ui);
         let l = lay(window, true, bottom, block.start, !tools.is_empty() || !tabs.is_empty());
-        stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh());
+        pen.stands(stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh()));
+        pen.end(Part::Ground);
         block::set_start_room(ui, l.start);
         let page = Rect::from_min_max(window.min + vec2(20.0, top), pos2(window.right() - 20.0, l.floor));
         let said = words(ui, if lead.is_some() { "" } else { &title }, say.as_deref(), page.width(), TITLE, told);
@@ -260,7 +263,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         // What a page opens over itself comes as a dialog: the page keeps all its room.
         let clear = clear(ui, window);
         let l = lay(clear, false, 0.0, block.start, false);
-        stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh());
+        pen.stands(stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh()));
+        pen.end(Part::Ground);
         block::set_start_room(ui, l.start);
         let top = clear.top() + if low(window) { 8.0 } else { 26.0 };
         let head = Rect::from_min_max(pos2(clear.left() + 40.0, top), pos2(clear.right() - 40.0, top + 40.0));

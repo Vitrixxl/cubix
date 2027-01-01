@@ -939,12 +939,18 @@ pub fn bar_room() -> i8 { if phone() { 0 } else { 10 } }
 pub fn margin() -> f32 { if phone() { 20.0 } else { 40.0 } }
 
 /// A page's scroll as wide as what holds it: what is in it keeps the page's margins (`inset`), its bands reach the sides.
-/// What goes on under its end goes out softly where nothing of the page's colour is there to hide it.
-pub fn wide_scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+/// What goes on under its end goes out softly where nothing of the page's colour is there to hide it, and over a phone's
+/// dock, whose colour its bands have too.
+pub fn wide_scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R { wide(ui, id, phone(), add) }
+
+/// A `wide_scroll` whose last thing melts into the page's colour: it goes down to it whole.
+pub fn melting_scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R { wide(ui, id, false, add) }
+
+fn wide<R>(ui: &mut Ui, id: &str, soft: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     let room = rest(ui).expand2(vec2(margin(), 0.0));
     place(ui, room, Align::Min, |ui| {
         let (r, end) = area(ui, id, 0.0, egui::ScrollArea::vertical().auto_shrink([false, false]), |ui| (add(ui), ui.min_rect().bottom()));
-        if !crate::block::covers(room.bottom() + 20.0) { crate::shape::dim(ui.painter(), room, end, ground()) }
+        if soft || !crate::block::covers(room.bottom() + 20.0) { crate::shape::dim(ui.painter(), room, end, ground()) }
         r
     }).0
 }

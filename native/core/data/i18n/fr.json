@@ -801,5 +801,10 @@
  "The new version is ready": "La nouvelle version est prête",
  "Restart Qbix": "Redémarrer Qbix",
  "Qbix may not write in its folder. Allow it to, then try again:": "Qbix n’a pas le droit d’écrire dans son dossier. Donne-lui ce droit, puis réessaie :",
- "Updated with your system": "Se met à jour avec ton système"
+ "Updated with your system": "Se met à jour avec ton système",
+ "Competition": "Compétition",
+ "Each solve": "Chaque résolution",
+ "your last {0} solves against the first {0}": "tes {0} dernières résolutions contre les {0} premières",
+ "{0} more solve draws the session's curve": "Encore {0} résolution pour voir la courbe de ta session",
+ "{0} more solves draw the session's curve": "Encore {0} résolutions pour voir la courbe de ta session"
 }

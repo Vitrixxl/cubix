@@ -2,6 +2,12 @@
 //! stands on. What leaves is its drawing as it was last on the screen, so it goes as it was seen whatever has changed
 //! since, and a page changed while another still slides carries on from where it is. What enters is drawn in its place,
 //! then moved: it is pressed where it will stand.
+//!
+//! On a phone the colour at the window's foot is a dock (`Turn::dock`): it is the same one from a page to the next. What
+//! the page left had on it goes to a side and out, the dock takes the next one's height, and what that one has comes in
+//! from the other side; what is over the dock does the same.
+use crate::block::Stands;
+use crate::theme::{fade, ground};
 use egui::emath::TSTransform;
 use egui::epaint::ClippedShape;
 use egui::epaint::shape_transform::adjust_colors;
@@ -21,9 +27,11 @@ pub enum Reach {
 }
 
 /// The parts of a page, in the order they are drawn.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Part {
-    /// The colour and what the page shows on it.
+    /// The colour, as it stands.
+    Ground,
+    /// What the page shows, on it and over it.
     Body,
     /// What is under the controls while the colour changes there.
     Strip,
@@ -33,7 +41,7 @@ pub enum Part {
     /// The navigation, and what the app has to say in its place.
     Foot,
 }
-const PARTS: usize = 6;
+const PARTS: usize = 7;
 
 /// What a frame drew, and where each part of it ends.
 #[derive(Default)]
@@ -43,7 +51,13 @@ struct Drawing {
     window: Option<Rect>,
     /// How much of the page's colour there was under the controls.
     tone: f32,
+    /// How the colour stood, and how much of what lay on it and over it was seen: a page left as it came in.
+    stands: Stands,
+    seen: f32,
 }
+
+/// How far to a side what a dock's page shows goes, as a share of the window, by the time it is out of sight.
+const ASIDE: f32 = 0.24;
 
 impl Drawing {
     fn part(&self, p: Part) -> &[ClippedShape] { &self.shapes[if p as usize == 0 { 0 } else { self.ends[p as usize - 1] }..self.ends[p as usize]] }
@@ -71,11 +85,13 @@ pub struct Turn {
     way: Cell<Vec2>,
     /// The page that enters has not been drawn yet.
     fresh: Cell<bool>,
+    /// The colour stays from a page to the next, as a phone's does.
+    docked: Cell<bool>,
 }
 
 impl Turn {
     /// The app opens on a page a little low, which rises into place.
-    pub fn new() -> Self { Self { last: Default::default(), left: Default::default(), reach: Cell::new(Reach::Page), way: Cell::new(Vec2::new(0.0, 0.06)), fresh: Cell::new(true) } }
+    pub fn new() -> Self { Self { last: Default::default(), left: Default::default(), reach: Cell::new(Reach::Page), way: Cell::new(Vec2::new(0.0, 0.06)), fresh: Cell::new(true), docked: Cell::new(false) } }
 
     /// The page last drawn leaves, `way` being where the next one comes from. Said twice before a frame, it is one change.
     pub fn leave(&self, reach: Reach, way: Vec2) {
@@ -87,6 +103,9 @@ impl Turn {
         self.reach.set(reach);
         self.way.set(way);
     }
+
+    /// Says whether this frame's colour is a phone's dock, before it begins.
+    pub fn dock(&self, on: bool) { self.docked.set(on && self.left.borrow().window.is_some() && self.reach.get() < Reach::Window) }
 
     /// Whether the page drawn now is seen for the first time: its colour stands in its place at once.
     pub fn fresh(&self) -> bool { self.fresh.get() }
@@ -105,17 +124,19 @@ impl Turn {
         ARRIVES.set(self.fresh.get());
         if e >= 1.0 || self.left.borrow().window != Some(window) { *self.left.borrow_mut() = Drawing::default() }
         let reach = self.reach.get();
+        // The dock's page is drawn in its place; what is seen of the two is put together once it is (`finish`).
+        let docked = self.docked.get() && e < 1.0 && self.left.borrow().window.is_some();
         let px = ctx.pixels_per_point();
         let whole = |v: Vec2| ((v * window.size()) * px).round() / px;
         let gone = whole(self.way.get() * -e);
         // The two pages touch: what one leaves the other takes.
-        let come = if e >= 1.0 { Vec2::ZERO } else { gone + whole(self.way.get()) };
+        let come = if e >= 1.0 || docked { Vec2::ZERO } else { gone + whole(self.way.get()) };
         let (from, body) = ctx.graphics_mut(|g| {
             let list = g.entry(layer);
             let from = list.next_idx().0;
             let left = self.left.borrow();
-            for p in [Part::Body, Part::Title, Part::Tools, Part::Tabs, Part::Foot] {
-                if left.window.is_none() || (p == Part::Foot && reach < Reach::Window) || (p != Part::Body && reach < Reach::Page) { continue }
+            for p in [Part::Ground, Part::Body, Part::Title, Part::Tools, Part::Tabs, Part::Foot] {
+                if left.window.is_none() || docked || (p == Part::Foot && reach < Reach::Window) || (p > Part::Body && reach < Reach::Page) { continue }
                 for s in left.part(p) {
                     let clip = s.clip_rect.translate(gone);
                     if !clip.intersects(window) { continue }
@@ -127,7 +148,7 @@ impl Turn {
             (from, list.next_idx().0)
         });
         AWAY.set(come);
-        Frame { turn: self, ctx, layer, window, from, body, ends: [from; PARTS], at: 0, e, come, tone: 1.0 }
+        Frame { turn: self, ctx, layer, window, from, body, ends: [from; PARTS], at: 0, e, come, tone: 1.0, docked, stands: Stands::default() }
     }
 }
 
@@ -145,6 +166,8 @@ pub struct Frame<'a> {
     e: f32,
     come: Vec2,
     tone: f32,
+    docked: bool,
+    stands: Stands,
 }
 
 impl Frame<'_> {
@@ -167,8 +190,12 @@ impl Frame<'_> {
     /// How much of the colour is under the controls.
     pub fn tone(&mut self, tone: f32) { self.tone = tone }
 
+    /// How the colour stands under the page that enters, once it has come.
+    pub fn stands(&mut self, stands: Stands) { self.stands = stands }
+
     /// Moves the page that enters where it is on its way, and keeps the drawing for when it leaves.
     pub fn finish(self) {
+        if self.docked { return self.finish_docked() }
         let goes = match self.turn.reach.get() { Reach::Body => Part::Body, Reach::Page => Part::Tabs, Reach::Window => Part::Foot };
         self.ctx.graphics_mut(|g| {
             let list = g.entry(self.layer);
@@ -183,8 +210,74 @@ impl Frame<'_> {
             last.shapes.extend(list.all_entries().skip(self.from).take(self.ends[PARTS - 1] - self.from).map(|s| ClippedShape { clip_rect: s.clip_rect.intersect(self.window), ..s.clone() }));
             last.ends = self.ends.map(|i| i - self.from);
             last.window = Some(self.window);
-            last.tone = self.tone;
+            (last.tone, last.stands, last.seen) = (self.tone, self.stands, 1.0);
         });
+        self.close();
+    }
+
+    /// The two pages put together around the dock. In the first half of the way what is left is seen, going to a side as
+    /// it fades; in the second, what comes, from the other side. Each is hidden by the colour it lies on, drawn over it as
+    /// much as it is gone: what lies on the dock is cut at its edge, which goes from the one's height to the other's.
+    fn finish_docked(self) {
+        let (e, px, way) = (self.e, self.ctx.pixels_per_point(), self.turn.way.get());
+        let page = self.turn.reach.get() == Reach::Page;
+        // What goes with its page; the rest stays in its place.
+        let goes = |p: Part| p == Part::Body || page && matches!(p, Part::Title | Part::Tools | Part::Tabs);
+        let whole = |v: Vec2| ((v * self.window.size()) * px).round() / px;
+        let (mut last, left) = (self.turn.last.borrow_mut(), self.turn.left.borrow());
+        let now = left.stands.between(self.stands, e);
+        let mut new = Drawing { window: Some(self.window), stands: self.stands, ..Default::default() };
+        self.ctx.graphics_mut(|g| {
+            let list = g.entry(self.layer);
+            new.shapes.extend(list.all_entries().skip(self.from).take(self.ends[PARTS - 1] - self.from).cloned());
+            new.ends = self.ends.map(|i| i - self.from);
+            for i in self.from..self.ends[PARTS - 1] { list.reset_shape(ShapeIdx(i)) }
+        });
+        let leaving = e < 0.5;
+        let (from, by, seen) = if leaving { (&*left, whole(way * -ASIDE * 2.0 * e), left.seen * (1.0 - e * 2.0)) } else { (&new, whole(way * ASIDE * 2.0 * (1.0 - e)), e * 2.0 - 1.0) };
+        let painter = egui::Painter::new(self.ctx.clone(), self.layer, self.window);
+        // Each part of what is seen now, kept for when it leaves before it has come.
+        let (mut dock, mut body, mut rest): (Vec<ClippedShape>, Vec<ClippedShape>, [Vec<ClippedShape>; PARTS]) = Default::default();
+        let put = |s: &ClippedShape, clip: Rect, by: Vec2| {
+            let s = ClippedShape { clip_rect: s.clip_rect.translate(by).intersect(clip), shape: s.shape.clone(), transform_after_tessellation: TSTransform::from_translation(by) * s.transform_after_tessellation };
+            if s.clip_rect.is_positive() {
+                self.ctx.graphics_mut(|g| {
+                    let list = g.entry(self.layer);
+                    let at = list.next_idx();
+                    list.add(s.clip_rect, s.shape.clone());
+                    list.mutate_shape(at, |x| x.transform_after_tessellation = s.transform_after_tessellation);
+                });
+            }
+            s
+        };
+        let parts = [Part::Body, Part::Title, Part::Tools, Part::Tabs];
+        let (on, over): (Vec<_>, Vec<_>) = parts.into_iter().filter(|p| goes(*p)).flat_map(|p| from.part(p)).partition(|s| {
+            let at = s.transform_after_tessellation * s.shape.visual_bounding_rect();
+            from.stands.holds(self.window, at.intersect(s.clip_rect).center())
+        });
+        body.extend(over.into_iter().map(|s| put(s, self.window, by)));
+        painter.rect_filled(self.window, 0.0, fade(ground(), 1.0 - seen));
+        let begins = self.ctx.graphics_mut(|g| g.entry(self.layer).next_idx().0);
+        now.draw(&painter, self.window, 1.0);
+        self.ctx.graphics_mut(|g| dock.extend(g.entry(self.layer).all_entries().skip(begins).cloned()));
+        let room = now.room(self.window);
+        body.extend(on.into_iter().map(|s| put(s, room, by)));
+        now.draw(&painter, self.window, 1.0 - seen);
+        for p in [Part::Title, Part::Tools, Part::Tabs, Part::Foot] {
+            if !goes(p) { rest[p as usize].extend(new.part(p).iter().map(|s| put(s, self.window, Vec2::ZERO))) }
+        }
+        (rest[Part::Ground as usize], rest[Part::Body as usize]) = (dock, body);
+        last.shapes.clear();
+        for (i, part) in rest.iter_mut().enumerate() {
+            last.shapes.append(part);
+            last.ends[i] = last.shapes.len();
+        }
+        (last.window, last.tone, last.stands, last.seen) = (Some(self.window), self.tone, now, seen);
+        drop((last, left));
+        self.close();
+    }
+
+    fn close(&self) {
         // A frame thrown away to be laid out again was not seen.
         if !self.ctx.will_discard() { self.turn.fresh.set(false) }
         ARRIVES.set(false);

@@ -58,11 +58,12 @@ pub fn dim(painter: &Painter, room: Rect, end: f32, colour: Color) {
     if h < 0.5 { return }
     let mut mesh = Mesh::default();
     let y = room.bottom() - h;
-    for (y, c) in [(y, crate::theme::fade(colour, 0.0)), (room.bottom(), colour)] {
+    // And the row of pixels its end is in.
+    for (y, c) in [(y, crate::theme::fade(colour, 0.0)), (room.bottom(), colour), (room.bottom() + 1.0, colour)] {
         for x in [room.left(), room.right()] { mesh.vertices.push(Vertex { pos: pos2(x, y), uv: WHITE_UV, color: c.into() }) }
     }
-    mesh.indices.extend([0, 1, 2, 2, 1, 3]);
-    painter.add(mesh);
+    mesh.indices.extend([0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
+    painter.with_clip_rect(painter.clip_rect().expand(1.0)).add(mesh);
 }
 
 /// How far over what they stand near the pebbles of a row float.

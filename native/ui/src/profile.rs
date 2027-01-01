@@ -753,7 +753,7 @@ impl Page {
         let [_, ao5, ao12] = *bests;
         let signed_in = ctx.store.signed_in();
         let room = ui.available_height();
-        kit::wide_scroll(ui, "overview", |ui| {
+        kit::melting_scroll(ui, "overview", |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let from = ui.cursor().top();
             let (mut big, mut high) = (150.0, 300.0);
