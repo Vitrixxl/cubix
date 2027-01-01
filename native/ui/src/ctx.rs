@@ -161,6 +161,8 @@ pub struct Ctx {
     pub phone: bool,
     pub width: f32,
     pub height: f32,
+    /// How much of it the system's bar covers at the bottom.
+    pub foot: f32,
     pub toast: Option<(String, Option<ToastAction>)>,
     /// The newer build the server offers, if it does.
     pub update: Option<Update>,
@@ -193,7 +195,7 @@ impl Ctx {
             stats.refresh(&copy);
             let _ = ready.set(stats);
         });
-        Self { store, sync, phone: false, width: 1440.0, height: 900.0, toast: None, update: None, search: Search::Idle, served: crate::system::looks() || std::env::var_os("QBIX_UPDATE").is_some(), pull: false, live: None, online: false, ble: None, smart: Smart::default(), stats: Default::default(), first, wake: Default::default() }
+        Self { store, sync, phone: false, width: 1440.0, height: 900.0, foot: 0.0, toast: None, update: None, search: Search::Idle, served: crate::system::looks() || std::env::var_os("QBIX_UPDATE").is_some(), pull: false, live: None, online: false, ble: None, smart: Smart::default(), stats: Default::default(), first, wake: Default::default() }
     }
 
     /// The store changed: it is written now (on its own thread, which says what it cannot write), and goes up at the next

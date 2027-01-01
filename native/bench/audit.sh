@@ -46,6 +46,8 @@ training-run-module|QBIX_SECTION=training QBIX_MODULE=ready:pll
 training-run-cases|QBIX_SECTION=training training.kind=cases QBIX_ZEN=1
 training-run-steps|QBIX_SECTION=training training.kind=steps QBIX_ZEN=1
 training-run-recognition|QBIX_SECTION=training training.kind=recognition QBIX_ZEN=1
+training-missed|QBIX_SECTION=training training.kind=recognition QBIX_ZEN=1|key space; wait 0.5; tap Missed; wait 0.3; tap @CLOSE
+training-catch-up|QBIX_SECTION=training training.kind=recognition QBIX_ZEN=1|key space; wait 0.5; tap Missed; wait 0.3; tap @CLOSE; tap Train them
 training-run-blind|QBIX_SECTION=training training.kind=blind QBIX_ZEN=1
 training-end-recognition|QBIX_SECTION=training training.kind=recognition QBIX_RECAP=1
 training-end-day|QBIX_SECTION=training training.kind=daily QBIX_RECAP=1

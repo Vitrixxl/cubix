@@ -83,7 +83,7 @@ fn tile(ui: &mut Ui, at: Rect, id: &str, on: bool, name: String, sub: String, co
 }
 
 /// A quantity, large, and the line it slides on.
-fn dial(ui: &mut Ui, size: f32, title: String, text: String, value: f32, range: std::ops::RangeInclusive<f32>, step: f32) -> Option<f32> {
+pub(super) fn dial(ui: &mut Ui, size: f32, title: String, text: String, value: f32, range: std::ops::RangeInclusive<f32>, step: f32) -> Option<f32> {
     kit::sec(ui, title.clone(), None, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         // Smaller where a word would be cut, in the room it has as large.

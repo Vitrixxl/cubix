@@ -14,7 +14,7 @@ const LEAST: f32 = 340.0;
 impl Page {
     /// How large what it came to is written, and how high the colour stands for it: as under a try, whose place it takes.
     fn ended_size(ctx: &Ctx) -> f32 { if Self::low(ctx) { 64.0 } else { (ctx.height * 0.19).clamp(110.0, 190.0) } }
-    pub(super) fn ended_rest(ctx: &Ctx) -> f32 { 24.0 + if Self::low(ctx) { 44.0 } else { 96.0 } + 26.0 + Self::ended_size(ctx) * 0.74 + 30.0 }
+    pub(super) fn ended_rest(ctx: &Ctx) -> f32 { 24.0 + ctx.foot + if Self::low(ctx) { 44.0 } else { 96.0 } + 26.0 + Self::ended_size(ctx) * 0.74 + 30.0 }
 
     /// What a training came to, in a figure: the mean of its times, what was found, or how much of it was done.
     fn sum_of(&self, ctx: &Ctx, tries: &[training::RecogTry]) -> Sum {
@@ -145,7 +145,7 @@ impl Page {
     /// An end laid out: its title, its `parts` side by side under it, `steps` standing on the colour, there the `sum` and
     /// what to press, in the place it has under a try.
     #[allow(clippy::too_many_arguments)]
-    fn ended(&self, ui: &mut Ui, ctx: &Ctx, title: String, sum: Sum, buttons: Vec<(String, Look, Msg)>, out: &mut Vec<Msg>, parts: Vec<Part>, steps: Vec<(i64, Option<f64>)>) {
+    pub(super) fn ended(&self, ui: &mut Ui, ctx: &Ctx, title: String, sum: Sum, buttons: Vec<(String, Look, Msg)>, out: &mut Vec<Msg>, parts: Vec<Part>, steps: Vec<(i64, Option<f64>)>) {
         let room = kit::rest(ui);
         let window = ui.ctx().viewport_rect();
         let edge = window.bottom() - Self::ended_rest(ctx);

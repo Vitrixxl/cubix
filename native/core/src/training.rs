@@ -133,7 +133,7 @@ pub fn recommend(store: &Store, stats: &HashMap<String, CaseStats>, limit: usize
     out
 }
 
-/// A recognition try: the case, how long it took (ms), whether its seconds ran out.
+/// A recognition try: the case, how long it took (ms), whether it was missed: its seconds ran out, or it was said so.
 pub type RecogTry = (String, u64, bool);
 
 /// A recognition session, kept once a case of it is done.
@@ -198,7 +198,7 @@ pub fn recog_changes<'a, 'b>(before: impl DoubleEndedIterator<Item = &'b RecogSe
 /// A recognition session's figures. A case whose seconds ran out counts for those seconds.
 pub struct Recognition {
     pub count: usize,
-    /// How many ran out of time.
+    /// How many were missed, or ran out of time.
     pub out: usize,
     pub mean: f64,
     pub median: f64,

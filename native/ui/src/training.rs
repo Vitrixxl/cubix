@@ -27,6 +27,7 @@ use qbix_core::{routine, steps, t, tf};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+mod catchup;
 mod ending;
 mod evolution;
 mod swap;
@@ -47,6 +48,8 @@ pub enum Kind {
     Blind,
     /// The modules, ready-made or made here.
     Modules,
+    /// The algorithms of what was missed, done again and again: never a tab of its own.
+    CatchUp,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +76,11 @@ pub enum Msg {
     Solutions(u64, Vec<(String, String)>),
     /// A recognition case done: its time stops.
     Recognised,
+    /// A recognition case said missed, or not after all.
+    Missed,
+    /// What was missed is trained; one of its algorithms done once more.
+    CatchUp,
+    CatchDone,
     /// Back to the case or the scramble before.
     Back,
     Seconds(u32),
@@ -140,6 +148,7 @@ struct Past {
     last: Option<i64>,
     judged: Option<bool>,
     took: Option<(u64, bool)>,
+    tried: Option<usize>,
 }
 
 /// A training of several modules under way.
@@ -163,6 +172,10 @@ pub struct Page {
     past: Vec<Past>,
     /// How many times each case came since the training began.
     came: HashMap<String, usize>,
+    /// What was missed in the training just over, offered or under way.
+    catch: Option<catchup::CatchUp>,
+    /// The recognition try on the screen, among `tries`.
+    tried: Option<usize>,
     timer: Timer,
     current: Option<String>,
     previous: Option<String>,
@@ -319,8 +332,9 @@ struct Board {
     share: f32,
     /// Where the words end, on a phone.
     foot: f32,
-    /// What to do next, and whether it is what a press does now.
+    /// What to do next, and whether it is what a press does now; with a button beside it (`mark`), which has its room.
     hint: Option<(String, bool)>,
+    mark: bool,
 }
 
 /// A question of the setup: its place among them, what goes back to the one before, what leaves them.
@@ -380,6 +394,8 @@ impl Page {
             auf: String::new(),
             past: Vec::new(),
             came: HashMap::new(),
+            catch: None,
+            tried: None,
             revealed: false,
             last: None,
             judged: None,
@@ -446,6 +462,7 @@ impl Page {
 
     /// How the page behaves: the tab shown, or what the daily module running is made of.
     fn acts(&self, ctx: &Ctx) -> Kind {
+        if self.catch_algs() { return Kind::CatchUp }
         match (Self::kind(ctx), self.module) {
             (Kind::Daily, Some("learn")) => Kind::Cases,
             (Kind::Daily, Some("recog")) => Kind::Recognition,
@@ -548,6 +565,7 @@ impl Page {
 
     /// The cases this round draws from: the pool, or the cases due for a review.
     fn round(&self, ctx: &Ctx) -> std::rc::Rc<Vec<String>> {
+        if let Some(cases) = self.catch_cases() { return cases.clone().into() }
         if let Some(m) = &ctx.store.settings.module { return m.pool(&ctx.store, &self.stats, qbix_core::store::now_ms() as i64).into() }
         match (self.acts(ctx), self.module) {
             (_, Some("learn")) => routine::learn_pool(&ctx.store).into(),
@@ -594,9 +612,9 @@ impl Page {
         if self.last_one(ctx) { return self.finish(ctx) }
         if !self.scramble.is_empty() || self.current.is_some() {
             if self.past.len() >= 50 { self.past.remove(0); }
-            self.past.push(Past { current: self.current.clone(), scramble: self.scramble.clone(), auf: self.auf.clone(), revealed: self.revealed, solutions: self.solutions.clone(), last: self.last, judged: self.judged, took: self.took });
+            self.past.push(Past { current: self.current.clone(), scramble: self.scramble.clone(), auf: self.auf.clone(), revealed: self.revealed, solutions: self.solutions.clone(), last: self.last, judged: self.judged, took: self.took, tried: self.tried });
         }
-        (self.judged, self.took) = (None, None);
+        (self.judged, self.took, self.tried) = (None, None, None);
         self.revealed = false;
         self.solutions = None;
         self.timer.reset();
@@ -606,7 +624,7 @@ impl Page {
         self.armed = false;
         self.asked += 1;
         self.waiting = matches!(self.acts(ctx), Kind::Average | Kind::Blind | Kind::Steps);
-        if matches!(self.acts(ctx), Kind::Daily | Kind::Modules) {
+        if matches!(self.acts(ctx), Kind::Daily | Kind::Modules | Kind::CatchUp) {
             self.current = None;
             self.scramble.clear();
             return Task::none();
@@ -671,7 +689,8 @@ impl Page {
                 "slowest" => (false, came, mean.map_or(i64::MIN, |m| -(m as i64))),
                 // One still due, done badly, comes back before those that are not.
                 "due" => { let due = stat.map_or(0, |s| s.due); (due > now, came, due) }
-                _ => (false, 0, 0),
+                // Those to make up for come once each.
+                _ => (false, if self.catch.is_some() { came } else { 0 }, 0),
             }
         };
         // As a training begins none was done: the one that stood there before may be the first.
@@ -812,7 +831,7 @@ impl Page {
     /// Out of any module, as of any training running: what is shown is the tab's again.
     fn quit(&mut self, ctx: &mut Ctx) {
         self.course = None;
-        (self.module, self.recap, self.zen, self.editing) = (None, false, false, false);
+        (self.module, self.recap, self.zen, self.editing, self.catch) = (None, false, false, false, None);
         if ctx.store.settings.module.take().is_some() {
             self.session = None;
             self.current = None;
@@ -827,7 +846,8 @@ impl Page {
         let by = if minutes { self.counted_at.elapsed().min(WALKED_AWAY).as_secs() as u32 } else { 1 };
         self.counted_at = qbix_core::clock::now();
         self.done += by;
-        routine::add(&mut ctx.store, &id, by as i32);
+        // What is made up for is no module of the day's.
+        if self.catch.is_none() { routine::add(&mut ctx.store, &id, by as i32) }
     }
 
     /// A try of the training running deleted: it counts for nothing any more, but the time it took.
@@ -838,7 +858,7 @@ impl Page {
         if self.module == Some("learn") { routine::learn_untried(&mut ctx.store) }
         if let Some(m) = ctx.store.settings.module.as_ref().filter(|m| self.zen && !m.minutes).map(|m| m.id.clone()) {
             self.done = self.done.saturating_sub(1);
-            routine::add(&mut ctx.store, &m, -1);
+            if self.catch.is_none() { routine::add(&mut ctx.store, &m, -1) }
         }
     }
 
@@ -849,7 +869,11 @@ impl Page {
     fn planned(&self, ctx: &Ctx) -> bool { self.module == Some("cross") || (self.zen && self.acts(ctx) == Kind::Steps && ctx.store.settings.pref("training.check") == Some("on")) }
 
     /// The module running is done for today: its figures, and the next one only when it is asked for.
-    fn finish(&mut self, ctx: &Ctx) -> Task<Msg> {
+    fn finish(&mut self, ctx: &mut Ctx) -> Task<Msg> {
+        if self.catch.is_some() {
+            self.catch_over(ctx);
+            return Task::none();
+        }
         self.tell(ctx);
         self.module = None;
         self.zen = false;
@@ -859,6 +883,7 @@ impl Page {
         // The figures, and what follows when something does: the next module is never started unasked.
         (self.recap, self.ended) = (true, false);
         self.depth += 1;
+        self.catch_offer(true, ctx);
         Task::none()
     }
 
@@ -921,6 +946,7 @@ impl Page {
         (self.revealed, self.answered_at, self.took) = (true, now, Some((ms, out)));
         // Kept with those before from its first case on: a session cut short is not lost.
         if self.tries.is_empty() { ctx.store.recognition.push(training::RecogSession { at: qbix_core::store::now_ms() as i64, tries: vec![] }) }
+        self.tried = Some(self.tries.len());
         self.tries.push((case, ms, out));
         if let Some(s) = ctx.store.recognition.last_mut() { s.tries.clone_from(&self.tries) }
         self.count(ctx);
@@ -1008,14 +1034,14 @@ impl Page {
         match msg {
             Msg::Kind(k) => {
                 self.leave(ctx);
-                ctx.store.settings.set_pref("training.kind", match k { Kind::Daily | Kind::Average => "daily", Kind::Cases => "cases", Kind::Steps => "steps", Kind::Recognition => "recognition", Kind::Review => "review", Kind::Blind => "blind", Kind::Modules => "modules" });
+                ctx.store.settings.set_pref("training.kind", match k { Kind::Daily | Kind::Average | Kind::CatchUp => "daily", Kind::Cases => "cases", Kind::Steps => "steps", Kind::Recognition => "recognition", Kind::Review => "review", Kind::Blind => "blind", Kind::Modules => "modules" });
                 ctx.changed();
                 self.current = None;
                 self.scramble.clear();
                 task = self.enter(ctx);
             }
             Msg::Press if !self.zen && self.module.is_none() => {}
-            Msg::Press if self.menu_open || matches!(self.acts(ctx), Kind::Recognition | Kind::Daily | Kind::Modules) || self.planned(ctx) => {}
+            Msg::Press if self.menu_open || matches!(self.acts(ctx), Kind::Recognition | Kind::Daily | Kind::Modules | Kind::CatchUp) || self.planned(ctx) => {}
             // No case, or no state yet: no time to start.
             Msg::Press if self.timer.phase == Phase::Idle && (self.waiting || self.scramble.is_empty()) => {}
             Msg::Press => {
@@ -1126,12 +1152,13 @@ impl Page {
                 ctx.changed();
                 task = self.next(ctx);
             }
+            Msg::Back if self.catch_algs() => self.catch_back(ctx),
             Msg::Back => {
                 if let Some(p) = self.past.pop() {
                     // The one left was not done: it is still to come.
                     if let Some(n) = self.current.as_ref().and_then(|c| self.came.get_mut(c)) { *n = n.saturating_sub(1) }
                     (self.current, self.scramble, self.auf, self.revealed, self.solutions, self.last) = (p.current, p.scramble, p.auf, p.revealed, p.solutions, p.last);
-                    (self.judged, self.took) = (p.judged, p.took);
+                    (self.judged, self.took, self.tried) = (p.judged, p.took, p.tried);
                     self.timer.reset();
                     // What was still being worked out for the case left comes too late for this one.
                     self.asked += 1;
@@ -1150,6 +1177,13 @@ impl Page {
             }
             Msg::Solutions(asked, r) => if asked == self.asked { self.solutions = Some(r) },
             Msg::Recognised => task = self.recognised(now, false, ctx),
+            Msg::Missed => if let Some(x) = self.tried.and_then(|i| self.tries.get_mut(i)) {
+                x.2 = !x.2;
+                if let Some(s) = ctx.store.recognition.last_mut() { s.tries.clone_from(&self.tries) }
+                ctx.changed();
+            }
+            Msg::CatchUp => self.catch_begin(ctx),
+            Msg::CatchDone => task = self.catch_done(ctx),
             Msg::Module(m) => {
                 routine::toggle(&mut ctx.store, &m);
                 ctx.changed();
@@ -1245,17 +1279,19 @@ impl Page {
             }
             // Its last try made, what is left of it is its figures.
             Msg::Stop if self.ended => task = self.finish(ctx),
+            Msg::Stop if self.catch.is_some() => self.catch_leave(ctx),
             Msg::Stop => {
+                // Left with cases missed, they are offered first.
+                let missed = (self.zen || self.module.is_some()) && !self.missed_cases(ctx).is_empty();
                 // A recognition left with cases done ends on its figures.
                 // So does a module of which something was done.
                 let figures = (self.zen || self.module.is_some()) && ((self.acts(ctx) == Kind::Recognition && !self.tries.is_empty()) || !self.solves.is_empty() && ctx.store.settings.module.is_some() || self.known + self.missed > 0 || self.course.as_ref().is_some_and(|c| !c.told.is_empty()));
-                if figures {
-                    self.tell(ctx);
-                    self.depth += !self.recap as i32;
-                }
+                if figures { self.tell(ctx) }
+                if figures || missed { self.depth += !self.recap as i32 }
                 self.ended = false;
-                (self.module, self.recap, self.zen) = (None, figures, false);
-                if !figures { self.leave(ctx) }
+                (self.module, self.recap, self.zen) = (None, figures || missed, false);
+                if missed { self.catch_offer(figures, ctx) }
+                if !self.recap { self.leave(ctx) }
                 self.past.clear();
                 self.timer.reset();
                 self.current = None;
@@ -1388,6 +1424,8 @@ impl Page {
                 }
                 if self.timer.phase == Phase::Running { if let Some(stop) = self.timer.press(now) { task = self.stopped(stop, ctx) } } else if matches!(self.timer.phase, Phase::Holding | Phase::Ready) { self.timer.cancel() } else if self.open || !(self.zen || self.recap || self.module.is_some()) { self.open = false } else { return self.update(Msg::Stop, ctx) }
             }
+            // What was missed, offered.
+            keyboard::Event::KeyPressed { key: Key::Named(Named::Space | Named::Enter), .. } if self.recap && self.catch_asked() => return self.update(Msg::CatchUp, ctx),
             // Between two modules of a training, the next one.
             keyboard::Event::KeyPressed { key: Key::Named(Named::Space | Named::Enter), .. } if self.recap && self.course.as_ref().is_some_and(|c| c.next().is_some()) => return self.update(Msg::Onward, ctx),
             // Out of a training, its keys do nothing.
@@ -1409,8 +1447,13 @@ impl Page {
                 } else if self.acts(ctx) == Kind::Recognition {
                     match &key {
                         Key::Named(Named::Space) | Key::Named(Named::Enter) => return self.update(if self.revealed { Msg::Next } else { Msg::Recognised }, ctx),
+                        Key::Character(c) if c == "x" && self.revealed => return self.update(Msg::Missed, ctx),
                         _ => {}
                     }
+                } else if self.catch_algs() {
+                    if matches!(key, Key::Named(Named::Space | Named::Enter)) { return self.update(Msg::CatchDone, ctx) }
+                } else if key == Key::Character("x".into()) && self.revealed && matches!(self.acts(ctx), Kind::Cases | Kind::Review) {
+                    return self.update(Msg::Penalty(Penalty::Dnf), ctx);
                 } else if key == Key::Named(Named::Space) {
                     return self.update(Msg::Press, ctx);
                 } else if key == Key::Character("n".into()) || key == Key::Named(Named::Enter) {
@@ -1440,6 +1483,7 @@ impl Page {
             Kind::Blind => "Blind",
             Kind::Daily | Kind::Average => "Daily",
             Kind::Modules => "Modules",
+            Kind::CatchUp => "Catch-up",
         }
     }
 
@@ -1453,6 +1497,8 @@ impl Page {
             _ if setting_up => self.setup_view(ui, ctx, out),
             _ if self.editing => self.editor_view(ui, ctx, out),
             _ if let Some(d) = &self.draft => self.training_editor(ui, ctx, d, out),
+            _ if self.recap && self.catch_asked() => self.catch_ask(ui, ctx, out),
+            _ if self.catch_algs() => self.catch_view(ui, ctx, out),
             _ if self.recap && let Some(c) = &self.course => self.course_recap(ui, ctx, c, out),
             _ if self.recap && ctx.store.settings.module.is_some() => self.module_recap(ui, ctx, out),
             (Kind::Modules, _) => self.modules_view(ui, ctx, out),
@@ -1481,6 +1527,7 @@ impl Page {
         let zen = self.zen && self.module.is_none();
         let mut view = View::new(t("Training"), move |ui: &mut Ui, out: &mut Vec<Msg>| {
             let progress: Option<(String, Option<f32>, String)> = match module {
+                _ if let Some(p) = self.catch_progress(ctx) => Some(p),
                 Some((m, name)) => {
                     let (n, of) = routine::progress(&ctx.store, m);
                     let count = if m == "recog" && routine::recog_goal(&ctx.store).0 { format!("{} / {} min", n / 60, of / 60) } else { format!("{n} / {of}") };
@@ -1508,19 +1555,20 @@ impl Page {
             };
             let Some((name, ratio, count)) = progress else { return body(ui, out) };
             // A recognition is pressed anywhere, to the window's very edges, but on its buttons, laid over this: done, then
-            // the next case.
-            if acts == Kind::Recognition && !self.recap {
+            // the next case. So is an algorithm done again and again.
+            let pressed = match acts { Kind::Recognition => Some(if self.revealed { Msg::Next } else { Msg::Recognised }), Kind::CatchUp => Some(Msg::CatchDone), _ => None };
+            if let Some(m) = pressed.filter(|_| !self.recap) {
                 let window = ui.ctx().viewport_rect();
                 let mut whole = ui.new_child(egui::UiBuilder::new().max_rect(window));
                 whole.set_clip_rect(window);
-                if whole.interact(window, egui::Id::unique("recog-pad"), egui::Sense::click()).clicked() { out.push(if self.revealed { Msg::Next } else { Msg::Recognised }) }
+                if whole.interact(window, egui::Id::unique("recog-pad"), egui::Sense::click()).clicked() { out.push(m) }
             }
             ui.spacing_mut().item_spacing.y = 16.0;
             ui.horizontal(|ui| {
                 ui.multiply_opacity(a);
                 ui.spacing_mut().item_spacing.x = 12.0;
                 if press(Look::Soft, vec![Bit::Icon(icon::CLOSE, 20.0, ink())]).width(W::Fixed(44.0)).height(44.0).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::Stop) }
-                let back = !self.past.is_empty();
+                let back = !self.past.is_empty() || self.catch_begun();
                 let r = press(Look::Soft, vec![Bit::Icon(icon::BACK, 18.0, if back { ink() } else { ink3() })]).width(W::Fixed(44.0)).height(44.0).padding(0.0, 0.0).enabled(back).show(ui);
                 if kit::hint(r, t("Back to the one before")).clicked() { out.push(Msg::Back) }
                 let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::hover());
@@ -1653,7 +1701,8 @@ impl Page {
     /// it, what is looked at over it.
     fn rest(&self, ctx: &Ctx, module: Option<&str>) -> f32 {
         let phone = ctx.phone;
-        let foot = if phone { 30.0 } else { 24.0 };
+        // What is left under what lies there, as the shell leaves it: past the system's bar.
+        let foot = if phone { (ctx.foot + 20.0).max(30.0) } else { 24.0 + ctx.foot };
         if self.recap { return if phone { 50.0 + 20.0 + foot } else { Self::ended_rest(ctx) } }
         if self.timed(ctx, module) {
             let alone = module == Some("learn") && routine::today(&ctx.store).learn < routine::LEARN_ALONE;
@@ -1673,7 +1722,8 @@ impl Page {
             (Kind::Blind, _) => foot + 56.0 + 22.0 + if !self.revealed { 0.0 } else if Self::low(ctx) { 88.0 } else { 196.0 },
             // Planned: what is asked, its solutions, found or not.
             _ if module == Some("cross") || self.planned(ctx) => foot + 56.0 + 10.0 + 32.0 + 58.0 + if self.answered(ctx) && !Self::beside(ctx) { self.listed() } else { 0.0 },
-            _ => foot + self.digits(ctx) * 0.74 + 30.0 + if phone { 126.0 } else { 16.0 },
+            // On a phone, two lines of an algorithm, then what is next and what says it missed.
+            _ => foot + self.digits(ctx) * 0.74 + 30.0 + if phone { 148.0 } else { 16.0 },
         }
     }
 
@@ -2129,9 +2179,12 @@ impl Page {
         let Some(penalty) = (if average { routine::today(&ctx.store).avg.last().map(|x| x.1) } else { self.last.and_then(|id| ctx.store.get(id)).map(|s| s.penalty) }) else { return };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            for (label, p) in [("+2", Penalty::Plus2), ("DNF", Penalty::Dnf)] {
+            // A case not finished is a case missed.
+            let missed = if matches!(self.acts(ctx), Kind::Cases | Kind::Review) { t("Missed") } else { "DNF".into() };
+            for (label, p) in [("+2".to_string(), Penalty::Plus2), (missed, Penalty::Dnf)] {
                 let on = penalty == p;
-                if press(if on { Look::Primary } else { Look::Soft }, vec![Bit::Text(label.into(), 14.0, 600, if on { on_acc() } else { ink2() })]).width(W::Fixed(64.0)).height(44.0).padding(0.0, 0.0).show(ui).clicked() { out.push(if average { Msg::AvgPenalty(p) } else { Msg::Penalty(p) }) }
+                let w = (crate::press::width(ui, &label, 14.0, 600) + 20.0).max(64.0);
+                if press(if on { Look::Primary } else { Look::Soft }, vec![Bit::Text(label, 14.0, 600, if on { on_acc() } else { ink2() })]).width(W::Fixed(w)).height(44.0).padding(0.0, 0.0).show(ui).clicked() { out.push(if average { Msg::AvgPenalty(p) } else { Msg::Penalty(p) }) }
             }
             let w = if kit::phone() { W::Fixed(ui.available_width()) } else { W::Shrink };
             if press(Look::Soft, vec![Bit::Text(t("Delete last try"), 14.0, 600, ink2())]).width(w).height(44.0).show(ui).clicked() { out.push(if average { Msg::AvgDelete } else { Msg::Delete }) }
@@ -2809,16 +2862,17 @@ impl Page {
     /// The times of some tries: how many, their mean, their ends.
     fn times(r: &training::Recognition, kept: bool) -> Vec<(String, String)> {
         let time = |ms: f64| fmt_time(Some(ms));
-        let last = if r.out > 0 { (t("Time ran out"), r.out.to_string()) } else { (t("Standard deviation"), time(r.deviation)) };
+        let last = if r.out > 0 { (t("Missed"), r.out.to_string()) } else { (t("Standard deviation"), time(r.deviation)) };
         vec![(t(if kept { "Cases" } else { "Tries" }), r.count.to_string()), (t("Mean"), time(r.mean)), (t("Median"), time(r.median)), (t("Best"), time(r.best)), (t("Worst"), time(r.worst)), last]
     }
 
-    /// The session just made, the last one kept, beside those before; nothing when it is no recognition (`kept`).
+    /// The session just made, as it was kept, beside those before; nothing when it is no recognition (`kept`).
     fn compared(&self, ctx: &Ctx, tries: &[training::RecogTry], r: &training::Recognition, kept: bool) -> std::rc::Rc<Compared> {
         if !kept { return Default::default() }
         self.compared.get(ctx, tries.len(), || {
+            // What was missed in it may have been made up for since.
             let mut before = ctx.store.recognition.iter();
-            before.next_back();
+            while before.next_back().is_some_and(|s| s.tries != tries) {}
             Compared {
                 changes: training::recog_changes(before, tries).into_iter().filter_map(|(id, by)| Some((catalog().case(id)?.id.as_str(), by))).collect(),
                 sessions: training::recog_curve(ctx.store.recognition.iter(), |c| r.groups.iter().any(|g| g.0 == c.set)),
@@ -3043,7 +3097,7 @@ impl Page {
             kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "stage-picture", |ui| picture(ui, over.size())));
         });
         let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { last.clone().unwrap_or_else(|| "0.00".into()) };
-        let board = Board { digits, running, key: egui::util::hash((self.asked, last, self.timer.phase == Phase::Stopped, self.revealed, Self::solution_shown(ctx), self.solutions.is_some())), tries: if share.is_some() { tries.clone() } else { vec![] }, change: Self::change_of(&tries, just && !running), share: 0.36, foot: if tried { judge.top() } else { next.top() }, hint: Some((self.pad_hint(ui, ctx), self.goes_on())), just };
+        let board = Board { digits, running, key: egui::util::hash((self.asked, last, self.timer.phase == Phase::Stopped, self.revealed, Self::solution_shown(ctx), self.solutions.is_some())), tries: if share.is_some() { tries.clone() } else { vec![] }, change: Self::change_of(&tries, just && !running), share: 0.36, foot: if tried { judge.top() } else { next.top() }, hint: Some((self.pad_hint(ui, ctx), self.goes_on())), just, mark: false };
         self.board(ui, ctx, room, edge, board, || mix(mix(ink(), bad(), self.hold.value), ok(), self.ready.value), told);
         lying(ui, |ui| swap(ui, "foot", (tried, self.revealed), 0.0, self.cuts(), |ui| {
             if tried { kit::place(ui, judge, Align::Min, |ui| self.judged(ui, ctx, out)); }
@@ -3054,7 +3108,7 @@ impl Page {
     /// The time on the page's colour and what lies there with it: how what is trained has gone, how far this try is from the
     /// one before, what is `told` of it, and what to do next. Under the time or, on the desktop, beside it.
     #[allow(clippy::too_many_arguments)]
-    fn board(&self, ui: &mut Ui, ctx: &Ctx, room: Rect, edge: f32, b: Board, colour: impl Fn() -> Color, told: impl FnOnce(&mut Ui)) {
+    fn board(&self, ui: &mut Ui, ctx: &Ctx, room: Rect, edge: f32, b: Board, colour: impl Fn() -> Color, told: impl FnOnce(&mut Ui)) -> Option<Rect> {
         let (full, cut) = (self.digits(ctx), self.cuts());
         // A long time in smaller digits, in the same room.
         let size = full.min(100.0 * room.width() / kit::digits_width(ui, &b.digits, 100.0, b.running).max(1.0));
@@ -3082,12 +3136,14 @@ impl Page {
             }).1.y
         }));
         // What to press is read whatever is under it: a time runs without its colour.
-        let Some((text, strong)) = b.hint.filter(|_| !hidden && (used < 1.0 || !Self::low(ctx))) else { return };
-        let at = words.min + vec2(0.0, if used > 1.0 { used + 8.0 } else { 0.0 });
+        let Some((text, strong)) = b.hint.filter(|_| !hidden && (used < 1.0 || !Self::low(ctx))) else { return None };
+        let at = words.min + vec2(0.0, if used > 1.0 { used + if b.mark { 18.0 } else { 8.0 } } else { 0.0 });
+        let size = crate::press::galley(ui, text.clone(), 15.0, if strong { 600 } else { 500 }, ink(), words.width()).size();
         swap(ui, "hint", (&text, (at.y - edge).round() as i32), edge, cut, |ui| block::split(&ui.painter().with_clip_rect(clip), |p| {
             let g = crate::press::galley(ui, text.clone(), 15.0, if strong { 600 } else { 500 }, if strong { acc_ink() } else { ink3() }, words.width());
             p.galley(at, g, egui::Color32::WHITE);
         }));
+        Some(Rect::from_min_size(at, size))
     }
 
     /// Where the words beside a time of `size` begin on the desktop.
@@ -3169,13 +3225,23 @@ impl Page {
         let (tries, just) = if self.revealed { self.tries_shown(ctx) } else { (vec![], false) };
         let change = Self::change_of(&tries, just);
         let hint = if !self.revealed { (!waits).then(|| (if smart { t("Solve it: the cube stops the time") } else { done }, false)) } else { Some((self.next_hint(ui, ctx), true)) };
-        let board = Board { digits, running: !self.revealed, key: egui::util::hash((self.asked, self.revealed, waits)), tries, just, change, share: 0.24, foot: room.bottom(), hint };
-        self.board(ui, ctx, room, edge, board, ink, |ui| if self.revealed {
+        let board = Board { digits, running: !self.revealed, key: egui::util::hash((self.asked, self.revealed, waits)), tries, just, change, share: 0.24, foot: room.bottom(), hint, mark: self.revealed };
+        let hint = self.board(ui, ctx, room, edge, board, ink, |ui| if self.revealed {
             Self::named(ui, ctx, format!("{}{}", c.said(), c.detail().map_or_else(String::new, |d| format!(" · {}", qbix_core::i18n::said(d)))), Self::alg_of(ctx, c));
         } else if waits {
             tx(ui, t("Set the case up on your cube"), 15.0, 500, ink3());
             tx(ui, self.scramble.clone(), 20.0, 600, ink());
         });
+        // Beside what is next, what says it missed: at the end of a phone's line, in the corner where nothing is said of it.
+        if let Some(missed) = self.tried.and_then(|i| self.tries.get(i)).map(|x| x.2).filter(|_| self.revealed) {
+            let size = vec2(crate::press::width(ui, &t("Missed"), 14.0, 600) + 36.0, if ctx.phone { 44.0 } else { 36.0 });
+            let at = match hint {
+                Some(h) => pos2(if ctx.phone { room.right() - size.x } else { h.right() + 20.0 }, (h.center().y - size.y / 2.0).min(room.bottom() - size.y)),
+                None => room.max - size,
+            };
+            let r = lying(ui, |ui| press(if missed { Look::Primary } else { Look::Soft }, vec![Bit::Text(t("Missed"), 14.0, 600, if missed { on_acc() } else { ink2() })]).padding(0.0, 0.0).id("missed").show_at(ui, Rect::from_min_size(at, size)));
+            if r.clicked() { out.push(Msg::Missed) }
+        }
         // The next one comes by itself, once this has run out.
         if self.revealed && seconds > 0 {
             let left = 1.0 - (self.now - self.answered_at).as_secs_f32() / Self::pause(ctx).as_secs_f32().max(0.01);
@@ -3393,6 +3459,100 @@ mod tests {
         let _ = page.update(Msg::Begin, &mut ctx);
         let came: Vec<String> = (0..12).map(|_| { let id = page.current.clone().unwrap(); let _ = page.next(&mut ctx); id }).collect();
         assert!(came != slowest[..12]);
+    }
+
+    /// What was missed in a recognition is offered at its end: its algorithms as many times as chosen, each of its cases
+    /// once, those missed again offered again; then what the recognition came to, as it was.
+    #[test]
+    fn what_was_missed_is_made_up_for() {
+        let ids = ["OLL 21", "OLL 22", "OLL 23", "OLL 24"];
+        let (mut ctx, mut page) = made(&[("training.kind", "recognition"), ("catchup.times", "3")], &ids, &ids);
+        let _ = page.update(Msg::Begin, &mut ctx);
+        let mut missed = vec![];
+        for n in 0..6 {
+            let _ = page.update(Msg::Recognised, &mut ctx);
+            // Two of them, the second one said so, taken back and said again.
+            if n < 2 { missed.push(page.current.clone().unwrap()); for _ in 0..1 + 2 * n { let _ = page.update(Msg::Missed, &mut ctx); } }
+            let _ = page.update(Msg::Next, &mut ctx);
+        }
+        // Gone back to, the one before is the one said missed.
+        let _ = page.update(Msg::Back, &mut ctx);
+        for _ in 0..2 { let _ = page.update(Msg::Missed, &mut ctx); }
+        assert_eq!(page.tries.iter().filter(|x| x.2).count(), 2);
+        let tries = page.tries.clone();
+        let _ = page.update(Msg::Stop, &mut ctx);
+        assert!(page.recap && page.catch_asked() && page.missed_cases(&ctx) == missed);
+        let _ = page.update(Msg::CatchUp, &mut ctx);
+        assert!(page.zen && page.acts(&ctx) == Kind::CatchUp);
+        // Nothing of a try hears anything there; one pressed once too often is taken back.
+        for m in [Msg::Press, Msg::Release, Msg::CatchDone, Msg::Back] { let _ = page.update(m, &mut ctx); }
+        for _ in 0..5 { let _ = page.update(Msg::CatchDone, &mut ctx); }
+        assert!(page.catch_algs() && page.timer.phase == Phase::Idle);
+        let _ = page.update(Msg::CatchDone, &mut ctx);
+        // Each of them once, as a recognition: the last one missed again, offered alone.
+        assert_eq!(page.acts(&ctx), Kind::Recognition);
+        let mut came = vec![];
+        for n in 0..2 {
+            came.push(page.current.clone().unwrap());
+            let _ = page.update(Msg::Recognised, &mut ctx);
+            if n == 1 { let _ = page.update(Msg::Missed, &mut ctx); }
+            let _ = page.update(Msg::Next, &mut ctx);
+        }
+        assert!(page.catch_asked() && page.missed_cases(&ctx) == came[1..]);
+        came.sort();
+        missed.sort();
+        assert_eq!(came, missed);
+        let _ = page.update(Msg::CatchUp, &mut ctx);
+        for _ in 0..3 { let _ = page.update(Msg::CatchDone, &mut ctx); }
+        for m in [Msg::Recognised, Msg::Next] { let _ = page.update(m, &mut ctx); }
+        // Over: the recognition's own end, its settings its own again, nothing of it among the day's modules.
+        assert!(page.recap && page.catch.is_none() && page.tries == tries && ctx.store.settings.module.is_none());
+        assert!(ctx.store.recognition.len() == 3 && routine::today(&ctx.store).modules.is_empty());
+        let _ = page.update(Msg::Stop, &mut ctx);
+        assert!(!page.recap && !page.zen);
+        // Nothing missed, nothing offered.
+        let _ = page.update(Msg::Begin, &mut ctx);
+        for m in [Msg::Recognised, Msg::Stop] { let _ = page.update(m, &mut ctx); }
+        assert!(page.recap && page.catch.is_none());
+    }
+
+    /// A case solved is missed when it is not finished: made up for by solving it again. Declined, or left on its way, the
+    /// training is over as it would have been; a module's end, and the one after it, are found again.
+    #[test]
+    fn a_solve_not_finished_is_made_up_for() {
+        let ids = ["PLL T", "PLL Y"];
+        let (mut ctx, mut page) = made(&[("training.kind", "cases"), ("catchup.times", "1")], &ids, &ids);
+        let miss = |page: &mut Page, ctx: &mut Ctx| {
+            solve(page, ctx, 1000);
+            let _ = page.update(Msg::Penalty(Penalty::Dnf), ctx);
+        };
+        let _ = page.update(Msg::Begin, &mut ctx);
+        miss(&mut page, &mut ctx);
+        for leave in [vec![Msg::Stop, Msg::Stop], vec![Msg::Stop, Msg::CatchUp, Msg::Stop]] {
+            for m in leave { let _ = page.update(m, &mut ctx); }
+            assert!(!page.zen && !page.recap && page.catch.is_none() && ctx.store.settings.module.is_none());
+            let _ = page.update(Msg::Begin, &mut ctx);
+            miss(&mut page, &mut ctx);
+        }
+        for m in [Msg::Stop, Msg::CatchUp, Msg::CatchDone] { let _ = page.update(m, &mut ctx); }
+        assert!(page.acts(&ctx) == Kind::Cases && page.timer.phase == Phase::Idle);
+        solve(&mut page, &mut ctx, 900);
+        let _ = page.next(&mut ctx);
+        assert!(!page.zen && !page.recap && ctx.store.settings.module.is_none() && ctx.store.solves.iter().count() == 4);
+        // In a training of several modules.
+        let module = Module { id: "own:1".into(), name: "T".into(), kind: "cases".into(), puzzle: "333".into(), from: "picked".into(), cases: vec!["PLL T".into()], goal: 1, ..Module::default() };
+        ctx.store.settings.modules = vec![module.clone(), Module { id: "own:2".into(), ..module }];
+        ctx.store.settings.trainings = vec![Training { id: "training:1".into(), name: "Both".into(), modules: vec!["own:1".into(), "own:2".into()] }];
+        let _ = page.update(Msg::Run("training:1".into()), &mut ctx);
+        miss(&mut page, &mut ctx);
+        let _ = page.next(&mut ctx);
+        assert!(page.recap && page.catch_asked());
+        for m in [Msg::CatchUp, Msg::CatchDone] { let _ = page.update(m, &mut ctx); }
+        solve(&mut page, &mut ctx, 900);
+        let _ = page.next(&mut ctx);
+        assert!(page.recap && page.solves.len() == 1 && ctx.store.settings.module.as_ref().is_some_and(|m| m.id == "own:1"));
+        let _ = page.update(Msg::Onward, &mut ctx);
+        assert!(page.zen && ctx.store.settings.module.as_ref().is_some_and(|m| m.id == "own:2"));
     }
 
     /// A case still due, done badly, comes back before those that are not.
