@@ -17,10 +17,10 @@ impl Page {
     pub(super) fn ended_rest(ctx: &Ctx) -> f32 { 24.0 + ctx.foot + if Self::low(ctx) { 44.0 } else { 96.0 } + 26.0 + Self::ended_size(ctx) * 0.74 + 30.0 }
 
     /// What a training came to, in a figure: the mean of its times, what was found, or how much of it was done.
-    fn sum_of(&self, ctx: &Ctx, tries: &[training::RecogTry]) -> Sum {
+    fn sum_of(&self, ctx: &Ctx, tries: &[training::RecogTry], kept: bool) -> Sum {
         let judged = self.known + self.missed;
         if judged > 0 { return Sum { figure: self.known.to_string(), of: tf("{0} found of {1}", &[&"", &judged]).trim().to_string(), said: String::new() } }
-        if let Some(r) = training::recognition(tries) { return Sum { figure: fmt_time(Some(r.mean)), of: t("Mean"), said: format!("{} · {}", qbix_core::i18n::plural(r.count, "{0} try", "{0} tries"), tf("best {0}", &[&fmt_time(Some(r.best))])) } }
+        if let Some(r) = training::recognition(tries) { return Sum { figure: fmt_time(Some(r.mean)), of: t("Mean"), said: std::iter::once(qbix_core::i18n::plural(r.count, "{0} try", "{0} tries")).chain(Self::change(self.compared(ctx, tries, &r, kept).changes.iter().map(|x| x.1)).map(|c| c.0)).collect::<Vec<_>>().join(" · ") } }
         let n = if ctx.store.settings.module.as_ref().is_some_and(|m| m.minutes) { self.made } else { self.done as usize };
         Sum { figure: n.to_string(), of: unit(n, "{0} try", "{0} tries"), said: String::new() }
     }
@@ -28,90 +28,45 @@ impl Page {
     /// What the day's training came to: how many of its parts are done, the days in a row.
     fn sum_of_day(&self, ctx: &Ctx) -> Sum {
         let chosen = routine::chosen(&ctx.store);
-        if chosen.is_empty() { return self.sum_of(ctx, &self.tries) }
+        if chosen.is_empty() { return self.sum_of(ctx, &self.tries, true) }
         let (streak, _) = routine::streak(&ctx.store);
         let done = chosen.iter().filter(|m| routine::done(&ctx.store, m)).count();
         Sum { figure: format!("{done}/{}", chosen.len()), of: t("Today"), said: if streak > 0 { qbix_core::i18n::plural(streak as usize, "{0} day in a row", "{0} days in a row") } else { t("A new streak starts today") } }
     }
 
-    /// The figures of tries, a column each: their times and how they go over the sessions, their groups, the cases to improve.
-    /// Their mean and how many they are go without saying where the colour says them (`said`).
-    fn parts_of<'a>(&'a self, ctx: &'a Ctx, tries: &'a [training::RecogTry], kept: bool, said: bool) -> Vec<Part<'a>> {
+    /// The figures of tries, a column each: what to train now (pressed, it is left in `told`; none, nothing is advised), how
+    /// they go beside the trainings before, their groups.
+    fn parts_of<'a>(&'a self, ctx: &'a Ctx, tries: &'a [training::RecogTry], kept: bool, told: Option<&'a std::cell::Cell<Option<Msg>>>) -> Vec<Part<'a>> {
         let Some(r) = training::recognition(tries).map(std::rc::Rc::new) else { return vec![] };
         let by = self.compared(ctx, tries, &r, kept);
         let mut parts: Vec<Part> = vec![];
+        if let Some((told, a)) = told.zip(self.advice(ctx, tries, &r, kept)) { parts.push(Box::new(move |ui, tall| self.advice_card(ui, ctx, tall, &a, told))) }
         {
             let (r, by) = (r.clone(), by.clone());
-            parts.push(Box::new(move |ui, tall| Self::times_large(ui, tall, tries, &r, &by, kept, said)));
+            parts.push(Box::new(move |ui, tall| Self::times_large(ui, tall, tries, &r, &by)));
         }
-        if !r.groups.is_empty() {
-            let (r, by) = (r.clone(), by.clone());
-            parts.push(Box::new(move |ui, tall| Self::groups_list(ui, tall, &r, &by.changes)));
-        }
-        if !r.slow.is_empty() { parts.push(Box::new(move |ui, tall| Self::slow_large(ui, tall, &r, &by.changes))) }
+        if r.groups.len() > 1 { parts.push(Box::new(move |ui, tall| Self::groups_list(ui, tall, &r, &by.changes))) }
         parts
     }
 
-    /// The times of some tries, large, and under them, in what is left of `tall`, how the sessions go or, at a first one,
-    /// how its times spread.
-    fn times_large(ui: &mut Ui, tall: f32, tries: &[training::RecogTry], r: &training::Recognition, by: &Compared, kept: bool, said: bool) {
-        let mut list = Self::times(r, kept);
-        if said { list.drain(..2); }
-        let across = if said { 2 } else { 3 };
-        let lines = list.len().div_ceil(across) as f32;
-        let one = ((tall * 0.4 + 8.0) / lines - 8.0).clamp(68.0, 124.0);
-        kit::figures(ui, &list, across, one);
-        // Under them, a gap of the column's and the chart's title.
-        let high = (tall - lines * (one + 8.0) + 8.0 - 28.0 - LABEL).clamp(96.0, 480.0);
-        if by.sessions.len() > 1 || !by.changes.is_empty() { return Self::recog_curve(ui, &by.sessions, &by.changes, high) }
-        if tries.len() < 8 { return }
-        let spread = crate::charts::Spread::of(&tries.iter().map(|x| Some(x.1 as f64)).collect::<Vec<_>>());
-        kit::sec(ui, t("Distribution"), None, |ui| crate::charts::spread(ui, &spread, high, |n| qbix_core::i18n::plural(n, "{0} try", "{0} tries")));
-    }
-
-    /// The cases slower than the mean, the slowest first, each a tile: its picture, as large as `tall` lets them all be, its
-    /// name, its time.
-    fn slow_large(ui: &mut Ui, tall: f32, r: &training::Recognition, changes: &[(&str, f64)]) {
-        const CLOSE: f32 = 10.0;
-        let slow = &r.slow[..r.slow.len().min(8)];
-        kit::sec(ui, t("Cases to improve"), None, |ui| {
-            let cols = if ui.available_width() >= 400.0 { 2 } else { 1 };
-            let lines = slow.len().div_ceil(cols) as f32;
-            let h = ((tall - LABEL + CLOSE) / lines - CLOSE).floor().clamp(92.0, 176.0);
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), lines * (h + CLOSE) - CLOSE), egui::Sense::hover());
-            let w = (rect.width() - CLOSE * (cols - 1) as f32) / cols as f32;
-            let pad = 14.0 + h * 0.04;
-            let picture = (h - 2.0 * pad).min(w * 0.42);
-            let room = w - picture - 3.0 * pad;
-            // All as large as the longest time lets them.
-            let size = slow.iter().map(|k| (h * 0.2).clamp(20.0, 32.0) * (room / crate::press::width(ui, &fmt_time(Some(k.1)), (h * 0.2).clamp(20.0, 32.0), 600)).min(1.0)).fold(f32::INFINITY, f32::min);
-            for (i, &(c, mean, n)) in slow.iter().enumerate() {
-                let at = Rect::from_min_size(rect.min + vec2((i % cols) as f32 * (w + CLOSE), (i / cols) as f32 * (h + CLOSE)), vec2(w, h));
-                if !ui.is_rect_visible(at) { continue }
-                crate::shape::pebble(ui.painter(), at, sunken());
-                diagram::draw_case(ui, Rect::from_center_size(pos2(at.left() + pad + picture / 2.0, at.center().y), vec2(picture, picture)), c);
-                let line = |s: String, size, weight, colour| crate::press::galley1(ui, s, size, weight, colour, room);
-                let last = match Self::gain(changes.iter().filter(|x| x.0 == c.id).map(|x| x.1)) {
-                    Some((by, colour)) => line(by, 14.0, 600, colour()),
-                    None => line(qbix_core::i18n::plural(n, "{0} try", "{0} tries"), 14.0, 500, ink3()),
-                };
-                let words = [line(c.said(), 16.0, 600, ink2()), line(fmt_time(Some(mean)), size, 600, ink()), last];
-                let mut y = at.center().y - words.iter().map(|g| g.size().y).sum::<f32>() / 2.0;
-                for g in words {
-                    let next = y + g.size().y;
-                    ui.painter().galley(pos2(at.left() + 2.0 * pad + picture, y), g, egui::Color32::WHITE);
-                    y = next;
-                }
-            }
-        });
+    /// How a training goes beside those before it and, over it, its times.
+    fn times_large(ui: &mut Ui, tall: f32, tries: &[training::RecogTry], r: &training::Recognition, by: &Compared) {
+        let past = by.sessions.len() > 1;
+        // The bars have half of the height, and their title.
+        let high = (tall * 0.5 - LABEL).clamp(110.0, 320.0);
+        let one = if past { (tall - high - LABEL - 28.0 - 8.0) / 2.0 } else { tall * 0.28 }.clamp(68.0, 124.0);
+        kit::figures(ui, &Self::times(tries, r), 2, one);
+        Self::past_bars(ui, &by.sessions, high);
     }
 
     /// The end of a module, or of a recognition: `kept` with those before.
     pub(super) fn module_end(&self, ui: &mut Ui, ctx: &Ctx, title: String, tries: &[training::RecogTry], kept: bool, buttons: Vec<(String, Look, Msg)>, out: &mut Vec<Msg>) {
-        let parts = self.parts_of(ctx, tries, kept, self.known + self.missed == 0);
+        let told = std::cell::Cell::new(None);
+        let parts = self.parts_of(ctx, tries, kept, Some(&told));
         // Without cases to tell apart, its tries themselves, as steps.
         let steps = if parts.len() == 1 { tries.iter().enumerate().map(|(i, x)| (i as i64, (!x.2).then_some(x.1 as f64))).collect() } else { vec![] };
-        self.ended(ui, ctx, title, self.sum_of(ctx, tries), buttons, out, parts, steps);
+        self.ended(ui, ctx, title, self.sum_of(ctx, tries, kept), buttons, out, parts, steps);
+        out.extend(told.take());
     }
 
     /// The end of a training of several: its modules and what each came to, then the figures of the one just run.
@@ -119,20 +74,24 @@ impl Page {
         let solved = self.solved(ctx);
         let kept = last.is_some_and(|m| m.kind == "recognition");
         let tries = if kept { &self.tries } else { &solved };
+        // Not on its way through its modules: what comes next is known.
+        let told = std::cell::Cell::new(None);
         let mut parts: Vec<Part> = vec![Box::new(|ui, _| Self::course_list(ui, c))];
-        if last.is_some() { parts.extend(self.parts_of(ctx, tries, kept, self.known + self.missed == 0)) }
+        if last.is_some() { parts.extend(self.parts_of(ctx, tries, kept, c.next().is_none().then_some(&told))) }
         // What the module just run came to, else how far the training is.
         let done = c.told.iter().filter(|x| x.is_some()).count();
         let sum = match last {
-            Some(m) => { let s = self.sum_of(ctx, tries); Sum { said: [m.title(), s.said].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), ..s } }
+            Some(m) => { let s = self.sum_of(ctx, tries, kept); Sum { said: [m.title(), s.said].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), ..s } }
             None => Sum { figure: format!("{done}/{}", c.modules.len()), of: unit(c.modules.len(), "{0} module", "{0} modules"), said: String::new() },
         };
         self.ended(ui, ctx, c.training.name.clone(), sum, buttons, out, parts, vec![]);
+        out.extend(told.take());
     }
 
     /// The end of a part of the daily training.
     pub(super) fn day_end(&self, ui: &mut Ui, ctx: &Ctx, title: String, buttons: Vec<(String, Look, Msg)>, out: &mut Vec<Msg>) {
-        let mut parts = self.parts_of(ctx, &self.tries, true, false);
+        let told = std::cell::Cell::new(None);
+        let mut parts = self.parts_of(ctx, &self.tries, true, Some(&told));
         parts.push(Box::new(|ui, _| {
             Self::day_list(ui, ctx);
             self.figures(ui, ctx);
@@ -140,6 +99,7 @@ impl Page {
         let avg = &routine::today(&ctx.store).avg;
         let steps = if self.tries.is_empty() { avg.iter().enumerate().map(|(i, &(ms, p))| (i as i64, qbix_core::time::effective(ms, p))).collect() } else { vec![] };
         self.ended(ui, ctx, title, self.sum_of_day(ctx), buttons, out, parts, steps);
+        out.extend(told.take());
     }
 
     /// An end laid out: its title, its `parts` side by side under it, `steps` standing on the colour, there the `sum` and

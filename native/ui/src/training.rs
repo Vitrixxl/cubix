@@ -27,6 +27,7 @@ use qbix_core::{routine, steps, t, tf};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+mod advice;
 mod catchup;
 mod ending;
 mod evolution;
@@ -55,6 +56,8 @@ pub enum Kind {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
+    /// What the end of a training advises is trained.
+    Advised(Box<Module>),
     Kind(Kind),
     Press,
     Release,
@@ -259,8 +262,12 @@ pub struct Page {
 #[derive(Default)]
 struct Compared {
     changes: Vec<(&'static str, f64)>,
-    sessions: Vec<Option<f64>>,
+    /// When each began, and its mean.
+    sessions: Vec<(i64, f64)>,
 }
+
+/// How many trainings are shown beside each other.
+const LAST: usize = 8;
 
 /// How tall a list's title is, with what keeps it from it.
 const LABEL: f32 = 28.0;
@@ -853,7 +860,8 @@ impl Page {
         self.counted_at = qbix_core::clock::now();
         self.done += by;
         // What is made up for is no module of the day's.
-        if self.catch.is_none() { routine::add(&mut ctx.store, &id, by as i32) }
+        // Nor is what an end advised, which has no name of its own.
+        if self.catch.is_none() && !id.is_empty() { routine::add(&mut ctx.store, &id, by as i32) }
     }
 
     /// A try of the training running deleted: it counts for nothing any more, but the time it took.
@@ -1206,6 +1214,13 @@ impl Page {
                 ctx.changed();
             }
             Msg::CatchUp => self.catch_begin(ctx),
+            Msg::Advised(m) => {
+                let over = self.recap;
+                self.quit(ctx);
+                self.depth -= over as i32;
+                ctx.store.settings.module = Some(*m);
+                task = self.update(Msg::Begin, ctx);
+            }
             Msg::CatchDone => task = self.catch_done(ctx),
             Msg::Module(m) => {
                 routine::toggle(&mut ctx.store, &m);
@@ -2663,23 +2678,25 @@ impl Page {
             let (kept, solved) = (m.kind == "recognition", self.solved(ctx));
             return self.module_end(ui, ctx, m.title(), if kept { &self.tries } else { &solved }, kept, buttons, out);
         }
+        let told = std::cell::Cell::new(None);
         Self::ending(ui, "module-recap", buttons, out, |ui| {
             kit::h2(ui, m.title());
-            self.module_figures(ui, ctx, m);
+            self.module_figures(ui, ctx, m, Some(&told));
         });
+        out.extend(told.take());
     }
 
     /// The solves of the module just run as they are now: one deleted is out, a penalty counts.
     fn solved(&self, ctx: &Ctx) -> Vec<training::RecogTry> { self.solves.iter().filter_map(|id| ctx.store.get(*id)).filter_map(|s| Some((s.case_id.map_or_else(String::new, |c| c.to_string()), s.value()? as u64, false))).collect() }
 
     /// What the module just run came to.
-    fn module_figures(&self, ui: &mut Ui, ctx: &Ctx, m: &Module) {
+    fn module_figures(&self, ui: &mut Ui, ctx: &Ctx, m: &Module, told: Option<&std::cell::Cell<Option<Msg>>>) {
         let recognised = m.kind == "recognition";
         let solved = self.solved(ctx);
         let tries = if recognised { &self.tries } else { &solved };
         if self.known + self.missed > 0 { kit::stats(ui, vec![(t("Tries"), (self.known + self.missed).to_string()), (t("Found"), self.known.to_string()), (t("Missed"), self.missed.to_string())]) }
         if tries.is_empty() && self.known + self.missed == 0 { kit::stats(ui, vec![(t("Tries"), if m.minutes { self.made } else { self.done as usize }.to_string())]) }
-        self.figures_of(ui, ctx, tries, recognised);
+        self.figures_of(ui, ctx, tries, recognised, told);
     }
 
     /// Between two modules of a training, and at its end: each of them and what it came to, then the figures of the one
@@ -2693,13 +2710,16 @@ impl Page {
         // The module just left, but when nothing was done of it.
         let last = ctx.store.settings.module.as_ref().filter(|_| c.told.get(c.at).is_some_and(Option::is_some));
         if !ctx.phone { return self.course_end(ui, ctx, c, last, buttons, out) }
+        // Not on its way through its modules: what comes next is known.
+        let (told, over) = (std::cell::Cell::new(None), c.next().is_none());
         Self::ending(ui, "course-recap", buttons, out, |ui| {
             kit::h2(ui, c.training.name.clone());
             Self::course_list(ui, c);
             if let Some(m) = last {
-                kit::sec(ui, m.title(), None, |ui| kit::column(ui, 28.0, |ui| self.module_figures(ui, ctx, m)));
+                kit::sec(ui, m.title(), None, |ui| kit::column(ui, 28.0, |ui| self.module_figures(ui, ctx, m, over.then_some(&told))));
             }
         });
+        out.extend(told.take());
     }
 
     /// The modules of a training, how far it is among them, and what each came to.
@@ -2899,28 +2919,36 @@ impl Page {
     fn recog_recap(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let buttons = vec![(t("Done"), Look::Soft, Msg::Stop), (t("Start again"), Look::Primary, Msg::Begin)];
         if !ctx.phone { return self.module_end(ui, ctx, t("Recognition"), &self.tries, true, buttons, out) }
+        let told = std::cell::Cell::new(None);
         Self::ending(ui, "recog-recap", buttons, out, |ui| {
             kit::h2(ui, t("Recognition"));
-            self.figures_of(ui, ctx, &self.tries, true);
+            self.figures_of(ui, ctx, &self.tries, true, Some(&told));
         });
+        out.extend(told.take());
     }
 
-    /// What the tries just made tell: their times, how they go against the sessions before, their groups and the cases to
-    /// improve. Only a recognition is kept with those before (`kept`).
-    fn figures_of(&self, ui: &mut Ui, ctx: &Ctx, tries: &[training::RecogTry], kept: bool) {
+    /// What the tries just made tell, on a phone: their mean and how it goes against before, what to train now (pressed, it is
+    /// left in `told`; none, nothing is advised), then their times and their groups. Only a recognition is kept with those
+    /// before (`kept`).
+    fn figures_of(&self, ui: &mut Ui, ctx: &Ctx, tries: &[training::RecogTry], kept: bool, told: Option<&std::cell::Cell<Option<Msg>>>) {
         let Some(r) = training::recognition(tries) else { return };
-        kit::stats(ui, Self::times(&r, kept));
         let by = self.compared(ctx, tries, &r, kept);
-        Self::recog_curve(ui, &by.sessions, &by.changes, 120.0);
-        if !r.groups.is_empty() { Self::groups_list(ui, 0.0, &r, &by.changes) }
-        if !r.slow.is_empty() { Self::slow_list(ui, &r, &by.changes) }
+        Self::mean_line(ui, &r, &by.changes, kept);
+        if let Some((told, a)) = told.zip(self.advice(ctx, tries, &r, kept)) { self.advice_card(ui, ctx, 0.0, &a, told) }
+        Self::past_bars(ui, &by.sessions, 120.0);
+        kit::figures(ui, &Self::times(tries, &r), 2, 68.0);
+        if r.groups.len() > 1 { Self::groups_list(ui, 0.0, &r, &by.changes) }
     }
 
-    /// The times of some tries: how many, their mean, their ends.
-    fn times(r: &training::Recognition, kept: bool) -> Vec<(String, String)> {
+    /// The times of some tries: their ends, each with its case, their middle, and how many were missed.
+    fn times(tries: &[training::RecogTry], r: &training::Recognition) -> Vec<(String, String)> {
         let time = |ms: f64| fmt_time(Some(ms));
-        let last = if r.out > 0 { (t("Missed"), r.out.to_string()) } else { (t("Standard deviation"), time(r.deviation)) };
-        vec![(t(if kept { "Cases" } else { "Tries" }), r.count.to_string()), (t("Mean"), time(r.mean)), (t("Median"), time(r.median)), (t("Best"), time(r.best)), (t("Worst"), time(r.worst)), last]
+        // Of several cases, which one it was.
+        let of = |name: &str, ms: f64| {
+            let case = tries.iter().find(|x| x.1 as f64 == ms).and_then(|x| catalog().case(&x.0)).filter(|c| tries.iter().any(|x| x.0 != c.id));
+            case.map_or_else(|| t(name), |c| format!("{} · {}", t(name), c.said()))
+        };
+        vec![(of("Best", r.best), time(r.best)), (of("Slowest", r.worst), time(r.worst)), (t("Median"), time(r.median)), (t("Missed"), format!("{} / {}", r.out, r.count))]
     }
 
     /// The session just made, as it was kept, beside those before; nothing when it is no recognition (`kept`).
@@ -2932,7 +2960,7 @@ impl Page {
             while before.next_back().is_some_and(|s| s.tries != tries) {}
             Compared {
                 changes: training::recog_changes(before, tries).into_iter().filter_map(|(id, by)| Some((catalog().case(id)?.id.as_str(), by))).collect(),
-                sessions: training::recog_curve(ctx.store.recognition.iter(), |c| r.groups.iter().any(|g| g.0 == c.set)),
+                sessions: training::recog_past(ctx.store.recognition.iter(), LAST, |c| r.groups.iter().any(|g| g.0 == c.set)),
             }
         })
     }
@@ -2943,7 +2971,7 @@ impl Page {
         let puzzle = Self::puzzle(ctx);
         let progress = self.progress.get(ctx, puzzle.clone(), || {
             let r = training::recognition(&training::recog_now(ctx.store.recognition.iter(), &puzzle))?;
-            Some((r, Compared { changes: vec![], sessions: training::recog_curve(ctx.store.recognition.iter(), |c| c.puzzle() == puzzle) }))
+            Some((r, Compared { changes: vec![], sessions: training::recog_past(ctx.store.recognition.iter(), LAST, |c| c.puzzle() == puzzle) }))
         });
         let Some((r, by)) = &*progress else {
             return kit::middle(ui, "recog-progress", |ui| kit::empty(ui, t("No attempt yet"), t("Each case's figures show here once trained.")));
@@ -2951,7 +2979,7 @@ impl Page {
         kit::scroll(ui, "recog-progress", |ui| {
             egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 28.0, |ui| {
                 kit::stats(ui, vec![(t("Mean"), fmt_time(Some(r.mean))), (t("Median"), fmt_time(Some(r.median))), (t("Best"), fmt_time(Some(r.best)))]);
-                Self::recog_curve(ui, &by.sessions, &by.changes, 120.0);
+                Self::past_bars(ui, &by.sessions, 120.0);
                 Self::groups_list(ui, 0.0, r, &by.changes);
                 if !r.slow.is_empty() { Self::slow_list(ui, r, &by.changes) }
             }));
@@ -2978,14 +3006,6 @@ impl Page {
     /// A group's name, after its set's where they are of several.
     fn group_name(r: &training::Recognition, &(set, group, ..): &Group) -> String {
         if r.groups.iter().all(|g| g.0 == set) { t(group) } else { format!("{} · {}", catalog().set(set).map_or_else(String::new, |s| t(&s.label)), t(group)) }
-    }
-
-    /// The sessions' means one after the other, and how this one goes against those before; nothing at a first one.
-    fn recog_curve(ui: &mut Ui, means: &[Option<f64>], changes: &[(&str, f64)], height: f32) {
-        let change = Self::change(changes.iter().map(|x| x.1));
-        if means.len() < 2 && change.is_none() { return }
-        let mut aside = |ui: &mut Ui| if let Some((text, better)) = &change { tx1(ui, text.clone(), 13.0, 600, if *better { ok() } else { bad() }); };
-        kit::sec(ui, t("Progress"), Some(&mut aside), |ui| if means.len() > 1 { crate::charts::trend(ui, &crate::charts::Trend::of(means, means), true, height, |i| fmt_time(means[i])) });
     }
 
     /// The groups from the fastest to the slowest, each a bar as long as its mean, its name in it; those slower than the
@@ -3040,12 +3060,14 @@ impl Page {
         // What follows today, started only when asked.
         let buttons = Self::then_next(ctx);
         if !ctx.phone { return self.day_end(ui, ctx, title, buttons, out) }
+        let told = std::cell::Cell::new(None);
         Self::ending(ui, "recap", buttons, out, |ui| {
             kit::h2(ui, title);
             Self::day_list(ui, ctx);
-            self.figures_of(ui, ctx, &self.tries, true);
+            self.figures_of(ui, ctx, &self.tries, true, Some(&told));
             self.figures(ui, ctx);
         });
+        out.extend(told.take());
     }
 
     /// What was done today of each part of the daily training.
@@ -3584,6 +3606,28 @@ mod tests {
             let _ = page.step(0.016, qbix_core::clock::now(), &mut ctx);
             assert!(!page.revealed && page.tries.len() == 3 && (page.tries[2].1, page.tries[2].2) == (4000, true));
         }
+    }
+
+    /// An end advises what was slow: a training of its own, whose end leads back to the tab as it was.
+    #[test]
+    fn an_end_advises_what_was_slow() {
+        let ids = ["PLL T", "PLL H", "PLL Z", "PLL Ua"];
+        let (mut ctx, mut page) = made(&[("training.kind", "recognition"), ("training.seconds", "0")], &ids, &ids);
+        let _ = page.update(Msg::Begin, &mut ctx);
+        for (id, ms) in ids.iter().zip([1000, 1100, 1200, 6000]) { page.tries.push((id.to_string(), ms, false)); }
+        ctx.store.recognition.push(training::RecogSession { at: 1, tries: page.tries.clone() });
+        let _ = page.update(Msg::Stop, &mut ctx);
+        assert!(page.recap && page.catch.is_none());
+        let r = training::recognition(&page.tries).unwrap();
+        let m = page.advice(&ctx, &page.tries, &r, true).unwrap().module;
+        assert_eq!((m.kind.as_str(), m.cases.as_slice(), m.goal), ("recognition", &["PLL Ua".to_string()][..], 3));
+        let _ = page.update(Msg::Advised(Box::new(m)), &mut ctx);
+        assert!(page.zen && !page.recap && page.tries.is_empty() && page.current.as_deref() == Some("PLL Ua"));
+        for _ in 0..3 { for m in [Msg::Recognised, Msg::Next] { let _ = page.update(m, &mut ctx); } }
+        assert!(page.recap && page.tries.len() == 3);
+        let _ = page.update(Msg::Stop, &mut ctx);
+        assert!(!page.recap && !page.zen && ctx.store.settings.module.is_none() && ctx.store.settings.picked().len() == 4);
+        assert!(routine::today(&ctx.store).modules.is_empty());
     }
 
     #[test]

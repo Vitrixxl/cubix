@@ -183,6 +183,42 @@ pub fn recog_curve<'a>(sessions: impl DoubleEndedIterator<Item = &'a RecogSessio
     out
 }
 
+/// The mean of each of the last sessions as `recog_curve` has them, `most` of them, with when it began; oldest first.
+pub fn recog_past<'a>(sessions: impl DoubleEndedIterator<Item = &'a RecogSession>, most: usize, of: impl Fn(&crate::catalog::Case) -> bool) -> Vec<(i64, f64)> {
+    let mut out: Vec<(i64, f64)> = sessions.rev().filter_map(|s| Some((s.at, recog_curve(std::iter::once(s), &of).first().copied()??))).take(most).collect();
+    out.reverse();
+    out
+}
+
+/// A case that stands out of some tries: how long it took (ms), and whether it was missed.
+#[derive(Clone, Copy, Debug)]
+pub struct Weak {
+    pub case: &'static crate::catalog::Case,
+    pub ms: f64,
+    pub missed: bool,
+}
+
+/// The cases to work on after some tries, `most` of them: those missed, then those well over what the others take, the
+/// slowest first; and how long the others take. None where nothing stands out.
+pub fn weak(tries: &[RecogTry], most: usize) -> (Vec<Weak>, f64) {
+    let mut cases: Vec<(Weak, f64)> = vec![];
+    for (id, ms, missed) in tries {
+        let Some(case) = crate::catalog::catalog().case(id) else { continue };
+        match cases.iter_mut().find(|k| k.0.case.id == case.id) {
+            Some((w, n)) => { w.ms += *ms as f64; w.missed |= missed; *n += 1.0 }
+            None => cases.push((Weak { case, ms: *ms as f64, missed: *missed }, 1.0)),
+        }
+    }
+    let mut all: Vec<Weak> = cases.into_iter().map(|(w, n)| Weak { ms: w.ms / n, ..w }).collect();
+    all.sort_by(|a, b| a.ms.total_cmp(&b.ms));
+    let Some(usual) = all.get(all.len() / 2).map(|w| w.ms) else { return (vec![], 0.0) };
+    let (mut weak, others): (Vec<Weak>, Vec<Weak>) = all.into_iter().partition(|w| w.missed || w.ms > usual * 1.3);
+    if others.is_empty() && weak.len() < 2 { return (vec![], usual) }
+    weak.sort_by(|a, b| b.missed.cmp(&a.missed).then(b.ms.total_cmp(&a.ms)));
+    weak.truncate(most);
+    (weak, if others.is_empty() { 0.0 } else { others.iter().map(|w| w.ms).sum::<f64>() / others.len() as f64 })
+}
+
 /// How long each case usually takes to be recognised now (ms): the mean of its last tries.
 pub fn recog_usual<'a>(sessions: impl DoubleEndedIterator<Item = &'a RecogSession>) -> HashMap<&'a str, f64> {
     recent(sessions).into_iter().map(|(id, v)| (id, v.iter().map(|k| k.1 as f64).sum::<f64>() / v.len() as f64)).collect()
@@ -304,6 +340,18 @@ mod tests {
         // The first has too few tries; the last too few of the set asked for.
         assert_eq!(recog_curve(past.iter(), |c| c.stage == "PLL"), [Some(4000.0)]);
         assert_eq!(recog_curve(past.iter(), |_| true), [Some(4000.0), Some(3000.0)]);
+    }
+
+    #[test]
+    fn what_stands_out_is_what_to_work_on() {
+        let of = |id: &str, ms, out| (id.to_string(), ms, out);
+        let tries = [of("PLL T", 1000, false), of("PLL H", 1100, false), of("OLL 21", 1200, false), of("OLL 22", 3000, false), of("OLL 23", 5000, false), of("OLL 24", 900, true)];
+        let (weak, others) = super::weak(&tries, 6);
+        assert_eq!(weak.iter().map(|w| (w.case.id.as_str(), w.missed)).collect::<Vec<_>>(), [("OLL 24", true), ("OLL 23", false), ("OLL 22", false)]);
+        assert_eq!(others, 1100.0);
+        assert!(super::weak(&tries[..3], 6).0.is_empty() && super::weak(&[], 6).0.is_empty());
+        let at = |at, ms| super::RecogSession { at, tries: vec![of("PLL T", ms, false); 3] };
+        assert_eq!(super::recog_past([at(1, 1000), at(2, 2000), at(3, 3000)].iter(), 2, |_| true), [(2, 2000.0), (3, 3000.0)]);
     }
 
     #[test]

@@ -229,6 +229,7 @@ pub fn month(ms: i64) -> (i64, String) {
 }
 
 /// "22 Nov, 14:05".
+pub fn time(ms: i64) -> String { local(ms).format("%H:%M").to_string() }
 pub fn with_time(ms: i64) -> String { format!("{}, {}", short(ms), local(ms).format("%H:%M")) }
 
 /// "just now", "5 min ago", "3 h ago", or the day.
