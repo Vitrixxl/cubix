@@ -161,6 +161,8 @@ impl Course {
 pub struct Page {
     /// The cases and scrambles of this training before the one shown, the last one last.
     past: Vec<Past>,
+    /// How many times each case came since the training began.
+    came: HashMap<String, usize>,
     timer: Timer,
     current: Option<String>,
     previous: Option<String>,
@@ -377,6 +379,7 @@ impl Page {
             scramble: String::new(),
             auf: String::new(),
             past: Vec::new(),
+            came: HashMap::new(),
             revealed: false,
             last: None,
             judged: None,
@@ -640,6 +643,7 @@ impl Page {
         let pick = self.draw(&round, ctx);
         self.previous = self.current.take();
         self.current = Some(round[pick].clone());
+        *self.came.entry(round[pick].clone()).or_default() += 1;
         let c = catalog().case(&round[pick]).unwrap();
         let random_auf = ctx.store.settings.pref("training.auf") != Some("off");
         let (s, auf) = qbix_core::scramble::case(c, seed(self.asked));
@@ -649,26 +653,29 @@ impl Page {
 
     /// Which case of the round comes next, in the order chosen: at random, the least practised first, the slowest
     /// first, or the soonest due. Never the one just done, when there is another.
+    /// Recognition's are the slowest to be recognised, or come at random.
     fn draw(&self, round: &[String], ctx: &Ctx) -> usize {
         let mut rng = qbix_core::Rng::new(seed(self.asked));
-        // Recognition has no order to choose: its times are not what a case's figures are made of.
-        let order = if self.module.is_some() || self.acts(ctx) == Kind::Recognition { "random" } else { ctx.store.settings.order() };
-        // Those that came already wait for the others: the two slowest would take turns for ever.
-        let mut came: HashMap<&str, usize> = HashMap::new();
-        for id in self.past.iter().filter_map(|p| p.current.as_deref()) { *came.entry(id).or_default() += 1 }
+        let recognition = self.acts(ctx) == Kind::Recognition;
+        let order = if self.module.is_some() { "random" } else if !recognition { ctx.store.settings.order() } else if Self::slowest_recognised(ctx) { "slowest" } else { "random" };
+        // Its times are not what a case's figures are made of.
+        let usual = if recognition && order == "slowest" { training::recog_usual(ctx.store.recognition.iter()) } else { HashMap::new() };
         let now = qbix_core::store::now_ms() as i64;
         let rank = |i: usize| {
-            let (stat, came) = (self.stats.get(&round[i]), came.get(round[i].as_str()).copied().unwrap_or(0));
+            // Those that came already wait for the others: the two slowest would take turns for ever.
+            let (stat, came) = (self.stats.get(&round[i]), self.came.get(&round[i]).copied().unwrap_or(0));
+            let mean = if recognition { usual.get(round[i].as_str()).copied() } else { stat.and_then(|s| s.mean) };
             match order {
                 "least" => (false, stat.map_or(0, |s| s.count), 0),
                 // A case never timed has no mean: it comes first.
-                "slowest" => (false, came, stat.and_then(|s| s.mean).map_or(i64::MIN, |m| -(m as i64))),
+                "slowest" => (false, came, mean.map_or(i64::MIN, |m| -(m as i64))),
                 // One still due, done badly, comes back before those that are not.
                 "due" => { let due = stat.map_or(0, |s| s.due); (due > now, came, due) }
                 _ => (false, 0, 0),
             }
         };
-        (0..round.len()).filter(|&i| self.current.as_ref() != Some(&round[i])).min_by_key(|&i| (rank(i), rng.next())).unwrap_or(0)
+        // As a training begins none was done: the one that stood there before may be the first.
+        (0..round.len()).filter(|&i| self.came.is_empty() || self.current.as_ref() != Some(&round[i])).min_by_key(|&i| (rank(i), rng.next())).unwrap_or(0)
     }
 
     /// The session a case's try goes to, on that case's own puzzle: today's cases to learn may be of another.
@@ -737,6 +744,7 @@ impl Page {
         self.current = None;
         self.scramble.clear();
         self.past.clear();
+        self.came.clear();
         self.next(ctx)
     }
 
@@ -1120,6 +1128,8 @@ impl Page {
             }
             Msg::Back => {
                 if let Some(p) = self.past.pop() {
+                    // The one left was not done: it is still to come.
+                    if let Some(n) = self.current.as_ref().and_then(|c| self.came.get_mut(c)) { *n = n.saturating_sub(1) }
                     (self.current, self.scramble, self.auf, self.revealed, self.solutions, self.last) = (p.current, p.scramble, p.auf, p.revealed, p.solutions, p.last);
                     (self.judged, self.took) = (p.judged, p.took);
                     self.timer.reset();
@@ -1228,6 +1238,7 @@ impl Page {
                 (self.known, self.missed) = (0, 0);
                 self.tries.clear();
                 self.solves.clear();
+                self.came.clear();
                 (self.done, self.made, self.counted_at) = (0, 0, now);
                 task = self.next(ctx);
                 self.past.clear();
@@ -1496,6 +1507,14 @@ impl Page {
                 None => None,
             };
             let Some((name, ratio, count)) = progress else { return body(ui, out) };
+            // A recognition is pressed anywhere, to the window's very edges, but on its buttons, laid over this: done, then
+            // the next case.
+            if acts == Kind::Recognition && !self.recap {
+                let window = ui.ctx().viewport_rect();
+                let mut whole = ui.new_child(egui::UiBuilder::new().max_rect(window));
+                whole.set_clip_rect(window);
+                if whole.interact(window, egui::Id::unique("recog-pad"), egui::Sense::click()).clicked() { out.push(if self.revealed { Msg::Next } else { Msg::Recognised }) }
+            }
             ui.spacing_mut().item_spacing.y = 16.0;
             ui.horizontal(|ui| {
                 ui.multiply_opacity(a);
@@ -1883,7 +1902,24 @@ impl Page {
         });
     }
 
-    /// Recognition: the time each case is shown, the cases; started, flash cards.
+    /// Whether recognition asks first for the cases that take the longest to be recognised.
+    fn slowest_recognised(ctx: &Ctx) -> bool { ctx.store.settings.pref("training.recog-order") == Some("slowest") }
+
+    /// The order recognition's cases come in: their names, and the message that takes each.
+    fn recog_orders(ctx: &Ctx) -> [(String, bool, Msg); 2] {
+        let slowest = Self::slowest_recognised(ctx);
+        [("random", "Random", !slowest), ("slowest", "Slowest first", slowest)].map(|(id, name, on)| (t(name), on, Msg::Set("training.recog-order", id.into())))
+    }
+
+    fn recog_order(ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        kit::sec(ui, t("Draw order"), None, |ui| {
+            let orders = Self::recog_orders(ctx);
+            let items: Vec<(String, bool)> = orders.iter().map(|o| (o.0.clone(), o.1)).collect();
+            if let Some(i) = kit::segments_of(ui, &items, true) { out.push(orders[i].2.clone()) }
+        });
+    }
+
+    /// Recognition: the time each case is shown, their order, the cases; started, flash cards.
     fn recognition_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let pool = self.choice(ctx).pool.len();
         let start = if pool == 0 { (t("Choose cases first"), false, Msg::Begin) } else { (t("Start"), true, Msg::Begin) };
@@ -1891,6 +1927,7 @@ impl Page {
         Self::config(ui, "recognition", out, start, |ui, out| {
             Self::pace(ui, ctx, out);
             Self::view_settings(ui, ctx, out);
+            Self::recog_order(ui, ctx, out);
             if kit::pick(ui, t("Cases"), qbix_core::i18n::plural(pool, "{0} case", "{0} cases")) { out.push(Msg::Drawer(Some(Pane::Choose))) }
         });
     }
@@ -2170,10 +2207,13 @@ impl Page {
         let same = |b: &[String]| !b.is_empty() && pool.len() == b.len() && b.iter().all(|x| choice.has(x));
         kit::with_foot(
             ui,
-            "choose-clear",
+            "choose-foot",
             16.0,
             out,
-            |ui, out| if kit::button(Look::Soft, None, t("Clear the choice"), false).width(W::Fill).enabled(!pool.is_empty()).show(ui).clicked() { out.push(Msg::Pool(vec![])) },
+            |ui, out| kit::row(ui, 8.0, |ui| {
+                if kit::button(Look::Soft, None, t("Clear"), false).height(48.0).padding(20.0, 0.0).enabled(!pool.is_empty()).show(ui).clicked() { out.push(Msg::Pool(vec![])) }
+                Self::confirm(ui, &choice, out);
+            }),
             |ui, out| {
                 let whole = |ui: &mut Ui, out: &mut Vec<Msg>| kit::column(ui, 8.0, |ui| {
                     let items = [(t("Learned"), only_learned), (t("All cases"), !only_learned)];
@@ -2222,9 +2262,18 @@ impl Page {
         );
     }
 
+    /// What ends the choice of the cases, kept as it is made: back to the training, on them.
+    fn confirm(ui: &mut Ui, choice: &Choice, out: &mut Vec<Msg>) {
+        if kit::button(Look::Primary, None, t("Confirm the choice"), false).width(W::Fill).height(48.0).enabled(!choice.pool.is_empty()).show(ui).clicked() { out.push(Msg::Drawer(None)) }
+    }
+
     /// A set's cases, each chosen or not by a press on its tile; the whole set at once over them.
     fn set_view(&self, ui: &mut Ui, ctx: &Ctx, id: &'static str, out: &mut Vec<Msg>) {
         let choice = self.choice(ctx);
+        kit::with_foot(ui, "set-foot", 16.0, out, |ui, out| Self::confirm(ui, &choice, out), |ui, out| Self::set_cases(ui, ctx, id, &choice, out));
+    }
+
+    fn set_cases(ui: &mut Ui, ctx: &Ctx, id: &'static str, choice: &Choice, out: &mut Vec<Msg>) {
         let only_learned = Self::only_learned(ctx);
         let given = |c: &Case| !only_learned || ctx.store.is_learned(&c.id);
         let (chosen, of) = (catalog().cases_of_set(id).filter(|c| given(c) && choice.has(&c.id)).count(), catalog().cases_of_set(id).filter(|c| given(c)).count());
@@ -2707,6 +2756,7 @@ impl Page {
                 "recognition" => {
                     Self::pace(ui, ctx, out);
                     Self::view_settings(ui, ctx, out);
+                    Self::recog_order(ui, ctx, out);
                 }
                 "cases" => self.order_and_auf(ui, ctx, out),
                 "steps" => {
@@ -3108,8 +3158,6 @@ impl Page {
         let done = if kit::touched(ui) { t("Tap once it is solved") } else { t("Space once it is solved") };
         self.live_options(ui, ctx, c, false, out);
         let ui = &mut Self::under(ui, "stage");
-        // The whole window under them is what is pressed: done, then the next case.
-        if ui.interact(ui.available_rect_before_wrap(), egui::Id::unique("recog-pad"), egui::Sense::click()).clicked() { out.push(if self.revealed { Msg::Next } else { Msg::Recognised }) }
         let room = kit::rest(ui);
         let edge = ui.ctx().viewport_rect().bottom() - self.high.value;
         let over = Rect::from_min_max(pos2(room.left(), room.top() + 8.0), pos2(room.right(), edge - 14.0));
@@ -3311,6 +3359,40 @@ mod tests {
             if order == "slowest" && kind == "cases" { assert_eq!(came, [5, 4, 3, 2, 1, 0, 5, 4, 3, 2, 1, 0]) }
             for i in 0..6 { assert!(came.contains(&i), "{kind} {order}: {came:?}") }
         }
+    }
+
+    /// The slowest to be recognised first, as they go now, whatever the time they are solved in; each of them before one
+    /// comes again, however many they are; from the slowest again when another training begins.
+    #[test]
+    fn recognition_asks_for_the_slowest_first() {
+        let ids: Vec<&str> = catalog().cases_of_set("oll").map(|c| c.id.as_str()).collect();
+        let (mut ctx, mut page) = made(&[("training.kind", "recognition"), ("training.recog-order", "slowest")], &ids, &ids);
+        // The first of the catalogue are the slowest to be solved, the last ones to be recognised; the very last never was.
+        let c = Context::new("333", "standard", "case");
+        for (i, id) in ids.iter().enumerate() { ctx.store.add(None, &c, NewSolve { time_ms: 90_000 - 1000 * i as u64, case_id: Some(id.to_string()), ..Default::default() }); }
+        let tries = ids[..ids.len() - 1].iter().enumerate().map(|(i, id)| (id.to_string(), 1000 + 100 * i as u64, false)).collect();
+        ctx.store.recognition.push(training::RecogSession { at: 1, tries });
+        page.refresh_stats(&ctx);
+        let slowest: Vec<&str> = ids.iter().rev().copied().collect();
+        // A case stands on the page before the training begins.
+        let _ = page.enter(&mut ctx);
+        let _ = page.update(Msg::Begin, &mut ctx);
+        for id in &slowest {
+            assert_eq!(page.current.as_deref(), Some(*id));
+            let _ = page.update(Msg::Recognised, &mut ctx);
+            let _ = page.next(&mut ctx);
+        }
+        // Gone back to, then on again: the one left is still to come.
+        let second = page.current.clone();
+        let _ = page.update(Msg::Back, &mut ctx);
+        let _ = page.next(&mut ctx);
+        assert_eq!(page.current, second);
+        // At random, unless it is asked for.
+        ctx.store.settings.set_pref("training.recog-order", "random");
+        let _ = page.update(Msg::Stop, &mut ctx);
+        let _ = page.update(Msg::Begin, &mut ctx);
+        let came: Vec<String> = (0..12).map(|_| { let id = page.current.clone().unwrap(); let _ = page.next(&mut ctx); id }).collect();
+        assert!(came != slowest[..12]);
     }
 
     /// A case still due, done badly, comes back before those that are not.

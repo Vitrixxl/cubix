@@ -1523,8 +1523,9 @@ mod tests {
         }
 
         /// A finger, which the window tells as a mouse too.
-        fn touch(&mut self, pressed: bool) {
-            let pos = pos2(self.size.x / 2.0, self.size.y * 0.5);
+        fn touch(&mut self, pressed: bool) { self.touch_at(pos2(self.size.x / 2.0, self.size.y * 0.5), pressed) }
+
+        fn touch_at(&mut self, pos: Pos2, pressed: bool) {
             let phase = if pressed { egui::TouchPhase::Start } else { egui::TouchPhase::End };
             self.frame([Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase, pos, force: None }, Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }])
         }
@@ -1585,6 +1586,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(400));
             w.touch(true);
             assert!(!w.running(), "a finger stops it");
+        }
+    }
+
+    /// A recognition is pressed anywhere: its sides, its corners, the line of its buttons, which keep their own presses.
+    #[test]
+    fn a_recognition_is_pressed_anywhere() {
+        for size in [vec2(392.0, 844.0), WIDE] {
+            let mut w = Window::new(Section::Training, size);
+            let _ = w.app.update(Message::Training(training::Msg::Start(Some("ready:pll".into()))));
+            // Once it has come in.
+            for _ in 0..60 { w.frame([]) }
+            let places = [(0.5, 0.5), (0.005, 0.5), (0.995, 0.5), (0.5, 0.997), (0.003, 0.997), (0.995, 0.003), (0.6, 0.05), (0.97, 0.16), (0.5, 0.85)];
+            for (n, (x, y)) in places.into_iter().enumerate() {
+                // Done, then the next case.
+                for _ in 0..2 {
+                    for pressed in [true, false] { w.touch_at(pos2(size.x * x, size.y * y), pressed) }
+                    assert_eq!(w.app.ctx.store.recognition.last().map_or(0, |s| s.tries.len()), n + 1, "pressed at {x}, {y} of {size}");
+                }
+            }
+            // What leaves it, at the top left.
+            for pressed in [true, false] { w.touch_at(pos2(if size == WIDE { 62.0 } else { 42.0 }, if size == WIDE { 52.0 } else { 34.0 }), pressed) }
+            assert!(!w.app.training.pad() && w.app.ctx.store.recognition.last().unwrap().tries.len() == places.len());
         }
     }
 

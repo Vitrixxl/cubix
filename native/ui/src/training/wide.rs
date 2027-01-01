@@ -282,8 +282,19 @@ impl Page {
         let room = Self::bench(ui, ctx, out, sum, start);
         let [a, b, c] = panes(ctx, room, [1.0, 1.0, 1.1], 0.5);
         kit::place(ui, a, Align::Min, |ui| Self::chosen_cases(ui, &choice, out));
-        kit::place(ui, b, Align::Min, |ui| kit::column(ui, 40.0, |ui| Self::pace_wide(ui, ctx, (b.height() * 0.16).clamp(48.0, 84.0), out)));
+        kit::place(ui, b, Align::Min, |ui| kit::column(ui, 40.0, |ui| {
+            // Both times as large as the order under them lets them be.
+            Self::pace_wide(ui, ctx, ((b.height() - 295.0) / 2.6).min(b.height() * 0.16).clamp(36.0, 84.0), out);
+            Self::recog_order_wide(ui, ctx, out);
+        }));
         self.preview(ui, ctx, c, ids, out);
+    }
+
+    fn recog_order_wide(ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        kit::sec(ui, t("Draw order"), None, |ui| {
+            let orders = Self::recog_orders(ctx);
+            grid(ui, 2, 2, 56.0, |ui, i, r| if tile(ui, r, ["random", "slowest"][i], orders[i].1, orders[i].0.clone(), String::new(), None) { out.push(orders[i].2.clone()) });
+        });
     }
 
     /// Recognition's pace, in large.
@@ -486,7 +497,15 @@ impl Page {
         kit::place(ui, b, Align::Min, |ui| tall_column(ui, "module-how", if tall { 30.0 } else { 18.0 }, |ui| {
             let size = (b.height() * 0.085).clamp(30.0, 60.0);
             fold(ui, "module-kind", &m.kind, |ui| match m.kind.as_str() {
-                "recognition" => Self::pace_wide(ui, ctx, size, out),
+                "recognition" if tall => kit::column(ui, 30.0, |ui| {
+                    Self::pace_wide(ui, ctx, size, out);
+                    Self::recog_order_wide(ui, ctx, out);
+                }),
+                // Closer in a low window, for what ends it to keep its room.
+                "recognition" => kit::column(ui, 18.0, |ui| {
+                    Self::pace(ui, ctx, out);
+                    Self::recog_order(ui, ctx, out);
+                }),
                 "cases" => Self::order_wide(ui, ctx, tall, out),
                 "steps" => {
                     self.moves_wide(ui, ctx, 56.0, out);

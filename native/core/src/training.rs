@@ -183,11 +183,16 @@ pub fn recog_curve<'a>(sessions: impl DoubleEndedIterator<Item = &'a RecogSessio
     out
 }
 
+/// How long each case usually takes to be recognised now (ms): the mean of its last tries.
+pub fn recog_usual<'a>(sessions: impl DoubleEndedIterator<Item = &'a RecogSession>) -> HashMap<&'a str, f64> {
+    recent(sessions).into_iter().map(|(id, v)| (id, v.iter().map(|k| k.1 as f64).sum::<f64>() / v.len() as f64)).collect()
+}
+
 /// What each try gained (negative) or lost (ms) against how fast its case usually went before: the cases met for the
 /// first time say nothing.
 pub fn recog_changes<'a, 'b>(before: impl DoubleEndedIterator<Item = &'b RecogSession>, tries: &'a [RecogTry]) -> Vec<(&'a str, f64)> {
-    let usual = recent(before);
-    tries.iter().filter_map(|x| usual.get(x.0.as_str()).map(|v| (x.0.as_str(), x.1 as f64 - v.iter().map(|k| k.1 as f64).sum::<f64>() / v.len() as f64))).collect()
+    let usual = recog_usual(before);
+    tries.iter().filter_map(|x| usual.get(x.0.as_str()).map(|m| (x.0.as_str(), x.1 as f64 - m))).collect()
 }
 
 /// A recognition session's figures. A case whose seconds ran out counts for those seconds.
