@@ -17,13 +17,15 @@ pub struct Block {
     pub tone: f32,
     /// It follows a hold or a count: the share of its height it has now, from the window's bottom, taken at once.
     pub live: Option<f32>,
+    /// How much of it is seen: a phone's dock goes out as a solve begins, what lay on it gone before it.
+    pub seen: f32,
     /// A phone's page has its main button among the controls: room is kept for it (`start`).
     pub start: bool,
 }
 
 /// Under the controls alone.
 impl Default for Block {
-    fn default() -> Self { Self { height: Some(0.0), hill: (0.0, 0.5), tone: 1.0, live: None, start: false } }
+    fn default() -> Self { Self { height: Some(0.0), hill: (0.0, 0.5), tone: 1.0, live: None, seen: 1.0, start: false } }
 }
 
 impl Block {
@@ -92,11 +94,28 @@ impl Stands {
         p.y >= edge || (self.hill.0 > 0.5 && p.y >= edge - self.hill.0 && p.x < window.left() + window.width() * self.hill.1)
     }
 
-    /// The room it covers, its left side's too.
-    pub fn room(&self, window: Rect) -> Rect {
-        let mut at = body(window, window.bottom() - self.top).0;
-        at.min.y -= self.hill.0;
-        at
+    /// The room it covers, and its left side's over it, when it has one.
+    pub fn room(&self, window: Rect) -> (Rect, Option<Rect>) {
+        let at = body(window, window.bottom() - self.top).0;
+        (at, (self.hill.0 > 0.5).then(|| Rect::from_min_max(pos2(at.left(), at.top() - self.hill.0), pos2(window.left() + window.width() * self.hill.1, at.top()))))
+    }
+
+    /// Draws the ground around its round corners: what lies on it, cut straight at its sides, would be seen past them.
+    pub fn round(&self, painter: &Painter, window: Rect) {
+        if self.top <= -3.5 { return }
+        let ((at, hill), r) = (self.room(window), body(window, window.bottom() - self.top).1);
+        let corner = |p: egui::Pos2, r: f32, x: f32, y: f32| crate::shape::fillet(painter, p, r, vec2(x, y), ground());
+        match hill {
+            Some(h) => {
+                let r = crate::shape::hill_round(h.height());
+                // What the page has beside it stands at its other corner.
+                corner(h.left_top(), r, 1.0, 1.0);
+            }
+            None => corner(at.left_top(), r, 1.0, 1.0),
+        }
+        corner(at.right_top(), r, -1.0, 1.0);
+        corner(at.left_bottom(), r, 1.0, -1.0);
+        corner(at.right_bottom(), r, -1.0, -1.0);
     }
 
     /// Draws it, `seen` of it: over what lies on it, it hides that much.
@@ -119,6 +138,8 @@ pub struct Standing {
 thread_local! {
     /// Where its edge is in the window drawn, for what a page draws over it (`covers`, `split`).
     static EDGE: Cell<f32> = const { Cell::new(f32::INFINITY) };
+    /// How much of it is seen there.
+    static SEEN: Cell<f32> = const { Cell::new(1.0) };
 }
 
 impl Standing {
@@ -146,8 +167,9 @@ impl Standing {
         let [top, hill, tone] = at.map(|s| s.value);
         set_tone(tone.clamp(0.0, 1.0));
         EDGE.set(window.bottom() - top);
+        SEEN.set(block.seen);
         let stands = Stands { top, hill: (hill, block.hill.1), tone };
-        stands.draw(painter, window, 1.0);
+        stands.draw(painter, window, block.seen);
         stands
     }
 }
@@ -159,8 +181,20 @@ pub fn under(block: &Block) -> f32 { if block.height.is_some() && block.live.is_
 /// Where its edge is, now.
 pub fn edge() -> f32 { EDGE.get() }
 
-/// Whether the colour stands over `y`, now.
-pub fn covers(y: f32) -> bool { y >= EDGE.get() }
+/// How much of it is seen, now: what lies on it is gone first (`on`).
+pub fn seen() -> f32 { SEEN.get() }
+
+/// How much there is of what lies on a dock that is `seen` as much: it goes in the first half of its way out.
+pub fn on(seen: f32) -> f32 { (2.0 * seen - 1.0).clamp(0.0, 1.0) }
+
+/// A dock on its way out, `gone` of it: how much is seen.
+pub fn going(gone: f32) -> f32 {
+    let k = (1.0 - gone).clamp(0.0, 1.0);
+    k * k * (3.0 - 2.0 * k)
+}
+
+/// Whether the colour stands over `y`, now. Hardly there, it is the ground that is read.
+pub fn covers(y: f32) -> bool { y >= EDGE.get() && SEEN.get() >= 0.5 }
 
 /// Draws `f` as lying on what is under `y` now: the colour or the ground.
 pub fn over<R>(y: f32, f: impl FnOnce() -> R) -> R { on_block_if(covers(y), f) }
@@ -172,11 +206,19 @@ pub fn painter(ui: &egui::Ui) -> Painter {
     p
 }
 
-/// Draws what the colour's edge may cross: over it in the ground's colours, under it in those that read on it.
+/// Draws what the colour's edge may cross: over it in the ground's colours, under it in those that read on it, which give
+/// their place to the ground's as it goes out.
 pub fn split(painter: &Painter, mut draw: impl FnMut(&Painter)) {
     let (clip, edge) = (painter.clip_rect(), EDGE.get());
     if edge > clip.top() { on_block_if(false, || draw(&painter.with_clip_rect(Rect::from_min_max(clip.min, pos2(clip.right(), edge.min(clip.bottom())))))) }
-    if edge < clip.bottom() { on_block_if(true, || draw(&painter.with_clip_rect(Rect::from_min_max(pos2(clip.left(), edge.max(clip.top())), clip.max)))) }
+    if edge >= clip.bottom() { return }
+    let under = Rect::from_min_max(pos2(clip.left(), edge.max(clip.top())), clip.max);
+    for (colour, seen) in [(true, SEEN.get()), (false, 1.0 - SEEN.get())] {
+        if seen <= 0.0 { continue }
+        let mut p = painter.with_clip_rect(under);
+        p.multiply_opacity(seen);
+        on_block_if(colour, || draw(&p))
+    }
 }
 
 const START: &str = "block-start";

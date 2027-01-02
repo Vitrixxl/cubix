@@ -1633,7 +1633,10 @@ impl Page {
             view.solo = true;
             view.depth = self.depth;
             // As high as what lies on it, which goes with it (`follow`), less what a hold or a count has emptied.
-            view.block = if self.whole(ctx) { Block::none() } else { Block { live: Some(self.fill.value), ..Block::tall(self.high.value) } };
+            view.block = if self.whole(ctx) { Block::none() } else if ctx.phone && self.timed(ctx, self.module) {
+                // A phone's dock stays around what lies on it, and goes out once that has.
+                Block { live: Some(1.0), seen: block::going(1.0 - self.fill.value), ..Block::tall(self.high.value) }
+            } else { Block { live: Some(self.fill.value), ..Block::tall(self.high.value) } };
             return view;
         }
         let wide = Self::wide(ctx);
@@ -1883,7 +1886,8 @@ impl Page {
         let room = kit::rest(ui);
         // The button on the page's colour, among the controls; a phone's settings from the top.
         if kit::phone() {
-            kit::place(ui, room, Align::Min, |ui| kit::scroll(ui, id, |ui| settings(ui, out)));
+            let over = Rect::from_min_max(room.min, room.max - vec2(0.0, block::float()));
+            kit::place(ui, over, Align::Min, |ui| kit::scroll(ui, id, |ui| settings(ui, out)));
             block::start(ui, |ui| button(ui, out));
             return;
         }
@@ -3174,7 +3178,10 @@ impl Page {
         ui.data_mut(|d| d.insert_temp(id, (self.acts(ctx) == Kind::Steps && self.goes_on(), begun)));
         let shown = Self::shown(ctx);
         swap(ui, "picture", (picture.is_some(), &self.scramble, shown.solid, shown.hints, self.revealed, self.solutions.is_some()), over.center().y, false, |ui| if let Some(picture) = picture.filter(|_| over.height() > 40.0) {
-            kit::place(ui, over, Align::Center, |ui| kit::middle(ui, "stage-picture", |ui| picture(ui, over.size())));
+            kit::place(ui, over, Align::Center, |ui| {
+                ui.multiply_opacity(a);
+                kit::middle(ui, "stage-picture", |ui| picture(ui, over.size()))
+            });
         });
         let digits = if running { fmt_time(Some(self.timer.elapsed(self.now) as f64)) } else { last.clone().unwrap_or_else(|| "0.00".into()) };
         let board = Board { digits, running, key: egui::util::hash((self.asked, last, self.timer.phase == Phase::Stopped, self.revealed, Self::solution_shown(ctx), self.solutions.is_some())), tries: if share.is_some() { tries.clone() } else { vec![] }, change: Self::change_of(&tries, just && !running), share: 0.36, lately: false, foot: if tried { judge.top() } else { next.top() }, hint: Some((self.pad_hint(ui, ctx), self.goes_on())), just, mark: false };
@@ -3354,7 +3361,8 @@ impl Page {
             if if let Some(w) = w { p.width(W::Fixed(w)).padding(0.0, 0.0) } else { p.padding(14.0, 0.0) }.show(ui).clicked() { out.push(m) }
         };
         ui.add_space(8.0);
-        swap(ui, "options", (top_view, shown.solid), 0.0, false, |ui| {
+        // They go as a try begins, and they alone: what follows them, the time too, keeps its own.
+        swap(ui, "options", (top_view, shown.solid), 0.0, false, |ui| ui.scope(|ui| {
             ui.multiply_opacity(self.chrome());
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             if !ctx.phone {
@@ -3380,7 +3388,7 @@ impl Page {
             }
             let n = chips.len() as f32;
             ui.horizontal(|ui| for x in chips { chip(ui, x, (n > 1.0).then(|| (full - 8.0 * (n - 1.0)) / n), out) });
-        });
+        }));
     }
 
     /// Whether the last layer's cases show in 3D rather than from above.

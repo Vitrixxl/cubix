@@ -104,6 +104,9 @@ fn pair(s: &str) -> Option<egui::Vec2> {
 }
 
 fn main() {
+    // Without a player, an inspection's beeps are not heard: its seconds go by in no time here, several windows at once.
+    // SAFETY: before any other thread starts.
+    unsafe { std::env::set_var("PATH", "") }
     let mut args = std::env::args().skip(1);
     let (mut size, mut scale, mut fps, mut out, mut data, mut lang) = (egui::vec2(1440.0, 900.0), 1.0, 60.0, ".".to_string(), None, "en".to_string());
     let (mut android, mut mouse, mut intro, mut bars, mut prefs, mut script) = (false, false, false, None, vec![], String::new());

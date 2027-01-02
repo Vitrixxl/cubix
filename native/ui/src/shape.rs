@@ -132,9 +132,14 @@ impl Row {
 /// The higher left side of a block, `rect` over its edge: round at its right, hollow where it comes down to the rest.
 pub fn hill(painter: &Painter, rect: Rect, colour: Color) {
     let r = soft().min(rect.height() / 2.0);
-    painter.rect_filled(Rect::from_min_max(rect.min, rect.max + vec2(0.0, 60.0)), corners(r, 0.0), colour);
+    // At the window's side it is as round as what it stands on, however low it is.
+    painter.rect_filled(Rect::from_min_max(rect.min, rect.max + vec2(0.0, UNDER)), CornerRadius { nw: hill_round(rect.height()).round() as u8, ..corners(r, 0.0) }, colour);
     fillet(painter, rect.right_bottom(), r, vec2(1.0, -1.0), colour);
 }
+
+/// How far a hill goes down into what it stands on, and how round that leaves its corner at the window's side.
+const UNDER: f32 = 60.0;
+pub fn hill_round(height: f32) -> f32 { soft().min((height + UNDER) / 2.0) }
 
 /// How round the largest shapes are.
 pub fn soft() -> f32 { if crate::kit::phone() { 36.0 } else { 64.0 } }

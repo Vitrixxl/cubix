@@ -180,6 +180,9 @@ pub struct App {
     /// Where the section just entered comes from: 1 from the right, -1 from the left.
     way: f32,
     enter: Spring,
+    /// When the app went out of sight, until it is back; when it was last said to be used (`used`).
+    left: Option<u64>,
+    used: u64,
     /// The intro's time, in seconds, and whether it stands still there (QBIX_INTRO, for the captures).
     intro: f32,
     intro_still: bool,
@@ -275,7 +278,7 @@ impl App {
     pub fn new() -> Self {
         begin();
         let begun = BEGUN.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let store = begun.and_then(|t| t.join().ok()).unwrap_or_else(|| Store::open(&qbix_core::store::default_dir()));
+        let mut store = begun.and_then(|t| t.join().ok()).unwrap_or_else(|| Store::open(&qbix_core::store::default_dir()));
         // As the system was when the app last ran, until it says how it is: the first pictures are not of the other mode.
         theme::set_system_dark(store.settings.pref("theme.system") == Some("dark"));
         theme::apply_settings(&store.settings);
@@ -283,6 +286,7 @@ impl App {
         qbix_core::i18n::set_language(&language);
         // Its translations are read while the window opens, not by the first text drawn.
         std::thread::spawn(|| qbix_core::t(""));
+        store.take_up(qbix_core::store::now_ms());
         let ctx = Ctx::new(store);
         let (timer, task) = timer::Page::new(&ctx);
         let training = training::Page::new(&ctx);
@@ -329,6 +333,8 @@ impl App {
             turn: turn::Turn::new(),
             before: Default::default(),
             way: 0.0,
+            left: None,
+            used: 0,
             enter: Spring::smooth(if intro < intro::REVEAL { 0.0 } else { 1.0 }),
             intro,
             intro_still: still.is_some(),
@@ -427,7 +433,19 @@ impl App {
     }
 
     /// The app leaves the screen: what it holds is written now, whole.
-    pub fn rest(&self) { self.ctx.store.rest() }
+    pub fn rest(&mut self) {
+        let now = qbix_core::store::now_ms();
+        self.left = Some(now);
+        self.used(now);
+        self.ctx.store.rest()
+    }
+
+    /// Keeps when the app was last used, for the sessions to be taken up if it opens again soon.
+    fn used(&mut self, now: u64) {
+        self.used = now;
+        self.ctx.store.used(now);
+        self.ctx.store.save();
+    }
 
     /// Waits until the device has everything (the bench, before it copies the file).
     pub fn flush(&self) -> std::io::Result<()> { self.ctx.store.flush() }
@@ -788,6 +806,11 @@ impl App {
                 }
             }
             Message::Frame(at) => {
+                let now = qbix_core::store::now_ms();
+                // Back from out of sight: what is timed next is another session if that was long ago.
+                if let Some(left) = self.left.take() && now.saturating_sub(left) >= qbix_core::store::AWAY { self.timer.afresh(&mut self.ctx) }
+                // A computer's window closes without a word: the minute is known.
+                if now.saturating_sub(self.used) >= 60_000 && !self.ctx.store.current.is_empty() { self.used(now) }
                 let dt = self.last_frame.map_or(1.0 / 120.0, |l| (at - l).as_secs_f32());
                 self.last_frame = Some(at);
                 let mut moving = false;

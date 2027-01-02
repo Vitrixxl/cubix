@@ -342,8 +342,8 @@ pub struct Store {
     /// What each account signed out of here left, by its id.
     #[serde(skip_serializing_if = "nobody")]
     pub left: Shared<BTreeMap<String, Left>>,
-    /// The current timer session of each context, by its key: this run's only. A session lasts while the app is open,
-    /// the next launch starts another, and two devices open at once each keep their own.
+    /// The current timer session of each context, by its key. A session lasts while the app is used: opened again after
+    /// five minutes (`AWAY`), another starts; two devices open at once each keep their own.
     #[serde(skip)]
     pub current: BTreeMap<String, i64>,
     pub(crate) next: i64,
@@ -380,6 +380,10 @@ pub fn default_dir() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share")));
     base.unwrap_or_else(|| ".".into()).join("qbix")
 }
+
+/// How long the app is away, closed or out of sight, before what is timed next is another session, in milliseconds.
+pub const AWAY: u64 = 5 * 60 * 1000;
+const USED: &str = "timer.used";
 
 pub fn context_key(c: &Context) -> String { format!("{}:{}:{}", c.puzzle, c.solve_mode, c.scramble_type) }
 
@@ -566,6 +570,20 @@ impl Store {
         self.queue_session(&session);
         self.sessions.insert(self.sessions.partition_point(|x| x.created_at <= session.created_at), session);
         id
+    }
+
+    /// Says that the app is used at `now`, and which sessions are on: the next launch takes them up (`take_up`) if it comes
+    /// soon enough.
+    pub fn used(&mut self, now: u64) { self.settings.set_pref(USED, json!({ "at": now, "sessions": self.current }).to_string()) }
+
+    /// The app opens at `now`: the sessions left are on again, unless it was away too long.
+    pub fn take_up(&mut self, now: u64) {
+        #[derive(Deserialize)]
+        struct Used { at: u64, sessions: BTreeMap<String, i64> }
+        let Some(Used { at, sessions }) = self.settings.pref(USED).and_then(|s| serde_json::from_str(s).ok()) else { return };
+        // Ended without a word, it was still used when its last solve was made.
+        let last = sessions.values().filter_map(|s| self.solves_of(*s).next_back()).map(|s| s.at().max(0) as u64).max().unwrap_or(0);
+        if now.saturating_sub(at.max(last)) < AWAY { self.current = sessions }
     }
 
     /// The timer session of `context` solves go to: this run's, made with its first solve.
@@ -893,6 +911,28 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_goes_on_for_five_minutes() {
+        let c = Context::new("333", "standard", "normal");
+        let mut s = Store::default();
+        let id = s.session(&c);
+        s.used(1_000_000);
+        let opened = |now: u64| {
+            let mut next = s.clone();
+            next.current.clear();
+            next.take_up(now);
+            next.current_session(&c)
+        };
+        assert_eq!(opened(1_000_000 + AWAY - 1), Some(id));
+        assert_eq!(opened(1_000_000 + AWAY), None);
+        // Ended without a word, its last solve says how late it was used.
+        s.add(Some(id), &c, NewSolve { time_ms: 9000, at: Some(1_500_000), ..Default::default() });
+        let mut next = s.clone();
+        next.current.clear();
+        next.take_up(1_500_000 + AWAY - 1);
+        assert_eq!(next.current_session(&c), Some(id));
+    }
 
     #[test]
     fn round_trips_and_undoes() {

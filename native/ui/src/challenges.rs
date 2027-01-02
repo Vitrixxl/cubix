@@ -628,6 +628,15 @@ impl Page {
 
     fn chrome(&self) -> f32 { 1.0 - self.focus.value.clamp(0.0, 1.0) }
 
+    /// How far a phone's daily has gone from its rest to the solve that runs.
+    fn gone(&self) -> f32 {
+        match self.timer.phase {
+            Phase::Running => 1.0,
+            Phase::Holding | Phase::Ready => self.timer.held(self.now).max(self.focus.value).clamp(0.0, 1.0),
+            _ => self.focus.value.clamp(0.0, 1.0),
+        }
+    }
+
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let tab = Self::tab(ctx);
         let a = self.chrome();
@@ -651,7 +660,7 @@ impl Page {
             view.body = w.body;
             view.drawer = w.drawer;
         }
-        view.chrome = a;
+        view.chrome = if ctx.phone && tab == Tab::Daily { (1.0 - 2.0 * self.gone()).max(0.0) } else { a };
         view.tabs = self.tabs(tab);
         let event = Self::event(ctx);
         match (tab, &self.duel) {
@@ -977,6 +986,11 @@ impl Page {
     fn daily_block(&self, ctx: &Ctx) -> Block {
         let tall = Block::tall(Self::daily_rest(ctx).1);
         let live = |share: f32| Block { live: Some(share), ..tall };
+        // A phone's dock stays where it is, and goes out once what lies on it has.
+        if ctx.phone {
+            let gone = self.gone();
+            return if gone > 0.0 { Block { live: Some(1.0), seen: block::going(2.0 * gone - 1.0), ..tall } } else { tall };
+        }
         match self.timer.phase {
             Phase::Idle | Phase::Stopped | Phase::Inspecting => tall,
             Phase::Running => live(0.0),
@@ -993,7 +1007,7 @@ impl Page {
         // The first one comes a few frames after the page.
         let there = kit::glide(ui.ctx(), egui::Id::unique("daily-scramble"), 0.0, Some(scramble.is_some() as u8 as f32), Spring::smooth).clamp(0.0, 1.0);
         let scramble = scramble.map(|s| s.to_string()).unwrap_or_default();
-        let a = self.chrome();
+        let a = if phone { (1.0 - 2.0 * self.gone()).max(0.0) } else { self.chrome() };
         let room = kit::rest(ui);
         let (began, ended) = kit::hold(ui, room, "daily-pad");
         if began { out.push(Msg::Press) }

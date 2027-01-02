@@ -1,8 +1,9 @@
 //! The timer: the scramble; the last solves, each a step as tall as its time; and on the page's colour the last one's
 //! time, what it is worth, its verdict, the averages. Held, the colour runs out with all that lies on it, and the time goes
 //! where it will run: once it does, nothing moves but its digits. It all comes back as it stops. The session, every solve, one solve's detail and the sessions wait in the drawer. Blindfolded solves split the memorisation, Fewest Moves gets its hour and its
-//! written solution, Multi-Blind its cubes. Every motion is a spring. A phone has no steps: the puzzle and its scramble,
-//! large, over a dock that holds the time, the averages and what is done of the solve (`judge`).
+//! written solution, Multi-Blind its cubes. Every motion is a spring. A phone has no steps: its scramble, large, the five
+//! solves of the average being made (`tiles`), and a dock that holds the time, the averages and what is done here, in
+//! three columns (`actions`). Held, the dock closes on the time and goes out around it, and comes back so: nothing leaves it.
 use crate::ctx::{Ctx, Memo, ToastAction};
 use crate::icon;
 use crate::kit::{self, tx, tx1};
@@ -143,7 +144,7 @@ pub struct Page {
     worth: Memo<Context, (String, fn() -> Color)>,
     /// The last solves' steps, each on its way to its place.
     steps: RefCell<Vec<Step>>,
-    /// The averages beside it (`numbers`), of the session or of the last solves there were.
+    /// The averages beside it (`numbers`).
     numbers: Memo<(Context, Option<i64>), Vec<(String, Option<f64>)>>,
     /// The session open in the drawer, and the sessions listed there: each its name, its solves, their best and mean.
     told: Memo<Option<i64>, Told>,
@@ -163,6 +164,14 @@ struct Step {
     tall: Spring,
     /// Its solve is not among the last any more.
     gone: bool,
+}
+
+/// Something done on a phone's dock: its icon, its name, whether it is on, and what it does when it can.
+struct Action {
+    glyph: Option<char>,
+    name: String,
+    on: bool,
+    m: Option<Msg>,
 }
 
 /// How the page is laid out at rest: its digits, how high the colour stands to hold them and what goes with them, the gaps
@@ -190,6 +199,10 @@ struct Told {
 const PARTY: f32 = 2.4;
 /// The most cubes of a Multi-Blind attempt, as the server takes them (src/client/lib/wca.ts).
 const CUBES: usize = 40;
+/// How tall a phone's tiles are, its averages and its buttons.
+const TILE: f32 = 64.0;
+const AVERAGES: f32 = 46.0;
+const ACTIONS: f32 = 44.0;
 /// How much larger the time is while it runs.
 const GROWN: f32 = 1.14;
 
@@ -324,22 +337,32 @@ impl Page {
         (moving || self.timer.needs_ticks(), task)
     }
 
+    /// How many solves each point of the session's curve is the average of: enough for a line to be one.
+    fn smooth(n: usize) -> usize { if n >= 24 { 12 } else { 5.min(n.max(3)) } }
+
     /// ponytail: the thousand newest of a session are listed; a list drawing only what shows if more are wanted.
     fn told(&self, ctx: &Ctx) -> std::rc::Rc<Told> {
         let session = self.current_session(&ctx.store);
         self.told.get(ctx, session, || {
             let solves: Vec<&Solve> = session.map_or_else(Vec::new, |s| ctx.store.solves_of(s).collect());
             let values: Vec<Option<f64>> = solves.iter().map(|s| s.value()).collect();
-            let trend = crate::charts::Trend::of(&values, &rolling(&values, 12.min(values.len().max(3))));
+            let trend = crate::charts::Trend::of(&values, &rolling(&values, Self::smooth(values.len())));
             Told { ao5: rolling(&values, 5), values, trend, solves: solves.into_iter().enumerate().rev().take(1000).map(|(i, s)| (i, s.clone())).collect() }
         })
     }
 
     fn last<'a>(&self, store: &'a Store) -> Option<&'a Solve> { self.current_session(store).and_then(|s| store.solves_of(s).next_back()) }
 
-    /// The solve the page shows: the session's last or, before its first, the last one there was (false).
-    fn shown<'a>(&self, store: &'a Store) -> Option<(&'a Solve, bool)> {
-        self.last(store).map(|s| (s, true)).or_else(|| store.solves_in(&store.settings.context).rev().find(|s| s.case_id.is_none()).map(|s| (s, false)))
+    /// Away for long, the app is back: what is timed next is another session. A competition's round goes on, and what
+    /// it stood in the place of does not come back.
+    pub fn afresh(&mut self, ctx: &mut Ctx) {
+        let round = self.round.as_mut().map(|(round, previous)| {
+            *previous = None;
+            *round
+        });
+        ctx.store.current.retain(|_, s| Some(*s) == round);
+        if round.is_none() && !self.running() { self.timer.reset() }
+        ctx.changed();
     }
 
     fn stopped(&mut self, stop: Stop, ctx: &mut Ctx) -> Task<Msg> {
@@ -549,6 +572,8 @@ impl Page {
             }
             Msg::NewSession => {
                 let c = Self::context(ctx).clone();
+                // On a phone, back to the page it begins on.
+                if ctx.phone && self.pane == Pane::Session { self.open = Some(false) }
                 ctx.store.new_session("playground", &c, vec![], None);
                 ctx.changed();
                         self.timer.reset();
@@ -754,14 +779,28 @@ impl Page {
 
     fn is_open(&self) -> bool { self.open.unwrap_or(false) }
 
-    fn chrome(&self) -> f32 { 1.0 - self.focus.value.clamp(0.0, 1.0) }
+    /// How much there is of what goes as a solve begins: on a phone, gone before the dock it lies on is.
+    fn chrome(&self) -> f32 { (1.0 - self.focus.value.clamp(0.0, 1.0) * if kit::phone() { 2.0 } else { 1.0 }).max(0.0) }
+
+    /// A phone's dock while it is not at rest: how high it stands over its controls, and how much of it is seen. It closes
+    /// on the time as a solve is held, which it takes to where it will run, then goes out around it; as an inspection
+    /// goes, it comes down to what it says.
+    fn dock(&self, ctx: &Ctx) -> Option<(f32, f32)> {
+        let (f, d) = (self.focus.value.clamp(0.0, 1.0), self.drain.value.clamp(0.0, 1.0));
+        if !ctx.phone || (f == 0.0 && d == 1.0) { return None }
+        let l = Self::rest(ctx);
+        let waits = l.high - AVERAGES - 18.0;
+        let high = waits + (l.high - waits) * d;
+        Some((high + (l.high * 0.5 - high) * f, block::going(2.0 * f - 1.0)))
+    }
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let a = self.chrome();
         let c = Self::context(ctx);
         let attempt = Self::attempt_mode(ctx);
         let comp = Self::comp(ctx);
-        // What is being solved opens its menu: in the title's place on the desktop, over the scramble on a phone.
+        // What is being solved opens its menu: in the title's place on the desktop, from the round button's menu on a
+        // phone, whose top is left to the scramble.
         let mut view = View::new(if ctx.phone { String::new() } else { t("Timer") }, move |ui: &mut Ui, out: &mut Vec<Msg>| {
             if attempt {
                 self.fewest_moves(ui, ctx, out)
@@ -773,7 +812,7 @@ impl Page {
         });
         view.tools = self.tools(ctx);
         if ctx.phone {
-            view.lead = Some(piece(move |ui, out| Self::named(ui, c, a, out)));
+            view.more = Some((t("Puzzle and scramble"), c.label(), Msg::Menu(true)));
         } else {
             let (label, open) = (c.label(), self.menu_open);
             view.lead = Some(piece(move |ui, out| {
@@ -807,13 +846,11 @@ impl Page {
         ((puzzle * 16 + mode) * 1024 + scramble) * 8 + further
     }
 
-    /// What is said of the last solve: how far it is from the one before, a record too when it is one.
+    /// What is said of the session's last solve: how far it is from the one before, a record too when it is one.
     fn worth(&self, ctx: &Ctx) -> std::rc::Rc<(String, fn() -> Color)> {
         self.worth.get(ctx, Self::context(ctx).clone(), || {
-            let Some((last, fresh)) = self.shown(&ctx.store) else { return (String::new(), ink3) };
-            // The app opened again: where one was.
-            if !fresh { return (tf("Your last solve, {0}", &[&date::ago(last.at())]), acc_ink) }
-            let before = ctx.store.solves_in(Self::context(ctx)).rev().filter(|s| s.case_id.is_none()).skip_while(|s| s.id != last.id).skip(1).find_map(Solve::value);
+            let Some(last) = self.last(&ctx.store) else { return (String::new(), ink3) };
+            let before = last.session_id.and_then(|s| ctx.store.solves_of(s).rev().skip(1).find_map(Solve::value));
             let change = last.value().zip(before).map(|(now, was)| qbix_core::time::change(now, was));
             match change {
                 // Judged since, it may not be one any more.
@@ -836,7 +873,7 @@ impl Page {
     /// The page's measures, its digits as large as the window lets them be.
     fn rest(ctx: &Ctx) -> Rest {
         let of = |big: f32, over, under, foot, slack, beside| Rest { big, high: big * 0.74 + over + under + foot + slack, over, under, foot, beside };
-        if ctx.phone { return of((ctx.height * 0.176).clamp(92.0, 152.0), 26.0, 14.0, 46.0, 48.0, false) }
+        if ctx.phone { return of((ctx.height * 0.176).clamp(92.0, 152.0), 26.0, 14.0, AVERAGES + if Self::two(ctx) { 18.0 + ACTIONS } else { 0.0 }, 48.0, false) }
         // Little height is shared with the scramble, the longest ones having more of it.
         let long = matches!(Self::context(ctx).puzzle.as_str(), "666" | "777" | "minx");
         if Self::low(ctx) { return of((ctx.height * 0.215).clamp(72.0, 130.0) * if long { 0.66 } else { 1.0 }, 20.0, 10.0, 44.0, 36.0, true) }
@@ -845,6 +882,9 @@ impl Page {
         of((ctx.height * 0.26).clamp(130.0, 260.0), 28.0, 18.0, if beside { 52.0 } else { 124.0 }, 44.0, beside)
     }
 
+    /// Whether a phone has the height for two rows of buttons.
+    fn two(ctx: &Ctx) -> bool { ctx.height >= 740.0 }
+
     /// How wide the averages are beside the time, which leaves them their room.
     fn aside_width(room: Rect) -> f32 { (room.width() * 0.4).min(460.0) }
 
@@ -852,6 +892,7 @@ impl Page {
     fn block(&self, ctx: &Ctx, comp: bool) -> Block {
         if self.reads(ctx, comp) { return Block { start: ctx.phone && comp && self.round.is_none(), ..Block::default() } }
         let block = Block::tall(Self::rest(ctx).high);
+        if let Some((high, seen)) = self.dock(ctx) { return Block { live: Some(1.0), seen, ..Block::tall(high) } }
         if matches!(self.timer.phase, Phase::Idle | Phase::Stopped) { block } else { Block { live: Some(self.drain.value.clamp(0.0, 1.0)), ..block } }
     }
 
@@ -866,13 +907,11 @@ impl Page {
             })
         };
         let mut tools: Vec<crate::page::Piece<'a, Msg>> = vec![];
-        // A phone's dock: what is done of the last solve, then the next scramble (a competition gives no other), what else
-        // there is to do here, the session and its curve.
         if ctx.phone && !Self::attempt_mode(ctx) {
-            tools.push(piece(move |ui, out| self.judge(ui, ctx, out)));
-            tools.push(if comp { tool(icon::FLAG, true, t("Competition round"), Msg::Comp(false)) } else { tool(icon::NEXT, false, t("New scramble"), Msg::Next) });
-            tools.push(tool(icon::SLIDERS, self.is_open() && self.pane == Pane::Options, t("Timer"), Msg::Drawer(Some(Pane::Options))));
-            tools.push(tool(icon::CHART, self.is_open() && self.pane == Pane::Session, t("Session"), Msg::Drawer(Some(Pane::Session))));
+            tools.push(piece(move |ui, out| {
+                let row = ui.max_rect();
+                Self::act(ui, row, self.actions(ctx, !Self::two(ctx), true), a, out)
+            }));
             return tools;
         }
         // The cross and its first pairs: a competition gives no such help.
@@ -971,7 +1010,8 @@ impl Page {
             return;
         }
         ui.spacing_mut().item_spacing.y = 12.0;
-        cells(ui);
+        // A phone's tiles are the round's already.
+        if !ctx.phone { cells(ui) }
         self.stage(ui, ctx, out);
     }
 
@@ -999,13 +1039,17 @@ impl Page {
         let l = Self::rest(ctx);
         // Where the colour rests, and where it is now: what lies on it goes with it.
         let (edge, bottom) = (room.bottom() - l.high, ui.ctx().viewport_rect().bottom());
-        self.risen.set(((bottom - block::edge()) / (bottom - edge).max(1.0)).clamp(0.0, 1.0));
-        let top = if phone { 0.0 } else { 6.0 };
+        self.risen.set(if phone { self.drain.value.clamp(0.0, 1.0) } else { ((bottom - block::edge()) / (bottom - edge).max(1.0)).clamp(0.0, 1.0) });
+        let (high, seen) = self.dock(ctx).unwrap_or((l.high, 1.0));
+        let top = if phone { 4.0 } else { 6.0 };
         let many = Self::mode(ctx) == "multi-blind" && a > 0.02;
+        // The last solves stand on a phone's dock.
+        let over = edge - block::float();
+        let tiles = Rect::from_min_max(pos2(room.left(), over - TILE), pos2(room.right(), over));
         let ((), used) = kit::place(ui, Rect::from_min_max(room.min, pos2(room.right(), edge)), Align::Min, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(top);
-            self.scrambles(ui, ctx, edge - room.top() - top - if phone { 20.0 } else { 8.0 });
+            self.scrambles(ui, ctx, if phone { tiles.top() - 12.0 } else { edge - 8.0 } - room.top() - top);
             if many && !Self::low(ctx) {
                 ui.add_space(10.0);
                 self.cubes_field(ui, a, out);
@@ -1018,19 +1062,19 @@ impl Page {
         let steps = Rect::from_min_max(pos2(room.left(), room.top() + used + 26.0), pos2(room.right(), edge));
         // A tap on a step, too short to be a hold, opens its solve, as a click does: the one it began on, the steps sinking
         // with the colour.
-        let (tapped, touched) = (egui::Id::unique("step-tapped"), if phone { None } else { self.steps(ui, ctx, steps) });
+        let (tapped, touched) = (egui::Id::unique("step-tapped"), if phone { self.tiles(ui, ctx, tiles, a) } else { self.steps(ui, ctx, steps) });
         let still = matches!(self.timer.phase, Phase::Idle | Phase::Stopped);
         if began { ui.data_mut(|d| { d.insert_temp(tapped, touched.filter(|_| still)); }) }
         if ended && (still || self.timer.phase == Phase::Holding && self.timer.inspection_elapsed(self.now).is_none()) && let Some(id) = ui.data(|d| d.get_temp::<Option<i64>>(tapped)).flatten() { out.push(Msg::Drawer(Some(Pane::Solve(id)))) }
         // The verdict and the averages lie on the colour, and come and go with it.
-        let (by, k) = (block::edge() - edge, self.aside.value.clamp(0.0, 1.0));
+        let (by, k) = if phone { (0.0, self.aside.value.clamp(0.0, 1.0) * (2.0 * a - 1.0).max(0.0)) } else { (block::edge() - edge, self.aside.value.clamp(0.0, 1.0)) };
         if k > 0.01 && self.risen.get() > 0.02 && self.timer.phase != Phase::Running {
             let foot = Rect::from_min_max(pos2(room.left(), room.bottom() - l.foot), room.max).translate(vec2(0.0, by));
             let top = edge + if Self::low(ctx) { 14.0 } else { 34.0 };
             let aside = Rect::from_min_size(pos2(room.right() - Self::aside_width(room), top), vec2(Self::aside_width(room), (room.bottom() - top).min(290.0))).translate(vec2(0.0, by));
             on_block_if(true, || ui.scope(|ui| {
                 ui.multiply_opacity(k);
-                if phone { return self.averages(ui, ctx, foot, out) }
+                if phone { return self.averages(ui, ctx, Rect::from_min_size(foot.min, vec2(foot.width(), AVERAGES)), out) }
                 kit::place(ui, foot, Align::Min, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     self.verdict(ui, ctx, out);
@@ -1038,7 +1082,9 @@ impl Page {
                 self.averages(ui, ctx, if l.beside { aside } else { Rect::from_min_max(foot.min + vec2(0.0, 56.0), foot.max) }, out);
             }));
         }
-        let at = self.time(ui, ctx, room, edge, &l);
+        // It stays under the time in an inspection: what comes next may be given up, or judged.
+        if phone && Self::two(ctx) && a > 0.02 { on_block_if(true, || Self::act(ui, Rect::from_min_max(pos2(room.left(), room.bottom() - ACTIONS), room.max), self.actions(ctx, true, false), a, out)) }
+        let at = self.time(ui, ctx, room, if phone { room.bottom() - high } else { edge }, seen, &l);
         if let Some(p) = self.party { kit::confetti(ui.ctx(), at, p, if phone { 0.7 } else { 1.0 }) }
         // What is said of it, under it: from its left at rest, in the middle once it runs, where its width changes.
         let (said, colour) = self.said(ui, ctx);
@@ -1047,45 +1093,88 @@ impl Page {
         let words = crate::press::galley(ui, said, if phone { 17.0 } else { 18.0 }, 500, Color::WHITE, room.width());
         let x = at.left().max(room.left());
         let x = x + (room.center().x - words.size().x / 2.0 - x) * self.focus.value.clamp(0.0, 1.0);
-        block::split(&block::painter(ui), |p| { p.galley_with_override_text_color(pos2(x, at.bottom() + l.under), words.clone(), fade(colour(), k).into()); });
+        let on = |p: &egui::Painter, c: Color| { p.galley_with_override_text_color(pos2(x, at.bottom() + l.under), words.clone(), fade(c, k).into()); };
+        if phone { on(&block::painter(ui), Self::on_dock(seen, colour)) } else { block::split(&block::painter(ui), |p| on(p, colour())) }
     }
 
-    /// What is solved here, over a phone's scramble: pressed, its menu rises.
-    fn named(ui: &mut Ui, c: &Context, a: f32, out: &mut Vec<Msg>) {
-        let (name, width) = (c.label(), ui.available_width() - 30.0);
-        let size = (20.0 * width / crate::press::width(ui, &name, 20.0, 600).max(1.0)).min(20.0);
-        let bits = vec![Bit::Text(name, size, 600, fade(ink(), a)), Bit::Icon(icon::CHEVRON_DOWN, 17.0, fade(ink3(), a))];
-        // Its name itself on the page's margin.
-        ui.add_space(-12.0);
-        if press(Look::Ghost, bits).height(40.0).padding(12.0, 0.0).spacing(6.0).opacity(a).enabled(a > 0.02).id("timer-puzzle").show(ui).clicked() { out.push(Msg::Menu(true)) }
-    }
+    /// A colour on a phone's dock, `seen` as much as it is: the ground's own once it is gone.
+    fn on_dock(seen: f32, colour: impl Fn() -> Color) -> Color { mix(on_block_if(false, &colour), on_block_if(true, &colour), seen) }
 
-    /// What is done of the last solve, among a phone's tools: a penalty given, or taken back, and deleting it. There is
-    /// nothing there before the session's first.
-    fn judge(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let last = self.last(&ctx.store).filter(|_| self.multi.is_none());
-        let key = egui::Id::unique("judge");
-        if crate::turn::arrives() { ui.data_mut(|d| { d.remove::<Spring>(key); }) }
-        let there = last.is_some() as u8 as f32;
-        let a = kit::glide(ui.ctx(), key, there, Some(there), Spring::quick).clamp(0.0, 1.0) * self.chrome();
-        for (label, p, wide) in [("+2", Penalty::Plus2, 48.0), ("DNF", Penalty::Dnf, 56.0)] {
-            let on = last.is_some_and(|l| l.penalty == p);
-            let bits = vec![Bit::Text(label.into(), 14.0, 600, fade(if on { on_acc() } else { ink2() }, a))];
-            if press(if on { Look::Primary } else { Look::Soft }, bits).width(W::Fixed(wide)).height(44.0).padding(0.0, 0.0).opacity(a).enabled(last.is_some()).id(("judge", label)).show(ui).clicked() && let Some(l) = last { out.push(Msg::Penalty(l.id, if on { Penalty::None } else { p })) }
+    /// The session's last solves, those of its average (five, or three where that is what counts), a round's all of them, in the order they were made, the last one of the full
+    /// colour; what is still to come has its place. Answers the one under the pointer.
+    fn tiles(&self, ui: &Ui, ctx: &Ctx, room: Rect, a: f32) -> Option<i64> {
+        if a <= 0.0 { return None }
+        let five = qbix_core::puzzles::round_format(&Self::context(ctx).event_id()) == "ao5";
+        let n = if five { 5 } else { 3 };
+        let list: Vec<&Solve> = self.current_session(&ctx.store).map_or_else(Vec::new, |s| ctx.store.solves_of(s).rev().take(n).collect());
+        // An average leaves out its best and its worst: they are written as competitions do.
+        let counted = five && list.len() == n;
+        let by = |x: &&&Solve, y: &&&Solve| x.value().unwrap_or(f64::MAX).total_cmp(&y.value().unwrap_or(f64::MAX));
+        let out = [list.iter().min_by(by), list.iter().max_by(by)].map(|s| s.filter(|_| counted).map(|s| s.id));
+        let gap = 8.0;
+        let wide = (room.width() - gap * (n - 1) as f32) / n as f32;
+        let mut over = None;
+        for i in 0..n {
+            let r = Rect::from_min_size(room.min + vec2((wide + gap) * i as f32, 0.0), vec2(wide, room.height()));
+            let solve = list.len().checked_sub(i + 1).and_then(|j| list.get(j));
+            let last = solve.is_some() && i + 1 == list.len();
+            crate::shape::pebble(ui.painter(), r, fade(if last { acc() } else { track() }, a * if solve.is_some() { 1.0 } else { 0.5 }));
+            let Some(s) = solve else { continue };
+            let time = fmt_solve_of(s);
+            let time = if out.contains(&Some(s.id)) { format!("({time})") } else { time };
+            // Judged, its time gives its place to the other.
+            let (label, k) = kit::relay(ui.ctx(), egui::Id::unique(("tile", s.id)), time.clone(), time, a < 0.1);
+            let size = (16.0 * (wide - 12.0) / crate::press::width(ui, &label, 16.0, 600).max(1.0)).min(16.0);
+            crate::press::label_at(ui.painter(), r.center(), Align2::CENTER_CENTER, label, size, 600, fade(if last { on_acc() } else { ink2() }, a * k));
+            if ui.input(|i| i.pointer.interact_pos().is_some_and(|q| r.contains(q))) { over = Some(s.id) }
         }
-        let r = press(Look::Soft, vec![Bit::Icon(icon::TRASH, 18.0, fade(ink2(), a))]).width(W::Fixed(44.0)).height(44.0).padding(0.0, 0.0).opacity(a).enabled(last.is_some()).id("judge-delete").show(ui);
-        if kit::hint(r, t("Delete")).clicked() && let Some(l) = last { out.push(Msg::Delete(l.id)) }
+        over
+    }
+
+    /// What is done on a phone's dock: what becomes of the last solve, a penalty given or taken back, deleting it; then
+    /// the next scramble (a competition gives no other), what else there is to do here, the session and its curve. Two
+    /// rows of three, under the averages' columns, or one of all where the window is short.
+    fn actions(&self, ctx: &Ctx, solve: bool, page: bool) -> Vec<Action> {
+        let last = self.last(&ctx.store).filter(|_| self.multi.is_none());
+        let mut all = vec![];
+        if solve {
+            for (name, p) in [("+2", Penalty::Plus2), ("DNF", Penalty::Dnf)] {
+                let on = last.is_some_and(|l| l.penalty == p);
+                all.push(Action { glyph: None, name: name.into(), on, m: last.map(|l| Msg::Penalty(l.id, if on { Penalty::None } else { p })) });
+            }
+            all.push(Action { glyph: Some(icon::TRASH), name: t("Delete"), on: false, m: last.map(|l| Msg::Delete(l.id)) });
+        }
+        if page {
+            let comp = Self::comp(ctx);
+            let open = |pane: Pane| self.is_open() && self.pane == pane;
+            all.push(if comp { Action { glyph: Some(icon::FLAG), name: t("Competition"), on: true, m: Some(Msg::Comp(false)) } } else { Action { glyph: Some(icon::NEXT), name: t("Scramble"), on: false, m: Some(Msg::Next) } });
+            all.push(Action { glyph: Some(icon::SLIDERS), name: t("Options"), on: open(Pane::Options), m: Some(Msg::Drawer(Some(Pane::Options))) });
+            all.push(Action { glyph: Some(icon::CHART), name: t("Session"), on: open(Pane::Session), m: Some(Msg::Drawer(Some(Pane::Session))) });
+        }
+        all
+    }
+
+    /// `all` across `row`, each as wide as the others: an icon alone where its name has no room.
+    fn act(ui: &mut Ui, row: Rect, all: Vec<Action>, a: f32, out: &mut Vec<Msg>) {
+        let w = (row.width() - 8.0 * (all.len() - 1) as f32) / all.len() as f32;
+        for (i, x) in all.into_iter().enumerate() {
+            let there = x.m.is_some();
+            let c = fade(if x.on { on_acc() } else { ink2() }, a * if there { 1.0 } else { 0.5 });
+            let written = x.glyph.is_none() || w >= 90.0;
+            // All of its name, smaller if it must be.
+            let room = w - if x.glyph.is_some() { 49.0 } else { 14.0 };
+            let size = (14.0 * room / crate::press::width(ui, &x.name, 14.0, 600).max(1.0)).min(14.0);
+            let bits = x.glyph.map(|g| Bit::Icon(g, 18.0, c)).into_iter().chain(written.then(|| Bit::Text(x.name.clone(), size, 600, c))).collect();
+            let r = press(if x.on { Look::Primary } else { Look::Soft }, bits).padding(0.0, 0.0).spacing(7.0).opacity(a * if there { 1.0 } else { 0.6 }).enabled(there && a > 0.02).id(("timer-act", i, x.glyph, x.glyph.is_none().then(|| x.name.clone()))).show_at(ui, Rect::from_min_size(row.min + vec2((w + 8.0) * i as f32, 0.0), vec2(w, row.height())));
+            if kit::hint(r, x.name).clicked() && let Some(m) = x.m { out.push(m) }
+        }
     }
 
     /// The last solves on the desktop, twelve of them: steps standing on the colour's edge, each as tall as its time, the
     /// last one of the full colour. They sink into it as it runs out and rise with it; one that comes, goes or is judged moves the others to their places. Answers the one under the pointer.
     fn steps(&self, ui: &Ui, ctx: &Ctx, room: Rect) -> Option<i64> {
         let n = 12;
-        // The last there were, whatever the session: only a competition's round counts its own.
-        let list: Vec<&Solve> = match self.round {
-            Some((s, _)) => ctx.store.solves_of(s).rev().take(n).collect(),
-            None => ctx.store.solves_in(Self::context(ctx)).rev().filter(|s| s.case_id.is_none()).take(n).collect(),
-        };
+        let list: Vec<&Solve> = self.current_session(&ctx.store).map_or_else(Vec::new, |s| ctx.store.solves_of(s).rev().take(n).collect());
         let row = &mut *self.steps.borrow_mut();
         // No room for them under a long scramble.
         if room.height() < 84.0 || (list.is_empty() && row.is_empty()) { return None }
@@ -1094,8 +1183,8 @@ impl Page {
         let (lo, hi) = list.iter().filter_map(|s| s.value()).fold((f64::MAX, 0.0f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
         // How they compare: a fifth between the fastest and the slowest fills the room, less keeps them close.
         let hi = hi.max(lo * 1.2);
-        // An average leaves out its best and its worst: they are written as competitions do, once they are of one session.
-        let counted = list.len() == n && list.iter().all(|s| s.session_id == list[0].session_id) && qbix_core::puzzles::round_format(&Self::context(ctx).event_id()) == "ao5";
+        // An average leaves out its best and its worst: they are written as competitions do.
+        let counted = list.len() == n && qbix_core::puzzles::round_format(&Self::context(ctx).event_id()) == "ao5";
         let out_of = |s: &Solve| counted && {
             let key = |s: &Solve| s.value().unwrap_or(f64::MAX);
             let by = |x: &&&Solve, y: &&&Solve| key(x).total_cmp(&key(y));
@@ -1165,24 +1254,12 @@ impl Page {
         over
     }
 
-    /// The session's averages and its best; before its first solve, those of the last ones there were.
+    /// The session's averages and its best.
     fn numbers(&self, ctx: &Ctx) -> std::rc::Rc<Vec<(String, Option<f64>)>> {
-        let (c, store) = (Self::context(ctx), &ctx.store);
-        let session = self.current_session(store).filter(|s| store.solves_of(*s).next_back().is_some());
+        let (c, session) = (Self::context(ctx), self.current_session(&ctx.store));
         self.numbers.get(ctx, (c.clone(), session), || {
-            // Every solve there was is only summed up: the averages are the last hundred's.
-            let (mut last, best_value, mean_value): (Vec<Option<f64>>, _, _) = match session {
-                Some(s) => {
-                    let values: Vec<Option<f64>> = store.solves_of(s).rev().map(Solve::value).collect();
-                    let (b, m) = (best(&values), mean(&values));
-                    (values, b, m)
-                }
-                None => {
-                    let class = qbix_core::store::Class::of(c);
-                    let all = store.tally(|k| k == class);
-                    (store.solves_in(c).rev().filter(|s| s.case_id.is_none()).take(100).map(Solve::value).collect(), all.best(), all.mean())
-                }
-            };
+            let mut last: Vec<Option<f64>> = session.map_or_else(Vec::new, |s| ctx.store.solves_of(s).rev().map(Solve::value).collect());
+            let (best_value, mean_value) = (best(&last), mean(&last));
             last.truncate(100);
             last.reverse();
             if qbix_core::puzzles::round_format(&c.event_id()) == "ao5" { vec![("Ao5".to_string(), last_average(&last, 5)), ("Ao12".into(), last_average(&last, 12)), (t("Best"), best_value), ("Ao100".into(), last_average(&last, 100))] } else { vec![("Mo3".into(), mo3(&last)), (t("Mean"), mean_value), (t("Best"), best_value)] }
@@ -1226,6 +1303,24 @@ impl Page {
     /// The scramble to show now and how much of it shows, as another one takes its place.
     fn scramble_seen(&self, ui: &Ui) -> (String, f32) { kit::relay(ui.ctx(), egui::Id::unique("scramble"), self.scramble.clone(), self.scramble.clone(), self.chrome() < 0.5) }
 
+    /// A scramble's moves in the page's width and the `tall` it has: smaller where it would run into the time (a
+    /// Megaminx's seven lines on a small phone).
+    fn scramble_laid(&self, ui: &Ui, ctx: &Ctx, moves: &str, tall: f32) -> std::sync::Arc<egui::Galley> {
+        let long = moves.len() > 180;
+        let width = ui.available_width();
+        let most = if ctx.phone { 30.0 } else if long { 18.0 } else { 26.0 };
+        let fit = |moves: &str| {
+            let (mut size, mut words) = (most, moves_laid(ui, moves, most, width));
+            while words.size().y > tall && size > 10.5 {
+                size -= 0.5;
+                words = moves_laid(ui, moves, size, width);
+            }
+            words
+        };
+        // Lines too many for the height follow each other.
+        Some(fit(moves)).filter(|w| w.size().y <= tall || !moves.contains('\n')).unwrap_or_else(|| fit(&moves.replace('\n', " ")))
+    }
+
     /// The scramble, in the `tall` it has over the colour: a new one takes the place of the last at once. It leaves as the
     /// solve is held: from there on, only the time is left to look at.
     fn scrambles(&self, ui: &mut Ui, ctx: &Ctx, tall: f32) {
@@ -1245,21 +1340,7 @@ impl Page {
         // Another one asked for: the first goes, then it comes. After a solve it is there as the page comes back.
         let (moves, k) = self.scramble_seen(ui);
         let a = a * k;
-        // Smaller where it would run into the time (a Megaminx's seven lines on a small phone).
-        let long = moves.len() > 180;
-        let width = ui.available_width();
-        let most = if ctx.phone { 30.0 } else if long { 18.0 } else { 26.0 };
-        let fit = |moves: &str| {
-            let (mut size, mut words) = (most, moves_laid(ui, moves, most, width));
-            while words.size().y > tall && size > 10.5 {
-                size -= 0.5;
-                words = moves_laid(ui, moves, size, width);
-            }
-            words
-        };
-        // Lines too many for the height follow each other.
-        let words = Some(fit(&moves)).filter(|w| w.size().y <= tall || !moves.contains('\n')).unwrap_or_else(|| fit(&moves.replace('\n', " ")));
-        if ctx.phone { ui.add_space(((tall - words.size().y) / 2.0).max(0.0)) }
+        let words = self.scramble_laid(ui, ctx, &moves, tall);
         let (rect, _) = ui.allocate_exact_size(words.size(), Sense::hover());
         ui.painter().galley_with_override_text_color(rect.min, words, fade(if ctx.phone { ink() } else { ink2() }, a).into());
     }
@@ -1299,8 +1380,9 @@ impl Page {
     }
 
     /// The time: the running time, the inspection's countdown, or the last solve. At rest under the colour's edge at the
-    /// left; held, it goes to the middle of where the colour was, larger, and is there when it starts to run.
-    fn time(&self, ui: &mut Ui, ctx: &Ctx, room: Rect, edge: f32, l: &Rest) -> Rect {
+    /// left; held, it goes to the middle of where the colour was, larger, and is there when it starts to run. On a phone it
+    /// stays under the dock's edge, which goes there with it.
+    fn time(&self, ui: &mut Ui, ctx: &Ctx, room: Rect, edge: f32, seen: f32, l: &Rest) -> Rect {
         let phase = self.timer.phase;
         let running = matches!(phase, Phase::Running | Phase::Holding | Phase::Ready);
         let counted = self.timer.inspection_elapsed(self.now).map(|gone| INSPECTION.as_secs() as i64 - gone.as_secs() as i64);
@@ -1308,14 +1390,14 @@ impl Page {
             Some(left) => if left > 0 { left.to_string() } else if left > -2 { "+2".into() } else { "DNF".into() },
             None if phase == Phase::Running && ctx.store.settings.hide_running => t("Solving"),
             None if running => fmt_time(Some(self.timer.elapsed(self.now) as f64)),
-            None => self.shown(&ctx.store).map_or("0.00".into(), |(l, _)| fmt_solve(l.time_ms, l.penalty)),
+            None => self.last(&ctx.store).map_or("0.00".into(), |l| fmt_solve(l.time_ms, l.penalty)),
         };
         // A time that counts changes where it stands; so does the one it leaves as it stops. Else one goes, then the other comes.
         let counting = running || counted.is_some();
         let was = egui::Id::unique("timer-ran");
         let ran = ui.data(|d| d.get_temp::<bool>(was)).unwrap_or_default();
         let key = if counting { String::new() } else { digits.clone() };
-        let (digits, shown) = kit::relay(ui.ctx(), egui::Id::unique("timer-digits"), key, digits.clone(), phase == Phase::Running || ran);
+        let (digits, shown) = kit::relay(ui.ctx(), egui::Id::unique("timer-digits"), key, digits.clone(), phase == Phase::Running || ran || ctx.phone && matches!(phase, Phase::Holding | Phase::Ready));
         ui.data_mut(|d| { d.insert_temp(was, phase == Phase::Running); });
         // A record jumps a little as it lands, and settles.
         let pop = self.party.filter(|_| !running).map_or(1.0, |p| 1.0 + 0.08 * (-5.0 * p).exp() * (13.0 * p).cos());
@@ -1330,16 +1412,17 @@ impl Page {
         // As tall as the digits: the line's room above and below them is not the time's.
         let s = vec2(w * size / 100.0, size * 0.74);
         let rest = pos2(room.left(), edge + l.over);
-        let run = pos2(window.center().x - s.x / 2.0, (edge + window.bottom() - s.y) / 2.0);
+        let run = pos2(window.center().x - s.x / 2.0, if ctx.phone { rest.y } else { (edge + window.bottom() - s.y) / 2.0 });
         let rect = Rect::from_min_size(rest + (run - rest) * f, s);
         // Held, the time turns red; ready, green; it warns as the inspection ends.
         let warned = counted.is_some_and(|left| left <= 3);
+        let colour = || mix(mix(if warned { warn() } else { ink() }, bad(), self.hold.value), ok(), self.ready.value);
         // On the move, the time is the largest it gets, made smaller: only one that stands has pictures of its size. Not where
         // the pixels are too small to tell: these digits are most of what the picture of all letters holds, once is enough.
         let (most, fine) = (l.big * GROWN, kit::fine(ui.ctx()));
         let from = if f > 0.0 || fine { most } else { size };
         if f == 0.0 && !running { kit::digits_ready(ui, [most, if fine { most } else { l.big }]) }
-        kit::digits_from(ui, pos2(rect.left(), rect.center().y), &digits, from, size * pop / from, even, || fade(mix(mix(if warned { warn() } else { ink() }, bad(), self.hold.value), ok(), self.ready.value), shown));
+        kit::digits_from(ui, pos2(rect.left(), rect.center().y), &digits, from, size * pop / from, even, || fade(if ctx.phone { Self::on_dock(seen, colour) } else { colour() }, shown));
         rect
     }
 
@@ -1579,7 +1662,7 @@ impl Page {
 
     fn session_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let told = self.told(ctx);
-        if ctx.phone && Self::mode(ctx) != "multi-blind" && !told.solves.is_empty() { return self.session_told(ui, ctx, &told, out) }
+        if ctx.phone && Self::mode(ctx) != "multi-blind" { return self.session_told(ui, ctx, &told, out) }
         let Told { values, ao5, trend, solves } = &*told;
         let n = values.len();
         let best_value = best(values);
@@ -1675,11 +1758,19 @@ impl Page {
             "session-foot",
             12.0,
             out,
-            |ui, out| if kit::button(Look::Soft, Some(icon::LAYERS), t("Sessions"), false).width(W::Fill).height(48.0).show(ui).clicked() { out.push(Msg::Drawer(Some(Pane::Sessions))) },
-            |ui, out| kit::scroll(ui, "session-solves", |ui| {
+            |ui, out| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let w = (ui.available_width() - 8.0) / 2.0;
+                    let one = |g: char, name: String, w: f32| press(Look::Soft, vec![Bit::Icon(g, 17.0, ink()), Bit::Text(name, 14.0, 600, ink())]).width(W::Fixed(w)).height(48.0).padding(10.0, 0.0).spacing(7.0);
+                    if one(icon::LAYERS, t("Sessions"), if n == 0 { 2.0 * w + 8.0 } else { w }).show(ui).clicked() { out.push(Msg::Drawer(Some(Pane::Sessions))) }
+                    if n > 0 && one(icon::PLUS, t("New session"), w).show(ui).clicked() { out.push(Msg::NewSession) }
+                });
+            },
+            |ui, out| if n == 0 { kit::middle(ui, "no-solves", |ui| kit::empty(ui, t("No times yet"), t("Your solves of this session will be listed here."))) } else { kit::scroll(ui, "session-solves", |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // A curve has its first average, and some more to go to.
-                const LEAST: usize = 5;
+                const LEAST: usize = 7;
                 if n < LEAST {
                     kit::small(ui, qbix_core::i18n::plural(LEAST - n, "{0} more solve draws the session's curve", "{0} more solves draw the session's curve"));
                     ui.add_space(14.0);
@@ -1698,7 +1789,7 @@ impl Page {
                     // What each mark is.
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        for (name, colour, line) in [(t("Each solve"), fade(acc(), 0.7), false), (format!("Ao{}", 12.min(n.max(3))), acc(), true), (t("Best"), ok(), false)] {
+                        for (name, colour, line) in [(t("Each solve"), fade(acc(), 0.7), false), (format!("Ao{}", Self::smooth(n)), acc(), true), (t("Best"), ok(), false)] {
                             let (r, _) = ui.allocate_exact_size(vec2(if line { 16.0 } else { 8.0 }, 16.0), Sense::hover());
                             if line { ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(16.0, 2.5)), 1.0, colour); } else { ui.painter().circle_filled(r.center(), 3.5, colour); }
                             kit::small(ui, name);
@@ -1720,7 +1811,7 @@ impl Page {
                     };
                     if solve_row(ui, *i, s, colour, ao5[*i], s.comment.is_some(), 32.0) { out.push(Msg::Drawer(Some(Pane::Solve(s.id)))) }
                 }
-            }),
+            }) },
         );
     }
 
@@ -2186,6 +2277,16 @@ mod tests {
             let _ = p.update(leave, &mut ctx);
             assert!(p.round.is_none());
         }
+    }
+
+    #[test]
+    fn a_new_session_shows_no_other_s_solves() {
+        let (mut p, mut ctx, t0) = page();
+        timed(&mut p, &mut ctx, t0, 0, 9_000);
+        assert!(p.last(&ctx.store).is_some() && p.numbers(&ctx)[2].1.is_some());
+        p.afresh(&mut ctx);
+        assert!(p.last(&ctx.store).is_none() && p.numbers(&ctx).iter().all(|x| x.1.is_none()) && p.worth(&ctx).0.is_empty());
+        assert_eq!((ctx.store.solves.iter().count(), p.current_session(&ctx.store)), (1, None), "its solves are kept");
     }
 
     #[test]

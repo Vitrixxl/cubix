@@ -114,7 +114,10 @@ fn across(list: &mut egui::layers::PaintList, start: usize, old: &[ClippedShape]
 pub(super) fn lying<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
     let clip = ui.clip_rect();
     ui.scope(|ui| {
-        ui.set_clip_rect(Rect::from_min_max(pos2(clip.left(), clip.top().max(block::edge())), clip.max));
+        // On a phone it goes out with it, a little before.
+        let there = block::on(block::seen());
+        ui.set_clip_rect(if there > 0.0 { Rect::from_min_max(pos2(clip.left(), clip.top().max(block::edge())), clip.max) } else { Rect::NOTHING });
+        ui.multiply_opacity(there);
         crate::theme::on_block_if(true, || f(ui))
     }).inner
 }

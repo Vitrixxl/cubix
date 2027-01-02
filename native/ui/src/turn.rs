@@ -236,10 +236,15 @@ impl Frame<'_> {
         let leaving = e < 0.5;
         let (from, by, seen) = if leaving { (&*left, whole(way * -ASIDE * 2.0 * e), left.seen * (1.0 - e * 2.0)) } else { (&new, whole(way * ASIDE * 2.0 * (1.0 - e)), e * 2.0 - 1.0) };
         let painter = egui::Painter::new(self.ctx.clone(), self.layer, self.window);
+        // What is over the dock ends at its edge, and what lies on it within it, its round corners too.
+        let (room, hill) = now.room(self.window);
+        let ends = Rect::from_min_max(self.window.min, egui::pos2(self.window.right(), if now.top <= -3.5 { self.window.bottom() } else { room.top() }));
         // Each part of what is seen now, kept for when it leaves before it has come.
         let (mut dock, mut body, mut rest): (Vec<ClippedShape>, Vec<ClippedShape>, [Vec<ClippedShape>; PARTS]) = Default::default();
         let put = |s: &ClippedShape, clip: Rect, by: Vec2| {
-            let s = ClippedShape { clip_rect: s.clip_rect.translate(by).intersect(clip), shape: s.shape.clone(), transform_after_tessellation: TSTransform::from_translation(by) * s.transform_after_tessellation };
+            let mut s = ClippedShape { clip_rect: s.clip_rect.translate(by).intersect(clip), shape: s.shape.clone(), transform_after_tessellation: TSTransform::from_translation(by) * s.transform_after_tessellation };
+            // The colour is not drawn over itself: where it has two shapes, what lies on it fades by itself.
+            if clip == room && hill.is_some() || Some(clip) == hill { faded(&mut s.shape, seen) }
             if s.clip_rect.is_positive() {
                 self.ctx.graphics_mut(|g| {
                     let list = g.entry(self.layer);
@@ -255,14 +260,14 @@ impl Frame<'_> {
             let at = s.transform_after_tessellation * s.shape.visual_bounding_rect();
             from.stands.holds(self.window, at.intersect(s.clip_rect).center())
         });
-        body.extend(over.into_iter().map(|s| put(s, self.window, by)));
+        body.extend(over.into_iter().map(|s| put(s, ends, by)));
         painter.rect_filled(self.window, 0.0, fade(ground(), 1.0 - seen));
         let begins = self.ctx.graphics_mut(|g| g.entry(self.layer).next_idx().0);
         now.draw(&painter, self.window, 1.0);
         self.ctx.graphics_mut(|g| dock.extend(g.entry(self.layer).all_entries().skip(begins).cloned()));
-        let room = now.room(self.window);
-        body.extend(on.into_iter().map(|s| put(s, room, by)));
-        now.draw(&painter, self.window, 1.0 - seen);
+        for room in [Some(room), hill].into_iter().flatten() { body.extend(on.iter().map(|s| put(s, room, by))) }
+        if hill.is_none() { now.draw(&painter, self.window, 1.0 - seen) }
+        now.round(&painter, self.window);
         for p in [Part::Title, Part::Tools, Part::Tabs, Part::Foot] {
             if !goes(p) { rest[p as usize].extend(new.part(p).iter().map(|s| put(s, self.window, Vec2::ZERO))) }
         }
