@@ -46,6 +46,15 @@ impl Spring {
     /// The same seen from where it goes, when it goes from none to one: back from where it is, its speed turned.
     pub fn turned(self) -> Self { Self { value: 1.0 - self.value, velocity: -self.velocity, target: 1.0, ..self } }
 
+    /// The same the other way around.
+    pub fn opposite(self) -> Self { Self { value: -self.value, velocity: -self.velocity, target: -self.target, ..self } }
+
+    /// Thrown, its speed changes by as much.
+    pub fn kick(&mut self, by: f32) { self.velocity += by }
+
+    /// Whether it is no further than `near` from where it goes, nor soon will be.
+    pub fn still(&self, near: f32) -> bool { (self.value - self.target).abs() < near && self.velocity.abs() < near * self.stiffness.sqrt() }
+
     /// Moves it and where it goes, by as much.
     pub fn shift(&mut self, by: f32) {
         self.value += by;

@@ -1,6 +1,7 @@
 //! One of several tiles is chosen, and the colour is a liquid that stands in it: another one chosen, it is drawn to it,
-//! goes through what lies between them by a neck that thins and breaks, and fills it, pushing its far side a little as it
-//! comes to rest. Nothing else of the tiles moves. A finger draws it along, as far as it goes itself (`choose`).
+//! goes through what lies between them by a neck that thins and breaks, leaves a drop behind that catches up, and fills it.
+//! It has weight: the faster it goes the longer its tail is drawn and the heavier its head, and it swings back and forth in
+//! its tile before it rests. Nothing else of the tiles moves. A finger draws it along, as far as it goes itself (`choose`).
 //! Two drops that come close melt into one (the smooth least of their distances); what they make is cut out of a grid
 //! each frame, for as long as it flows.
 use crate::spring::Spring;
@@ -12,11 +13,21 @@ use std::cell::RefCell;
 
 /// From how far two drops are drawn to each other.
 const DRAWN: f32 = 20.0;
-/// How far a tile's side is pushed at the most by what comes into it.
-const PUSHED: f32 = 5.0;
+/// The same for the drop left behind, which breaks off and is caught again.
+const LAST: f32 = 9.0;
+/// How far it swings in its tile at the most.
+const SWINGS: f32 = 6.0;
+/// The speed, in ways a second, at which it is drawn out as much as it can be.
+const FAST: f32 = 3.2;
 
-/// What takes it from one tile to the other, from none of the way to all: it goes a little past it, then settles.
-fn way(e: f32) -> Spring { Spring::with(e, 84.0, 0.74) }
+/// What takes it from one tile to the other, from none of the way to all.
+fn way(e: f32) -> Spring { Spring::with(e, 66.0, 0.7) }
+/// What brings it back to rest in its tile, in points: four swings a second, each a good deal less than the one before.
+fn swing(by: f32) -> Spring {
+    let mut s = Spring::with(by, 690.0, 0.2);
+    s.to(0.0);
+    s
+}
 
 /// Where it stands, kept from a frame to the next.
 #[derive(Clone, Copy)]
@@ -25,26 +36,45 @@ struct Kept {
     /// The tile it goes to, and the one it comes from: which, and where.
     to: (u64, Rect),
     from: (u64, Rect),
-    /// How far on its way it is, from none to all, and a little past it.
+    /// How far on its way it is, from none to all.
     e: Spring,
+    /// Where that was a frame ago, and how fast it goes, in ways a second.
+    last: f32,
+    v: f32,
+    /// How far ahead of its rest its weight carries it, the way it goes.
+    swings: Spring,
     /// Until which frame it goes where a finger takes it, whatever is chosen.
     led: u64,
 }
 
 impl Kept {
-    fn flows(&self) -> bool { !self.e.settled() || self.e.value != 1.0 }
+    fn rests(frame: u64, at: (u64, Rect)) -> Self { Self { frame, to: at, from: at, e: way(1.0), last: 1.0, v: 0.0, swings: swing(0.0), led: 0 } }
+
+    /// It sets out for another tile, with what it still has of its swing.
+    fn leaves(self, to: (u64, Rect)) -> Self {
+        let mut e = way(0.0);
+        e.to(1.0);
+        Self { to, from: self.to, e, last: 0.0, v: 0.0, swings: swing(0.0), ..self }
+    }
+
+    fn flows(&self) -> bool { !self.e.settled() || self.e.value != 1.0 || !self.swings.settled() }
 
     /// It goes back where it comes from, from where it is.
-    fn turned(self) -> Self { Self { to: self.from, from: self.to, e: self.e.turned(), ..self } }
+    fn turned(self) -> Self { Self { to: self.from, from: self.to, e: self.e.turned(), last: 1.0 - self.last, v: -self.v, swings: self.swings.opposite(), ..self } }
 
-    /// `tile`, its far side pushed by what fills it, while it goes past its rest.
-    fn pushed(&self, tile: Rect) -> Rect {
-        let (way, past) = (self.to.1.center() - self.from.1.center(), self.e.value - 1.0);
-        let wide = if way.x.abs() > way.y.abs() { tile.width() } else { tile.height() };
-        let by = (past * wide * 0.5).clamp(-PUSHED, PUSHED) * if way.x.abs() > way.y.abs() { vec2(way.x.signum(), 0.0) } else { vec2(0.0, way.y.signum()) };
-        // The side it came in by follows, less.
-        let (low, high) = (by.min(Vec2::ZERO), by.max(Vec2::ZERO));
-        if past <= 0.0 { tile } else { Rect::from_min_max(tile.min + low + high * 0.3, tile.max + high + low * 0.3) }
+    /// A frame more, of `dt` seconds: its way, unless it is `led`, and what its weight does of it.
+    fn step(&mut self, dt: f32, led: bool) {
+        /// How much of a change of speed it is thrown by.
+        const THROWN: f32 = 200.0;
+        if !led { self.e.step(dt); }
+        // All there, it is stopped by the far side, and thrown against it.
+        if self.e.value >= 1.0 { self.e.set(1.0) }
+        let (now, was) = (((self.e.value - self.last) / dt.max(0.001)).clamp(-12.0, 12.0), self.v);
+        self.last = self.e.value;
+        self.v += (now - was) * (1.0 - (-26.0 * dt).exp());
+        self.swings.kick((was - self.v) * THROWN);
+        self.swings.step(dt);
+        if self.e.settled() && self.v.abs() < 0.02 && self.swings.still(0.06) { (self.v, self.swings) = (0.0, swing(0.0)) }
     }
 }
 
@@ -64,7 +94,7 @@ impl Flow {
         let (painter, frame) = (ui.painter().clone(), ui.ctx().cumulative_frame_nr());
         let mut was = ui.data(|d| d.get_temp::<Kept>(id)).filter(|k| k.frame + 1 >= frame && !crate::turn::arrives());
         // On its way before anything is written: the words are cut where it is now. A frame laid out twice is one frame.
-        if let Some(k) = was.as_mut().filter(|k| k.flows() && k.frame != frame && k.led < frame) { k.e.step(ui.input(|i| i.stable_dt).min(1.0 / 30.0)); }
+        if let Some(k) = was.as_mut().filter(|k| k.flows() && k.frame != frame) { k.step(ui.input(|i| i.stable_dt).min(1.0 / 30.0), k.led >= frame) }
         Self { id, under: [painter.add(Shape::Noop), painter.add(Shape::Noop)], painter, was, tiles: RefCell::default() }
     }
 
@@ -83,37 +113,31 @@ impl Flow {
 
     pub fn end(self, ui: &Ui) {
         let (tiles, frame) = (self.tiles.into_inner(), ui.ctx().cumulative_frame_nr());
-        let ground = |pushed: &dyn Fn(u64, Rect) -> Rect| Shape::Vec(tiles.iter().map(|(key, at, _)| pebble(pushed(*key, *at), track())).collect());
-        self.painter.set(self.under[0], ground(&|_, at| at));
+        self.painter.set(self.under[0], Shape::Vec(tiles.iter().map(|(_, at, _)| pebble(*at, track())).collect()));
         let Some(&(key, at, _)) = tiles.iter().find(|t| t.2) else { return ui.data_mut(|d| { d.remove::<Kept>(self.id); }) };
         // Scrolled, or the window resized: both tiles are where they are now.
         let place = |(key, at): (u64, Rect)| (key, tiles.iter().find(|t| t.0 == key).map_or(at, |t| t.1));
         let mut k = match self.was {
-            None => Kept { frame, to: (key, at), from: (key, at), e: way(1.0), led: 0 },
+            None => Kept::rests(frame, (key, at)),
             Some(k) if k.led >= frame => k,
             // Taken back on its way: it goes back from where it is.
             Some(k) if k.to.0 != key && k.from.0 == key && k.flows() => k.turned(),
-            Some(k) if k.to.0 != key => {
-                let mut e = way(0.0);
-                e.to(1.0);
-                Kept { to: (key, at), from: k.to, e, ..k }
-            }
+            Some(k) if k.to.0 != key => k.leaves((key, at)),
             Some(k) => k,
         };
         (k.to, k.from) = (place(k.to), place(k.from));
         k.frame = frame;
-        if k.flows() {
-            ui.ctx().request_repaint();
-            self.painter.set(self.under[0], ground(&|key, at| if key == k.to.0 { k.pushed(at) } else { at }));
-        }
-        self.painter.set(self.under[1], if k.e.value < 1.0 { Liquid::new(&k).mesh(1.0 / ui.ctx().pixels_per_point(), acc().into()).into() } else { pebble(k.pushed(k.to.1), acc()) });
+        if k.flows() { ui.ctx().request_repaint() }
+        self.painter.set(self.under[1], if k.flows() { Liquid::new(&k).mesh(1.0 / ui.ctx().pixels_per_point(), acc().into()).into() } else { pebble(k.to.1, acc()) });
         ui.data_mut(|d| d.insert_temp(self.id, k));
     }
 
     /// A finger draws it `far` of the way to the tile `to`, from `from`: it is there in the next frames, until it is let go.
     fn lead(&mut self, ui: &Ui, from: (u64, Rect), to: (u64, Rect), far: f32) {
         let frame = ui.ctx().cumulative_frame_nr();
-        self.was = Some(Kept { frame, from, to, e: way(far.clamp(0.0, 0.999)), led: frame + 1 });
+        // Its weight is the same from a frame to the next.
+        let k = self.was.filter(|k| (k.from.0, k.to.0) == (from.0, to.0)).unwrap_or_else(|| Kept::rests(frame, from).leaves(to));
+        self.was = Some(Kept { frame, from, to, e: way(far.clamp(0.0, 0.999)), led: frame + 1, ..k });
     }
 
     /// Let go: on to the tile it was drawn to, at `speed` of the way a second, or back.
@@ -225,82 +249,164 @@ impl Drop {
 fn ease(x: f32) -> f32 { let x = x.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) }
 fn part(e: f32, from: f32, to: f32) -> f32 { ((e - from) / (to - from)).clamp(0.0, 1.0) }
 
-/// A tile `k` full of it, from none to all: a drop as small as the neck it comes by, at `enters`, which grows until it is as
-/// tall as the tile, and spreads from there, still going as it reaches the far side.
-fn filled(tile: Rect, enters: Pos2, neck: f32, k: f32) -> Option<Drop> {
-    if k <= 0.0 { return None }
-    let half = tile.height().min(tile.width()) / 2.0;
-    let inner = tile.shrink(half);
-    let stands = enters.clamp(inner.min, inner.max.max(inner.min));
-    let (comes, spreads) = (ease(part(k, 0.0, 0.3)), part(k, 0.1, 1.0).powf(1.25));
-    let drop = Rect::from_center_size(enters.lerp(stands, comes), Vec2::splat(2.0 * (neck + (half - neck) * comes)));
-    let at = Rect::from_min_max(drop.min.lerp(tile.min, spreads), drop.max.lerp(tile.max, spreads));
-    let most = at.height().min(at.width()) / 2.0;
-    Some(Drop { at, r: most + (crate::shape::round(2.0 * half).min(most) - most) * spreads })
+/// What is in a tile: a round end where it comes in or goes out, another at each end of what it covers of the tile, and a
+/// tile's own corners where those are less than round, the more of them the fuller it is.
+struct Body {
+    ends: [(Pos2, f32); 3],
+    /// How much it melts into the neck: as little as there is of it, as it ends and begins as the neck's own end.
+    melts: f32,
+    whole: Option<(Drop, f32)>,
 }
 
-/// The liquid on its way: what is left of it in one tile, what the other has, and the neck between them, as far as its head
-/// has gone and its tail has not, with half its height.
+impl Body {
+    /// A tile `k` full, from none to all: from a drop as small as the neck `by` which it comes, it grows as tall as the tile,
+    /// and spreads, still going as it reaches the far side. `comes`, how fast it does, from -1, as it leaves, to 1: what
+    /// leaves draws its tail out, what comes has a heavy head. `swings`, where its weight carries it.
+    fn new(tile: Rect, by: (Pos2, f32), k: f32, comes: f32, swings: Vec2) -> Option<Self> {
+        if k <= 0.0 { return None }
+        let half = tile.height().min(tile.width()) / 2.0;
+        let inner = tile.shrink(half);
+        let (one, other) = (inner.min, inner.max.max(inner.min));
+        let stands = by.0.clamp(one, other);
+        let (grows, spreads, free) = (ease(part(k, 0.0, 0.3)), part(k, 0.1, 1.0).powf(1.25), ease(part(1.0 - k, 0.0, 0.3)));
+        let (start, tall) = (by.0.lerp(stands, grows), by.1 + (half - by.1) * grows);
+        let swings = swings * ease(k);
+        let end = |p: Pos2| {
+            // How far it has to go, as a share of the tile.
+            let reach = (p - stands).length() / (other - one).length().max(1.0);
+            let drawn = if comes < 0.0 { -0.5 * comes * comes.abs().sqrt() * reach } else { 0.3 * comes * (1.0 - reach) };
+            // What it swings to is pushed out, and has more of it; the other end follows, and has less.
+            let ahead = if swings == Vec2::ZERO { 0.0 } else { ((p - inner.center()).dot(swings) / (swings.length() * (other - one).length().max(1.0) / 2.0)).clamp(-1.0, 1.0) };
+            (start.lerp(p, spreads) + swings * (0.7 + 0.3 * ahead), (tall * (1.0 - drawn * free) + swings.length() * ahead * 0.4).max(1.0))
+        };
+        let round = crate::shape::round(2.0 * half);
+        let whole = (round < half - 0.5 && k > 0.7).then(|| (Drop { at: tile.translate(swings * 0.7), r: round }, ease(part(k, 0.7, 1.0))));
+        Some(Self { ends: [end(one), end(stands), end(other)], melts: ease(part(k, 0.0, 0.25)), whole })
+    }
+
+    fn far(&self, p: Pos2) -> f32 {
+        let [a, b, c] = self.ends;
+        let round = drawn(p, b, a).min(drawn(p, b, c));
+        self.whole.map_or(round, |(d, k)| round + (d.far(p) - round) * k)
+    }
+
+    fn room(&self) -> Rect { self.ends.iter().map(|(p, r)| Rect::from_center_size(*p, Vec2::splat(2.0 * r))).chain(self.whole.map(|w| w.0.at)).fold(Rect::NOTHING, Rect::union) }
+}
+
+/// How far `p` is from the edge of what goes from a round to another, as tall as each at its end and smoothly from the one to
+/// the other between them, as what is drawn by its own weight does.
+fn drawn(p: Pos2, a: (Pos2, f32), b: (Pos2, f32)) -> f32 {
+    let (way, by) = (b.0 - a.0, a.1 - b.1);
+    let long = way.length();
+    // One within the other.
+    if long <= by.abs() + 0.001 { return ((p - a.0).length() - a.1).min((p - b.0).length() - b.1) }
+    let (along, q) = (way / long, p - a.0);
+    let (x, y) = (q.dot(along.rot90()).abs(), q.dot(along));
+    let (sin, cos) = (by / long, (1.0 - (by / long) * (by / long)).sqrt());
+    // Tight around the two: on the side of which of them, or between.
+    let k = y * cos - x * sin;
+    let tight = if k < 0.0 { vec2(x, y).length() - a.1 } else if k > long * cos { vec2(x, y - long).length() - b.1 } else { x * cos + y * sin - a.1 };
+    // Too close to each other for a curve between them, they have the tight one.
+    let curves = part(long, 1.5 * by.abs(), 4.0 * by.abs() + 1.0);
+    if curves <= 0.0 { return tight }
+    let t = (y / long).clamp(0.0, 1.0);
+    tight + (vec2(x, y - t * long).length() - a.1 + by * ease(t) - tight) * curves
+}
+
+/// How much nearer the edge of two is than that of either, as those within `k` of each other melt.
+fn melts(a: f32, b: f32, k: f32) -> f32 {
+    let near = (k - (a - b).abs()).max(0.0);
+    if k > 0.1 && near.is_finite() { near * near / (4.0 * k) } else { 0.0 }
+}
+
+/// The liquid on its way: what is left of it in one tile, what the other has, the neck between them, as far as its head has
+/// gone and its tail has not, and the drop left behind.
 struct Liquid {
-    drops: [Option<Drop>; 2],
-    neck: Option<(Pos2, Pos2, f32)>,
-    drawn: f32,
+    bodies: [Option<Body>; 2],
+    neck: Option<[(Pos2, f32); 2]>,
+    last: Option<(Pos2, f32)>,
+    melts: f32,
 }
 
 impl Liquid {
     /// The same whichever way it goes: taken back, it goes through the same shapes.
     fn new(k: &Kept) -> Self {
-        let (from, to, e) = (k.from.1, k.pushed(k.to.1), k.e.value.clamp(0.0, 1.0));
-        let (leaves, comes) = (1.0 - part(e, 0.0, 0.74), part(e, 0.26, 1.0));
-        let r = from.height().min(from.width()).min(to.height()).min(to.width()) * 0.21;
+        let (from, to, e) = (k.from.1, k.to.1, k.e.value.clamp(0.0, 1.0));
+        let fast = (k.v / FAST).clamp(-1.0, 1.0);
+        let (left, got) = (1.0 - part(e, 0.0, 0.76), part(e, 0.24, 1.0));
+        let half = from.height().min(from.width()).min(to.height()).min(to.width()) / 2.0;
+        let r = half * 0.42;
         // From within a tile to within the other, by the sides that look at each other. Far apart, its tail follows closer.
-        let inside = |tile: Rect, other: Rect| { let t = tile.shrink(r); other.center().clamp(t.min, t.max) };
-        let (out, into) = (inside(from, to), inside(to, from));
+        let inside = |tile: Rect, other: Rect, r: f32| { let t = tile.shrink2(Vec2::splat(r).min(tile.size() / 2.0)); other.center().clamp(t.min, t.max) };
+        let (out, into) = (inside(from, to, r), inside(to, from, r));
         let arrives = 0.36 + 0.26 * part(out.distance(into) - 2.0 * r, 16.0, 120.0);
         let at = |since: f32, until: f32| out.lerp(into, ease(part(e, since, until)));
-        let (head, tail) = (at(0.07, arrives), at(1.0 - arrives, 0.93));
+        let (head, tail) = (at(0.05, arrives), at(1.0 - arrives, 0.95));
+        // Drawn out, it thins where it was last, until it breaks.
+        let thin = |e: f32, fast: f32| 1.0 - 0.62 * fast.max(0.0) * ease(part(e, 0.42, 0.8));
+        // It comes from under the edge of what is there, wherever that swings, and goes back under it.
+        let there = ease(part(e, 0.0, 0.08)) * ease(part(1.0 - e, 0.0, 0.08));
+        let under = |r: f32| (r + SWINGS) * there - SWINGS;
+        let (head, tail) = ((head, under(r * thin(1.0 - e, -fast))), (tail, under(r * thin(e, fast))));
+        // What is left behind stays where the tile was last full, then runs after the rest.
+        let behind = |e: f32, fast: f32, from: Rect, to: Rect| {
+            let (since, until) = (part(e, 0.66, 0.98), ease(part(e, 0.5, 0.68)) * ease(part(1.0 - e, 0.01, 0.06)));
+            (inside(from, to, half * 1.1).lerp(inside(to, from, half * 0.9), since * since), half * 0.3 * fast.max(0.0).sqrt() * until)
+        };
+        let last = [behind(e, fast, from, to), behind(1.0 - e, -fast, to, from)].into_iter().find(|d| d.1 > 0.3);
         // None of it jumps across as it sets out, nor as the last of it arrives.
-        let drawn = DRAWN * ease(part(e, 0.0, 0.3)) * ease(part(1.0 - e, 0.0, 0.3));
-        Self { drops: [filled(from, out, r, leaves), filled(to, into, r, comes)], neck: (e > 0.0 && e < 1.0).then_some((tail, head, r)), drawn }
+        let melts = DRAWN * ease(part(e, 0.0, 0.3)) * ease(part(1.0 - e, 0.0, 0.3));
+        let aside = to.center() - from.center();
+        // It never goes far, however it is thrown.
+        let swings = if aside == Vec2::ZERO { Vec2::ZERO } else { (if aside.x.abs() > aside.y.abs() { vec2(aside.x.signum(), 0.0) } else { vec2(0.0, aside.y.signum()) }) * SWINGS * (k.swings.value / SWINGS).tanh() };
+        Self { bodies: [Body::new(from, tail, left, -fast, swings), Body::new(to, head, got, fast, swings)], neck: (e > 0.0 && e < 1.0).then_some([tail, head]), last, melts }
     }
 
     fn far(&self, p: Pos2) -> f32 {
-        let neck = self.neck.map(|(a, b, r)| {
-            let way = b - a;
-            (p - (a + way * ((p - a).dot(way) / way.length_sq().max(0.001)).clamp(0.0, 1.0))).length() - r
-        });
-        self.drops.iter().flatten().map(|d| d.far(p)).chain(neck).reduce(|a, b| {
-            let near = (self.drawn - (a - b).abs()).max(0.0);
-            a.min(b) - if self.drawn > 0.1 { near * near / (4.0 * self.drawn) } else { 0.0 }
-        }).unwrap_or(f32::INFINITY)
+        let neck = self.neck.map_or(f32::INFINITY, |[a, b]| drawn(p, a, b));
+        // Each body melts into the neck, whichever is which.
+        let (most, by) = self.bodies.iter().flatten().map(|b| (b.far(p), b.melts)).fold((neck, 0.0), |(far, by), (b, k)| (far.min(b), by + melts(neck, b, self.melts * k)));
+        let most = most - by;
+        self.last.map_or(most, |(at, r)| {
+            let last = (p - at).length() - r;
+            most.min(last) - melts(most, last, LAST * (r / 4.0).min(1.0))
+        })
     }
 
     /// Its shape, its edge as soft as `feather`.
     fn mesh(&self, feather: f32, colour: Color32) -> Mesh {
         const CELL: f32 = 4.0;
         let mut mesh = Mesh::default();
-        let neck = self.neck.map(|(a, b, r)| Rect::from_two_pos(a, b).expand(r));
-        let all = self.drops.iter().flatten().map(|d| d.at).chain(neck).fold(Rect::NOTHING, Rect::union).expand(CELL + 2.0);
+        let all = self.bodies.iter().flatten().map(Body::room).chain(self.neck.into_iter().flatten().chain(self.last).map(|(p, r)| Rect::from_center_size(p, Vec2::splat(2.0 * r)))).fold(Rect::NOTHING, Rect::union).expand(CELL + 2.0);
         if !all.is_finite() || !all.is_positive() { return mesh }
         let (cols, rows) = ((all.width() / CELL).ceil() as usize, (all.height() / CELL).ceil() as usize);
-        let at = |x: usize, y: usize| all.min + vec2(x as f32, y as f32) * CELL;
-        let far: Vec<f32> = (0..=rows).flat_map(|y| (0..=cols).map(move |x| (x, y))).map(|(x, y)| self.far(at(x, y))).collect();
+        let at = |x: f32, y: f32| all.min + vec2(x, y) * CELL;
+        let far: Vec<f32> = (0..=rows).flat_map(|y| (0..=cols).map(move |x| (x, y))).map(|(x, y)| self.far(at(x as f32, y as f32))).collect();
         let half = feather / 2.0;
         for y in 0..rows {
             // What is whole goes by lines, the rest a triangle at a time.
             let mut whole: Option<usize> = None;
             for x in 0..=cols {
-                let corners = (x < cols).then(|| [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)].map(|(x, y)| (at(x, y), far[y * (cols + 1) + x])));
-                if corners.is_some_and(|c| c.iter().all(|p| p.1 <= -half)) {
+                let corners = (x < cols).then(|| [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)].map(|(x, y)| far[y * (cols + 1) + x]));
+                if corners.is_some_and(|c| c.iter().all(|f| *f <= -half)) {
                     whole.get_or_insert(x);
                     continue;
                 }
-                if let Some(from) = whole.take() { fan(&mut mesh, &[at(from, y), at(x, y), at(x, y + 1), at(from, y + 1)].map(|p| (p, -half)), half, colour) }
-                let Some([a, b, c, d]) = corners else { continue };
-                if [a, b, c, d].iter().all(|p| p.1 >= half) { continue }
-                for t in [[a, b, c], [a, c, d]] {
-                    fan(&mut mesh, &cut(&t, |f| -half - f), half, colour);
-                    fan(&mut mesh, &cut(&cut(&t, |f| f + half), |f| half - f), half, colour);
+                let (top, foot) = (y as f32, y as f32 + 1.0);
+                if let Some(from) = whole.take() { fan(&mut mesh, &[at(from as f32, top), at(x as f32, top), at(x as f32, foot), at(from as f32, foot)].map(|p| (p, -half)), half, colour) }
+                // A small drop can be within a cell, whose corners are all out of it.
+                let Some([a, b, c, d]) = corners.filter(|c| c.iter().any(|f| *f < half + CELL * 0.72)) else { continue };
+                // Its edge is looked at twice as close: a small drop is round.
+                let p = |i: usize, j: usize| at(x as f32 + i as f32 / 2.0, top + j as f32 / 2.0);
+                let mut fine = [[0.0; 3]; 3];
+                for (j, line) in fine.iter_mut().enumerate() { for (i, f) in line.iter_mut().enumerate() { *f = match (i, j) { (0, 0) => a, (2, 0) => b, (2, 2) => c, (0, 2) => d, _ => self.far(p(i, j)) } } }
+                for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let [a, b, c, d] = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(i, j)| (p(i, j), fine[j][i]));
+                    if [a, b, c, d].iter().all(|p| p.1 >= half) { continue }
+                    for t in [[a, b, c], [a, c, d]] {
+                        fan(&mut mesh, &cut(&t, |f| -half - f), half, colour);
+                        fan(&mut mesh, &cut(&cut(&t, |f| f + half), |f| half - f), half, colour);
+                    }
                 }
             }
         }
@@ -335,12 +441,31 @@ mod tests {
     use super::*;
     use egui::pos2;
 
+    /// Sent to another tile, it goes past its rest and back, and rests: no frame is asked for any more.
+    #[test]
+    fn it_swings_then_rests() {
+        let (a, b) = (Rect::from_min_size(pos2(8.0, 0.0), vec2(198.0, 48.0)), Rect::from_min_size(pos2(214.0, 0.0), vec2(198.0, 48.0)));
+        for fps in [30.0, 60.0, 120.0] {
+            let mut k = Kept::rests(0, (0, a)).leaves((1, b));
+            let (mut most, mut least, mut frames) = (0.0_f32, 0.0_f32, 0);
+            while k.flows() {
+                k.step(1.0 / fps, false);
+                let l = Liquid::new(&k);
+                if k.e.value >= 1.0 { (most, least) = (most.max(l.bodies[1].as_ref().unwrap().room().right() - b.right()), least.min(l.bodies[1].as_ref().unwrap().room().right() - b.right())) }
+                frames += 1;
+                assert!(frames as f32 / fps < 1.6, "still moves at {fps} frames a second");
+            }
+            assert!((1.0..8.0).contains(&most) && least < -0.5, "goes {most} past its rest, {least} back");
+        }
+    }
+
     #[test]
     fn it_goes_from_one_tile_to_the_other_whole() {
         let (a, b) = (Rect::from_min_size(pos2(0.0, 0.0), vec2(360.0, 56.0)), Rect::from_min_size(pos2(370.0, 0.0), vec2(360.0, 56.0)));
         let below = a.translate(vec2(0.0, 66.0));
         for (from, to) in [(a, b), (b, a), (a, below), (below, b)] {
-            let of = |from: Rect, to: Rect, e: f32| Liquid::new(&Kept { frame: 0, to: (1, to), from: (0, from), e: way(e), led: 0 });
+            let going = |from: Rect, to: Rect, e: f32, v: f32, by: f32| Liquid::new(&Kept { e: way(e), v, swings: swing(by), ..Kept::rests(0, (0, from)).leaves((1, to)) });
+            let of = |from: Rect, to: Rect, e: f32| going(from, to, e, 0.0, 0.0);
             let at = |e: f32| of(from, to, e);
             // It is all in the one as it sets out, all in the other as it arrives.
             assert!(at(0.0).far(from.center()) < -20.0 && at(0.0).far(to.center()) > 20.0);
@@ -356,6 +481,19 @@ mod tests {
             for (e, x) in [0.1, 0.35, 0.5, 0.8].into_iter().flat_map(|e| [-40.0, 0.0, 30.0].map(|x| (e, x))) {
                 let p = between.to_vec2().to_pos2() + vec2(x, 3.0);
                 assert!((at(e).far(p) - of(to, from, 1.0 - e).far(p)).abs() < 0.01, "at {e}, {x} away");
+                let (on, back) = (going(from, to, e, 2.5, 4.0), going(to, from, 1.0 - e, -2.5, -4.0));
+                assert!((on.far(p) - back.far(p)).abs() < 0.01, "at {e}, {x} away, as it goes");
+            }
+            // However fast it goes and swings, no part of it is there at once, nor gone.
+            for (v, by) in [(0.0, 0.0), (4.0, 0.0), (2.0, -5.0), (-3.0, 5.0)] {
+                let seen = |e: f32| {
+                    let l = going(from, to, e, v, by);
+                    (0..=24).map(|i| l.far(from.center().lerp(to.center(), i as f32 / 24.0)).clamp(-3.0, 3.0)).collect::<Vec<f32>>()
+                };
+                for i in 0..400 {
+                    let (most, at) = seen(i as f32 / 400.0).into_iter().zip(seen((i + 1) as f32 / 400.0)).enumerate().map(|(j, (a, b))| ((a - b).abs(), j)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+                    assert!(most < 2.6, "{most} at {} of the way, at {v}, place {at}: {:?} to {:?}", i as f32 / 400.0, from.center(), to.center());
+                }
             }
         }
     }
