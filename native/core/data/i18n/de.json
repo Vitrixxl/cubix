@@ -805,5 +805,13 @@
  "Each solve": "Jede Lösung",
  "your last {0} solves against the first {0}": "deine letzten {0} Lösungen gegen die ersten {0}",
  "{0} more solve draws the session's curve": "Noch {0} Lösung bis zur Kurve deiner Session",
- "{0} more solves draw the session's curve": "Noch {0} Lösungen bis zur Kurve deiner Session"
+ "{0} more solves draw the session's curve": "Noch {0} Lösungen bis zur Kurve deiner Session",
+ "case to train": "Fall zum Trainieren",
+ "cases to train": "Fälle zum Trainieren",
+ "case to recognise": "Fall zum Erkennen",
+ "cases to recognise": "Fälle zum Erkennen",
+ "Work on your slowest case": "Langsamsten Fall üben",
+ "Work on your {0} slowest cases": "Die {0} langsamsten Fälle üben",
+ "Hidden time": "Zeit verborgen",
+ "On the screen": "Auf dem Bildschirm"
 }

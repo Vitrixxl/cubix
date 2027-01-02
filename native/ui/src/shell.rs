@@ -218,6 +218,8 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         let rect = Rect::from_min_max(room.min + vec2(sides, top), room.max - vec2(sides, bottom));
         show(ui, rect, out);
         pen.end(Part::Tabs);
+        // The end of a training has its figures in a sheet.
+        if phone { sheet = drawer }
         // A training on its own has no navigation: at the end of its top line, what was there covered by the ground.
         if let Some(n) = note.take() {
             let line = Rect::from_min_max(pos2(rect.left() + 108.0, rect.top()), pos2(rect.right(), rect.top() + 44.0));

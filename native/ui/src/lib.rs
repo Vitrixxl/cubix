@@ -29,6 +29,7 @@ mod pictures;
 mod profile;
 mod press;
 mod shelf;
+mod sketch;
 mod shell;
 mod social;
 mod spring;

@@ -14,7 +14,7 @@ const WORDS: f32 = 42.0;
 pub(super) struct Advice {
     title: String,
     why: String,
-    cases: Vec<training::Weak>,
+    pub(super) cases: Vec<training::Weak>,
     about: String,
     pub(super) module: Module,
     more: Vec<(String, String, Module)>,
@@ -108,21 +108,6 @@ impl Page {
             let (time, colour) = if x.missed { (t("Missed"), bad()) } else { (fmt_time(Some(x.ms)), ink()) };
             crate::press::label_at(ui.painter(), pos2(at.center().x, at.bottom()), egui::Align2::CENTER_BOTTOM, time, size, 600, colour);
         }
-    }
-
-    /// The mean in large, what it is of, and how it goes against before.
-    pub(super) fn mean_line(ui: &mut Ui, r: &training::Recognition, changes: &[(&str, f64)], kept: bool) {
-        let large = if ui.available_width() < 340.0 { 58.0 } else { 76.0 };
-        let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), large * 0.74 + 6.0), egui::Sense::hover());
-        let figure = fmt_time(Some(r.mean));
-        kit::digits_on(ui, pos2(at.left(), at.center().y), &figure, large, ink());
-        let (x, foot) = (at.left() + kit::digits_width(ui, &figure, large, false) + 16.0, at.bottom() - 3.0);
-        let of = if kept { qbix_core::i18n::plural(r.count, "mean of {0} case", "mean of {0} cases") } else { qbix_core::i18n::plural(r.count, "mean of {0} try", "mean of {0} tries") };
-        let change = Self::change(changes.iter().map(|x| x.1));
-        let room = at.right() - x;
-        let line = |s: String, size, weight, colour, y: f32| { let g = crate::press::galley1(ui, s, size, weight, colour, room); let y = y - g.size().y; ui.painter().galley(pos2(x, y), g, egui::Color32::WHITE); y };
-        let y = match change { Some((text, better)) => line(text, 13.5, 600, if better { ok() } else { bad() }, foot), None => foot };
-        line(of, 15.0, 500, ink2(), y - 1.0);
     }
 
     /// The mean of each of the last trainings, a bar each, its day under its time and this one in full: the lower the faster.

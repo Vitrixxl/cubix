@@ -28,6 +28,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 mod advice;
+mod begin;
 mod catchup;
 mod ending;
 mod evolution;
@@ -140,6 +141,9 @@ pub enum Pane {
     Sets(&'static str),
     /// The daily training's settings.
     Daily,
+    /// A phone's: how the cases are asked; all the figures of the training just done.
+    Options,
+    Figures,
 }
 
 /// A case or a scramble left for the next one, as it was: what going back brings again.
@@ -1637,10 +1641,11 @@ impl Page {
                 // A phone's dock stays around what lies on it, and goes out once that has.
                 Block { live: Some(1.0), seen: block::going(1.0 - self.fill.value), ..Block::tall(self.high.value) }
             } else { Block { live: Some(self.fill.value), ..Block::tall(self.high.value) } };
+            if self.recap && ctx.phone { view.drawer = Some(self.drawer(ctx)) }
             return view;
         }
         let wide = Self::wide(ctx);
-        view.block = if wide && kind == Kind::Modules && !editing && !setting_up { Block::default() } else { Block { start: true, ..Block::tall(if wide && (setting_up || editing || kind != Kind::Daily || routine::chosen(&ctx.store).is_empty()) { Self::sum_rest(ctx) } else if !setting_up && !editing && kind == Kind::Review { Self::review_rest(ctx) } else { 0.0 }) } };
+        view.block = if wide && kind == Kind::Modules && !editing && !setting_up { Block::default() } else { Block { start: true, ..Block::tall(if wide && (setting_up || editing || kind != Kind::Daily || routine::chosen(&ctx.store).is_empty()) { Self::sum_rest(ctx) } else if !setting_up && !editing && (kind == Kind::Review || ctx.phone && matches!(kind, Kind::Cases | Kind::Recognition)) { Self::review_rest(ctx) } else { 0.0 }) } };
         // The setup before the training there is not yet, a step after the other; opened again, it is a page of it. So are a
         // training edited, then a module made for it.
         view.depth = if setting_up {
@@ -1682,6 +1687,13 @@ impl Page {
             }));
         }
         if !setting_up && !editing && matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review) {
+            if ctx.phone && acts != Kind::Review {
+                let open = self.open && self.pane == Pane::Options;
+                view.tools.push(piece(move |ui, out| {
+                    let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::SLIDERS, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).padding(0.0, 0.0).opacity(a).show(ui);
+                    if kit::hint(r, t("Options")).clicked() { out.push(Msg::Drawer(Some(Pane::Options))) }
+                }));
+            }
             let open = self.open && self.pane == Pane::ByCase;
             view.tools.push(piece(move |ui, out| {
                 let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::CHART, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).padding(0.0, 0.0).opacity(a).show(ui);
@@ -1744,7 +1756,7 @@ impl Page {
         let phone = ctx.phone;
         // What is left under what lies there, as the shell leaves it: past the system's bar.
         let foot = block::foot() + block::pad();
-        if self.recap { return if phone { 50.0 + block::pad() + foot } else { Self::ended_rest(ctx) } }
+        if self.recap { return if phone { Self::over_rest(ctx) } else { Self::ended_rest(ctx) } }
         if self.whole(ctx) { return foot + self.whole_rest(ctx) }
         if self.timed(ctx, module) {
             let alone = module == Some("learn") && routine::today(&ctx.store).learn < routine::LEARN_ALONE;
@@ -1910,6 +1922,7 @@ impl Page {
         let (pool, learned, recommended) = (&*choice.pool, &choice.given.learned, &choice.given.recommended);
         let start = if pool.is_empty() { (t("Choose cases first"), false, Msg::Begin) } else { (tf("Train {0}", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]), true, Msg::Begin) };
         if Self::wide(ctx) { return self.cases_wide(ui, ctx, start, out) }
+        if ctx.phone { return self.gallery(ui, ctx, pool, qbix_core::i18n::plural(pool.len(), "case to train", "cases to train"), t("Start"), out) }
         Self::config(ui, "cases", out, start, |ui, out| {
             let (is_learned, is_recommended) = (!pool.is_empty() && pool == learned, !pool.is_empty() && pool == recommended);
             let what = if pool.is_empty() { t("None chosen") } else if is_learned { tf("{0} · learned", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]) } else if is_recommended { tf("{0} · recommended", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]) } else { qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases") };
@@ -1926,18 +1939,12 @@ impl Page {
             let items: Vec<(String, bool)> = orders.iter().map(|&(id, label)| (t(label), order == id || (id == "random" && !["least", "slowest", "due"].contains(&order)))).collect();
             if let Some(i) = kit::pills(ui, &items) { out.push(Msg::Order(orders[i].0.into())) }
         });
-        kit::column(ui, 8.0, |ui| {
-            let setup = Self::setup_shown(ctx);
-            if kit::option(ui, t("Show the setup"), t("The moves that make the case; without them, the case is drawn"), setup) { out.push(Msg::Set("training.setup", if setup { "off" } else { "on" }.into())) }
-            if kit::option(ui, t("Random AUF"), t("Adds a random U turn before the case"), ctx.store.settings.pref("training.auf") != Some("off")) { out.push(Msg::RandomAuf) }
-            let solution = Self::solution_shown(ctx);
-            if kit::option(ui, t("Show the solution"), t("The case's algorithm under the time, from the start of each try"), solution) { out.push(Msg::Set("training.solution", if solution { "off" } else { "on" }.into())) }
-        });
+        kit::sec(ui, t("On the screen"), None, |ui| Self::shows(ui, ctx, out));
         Self::view_settings(ui, ctx, out);
     }
 
     /// How high the number of cases due stands over the controls.
-    fn review_rest(ctx: &Ctx) -> f32 { if Self::low(ctx) { 72.0 } else { Self::review_size(ctx) + 76.0 } }
+    fn review_rest(ctx: &Ctx) -> f32 { if Self::low(ctx) { 72.0 } else if ctx.phone { Self::review_size(ctx) * 0.74 + 82.0 } else { Self::review_size(ctx) + 76.0 } }
     fn review_size(ctx: &Ctx) -> f32 { if Self::low(ctx) { return 64.0 } (ctx.height * 0.17).clamp(90.0, 150.0) }
 
     /// Review: the cases due today; started, each one as in Cases.
@@ -2029,15 +2036,20 @@ impl Page {
 
     fn recog_check(ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         kit::sec(ui, t("Verification"), None, |ui| {
-            let (checks, said) = Self::recog_checks(ctx);
-            let items: Vec<(String, bool)> = checks.iter().map(|o| (o.0.clone(), o.1)).collect();
-            if let Some(i) = kit::segments_of(ui, &items, true) { out.push(checks[i].2.clone()) }
-            kit::small(ui, said);
+            let (checks, _) = Self::recog_checks(ctx);
+            let tips = ["The algorithm shows after each case.", "Each case goes straight to the next one.", "The algorithm shows with each case."];
+            use crate::sketch::{Choice, Sketch, choices};
+            let all = checks.iter().zip(tips).zip([Sketch::After, Sketch::Never, Sketch::Before]).map(|((c, tip), sketch)| Choice { name: c.0.clone(), tip: t(tip), on: c.1, sketch }).collect();
+            if let Some(i) = choices(ui, 3, all) { out.push(checks[i].2.clone()) }
         });
     }
 
     /// Recognition: the time each case is shown, their order, the cases; started, flash cards.
     fn recognition_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        if ctx.phone {
+            let pool = self.choice(ctx).pool.clone();
+            return self.gallery(ui, ctx, &pool, qbix_core::i18n::plural(pool.len(), "case to recognise", "cases to recognise"), t("Start"), out);
+        }
         let pool = self.choice(ctx).pool.len();
         let start = if pool == 0 { (t("Choose cases first"), false, Msg::Begin) } else { (t("Start"), true, Msg::Begin) };
         if Self::wide(ctx) { return self.recognition_wide(ui, ctx, start, out) }
@@ -2278,9 +2290,11 @@ impl Page {
             Pane::Set(id) => catalog().sets.iter().find(|s| s.id == id).map_or_else(String::new, |s| t(&s.label)),
             Pane::Sets(module) => t(if module == "learn" { "Set to learn" } else { "Sets to recognise" }),
             Pane::Daily => t("Daily training"),
+            Pane::Options => t("Options"),
+            Pane::Figures => t("Progress"),
         };
         let sub = match pane {
-            Pane::Sets(_) | Pane::Daily => None,
+            Pane::Sets(_) | Pane::Daily | Pane::Options | Pane::Figures => None,
             // Those of a review are due, not chosen.
             Pane::ByCase if self.acts(ctx) == Kind::Review => Some(qbix_core::i18n::plural(self.round(ctx).len(), "{0} case", "{0} cases")),
             _ => Some(qbix_core::i18n::plural(self.choice(ctx).pool.len(), "{0} case chosen", "{0} cases chosen")),
@@ -2291,6 +2305,8 @@ impl Page {
             Pane::ByCase => self.by_case_view(ui, ctx),
             Pane::Set(id) => self.set_view(ui, ctx, id, out),
             Pane::Daily => self.daily_settings(ui, ctx, out),
+            Pane::Options => self.options_sheet(ui, ctx, out),
+            Pane::Figures => self.figures_sheet(ui, ctx),
             Pane::Sets(module) => {
                 let learn = module == "learn";
                 let (one, many) = (ctx.store.settings.pref("daily.learn.set").unwrap_or(""), routine::recog_sets(&ctx.store));
@@ -2682,26 +2698,12 @@ impl Page {
             let (kept, solved) = (m.kind == "recognition", self.solved(ctx));
             return self.module_end(ui, ctx, m.title(), if kept { &self.tries } else { &solved }, kept, buttons, out);
         }
-        let told = std::cell::Cell::new(None);
-        Self::ending(ui, "module-recap", buttons, out, |ui| {
-            kit::h2(ui, m.title());
-            self.module_figures(ui, ctx, m, Some(&told));
-        });
-        out.extend(told.take());
+        let (kept, solved) = (m.kind == "recognition", self.solved(ctx));
+        self.over(ui, ctx, m.title(), if kept { &self.tries } else { &solved }, kept, false, buttons, out);
     }
 
     /// The solves of the module just run as they are now: one deleted is out, a penalty counts.
     fn solved(&self, ctx: &Ctx) -> Vec<training::RecogTry> { self.solves.iter().filter_map(|id| ctx.store.get(*id)).filter_map(|s| Some((s.case_id.map_or_else(String::new, |c| c.to_string()), s.value()? as u64, false))).collect() }
-
-    /// What the module just run came to.
-    fn module_figures(&self, ui: &mut Ui, ctx: &Ctx, m: &Module, told: Option<&std::cell::Cell<Option<Msg>>>) {
-        let recognised = m.kind == "recognition";
-        let solved = self.solved(ctx);
-        let tries = if recognised { &self.tries } else { &solved };
-        if self.known + self.missed > 0 { kit::stats(ui, vec![(t("Tries"), (self.known + self.missed).to_string()), (t("Found"), self.known.to_string()), (t("Missed"), self.missed.to_string())]) }
-        if tries.is_empty() && self.known + self.missed == 0 { kit::stats(ui, vec![(t("Tries"), if m.minutes { self.made } else { self.done as usize }.to_string())]) }
-        self.figures_of(ui, ctx, tries, recognised, told);
-    }
 
     /// Between two modules of a training, and at its end: each of them and what it came to, then the figures of the one
     /// just run. The next one starts when it is asked for: one may need to breathe, or to take the cube up again.
@@ -2714,16 +2716,8 @@ impl Page {
         // The module just left, but when nothing was done of it.
         let last = ctx.store.settings.module.as_ref().filter(|_| c.told.get(c.at).is_some_and(Option::is_some));
         if !ctx.phone { return self.course_end(ui, ctx, c, last, buttons, out) }
-        // Not on its way through its modules: what comes next is known.
-        let (told, over) = (std::cell::Cell::new(None), c.next().is_none());
-        Self::ending(ui, "course-recap", buttons, out, |ui| {
-            kit::h2(ui, c.training.name.clone());
-            Self::course_list(ui, c);
-            if let Some(m) = last {
-                kit::sec(ui, m.title(), None, |ui| kit::column(ui, 28.0, |ui| self.module_figures(ui, ctx, m, over.then_some(&told))));
-            }
-        });
-        out.extend(told.take());
+        let (kept, solved) = (last.is_some_and(|m| m.kind == "recognition"), self.solved(ctx));
+        self.over(ui, ctx, last.map_or_else(|| c.training.name.clone(), Module::title), if kept { &self.tries } else { &solved }, kept, c.next().is_some(), buttons, out);
     }
 
     /// The modules of a training, how far it is among them, and what each came to.
@@ -2772,6 +2766,7 @@ impl Page {
         if Self::wide(ctx) { return self.modules_wide(ui, ctx, out) }
         let (own, trainings) = (&ctx.store.settings.modules, &ctx.store.settings.trainings);
         Self::config(ui, "modules", out, (t("Create a module"), true, Msg::ModuleEdit(None)), |ui, out| {
+            if ctx.phone { return self.modules_tiles(ui, ctx, out) }
             let card = |ui: &mut Ui, out: &mut Vec<Msg>, id: &str, glyph: char, name: String, about: String, edit: &str, (start, change): (Msg, Msg)| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -2923,25 +2918,7 @@ impl Page {
     fn recog_recap(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let buttons = vec![(t("Done"), Look::Soft, Msg::Stop), (t("Start again"), Look::Primary, Msg::Begin)];
         if !ctx.phone { return self.module_end(ui, ctx, t("Recognition"), &self.tries, true, buttons, out) }
-        let told = std::cell::Cell::new(None);
-        Self::ending(ui, "recog-recap", buttons, out, |ui| {
-            kit::h2(ui, t("Recognition"));
-            self.figures_of(ui, ctx, &self.tries, true, Some(&told));
-        });
-        out.extend(told.take());
-    }
-
-    /// What the tries just made tell, on a phone: their mean and how it goes against before, what to train now (pressed, it is
-    /// left in `told`; none, nothing is advised), then their times and their groups. Only a recognition is kept with those
-    /// before (`kept`).
-    fn figures_of(&self, ui: &mut Ui, ctx: &Ctx, tries: &[training::RecogTry], kept: bool, told: Option<&std::cell::Cell<Option<Msg>>>) {
-        let Some(r) = training::recognition(tries) else { return };
-        let by = self.compared(ctx, tries, &r, kept);
-        Self::mean_line(ui, &r, &by.changes, kept);
-        if let Some((told, a)) = told.zip(self.advice(ctx, tries, &r, kept)) { self.advice_card(ui, ctx, 0.0, &a, told) }
-        Self::past_bars(ui, &by.sessions, 120.0);
-        kit::figures(ui, &Self::times(tries, &r), 2, 68.0);
-        if r.groups.len() > 1 { Self::groups_list(ui, 0.0, &r, &by.changes) }
+        self.over(ui, ctx, t("Recognition"), &self.tries, true, false, buttons, out);
     }
 
     /// The times of some tries: their ends, each with its case, their middle, and how many were missed.
@@ -3064,14 +3041,7 @@ impl Page {
         // What follows today, started only when asked.
         let buttons = Self::then_next(ctx);
         if !ctx.phone { return self.day_end(ui, ctx, title, buttons, out) }
-        let told = std::cell::Cell::new(None);
-        Self::ending(ui, "recap", buttons, out, |ui| {
-            kit::h2(ui, title);
-            Self::day_list(ui, ctx);
-            self.figures_of(ui, ctx, &self.tries, true, Some(&told));
-            self.figures(ui, ctx);
-        });
-        out.extend(told.take());
+        self.over(ui, ctx, title, &self.tries, true, routine::next(&ctx.store).is_some(), buttons, out);
     }
 
     /// What was done today of each part of the daily training.
@@ -3408,10 +3378,19 @@ impl Page {
     /// How cases are drawn: in 3D or from above, and, in 3D, the far sides' stickers that matter.
     fn view_settings(ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let shown = Self::shown(ctx);
+        use crate::sketch::{Choice, Sketch, choices};
         kit::sec(ui, t("Case view"), None, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            if let Some(m) = Self::view_choice(ui, shown.solid, true) { out.push(m) }
-            fold(ui, "hidden", shown.solid, |ui| if shown.solid && kit::option(ui, t("Hidden stickers"), t("The stickers of the far sides that matter, beside the cube"), shown.hints) { out.push(Self::hints_toggle(shown.hints)) });
+            let mut all = vec![
+                Choice { name: "3D".into(), tip: String::new(), on: shown.solid, sketch: Sketch::Solid },
+                Choice { name: t("Top view"), tip: String::new(), on: !shown.solid, sketch: Sketch::Top },
+            ];
+            // Those of the far sides belong to the cube in 3D.
+            if shown.solid { all.push(Choice { name: t("Hidden stickers"), tip: t("The stickers of the far sides that matter, beside the cube"), on: shown.hints, sketch: Sketch::Stickers }) }
+            match choices(ui, 3, all) {
+                Some(2) => out.push(Self::hints_toggle(shown.hints)),
+                Some(i) => out.push(Msg::Set("training.view", if i == 0 { "3d" } else { "top" }.into())),
+                None => {}
+            }
         });
     }
 

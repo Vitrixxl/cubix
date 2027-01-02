@@ -805,5 +805,13 @@
  "Each solve": "Cada resolución",
  "your last {0} solves against the first {0}": "tus últimas {0} resoluciones contra las primeras {0}",
  "{0} more solve draws the session's curve": "{0} resolución más para ver la curva de tu sesión",
- "{0} more solves draw the session's curve": "{0} resoluciones más para ver la curva de tu sesión"
+ "{0} more solves draw the session's curve": "{0} resoluciones más para ver la curva de tu sesión",
+ "case to train": "caso por entrenar",
+ "cases to train": "casos por entrenar",
+ "case to recognise": "caso por reconocer",
+ "cases to recognise": "casos por reconocer",
+ "Work on your slowest case": "Repasar tu caso más lento",
+ "Work on your {0} slowest cases": "Repasar tus {0} casos más lentos",
+ "Hidden time": "Tiempo oculto",
+ "On the screen": "En pantalla"
 }

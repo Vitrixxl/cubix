@@ -201,6 +201,21 @@ pub struct Weak {
 /// The cases to work on after some tries, `most` of them: those missed, then those well over what the others take, the
 /// slowest first; and how long the others take. None where nothing stands out.
 pub fn weak(tries: &[RecogTry], most: usize) -> (Vec<Weak>, f64) {
+    let mut all = each(tries);
+    all.sort_by(|a, b| a.ms.total_cmp(&b.ms));
+    let Some(usual) = all.get(all.len() / 2).map(|w| w.ms) else { return (vec![], 0.0) };
+    let (mut weak, others): (Vec<Weak>, Vec<Weak>) = all.into_iter().partition(|w| w.missed || w.ms > usual * 1.3);
+    if others.is_empty() && weak.len() < 2 { return (vec![], usual) }
+    weak.sort_by(slowest);
+    weak.truncate(most);
+    (weak, if others.is_empty() { 0.0 } else { others.iter().map(|w| w.ms).sum::<f64>() / others.len() as f64 })
+}
+
+/// Those missed, then the slowest.
+fn slowest(a: &Weak, b: &Weak) -> std::cmp::Ordering { b.missed.cmp(&a.missed).then(b.ms.total_cmp(&a.ms)) }
+
+/// Each case of some tries, with how long it took on average and whether it was missed: those first, then the slowest.
+pub fn each(tries: &[RecogTry]) -> Vec<Weak> {
     let mut cases: Vec<(Weak, f64)> = vec![];
     for (id, ms, missed) in tries {
         let Some(case) = crate::catalog::catalog().case(id) else { continue };
@@ -210,13 +225,8 @@ pub fn weak(tries: &[RecogTry], most: usize) -> (Vec<Weak>, f64) {
         }
     }
     let mut all: Vec<Weak> = cases.into_iter().map(|(w, n)| Weak { ms: w.ms / n, ..w }).collect();
-    all.sort_by(|a, b| a.ms.total_cmp(&b.ms));
-    let Some(usual) = all.get(all.len() / 2).map(|w| w.ms) else { return (vec![], 0.0) };
-    let (mut weak, others): (Vec<Weak>, Vec<Weak>) = all.into_iter().partition(|w| w.missed || w.ms > usual * 1.3);
-    if others.is_empty() && weak.len() < 2 { return (vec![], usual) }
-    weak.sort_by(|a, b| b.missed.cmp(&a.missed).then(b.ms.total_cmp(&a.ms)));
-    weak.truncate(most);
-    (weak, if others.is_empty() { 0.0 } else { others.iter().map(|w| w.ms).sum::<f64>() / others.len() as f64 })
+    all.sort_by(slowest);
+    all
 }
 
 /// How long each case usually takes to be recognised now (ms): the mean of its last tries.

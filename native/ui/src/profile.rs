@@ -895,7 +895,7 @@ impl Page {
         kit::wide_scroll(ui, "statistics", |ui| {
             let from = ui.cursor().top();
             ui.spacing_mut().item_spacing.y = GAP;
-            kit::band(ui, 0, 8.0, |ui| swap(ui, "bests", &f.of, None, |ui| bests_table(ui, f, false, ((room - 330.0) / 8.0).clamp(30.0, 44.0))));
+            kit::inset(ui, |ui| swap(ui, "bests", &f.of, None, |ui| gaps(ui, f, (room * 0.36).clamp(210.0, 290.0))));
             kit::inset(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = GAP;
                 kit::figures(ui, &f.volume(), 3, 60.0);
@@ -1425,6 +1425,42 @@ fn solve_heads(ui: &mut Ui, f: &Figures, asked: &str, phone: bool, out: &mut Vec
             _ => { crate::press::label_at(ui.painter(), pos2(ui.max_rect().left() + ends, ui.max_rect().center().y), egui::Align2::RIGHT_CENTER, if i == 2 { "Ao5" } else { "Ao12" }, 12.0, 600, ink3()); }
         }
     }));
+}
+
+/// The best of each measure and what it is now, a pill from the one up to the other: the shorter, the nearer one is to one's
+/// best. All of them on one scale, the fastest at the foot.
+fn gaps(ui: &mut Ui, f: &Figures, tall: f32) {
+    const GAP: f32 = 8.0;
+    /// The room of a time over a pill or under it, and of a name.
+    const WORDS: f32 = 26.0;
+    let (room, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), egui::Sense::hover());
+    let all: Vec<(&String, f64, Option<f64>)> = f.measures.iter().filter_map(|(name, best, now)| Some((name, (*best)?, *now))).collect();
+    if all.is_empty() { return }
+    let lo = all.iter().map(|x| x.1).fold(f64::MAX, f64::min);
+    let hi = all.iter().map(|x| x.2.unwrap_or(x.1).max(x.1)).fold(0.0, f64::max).max(lo * 1.05);
+    let w = (room.width() - GAP * (all.len() - 1) as f32) / all.len() as f32;
+    // A pill is round at both ends, even where the two times are one.
+    let round = (w * 0.34).min(15.0);
+    let (top, foot) = (room.top() + WORDS + 10.0 + round, room.bottom() - 2.0 * WORDS - 8.0 - round);
+    let y = |v: f64| foot - (foot - top) * ((v - lo) / (hi - lo)) as f32;
+    let p = ui.painter();
+    for (i, (name, best, now)) in all.into_iter().enumerate() {
+        let x = room.left() + (w + GAP) * i as f32;
+        let (track, middle) = (Rect::from_min_max(pos2(x, room.top()), pos2(x + w, room.bottom() - WORDS + 2.0)), x + w / 2.0);
+        crate::surface::fill(p, track, (w / 2.0).min(30.0), sunken());
+        let (up, down) = (y(now.unwrap_or(best).max(best)), y(best));
+        let arrives = kit::glide(ui.ctx(), egui::Id::unique(("gap", name)), down, Some(up), crate::spring::Spring::smooth);
+        crate::surface::fill(p, Rect::from_min_max(pos2(middle - round, arrives - round), pos2(middle + round, down + round)), round, fade(acc(), 0.32));
+        p.circle_filled(pos2(middle, down), round, acc());
+        if now.is_some() { p.circle_filled(pos2(middle, arrives), round * 0.42, acc()); }
+        let write = |y: f32, side: egui::Align2, s: String, size: f32, weight: u16, c: Color| {
+            let size = (size * (w - 6.0) / crate::press::width(ui, &s, size, weight).max(1.0)).min(size);
+            crate::press::label_at(p, pos2(middle, y), side, s, size, weight, c);
+        };
+        if let Some(now) = now { write(arrives - round - 5.0, egui::Align2::CENTER_BOTTOM, fmt_time(Some(now)), 14.0, 500, ink2()) }
+        write(down + round + 5.0, egui::Align2::CENTER_TOP, fmt_time(Some(best)), 17.0, 600, ink());
+        write(room.bottom(), egui::Align2::CENTER_BOTTOM, name.clone(), 13.0, 500, ink3());
+    }
 }
 
 /// The best of each measure beside what it is now, a line `row` tall each: three columns, the two of times ending under

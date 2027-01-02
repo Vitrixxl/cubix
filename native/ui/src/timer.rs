@@ -1601,20 +1601,17 @@ impl Page {
             ui.spacing_mut().item_spacing.y = 8.0;
             kit::label(ui, t("Phases"));
             let n = Self::phases(ctx);
-            let choices = [(t("One phase"), t("The whole solve, one time")), (tf("{0} phases", &[&2]), t("F2L, last layer")), (tf("{0} phases", &[&3]), t("Cross, F2L, last layer")), (tf("{0} phases", &[&4]), t("Cross, F2L, OLL, PLL"))];
-            if ctx.phone {
-                let items: Vec<(String, bool)> = (1..=4).map(|i| (i.to_string(), n == i)).collect();
-                if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Phases(i as u8 + 1)) }
-                kit::small(ui, &choices[n.clamp(1, 4) - 1].1);
-            } else {
-                for (i, (title, sub)) in choices.into_iter().enumerate() {
-                    if kit::option(ui, title, sub, n == i + 1) { out.push(Msg::Phases(i as u8 + 1)) }
-                }
-            }
-            ui.add_space(12.0);
-            kit::label(ui, t("Solve"));
-            if kit::option(ui, t("WCA inspection"), t("15 s, +2 after 15 s, DNF after 17 s, beeps at 8 and 12 s"), s.inspection) { out.push(Msg::Inspection) }
-            if kit::option(ui, t("Hide the time while solving"), t("The time shows once the solve is over"), s.hide_running) { out.push(Msg::HideRunning) }
+            let items: Vec<(String, bool)> = (1..=4).map(|i| (i.to_string(), n == i)).collect();
+            if let Some(i) = kit::segments_of(ui, &items, true) { out.push(Msg::Phases(i as u8 + 1)) }
+            ui.add_space(2.0);
+            crate::sketch::phases(ui, n);
+            ui.add_space(8.0);
+            use crate::sketch::{Choice, Sketch, choices};
+            let all = vec![
+                Choice { name: t("WCA inspection"), tip: t("15 s, +2 after 15 s, DNF after 17 s, beeps at 8 and 12 s"), on: s.inspection, sketch: Sketch::Inspection },
+                Choice { name: t("Hidden time"), tip: t("The time shows once the solve is over"), on: s.hide_running, sketch: Sketch::Time(!s.hide_running) },
+            ];
+            match choices(ui, 2, all) { Some(0) => out.push(Msg::Inspection), Some(_) => out.push(Msg::HideRunning), None => {} }
             ui.add_space(12.0);
             kit::label(ui, t("Hold before start"));
             let holds = [0u64, 150, 300, 550];
