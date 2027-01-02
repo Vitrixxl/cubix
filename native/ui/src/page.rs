@@ -41,6 +41,8 @@ pub struct View<'a, M> {
     /// What stands in the title's place, when the page has something better to say there.
     pub lead: Option<Piece<'a, M>>,
     pub tabs: Vec<(String, M, bool)>,
+    /// What a phone's page shows, one or the other, chosen on its title's line.
+    pub panes: Vec<(String, M, bool)>,
     /// What a phone's menu shows of each of them, asked for while it is open.
     pub faces: Option<Box<dyn FnOnce() -> Vec<crate::faces::Face> + 'a>>,
     pub tools: Vec<Piece<'a, M>>,
@@ -65,13 +67,14 @@ pub struct View<'a, M> {
 }
 
 impl<'a, M: 'a> View<'a, M> {
-    pub fn new(title: String, body: impl FnOnce(&mut Ui, &mut Vec<M>) + 'a) -> Self { Self { title, lead: None, tabs: vec![], faces: None, tools: vec![], body: Box::new(body), drawer: None, overlay: None, chrome: 1.0, more: None, solo: false, depth: 0, page: 0, say: None, block: Default::default() } }
+    pub fn new(title: String, body: impl FnOnce(&mut Ui, &mut Vec<M>) + 'a) -> Self { Self { title, lead: None, tabs: vec![], panes: vec![], faces: None, tools: vec![], body: Box::new(body), drawer: None, overlay: None, chrome: 1.0, more: None, solo: false, depth: 0, page: 0, say: None, block: Default::default() } }
 
     pub fn map<N: 'a>(self, f: impl Fn(M) -> N + Clone + 'a) -> View<'a, N> {
         View {
             title: self.title,
             lead: self.lead.map(|p| map_piece(p, f.clone())),
             tabs: self.tabs.into_iter().map(|(n, m, on)| (n, f(m), on)).collect(),
+            panes: self.panes.into_iter().map(|(n, m, on)| (n, f(m), on)).collect(),
             faces: self.faces,
             tools: self.tools.into_iter().map(|p| map_piece(p, f.clone())).collect(),
             body: map_piece(self.body, f.clone()),

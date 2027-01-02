@@ -375,17 +375,19 @@ impl Page {
         if self.open { self.open = false } else if ctx.phone && self.open_chat.is_some() && Self::tab(ctx) == Tab::People { self.open_chat = None } else { (self.naming, self.query, self.found) = (false, String::new(), None) }
     }
 
-    /// Whether the field is on the dock: a phone's, but where there are pages to choose from there.
+    /// Whether the field is on the dock: a phone's, but where its page is not the only one.
     fn docked(ctx: &Ctx) -> bool { ctx.phone && !coaching_shown(ctx) }
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let tab = Self::tab(ctx);
         let mut view = View::new(t("Social"), move |ui: &mut Ui, out: &mut Vec<Msg>| {
             if !ctx.store.signed_in() { return kit::middle(ui, "no-account", |ui| kit::empty(ui, t("Friends, groups and messages need an account"), t("Sign in from the profile to talk with other cubers, join groups and find a coach."))) }
-            match tab {
+            let mut show = |ui: &mut Ui| match tab {
                 Tab::People => self.people_view(ui, ctx, out),
                 Tab::Coaching => self.coaching_view(ui, ctx, out),
-            }
+            };
+            // On a phone the two are one page, its title staying.
+            if ctx.phone { swap::swap(ui, "social", tab == Tab::Coaching, Some(vec2(if tab == Tab::Coaching { 1.0 } else { -1.0 }, 0.0)), show) } else { show(ui) }
         });
         if ctx.store.signed_in() && tab == Tab::People && let Some(id) = self.open_chat.filter(|_| ctx.phone) {
             // A phone has a conversation in the whole page, a step deeper than the people; what is written is on its dock.
@@ -407,7 +409,10 @@ impl Page {
                 kit::place(ui, r.shrink2(vec2(0.0, 2.0)), Align::Min, |ui| message_field(ui, self.drafts.get(&id).cloned().unwrap_or_default(), Msg::Draft, Msg::Send, out));
             })) }
         } else {
-            if coaching_shown(ctx) { view.tabs = [(Tab::People, "Friends"), (Tab::Coaching, "Coaching")].into_iter().map(|(k, name)| (t(name), Msg::Tab(k), k == tab)).collect() }
+            if coaching_shown(ctx) {
+                let both = [(Tab::People, "Friends"), (Tab::Coaching, "Coaching")].into_iter().map(|(k, name)| (t(name), Msg::Tab(k), k == tab)).collect();
+                if ctx.phone { view.panes = both } else { view.tabs = both }
+            }
             if ctx.store.signed_in() && Self::docked(ctx) { view.tools.push(piece(move |ui: &mut Ui, out: &mut Vec<Msg>| self.seek(ui, out))) }
         }
         // The sheet a conversation was opened from goes away over it.

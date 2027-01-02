@@ -578,9 +578,73 @@ pub fn segments(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> { segmen
 /// Whether segments have room for their names, at the smallest they are written.
 pub fn segments_fit(ui: &Ui, items: &[(String, bool)], room: f32) -> bool { items.iter().map(|(name, _)| press::width(ui, name, 11.0, 600) + 14.0 + 2.0).sum::<f32>() + 6.0 <= room }
 
+/// Whether they have room for their names as large as they are written where nothing presses them.
+pub fn segments_ease(ui: &Ui, items: &[(String, bool)], room: f32) -> bool { items.iter().map(|(name, _)| press::width(ui, name, 14.0, 600) + 14.0 + 2.0).sum::<f32>() + 6.0 <= room }
+
+/// How wide segments are in `room`, as wide as their names.
+pub fn segments_width(ui: &Ui, items: &[(String, bool)], room: f32) -> f32 {
+    let names: f32 = items.iter().map(|(name, _)| press::width(ui, name, 14.0, 600)).sum();
+    (names + items.len() as f32 * 36.0 + 2.0 * items.len().saturating_sub(1) as f32 + 8.0).min(room)
+}
+
+/// What the chosen segment stands on: its place from the track's left and its width, a spring each, in a track that wide.
+#[derive(Clone, Copy)]
+struct Thumb {
+    left: crate::spring::Spring,
+    wide: crate::spring::Spring,
+    room: f32,
+    taken: Option<Taken>,
+}
+
+/// A finger on segments: where it came down, where it is, its speed; where the thumb was as it began to take it to a side.
+#[derive(Clone, Copy)]
+struct Taken {
+    from: egui::Pos2,
+    x: f32,
+    speed: f32,
+    along: Option<f32>,
+}
+
+impl Thumb {
+    /// Goes with the finger to a side, from where it is. Let go, answers which of `places` (left and width of each) it is
+    /// for: the one it is over, or a third of the way to.
+    fn follow(&mut self, ui: &Ui, places: &[(f32, f32)], chosen: usize, dt: f32) -> Option<usize> {
+        let mut t = self.taken?;
+        grips(ui.ctx());
+        let (down, finger, lost) = ui.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos(), i.events.iter().any(|e| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. }))));
+        if let Some(p) = finger.filter(|_| down) {
+            t.speed += ((p.x - t.x) / dt.max(0.001) - t.speed) * 0.5;
+            t.x = p.x;
+            let by = p - t.from;
+            if t.along.is_none() && by.length() > 8.0 {
+                // Up or down, it is the page's.
+                if by.y.abs() > by.x.abs() {
+                    self.taken = None;
+                    return None;
+                }
+                (t.from, t.along) = (p, Some(self.left.value));
+            }
+        }
+        self.taken = down.then_some(t);
+        let (at, last) = (t.along?, places.last()?.0);
+        let to = (at + t.x - t.from.x).clamp(0.0, last);
+        if down {
+            self.left.set(to);
+            // As wide as what it is between.
+            if let Some(w) = places.windows(2).find(|w| to <= w[1].0) { self.wide.to(egui::lerp(w[0].1..=w[1].1, (to - w[0].0) / (w[1].0 - w[0].0))) }
+            return None;
+        }
+        let near = to + (t.x - t.from.x) * 0.5;
+        let i = if lost { chosen } else { (0..places.len()).min_by(|a, b| (places[*a].0 - near).abs().total_cmp(&(places[*b].0 - near).abs()))? };
+        self.left.fling(places[i].0, t.speed.clamp(-2000.0, 2000.0));
+        self.wide.to(places[i].1);
+        (i != chosen).then_some(i)
+    }
+}
+
 /// Segments sharing the width they are given (`fill`), or as wide as their names, closer and smaller where there is no
-/// room for that. The chosen one stands on a thumb
-/// that slides to the next one chosen; the pointer over another only lightens its name.
+/// room for that. The chosen one stands on a thumb that slides to the next one chosen, or goes there under a finger; the
+/// pointer over another only lightens its name.
 pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<usize> {
     // The track's room around its segments is part of its height: 44 on a phone, 40 on the desktop.
     let h = if phone() { 36.0 } else { 32.0 };
@@ -611,46 +675,39 @@ pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<
         x += w + gap;
         r
     }).collect();
-    let painter = ui.painter();
-    crate::shape::pebble(painter, track_rect, track());
+    crate::shape::pebble(ui.painter(), track_rect, track());
     let id = ui.make_persistent_id(("segments", items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>()));
+    let answers: Vec<Response> = rects.iter().enumerate().map(|(i, r)| ui.interact(*r, id.with(i), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand)).collect();
+    let (mut pressed, mut under) = (answers.iter().position(Response::clicked), Rect::NOTHING);
     if let Some(chosen) = items.iter().position(|i| i.1) {
-        // Where the thumb is, from the track's left: a spring each for its place and width, set at once when the
-        // track itself changes width (a window resized), so that only a new choice moves it.
-        let (left, w) = (rects[chosen].left() - inner.left(), rects[chosen].width());
-        let dt = ui.input(|i| i.stable_dt).min(1.0 / 20.0);
-        let (at, wide, moving) = ui.data_mut(|d| {
-            let s = d.get_temp_mut_or_insert_with(id, || (crate::spring::Spring::smooth(left), crate::spring::Spring::smooth(w), inner.width()));
-            if s.2 != inner.width() {
-                s.0.set(left);
-                s.1.set(w);
-                s.2 = inner.width();
-            }
-            s.0.to(left);
-            s.1.to(w);
-            let moving = s.0.step(dt) | s.1.step(dt);
-            (s.0.value, s.1.value, moving)
-        });
-        if moving { ui.ctx().request_repaint() }
-        let thumb = Rect::from_min_size(egui::pos2(inner.left() + at, inner.top()), vec2(wide, h));
+        // Where the thumb is, set at once when the track itself changes width (a window resized), so that only a new choice
+        // moves it.
+        let places: Vec<(f32, f32)> = rects.iter().map(|r| (r.left() - inner.left(), r.width())).collect();
+        let (left, wide) = places[chosen];
+        let (dt, came) = ui.input(|i| (i.stable_dt.min(1.0 / 20.0), i.pointer.press_origin().filter(|_| i.pointer.primary_pressed())));
+        let new = Thumb { left: crate::spring::Spring::smooth(left), wide: crate::spring::Spring::smooth(wide), room: inner.width(), taken: None };
+        let mut thumb = ui.data(|d| d.get_temp::<Thumb>(id)).filter(|t| t.room == inner.width()).unwrap_or(new);
+        thumb.left.to(left);
+        thumb.wide.to(wide);
+        if let Some(from) = came.filter(|_| touched(ui) && answers.iter().any(Response::is_pointer_button_down_on)) { thumb.taken = Some(Taken { from, x: from.x, speed: 0.0, along: None }) }
+        pressed = pressed.or(thumb.follow(ui, &places, chosen, dt));
+        if thumb.left.step(dt) | thumb.wide.step(dt) { ui.ctx().request_repaint() }
+        ui.data_mut(|d| d.insert_temp(id, thumb));
+        under = Rect::from_min_size(egui::pos2(inner.left() + thumb.left.value, inner.top()), vec2(thumb.wide.value, h));
         let corner = h / 2.0;
-        painter.add(egui::epaint::Shadow { offset: [0, 1], blur: 2, spread: 0, color: fade(shade(), 0.2).into() }.as_shape(thumb, crate::surface::radius(corner)));
-        crate::surface::fill(painter, thumb, corner, raised());
+        ui.painter().add(egui::epaint::Shadow { offset: [0, 1], blur: 2, spread: 0, color: fade(shade(), 0.2).into() }.as_shape(under, crate::surface::radius(corner)));
+        crate::surface::fill(ui.painter(), under, corner, raised());
     }
-    let mut pressed = None;
-    for (i, ((name, on), r)) in items.iter().zip(&rects).enumerate() {
-        let response = ui.interact(*r, id.with(i), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    for (((name, _), r), response) in items.iter().zip(&rects).zip(answers) {
         let (over, _) = crate::press::springs(ui, response.id, response.hovered() && !crate::system::android(), false);
         // Its name thickens as the thumb comes, and thins as it leaves.
-        let on = *on as u8 as f32;
-        let k = glide(ui.ctx(), response.id.with("on"), on, Some(on), crate::spring::Spring::quick).clamp(0.0, 1.0);
+        let k = (under.intersect(*r).width() / r.width()).clamp(0.0, 1.0);
         let colour = mix(ink3(), ink(), k.max(over * 0.7));
         for (weight, share) in [(500, 1.0 - k), (600, k)] {
             if share < 0.01 { continue }
             let g = words::laid(ui.ctx(), name, size, weight, Fit::Line);
             words::paint(ui.painter(), r.center() - g.size() / 2.0, g, fade(colour, share));
         }
-        if response.clicked() { pressed = Some(i) }
     }
     pressed
 }

@@ -187,6 +187,8 @@ fn lay(window: Rect, phone: bool, bottom: f32, start: bool, row: bool) -> Lay {
 
 /// How large a phone's page says its title.
 const TITLE: f32 = 34.0;
+/// How far from it, at the least, what its page shows is chosen.
+const BESIDE: f32 = 16.0;
 
 /// A page's title, what it says under it, wrapped in `width`: laid out, so that the page knows where to begin.
 fn words(ui: &Ui, title: &str, say: Option<&str>, width: f32, size: f32, a: f32) -> Vec<std::sync::Arc<egui::Galley>> {
@@ -204,7 +206,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     fill(ui.painter(), window, 0.0, ground());
     SHEET.set(false);
     crate::lifted::want(view.drawer.as_ref().filter(|_| phone && motion.drawer > 0.002).and_then(|d| d.from));
-    let View { title, lead, tabs, faces, tools, body, drawer, overlay, more: about, solo, say, block, .. } = view;
+    let View { title, lead, tabs, panes, faces, tools, body, drawer, overlay, more: about, solo, say, block, .. } = view;
     let e = motion.enter.clamp(0.0, 1.0);
     turn.dock(phone && !solo);
     let mut pen = turn.frame(ui, window, e);
@@ -243,6 +245,10 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         }
     } else if phone {
         let (top, bottom) = bars(ui);
+        // What the page shows, one or the other, is chosen beside its title, or under it where that leaves no room.
+        let beside = window.width() - 40.0 - crate::press::width(ui, &next, TITLE, 600) - BESIDE;
+        let named: Vec<(String, bool)> = panes.iter().map(|t| (t.0.clone(), t.2)).collect();
+        let eased = kit::segments_ease(ui, &named, beside);
         let l = lay(window, true, bottom, block.start, !tools.is_empty() || !tabs.is_empty());
         pen.stands(stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh()));
         pen.end(Part::Ground);
@@ -250,7 +256,19 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         let page = Rect::from_min_max(window.min + vec2(20.0, top), pos2(window.right() - 20.0, l.floor));
         let said = words(ui, if lead.is_some() { "" } else { &title }, say.as_deref(), page.width(), TITLE, told);
         let head = if lead.is_some() { 54.0 } else if said.is_empty() { 0.0 } else { said.iter().map(|g| g.size().y + 4.0).sum::<f32>() + 16.0 };
-        show(ui, Rect::from_min_max(page.min + vec2(0.0, head), page.max), out);
+        let low = if panes.is_empty() || eased { 0.0 } else { 44.0 + 16.0 };
+        show(ui, Rect::from_min_max(page.min + vec2(0.0, head + low), page.max), out);
+        // They go and come with what they choose.
+        if !panes.is_empty() {
+            let wide = if eased { kit::segments_width(ui, &named, beside) } else { page.width() };
+            let middle = page.top() + if eased { said.first().map_or(44.0, |g| g.size().y) / 2.0 } else { head + 22.0 };
+            let at = Rect::from_min_max(pos2(page.right() - wide, middle - 22.0), pos2(page.right(), middle + 22.0));
+            let pressed = area(ui, at, at.expand(4.0), |ui| {
+                ui.multiply_opacity(a);
+                kit::segments_of(ui, &named, !eased)
+            });
+            if let Some(i) = pressed.filter(|_| a > 0.5) { out.push(panes[i].1.clone()) }
+        }
         pen.end(Part::Body);
         // The row stays with the section's pages, and goes with another section's.
         let stays = turn.reach() == Reach::Body;
@@ -499,19 +517,15 @@ fn phone_row<M: Clone>(ui: &mut Ui, row: Rect, tabs: Vec<(String, M, bool)>, too
     room.max.x -= rest.len() as f32 * (44.0 + 8.0);
     let mut rest = Some(rest);
     line(ui, Rect::from_min_max(pos2(room.right() + 8.0, row.top()), row.max), &mut |ui| for tool in rest.take().into_iter().flatten() { tool(ui, out) });
-    // A list of pages is a tool as the others: what it says changes with the page. The thumb of a few slides by itself.
+    // A list of pages is a tool as the others: what it says changes with the page.
     let mut pages_list = None;
-    if tabs.len() > 2 {
+    if !tabs.is_empty() {
         let current = tabs.iter().find(|t| t.2).map(|t| t.0.clone()).unwrap_or_default();
         let bits = vec![Bit::Text(current, 14.0, 600, fade(ink(), a)), Bit::Fill, Bit::Icon(icon::CHEVRON_UP, 15.0, fade(ink3(), a))];
         if press(Look::Soft, bits).padding(16.0, 0.0).id("pages").show_at(ui, room).clicked() { out.push(on_menu(if menu == Menu::Pages { Menu::Closed } else { Menu::Pages })) }
         if menu == Menu::Pages { pages_list = Some(tabs) }
-        pen.end(Part::Tools);
-    } else {
-        pen.end(Part::Tools);
-        let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
-        if !tabs.is_empty() && let Some(i) = area(ui, room, clip, |ui| kit::segments_of(ui, &names, true)) { out.push(tabs[i].1.clone()) }
     }
+    pen.end(Part::Tools);
     pages_list
 }
 

@@ -1652,7 +1652,7 @@ impl Page {
             return view;
         }
         let wide = Self::wide(ctx);
-        view.block = if wide && kind == Kind::Modules && !editing && !setting_up { Block::default() } else { Block { start: true, ..Block::tall(if wide && (setting_up || editing || kind != Kind::Daily || routine::chosen(&ctx.store).is_empty()) { Self::sum_rest(ctx) } else if !setting_up && !editing && (kind == Kind::Review || ctx.phone && matches!(kind, Kind::Cases | Kind::Recognition)) { Self::review_rest(ctx) } else if !setting_up && !editing && ctx.phone && kind == Kind::Modules { Self::CHOSEN } else { 0.0 }) } };
+        view.block = if wide && kind == Kind::Modules && !editing && !setting_up { Block::default() } else { Block { start: true, ..Block::tall(if wide && (setting_up || editing || kind != Kind::Daily || routine::chosen(&ctx.store).is_empty()) { Self::sum_rest(ctx) } else if !setting_up && !editing && (kind == Kind::Review || ctx.phone && matches!(kind, Kind::Cases | Kind::Recognition)) { Self::review_rest(ctx) } else { 0.0 }) } };
         // The setup before the training there is not yet, a step after the other; opened again, it is a page of it. So are a
         // training edited, then a module made for it.
         view.depth = if setting_up {
@@ -1680,6 +1680,7 @@ impl Page {
             }
         }
         if !setting_up && !editing {
+            if ctx.phone && kind == Kind::Modules { view.panes = [("Modules", "modules"), ("Trainings", "trainings")].into_iter().map(|(name, tab)| (t(name), Msg::Set("custom.tab", tab.into()), Self::trains(ctx) == (tab == "trainings"))).collect() }
             view.tabs = vec![(t("Daily"), Msg::Kind(Kind::Daily), kind == Kind::Daily), (t("Custom"), Msg::Kind(Kind::Modules), kind == Kind::Modules), (Self::called(ctx, Kind::Cases), Msg::Kind(Kind::Cases), kind == Kind::Cases), (t("Steps"), Msg::Kind(Kind::Steps), kind == Kind::Steps), (t("Recognition"), Msg::Kind(Kind::Recognition), kind == Kind::Recognition), (if due > 0 { format!("{} · {due}", t("Review")) } else { t("Review") }, Msg::Kind(Kind::Review), kind == Kind::Review), (Self::called(ctx, Kind::Blind), Msg::Kind(Kind::Blind), kind == Kind::Blind)];
             view.faces = Some(Box::new(move || {
                 let store = &ctx.store;

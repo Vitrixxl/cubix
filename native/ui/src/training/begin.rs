@@ -85,24 +85,20 @@ impl Page {
         });
     }
 
-    /// How much higher a phone's dock is for what its own page of trainings is about (`custom`).
-    pub(super) const CHOSEN: f32 = 44.0 + 12.0;
+    /// Whether a phone's page of what one makes has the trainings, not the modules they are made of.
+    pub(super) fn trains(ctx: &Ctx) -> bool { ctx.store.settings.pref("custom.tab") == Some("trainings") }
 
-    /// What one makes on a phone: modules, or trainings of several of them, as the dock has it, which makes another.
+    /// What one makes on a phone: modules, or trainings of several of them, as chosen by its title; the dock makes another.
     pub(super) fn custom(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let room = kit::rest(ui);
-        let whole = ctx.store.settings.pref("custom.tab") == Some("trainings");
-        let over = Rect::from_min_max(room.min, room.max - vec2(0.0, Self::CHOSEN + block::float()));
+        let whole = Self::trains(ctx);
+        let over = Rect::from_min_max(room.min, room.max - vec2(0.0, block::float()));
         kit::place(ui, over, Align::Min, |ui| crate::swap::swap(ui, "custom", whole, Some(vec2(if whole { 1.0 } else { -1.0 }, 0.0)), |ui| {
             if whole && ctx.store.settings.trainings.is_empty() { return Self::none_yet(ui) }
             kit::scroll(ui, if whole { "trainings" } else { "modules" }, |ui| {
                 kit::column(ui, 28.0, |ui| if whole { Self::trainings_cards(ui, ctx, out) } else { Self::modules_tiles(ui, ctx, out) });
                 ui.add_space(8.0);
             })
-        }));
-        let line = Rect::from_min_max(pos2(room.left(), room.bottom() - 44.0), room.max);
-        block::over(line.center().y, || crate::shell::area(ui, line, line.expand(4.0), |ui| {
-            if let Some(i) = kit::segments_of(ui, &[(t("Modules"), !whole), (t("Trainings"), whole)], true) { out.push(Msg::Set("custom.tab", ["modules", "trainings"][i].into())) }
         }));
         block::start(ui, |ui| {
             let (name, m) = if whole { (t("Create a training"), Msg::TrainingEdit(None)) } else { (t("Create a module"), Msg::ModuleEdit(None)) };

@@ -1955,6 +1955,29 @@ mod tests {
         }
     }
 
+    /// On a phone a finger takes the thumb of what a page shows to the other side, and the page stays; brought back, or going
+    /// up, it changes nothing.
+    #[test]
+    fn a_finger_takes_the_thumb_along_and_not_the_page() {
+        for (by, goes) in [(vec2(60.0, 0.0), true), (vec2(14.0, 0.0), false), (vec2(0.0, 90.0), false)] {
+            let mut w = Window::new(Section::Training, vec2(420.0, 800.0));
+            // Its first choices are made.
+            w.app.ctx.store.settings.set_pref("training.plan.333", String::new());
+            let _ = w.app.update(Message::Training(training::Msg::Kind(training::Kind::Modules)));
+            for _ in 0..80 { w.frame([]) }
+            let (from, tab) = (pos2(240.0, 34.0), |w: &Window| w.app.ctx.store.settings.pref("custom.tab").map(str::to_string));
+            w.touch_at(from, true);
+            for i in 1..=8 {
+                let pos = from + by * (i as f32 / 8.0);
+                w.frame([Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase: egui::TouchPhase::Move, pos, force: None }, Event::PointerMoved(pos)])
+            }
+            assert!(tab(&w).is_none(), "before it is let go");
+            w.touch_at(from + by, false);
+            for _ in 0..60 { w.frame([]) }
+            assert!(w.app.section == Section::Training && tab(&w).as_deref() == goes.then_some("trainings"), "by {by:?}: {:?}", tab(&w));
+        }
+    }
+
     /// A phone that stalls hears of a finger only once it is gone: it has turned the page, and started no time.
     #[test]
     fn a_page_is_flung_between_two_frames() {
