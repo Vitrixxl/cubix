@@ -36,6 +36,10 @@ fn compile(wasm: &[u8]) -> Result<Vec<u8>, String> {
     pool.install(|| crate::compile(wasm)).map_err(|e| format!("{e:?}"))
 }
 
+/// Whether nothing is to be fetched for `build`: it is here, or one is on its way. One that came before it, and may run
+/// now, does not stand for it.
+fn busy(here: Option<(u64, u8)>, build: u64) -> bool { here.is_some_and(|(b, percent)| percent < 100 || b >= build) }
+
 #[derive(Clone)]
 pub struct Updates(Arc<Inner>);
 
@@ -119,7 +123,7 @@ impl qbix_ui::system::Updates for Updates {
         let offer = Offer { build: offer.build, ..offer };
         {
             let mut here = self.lock();
-            if here.is_some() { return true }
+            if busy(*here, offer.build) { return true }
             *here = Some((offer.build, 0));
         }
         let (own, server) = (self.clone(), server.to_string());
@@ -169,6 +173,14 @@ mod tests {
         assert_eq!(u.kept(), [8], "the others go");
         assert_eq!(u.next(8), None);
         assert!(u.kept().is_empty());
+    }
+
+    /// The app is left open through two builds: the second one is fetched as the first was.
+    #[test]
+    fn a_build_that_came_does_not_keep_the_next_one_away() {
+        assert!(!busy(None, 8) && busy(Some((8, 0)), 8) && busy(Some((8, 100)), 8));
+        assert!(!busy(Some((8, 100)), 9));
+        assert!(busy(Some((8, 99)), 9), "one at a time");
     }
 
     #[test]
