@@ -193,6 +193,8 @@ pub struct App {
     settled: bool,
     /// Where a finger that had taken one page to its end goes on from.
     grip: Option<f32>,
+    /// Where it was in the last moments, and when.
+    track: Vec<(f64, f32)>,
     /// The field written in, and whether a phone's keyboard would be over it.
     written: Option<(egui::Id, bool)>,
     /// When the app went out of sight, until it is back; when it was last said to be used (`used`).
@@ -295,9 +297,8 @@ struct Swipe {
     from: Section,
     to: Section,
     way: f32,
-    /// Where the finger would be with the page left in its place, and the speed it last had.
+    /// Where the finger would be with the page left in its place.
     from_x: f32,
-    speed: f32,
     /// The finger has it; let go too soon, it comes back.
     held: bool,
     back: bool,
@@ -365,6 +366,7 @@ impl App {
             left: None,
             swipe: None,
             grip: None,
+            track: vec![],
             settled: false,
             written: None,
             used: 0,
@@ -539,12 +541,19 @@ impl App {
         const ASIDE: f32 = 0.16;
         /// What a finger goes before it is known where to, and the speed of one that flings, in points a second.
         const SLOP: f32 = 10.0;
-        const FLUNG: f32 = 320.0;
-        let (down, from, at, speed, taken) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.latest_pos(), i.pointer.velocity().x, i.events.iter().any(|e| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. }))));
+        const FLUNG: f32 = 200.0;
+        let (down, from, at, time, taken) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.latest_pos(), i.time, i.events.iter().any(|e| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. }))));
         let wide = window.width();
         if !down { (self.settled, self.grip) = (false, None) }
         let by = self.grip.map(|x| egui::pos2(x, 0.0)).or(from).zip(at).map_or(Vec2::ZERO, |(a, b)| egui::vec2(b.x - a.x, if self.grip.is_some() { 0.0 } else { b.y - a.y }));
-        let x = at.map_or(0.0, |p| p.x);
+        // Lifted, it is nowhere: it was there last.
+        let x = at.map(|p| p.x).or(self.track.last().map(|t| t.1)).unwrap_or(0.0);
+        // How fast it goes: by where it was a moment ago, whether or not it moved in the last frame, as it does not in the
+        // one that lifts it.
+        if !down && self.swipe.is_none_or(|s| !s.held) { self.track.clear() } else { self.track.push((time, x)) }
+        let old = self.track.iter().rposition(|t| time - t.0 > 0.1).unwrap_or(0);
+        self.track.drain(..old);
+        let speed = self.track.first().filter(|t| time - t.0 > 0.004).map_or(0.0, |t| (x - t.1) / (time - t.0) as f32);
         // From a side it is the system's own gesture, which goes back or puts the keyboard away.
         let aside = self.grip.is_none() && from.is_none_or(|p| p.x < window.left() + wide * ASIDE || p.x > window.right() - wide * ASIDE);
         // Whether this press goes to a side, once it is known.
@@ -556,7 +565,7 @@ impl App {
             if s.held {
                 let now = (s.from_x - x) * s.way / wide;
                 if taken || !down {
-                    let flung = -s.speed * s.way;
+                    let flung = -speed * s.way;
                     let on = !taken && if flung.abs() > FLUNG { flung > 0.0 } else { far > 0.5 };
                     (s.held, s.back) = (false, !on);
                     self.enter = Spring::with(far, 150.0, 1.0);
@@ -568,7 +577,6 @@ impl App {
                     if now < 0.0 { self.back_to(s.from) } else { self.enter.set(1.0) }
                     return ui.ctx().request_repaint();
                 } else {
-                    s.speed = speed;
                     self.enter.set(now.clamp(0.0, 0.9999));
                 }
                 self.swipe = Some(s);
@@ -576,7 +584,7 @@ impl App {
                 // Taken again where it is.
                 self.settled = true;
                 self.enter.set(far.clamp(0.0, 0.9999));
-                self.swipe = Some(Swipe { held: true, back: false, from_x: x + far * wide * s.way, speed, ..s });
+                self.swipe = Some(Swipe { held: true, back: false, from_x: x + far * wide * s.way, ..s });
             } else if s.back && far <= 0.002 {
                 // All of the page left is seen again: it is there.
                 self.swipe = None;
@@ -601,7 +609,7 @@ impl App {
         self.timer.let_go();
         // What one writes in stays with the page left.
         ui.ctx().memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
-        self.swipe = Some(Swipe { from: self.section, to: next, way: way as f32, from_x: x, held: true, back: false, speed });
+        self.swipe = Some(Swipe { from: self.section, to: next, way: way as f32, from_x: x, held: true, back: false });
         self.queue.push_back(Message::Go(next));
         ui.ctx().request_repaint();
     }
@@ -1906,6 +1914,26 @@ mod tests {
             w.touch_at(pos2(to, 300.0), false);
             for _ in 0..10 { w.frame([]) }
             assert_eq!(w.app.section != Section::Algs, goes, "from {from} to {to}");
+        }
+    }
+
+    /// A page flung goes on, either way, however little it had come; one that stood still goes back.
+    #[test]
+    fn a_page_flung_goes_on_and_one_held_still_does_not() {
+        for (to, still, goes) in [(220.0, false, Some(Section::Challenges)), (380.0, false, Some(Section::Training)), (220.0, true, None)] {
+            let mut w = Window::new(Section::Algs, vec2(600.0, 800.0));
+            for _ in 0..80 { w.frame([]) }
+            w.touch_at(pos2(300.0, 300.0), true);
+            for i in 1..=6 {
+                let pos = pos2(300.0 + (to - 300.0) * i as f32 / 6.0, 300.0);
+                w.frame([Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase: egui::TouchPhase::Move, pos, force: None }, Event::PointerMoved(pos)]);
+                // A frame can come before the finger's next move.
+                w.frame([]);
+            }
+            if still { for _ in 0..25 { w.frame([]) } }
+            w.touch_at(pos2(to, 300.0), false);
+            for _ in 0..80 { w.frame([]) }
+            assert!(w.app.section == goes.unwrap_or(Section::Algs), "to {to}, still: {still}");
         }
     }
 
