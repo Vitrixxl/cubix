@@ -76,7 +76,7 @@ pub fn phases(ui: &mut Ui, n: usize) {
 }
 
 /// A cube of edge `r` seen from a corner: its three sides, each a shade.
-fn cube(p: &Painter, at: Pos2, r: f32, c: Color) {
+pub fn cube(p: &Painter, at: Pos2, r: f32, c: Color) {
     let (x, y) = (r * 0.866, r * 0.5);
     for (side, shade) in [([(0.0, -r), (x, -y), (0.0, 0.0), (-x, -y)], 1.0), ([(-x, -y), (0.0, 0.0), (0.0, r), (-x, y)], 0.65), ([(x, -y), (0.0, 0.0), (0.0, r), (x, y)], 0.4)] {
         // A little apart from each other.
@@ -85,16 +85,27 @@ fn cube(p: &Painter, at: Pos2, r: f32, c: Color) {
     }
 }
 
+/// A cube behind a blindfold, in `s` of height.
+pub fn blind(p: &Painter, at: Pos2, s: f32, c: Color) {
+    cube(p, at, s * 0.56, fade(c, 0.5));
+    crate::surface::fill(p, Rect::from_center_size(at, vec2(s * 1.44, s * 0.34)), 5.0, c);
+}
+
+/// A face of nine of `side`, a case's stickers lit.
+pub fn face(p: &Painter, at: Pos2, side: f32, c: Color) { lit(p, at, side, &[1, 3, 4, 8], c) }
+
+/// One with those of `on` lit.
+pub fn lit(p: &Painter, at: Pos2, side: f32, on: &[usize], c: Color) {
+    let cell = side / 3.0;
+    for i in 0..9 { crate::surface::fill(p, Rect::from_center_size(at + vec2(((i % 3) as f32 - 1.0) * cell, ((i / 3) as f32 - 1.0) * cell), vec2(cell - 2.0, cell - 2.0)), (cell * 0.24).max(2.5), if on.contains(&i) { c } else { fade(c, 0.3) }) }
+}
+
 fn draw(p: &Painter, at: Pos2, what: Sketch, c: Color) {
     let quiet = fade(c, 0.45);
     let boxed = |r: Rect, round: f32, c: Color| crate::surface::fill(p, r, round, c);
     let around = |x: f32, y: f32, w: f32, h: f32| Rect::from_center_size(at + vec2(x, y), vec2(w, h));
     let write = |x: f32, y: f32, s: &str, size: f32, c: Color| { label_at(p, at + vec2(x, y), Align2::CENTER_CENTER, s, size, 600, c); };
-    // A face of nine, its middle line turned to one side when asked.
-    let face = |x: f32, y: f32, side: f32, c: Color| {
-        let cell = side / 3.0;
-        for i in 0..9 { boxed(Rect::from_center_size(at + vec2(x + ((i % 3) as f32 - 1.0) * cell, y + ((i / 3) as f32 - 1.0) * cell), vec2(cell - 2.0, cell - 2.0)), 2.5, if [1, 3, 4, 8].contains(&i) { c } else { fade(c, 0.35) }) }
-    };
+    let face = |x: f32, y: f32, side: f32, c: Color| face(p, at + vec2(x, y), side, c);
     let lines = |x: f32, y: f32| for (i, w) in [(0, 34.0), (1, 24.0)] { boxed(Rect::from_min_size(at + vec2(x - 17.0, y - 7.0 + 9.0 * i as f32), vec2(w, 4.0)), 2.0, c) };
     let arrow = |x: f32, y: f32| kit::icon_at(p, at + vec2(x, y), crate::icon::CHEVRON_RIGHT, 16.0, quiet);
     match what {

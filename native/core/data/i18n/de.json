@@ -814,5 +814,14 @@
  "Work on your {0} slowest cases": "Die {0} langsamsten Fälle üben",
  "Hidden time": "Zeit verborgen",
  "On the screen": "Auf dem Bildschirm",
- "Solve cases": "Fälle lösen"
+ "Solve cases": "Fälle lösen",
+ "A tournament": "Ein Turnier",
+ "A username begins with what you type.": "Ein Benutzername beginnt mit dem, was du eingibst.",
+ "Remove this friend": "Diesen Freund entfernen",
+ "The group": "Die Gruppe",
+ "You are no longer friends": "Ihr seid keine Freunde mehr",
+ "{0}: {1}": "{0}: {1}",
+ "Close Qbix and open it again to get the new version": "Schließe Qbix und öffne es wieder, um die neue Version zu bekommen",
+ "Custom": "Eigenes",
+ "Trainings": "Trainings"
 }

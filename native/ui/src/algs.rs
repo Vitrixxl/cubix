@@ -4,6 +4,7 @@
 use crate::block::{self, Block};
 use crate::ctx::{Ctx, Memo};
 use crate::diagram::{self, Control, Player, Turned};
+use crate::faces::Face;
 use crate::icon;
 use crate::kit::{self, tx, tx1};
 use crate::lifted::{self, painted};
@@ -828,6 +829,8 @@ impl Page {
                 let name = if n > 0 && !ctx.phone && m.steps.len() < 7 { format!("{} {l}/{n}", t(&s.title)) } else if done { format!("{} ✓", t(&s.title)) } else { t(&s.title) };
                 (name, Msg::Step(i), i == step_i)
             }).collect();
+            let of = puzzle.clone();
+            view.faces = Some(Box::new(move || m.steps.iter().zip(learned.iter()).map(|(s, &(l, n))| if n > 0 { Face::Share(l, n, None) } else { Face::Lesson(ctx.store.settings.pref(&format!("course.{of}.{}", s.title)) == Some("1")) }).collect()));
         }
         // Cubes lie on the ground, and their colours are the only ones there: the page's own is for what is learned, and for
         // a phone's dock, the same under every page.

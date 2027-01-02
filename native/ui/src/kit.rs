@@ -44,11 +44,6 @@ pub fn row<R>(ui: &mut Ui, spacing: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     }).inner
 }
 
-/// A pill of colour around a short text.
-pub fn chip(ui: &mut Ui, s: impl AsRef<str>, fg: Color, bg: Color) -> Response {
-    Frame::new().fill(bg.into()).corner_radius(11).inner_margin(Margin::symmetric(9, 2)).show(ui, |ui| tx1(ui, s, 12.5, 700, fg)).response
-}
-
 /// How round a card is, whatever it holds.
 pub const CARD: u8 = 32;
 
@@ -85,9 +80,10 @@ pub struct Line<'a> {
     value: Option<String>,
     right: Option<Lead<'a>>,
     on: bool,
+    arrow: bool,
 }
 
-pub fn line<'a>(title: impl Into<String>) -> Line<'a> { Line { lead: None, title: title.into(), weight: 500, sub: None, value: None, right: None, on: false } }
+pub fn line<'a>(title: impl Into<String>) -> Line<'a> { Line { lead: None, title: title.into(), weight: 500, sub: None, value: None, right: None, on: false, arrow: true } }
 
 /// A line whose title is an algorithm.
 pub fn alg_line<'a>(alg: impl Into<String>) -> Line<'a> { Line { weight: 600, ..line(alg) } }
@@ -115,13 +111,19 @@ impl<'a> Line<'a> {
         self
     }
 
+    /// One of many that are pressed: without the arrow that would say so of each, what it says on one line.
+    pub fn plain(mut self) -> Self {
+        (self.on, self.arrow) = (true, false);
+        self
+    }
+
     /// Draws the line, a card of its own; true if it was pressed.
     pub fn show(self, ui: &mut Ui) -> bool {
         // A line is at least 50 tall: one line of text gets more room around it than two.
         let pad = if self.sub.is_some() || self.lead.is_some() { 10.0 } else { 15.0 };
         let card = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 0.0));
         // Words keep clear of its round ends; a face or a button fits in them.
-        let ends = [self.lead.is_some(), self.right.is_some() && !self.on].map(|round| if round { 12.0 } else { 18.0 });
+        let ends = [self.lead.is_some(), self.right.is_some() && !(self.on && self.arrow)].map(|round| if round { 12.0 } else { 18.0 });
         let width = card.width() - ends[0] - ends[1];
         let top = card.top();
         let id = ui.next_auto_id();
@@ -130,7 +132,8 @@ impl<'a> Line<'a> {
         // right leave, and each is centred down the row.
         let keys = [id.with("lead"), id.with("words"), id.with("right")];
         let [lead_s, words_s, right_s] = keys.map(|k| remembered(ui, k, None));
-        let has_right = self.on || self.right.is_some() || self.value.is_some();
+        let (arrow, plain) = (self.on && self.arrow, self.on && !self.arrow);
+        let has_right = arrow || self.right.is_some() || self.value.is_some();
         let row_h = lead_s.y.max(words_s.y).max(right_s.y);
         // Out of sight, a line only keeps its place: as high as it was or, not seen yet, as the last of its kind.
         let kind = egui::Id::unique("line-height").with((self.lead.is_some(), self.sub.is_some()));
@@ -171,7 +174,7 @@ impl<'a> Line<'a> {
                             r(ui)
                         });
                     }
-                    if self.on { icon_label(ui, icon::CHEVRON_RIGHT, 14.0, ink3()); }
+                    if arrow { icon_label(ui, icon::CHEVRON_RIGHT, 14.0, ink3()); }
                 })
             });
             remembered(ui, keys[2], Some(used));
@@ -181,7 +184,7 @@ impl<'a> Line<'a> {
         let (_, used) = place(ui, Rect::from_min_size(egui::pos2(x, cy - words_s.y / 2.0), vec2(words, words_s.y.max(1.0))), Align::Min, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             tx(ui, self.title, 15.0, self.weight, ink());
-            if let Some(s) = self.sub { tx(ui, s, 13.0, 400, ink3()); }
+            if let Some(s) = self.sub { if plain { tx1(ui, s, 13.0, 400, ink3()); } else { tx(ui, s, 13.0, 400, ink3()); } }
         });
         remembered(ui, keys[1], Some(vec2(words, used.y)));
         // The first of its kind tells the ones after it how tall they are: those out of sight are not laid out even once.
@@ -425,6 +428,13 @@ pub fn at_work(ui: &Ui, g: char, label: impl Into<String>) -> press::Press {
 /// A line of text to type in, in the app's style.
 pub fn field(ui: &mut Ui, placeholder: &str, value: &mut String) -> Response { field_of(ui, placeholder, value, 15.0, Margin::symmetric(12, 10)) }
 
+/// A field that an icon says the use of.
+pub fn icon_field(ui: &mut Ui, g: char, placeholder: &str, value: &mut String) -> Response {
+    let r = field_of(ui, placeholder, value, 15.0, Margin { left: 40, right: 12, top: 10, bottom: 10 });
+    icon_at(ui.painter(), egui::pos2(r.rect.left() - 20.0, r.rect.center().y), g, 16.0, if lies_on_block() { ink2() } else { ink3() });
+    r
+}
+
 /// A field in large type, for a time typed.
 pub fn big_field(ui: &mut Ui, placeholder: &str, value: &mut String, size: f32) -> Response { field_of(ui, placeholder, value, size, Margin::symmetric(16, 14)) }
 
@@ -543,12 +553,23 @@ pub fn empty(ui: &mut Ui, title: impl AsRef<str>, sub: impl Into<String>) {
 }
 
 /// A round avatar: a name's initials, in one of seven hues chosen by the name.
-pub fn avatar(ui: &mut Ui, name: &str, size: f32) -> Response {
+pub fn avatar(ui: &mut Ui, name: &str, size: f32) -> Response { disc(ui, size, Color::TRANSPARENT, |p, r| seal(p, r, size / 2.0, name)) }
+
+/// Those initials drawn in `r`, its corners `round`: a person's are a disc.
+pub fn seal(p: &egui::Painter, r: Rect, round: f32, name: &str) {
     let initials: String = name.split(|c: char| c == ' ' || c == '_').filter_map(|w| w.chars().next()).take(2).flat_map(char::to_uppercase).collect();
     let h = hue(name.bytes().map(usize::from).sum());
-    disc(ui, size, mix(sunken(), h, 0.22), |p, r| {
-        press::label_at(p, r.center(), egui::Align2::CENTER_CENTER, if initials.is_empty() { "?".into() } else { initials }, size * 0.36, 600, mix(h, ink(), 0.2));
-    })
+    crate::surface::fill(p, r, round, mix(sunken(), h, 0.22));
+    press::label_at(p, r.center(), egui::Align2::CENTER_CENTER, if initials.is_empty() { "?".into() } else { initials }, r.width() * 0.36, 600, mix(h, ink(), 0.2));
+}
+
+/// A card to press at `r`, flat as a line of a list is, for what is then drawn on it.
+pub fn plot(ui: &Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug, name: &str) -> Response {
+    let response = ui.interact(r, egui::Id::unique(("plot", id)), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let (h, p) = press::springs(ui, response.id, response.hovered() && !crate::system::android() || response.has_focus(), response.is_pointer_button_down_on());
+    crate::surface::fill(ui.painter(), r, crate::shape::round(r.height().min(r.width())).min(28.0), mix(sunken(), mix(track(), line2(), p), h.max(p) * 0.6));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The page's pages, as a segmented control: the chosen one raised on its thumb. The index pressed, if one was.
@@ -783,6 +804,8 @@ fn area<R>(ui: &mut Ui, id: &str, past: f32, scroll: egui::ScrollArea, add: impl
         });
         ui.data_mut(|d| d.insert_temp(key, (o.id, o.content_size.y - o.inner_rect.height())));
         SPARE.set(Some(o.inner_rect.height() - o.content_size.y));
+        // A phone's page is not cut sharp under its title.
+        if phone() && o.state.clamped_offset().y > 0.5 && !IN_MODAL.load(std::sync::atomic::Ordering::Relaxed) && !lies_on_block() { crate::shape::dim_top(ui.painter(), o.inner_rect, (o.state.clamped_offset().y / 24.0).min(1.0), ground()) }
         o.inner
     }).inner
 }

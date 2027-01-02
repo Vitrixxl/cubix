@@ -1,6 +1,7 @@
-//! The community: conversations with friends and groups, friends (requests, search), groups (members, their
-//! tournaments and battles, invitations), and coaching (finding a coach, booking a session, your sessions). Everything
-//! comes from the API; the socket's "social" events reload what changed.
+//! The community, on one page: what waits for an answer, one's groups, one's friends, each pressed to talk; the field
+//! that finds a cuber, or names a new group, is on a phone's dock. What a group has besides its talk (members, battles,
+//! tournaments) is in its sheet. Coaching (finding a coach, booking a session) is a page of its own where there is any.
+//! Everything comes from the API; the socket's "social" events reload what changed.
 use crate::ctx::{Ctx, spawn};
 use crate::icon;
 use crate::kit::{self, tx1};
@@ -20,9 +21,7 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
-    Messages,
-    Friends,
-    Groups,
+    People,
     Coaching,
 }
 
@@ -52,6 +51,9 @@ pub enum Msg {
     Group(i64),
     GroupLoaded(i64, Result<Value, ApiError>),
     Join(i64),
+    /// The field names a new group, or finds a cuber again; it is written in at once.
+    Naming(bool),
+    Finding,
     NewGroup(String),
     CreateGroup,
     Coaches(Result<Value, ApiError>),
@@ -108,6 +110,9 @@ pub struct Page {
     /// Who a request was made about, until the server answers.
     asked: HashSet<String>,
     group_name: String,
+    /// The field is for a new group's name, and is to be written in.
+    naming: bool,
+    write: std::cell::Cell<bool>,
     coaches: Option<Result<Vec<Value>, String>>,
     bookings: Option<Result<Vec<Value>, String>>,
     note: String,
@@ -121,14 +126,12 @@ pub struct Page {
 pub fn coaching_shown(ctx: &Ctx) -> bool { !ctx.store.settings.server.contains("cubix.vitrixxl.fr") }
 
 impl Page {
-    pub fn new() -> Self { Self { account: String::new(), me: None, conversations: None, open_chat: None, messages: None, drafts: HashMap::new(), outgoing: vec![], keys: HashMap::new(), query: String::new(), found: None, asked: HashSet::new(), group_name: String::new(), coaches: None, bookings: None, note: String::new(), side: None, open: false, invite: String::new(), tournament: String::new() } }
+    pub fn new() -> Self { Self { account: String::new(), me: None, conversations: None, open_chat: None, messages: None, drafts: HashMap::new(), outgoing: vec![], keys: HashMap::new(), query: String::new(), found: None, asked: HashSet::new(), group_name: String::new(), naming: false, write: Default::default(), coaches: None, bookings: None, note: String::new(), side: None, open: false, invite: String::new(), tournament: String::new() } }
 
     fn tab(ctx: &Ctx) -> Tab {
         match ctx.store.settings.pref("social.tab") {
-            Some("friends") => Tab::Friends,
-            Some("groups") => Tab::Groups,
             Some("coaching") if coaching_shown(ctx) => Tab::Coaching,
-            _ => Tab::Messages,
+            _ => Tab::People,
         }
     }
 
@@ -143,7 +146,7 @@ impl Page {
         let mut tasks = vec![get("social/me", Msg::Me), get("social/conversations", Msg::Conversations)];
         if Self::tab(ctx) == Tab::Coaching { tasks.extend([get("coaching/coaches", Msg::Coaches), get("coaching/bookings", Msg::Bookings)]) }
         // Reading a conversation tells the server it was seen.
-        if let Some(id) = self.open_chat && Self::tab(ctx) == Tab::Messages { tasks.push(self.load_messages(ctx, id)) }
+        if let Some(id) = self.open_chat && Self::tab(ctx) == Tab::People { tasks.push(self.load_messages(ctx, id)) }
         if let Some(Side::Group(id, _)) = &self.side && self.open { tasks.push(self.load_group(ctx, *id)) }
         Task::batch(tasks)
     }
@@ -185,8 +188,6 @@ impl Page {
     /// An event of the socket's "social" channel, while the page is shown: what it touches is read again.
     pub fn live(&mut self, _v: &Value, ctx: &Ctx) -> Task<Msg> { self.enter(ctx) }
 
-    pub fn unread(&self) -> i64 { self.conversations.as_ref().and_then(|c| c.as_ref().ok()).map_or(0, |c| c.iter().map(|x| n(x, "unread")).sum()) }
-
     pub fn update(&mut self, msg: Msg, ctx: &mut Ctx) -> Task<Msg> {
         let call = |ctx: &Ctx, method: &'static str, path: String, body: Value| {
             let api = ctx.api();
@@ -194,7 +195,7 @@ impl Page {
         };
         match msg {
             Msg::Tab(tab) => {
-                ctx.store.settings.set_pref("social.tab", match tab { Tab::Messages => "messages", Tab::Friends => "friends", Tab::Groups => "groups", Tab::Coaching => "coaching" });
+                ctx.store.settings.set_pref("social.tab", match tab { Tab::People => "people", Tab::Coaching => "coaching" });
                 ctx.changed();
                 self.open = false;
                 return self.enter(ctx);
@@ -208,7 +209,9 @@ impl Page {
                 if self.open_chat != Some(id) { self.messages = None }
                 self.open_chat = Some(id);
                 self.open = false;
-                if Self::tab(ctx) != Tab::Messages { ctx.store.settings.set_pref("social.tab", "messages") }
+                if Self::tab(ctx) != Tab::People { ctx.store.settings.set_pref("social.tab", "people") }
+                // Who was looked for is found.
+                (self.query, self.found) = (String::new(), None);
                 // One just begun is not in the list, which says who it is with.
                 return if self.conversation(id).is_none() { self.enter(ctx) } else { self.load_messages(ctx, id) };
             }
@@ -299,11 +302,20 @@ impl Page {
             }
             Msg::GroupLoaded(of, r) => if let Some(Side::Group(id, group)) = &mut self.side && of == *id { keep(group, r) },
             Msg::Join(id) => return call(ctx, "POST", format!("social/groups/{id}/join"), json!({})),
+            Msg::Naming(on) => {
+                (self.naming, self.query, self.found) = (on, String::new(), None);
+                self.write.set(on);
+            }
+            Msg::Finding => {
+                self.naming = false;
+                self.write.set(true);
+            }
             Msg::NewGroup(name) => self.group_name = name.chars().take(40).collect(),
             Msg::CreateGroup => {
                 let name = self.group_name.trim().to_string();
                 if name.len() < 2 { return Task::none() }
                 self.group_name.clear();
+                self.naming = false;
                 return call(ctx, "POST", "social/groups".into(), json!({ "name": name, "description": "" }));
             }
             Msg::Coaches(r) => keep(&mut self.coaches, list(r)),
@@ -358,22 +370,25 @@ impl Page {
         Task::none()
     }
 
-    /// Escape, or Android's back: the drawer, else the conversation a phone shows alone.
-    pub fn escape(&mut self, ctx: &Ctx) { if self.open { self.open = false } else if ctx.phone && Self::tab(ctx) == Tab::Messages { self.open_chat = None } }
+    /// Escape, or Android's back: the drawer, else the conversation a phone shows alone, else what the field was used for.
+    pub fn escape(&mut self, ctx: &Ctx) {
+        if self.open { self.open = false } else if ctx.phone && self.open_chat.is_some() && Self::tab(ctx) == Tab::People { self.open_chat = None } else { (self.naming, self.query, self.found) = (false, String::new(), None) }
+    }
+
+    /// Whether the field is on the dock: a phone's, but where there are pages to choose from there.
+    fn docked(ctx: &Ctx) -> bool { ctx.phone && !coaching_shown(ctx) }
 
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let tab = Self::tab(ctx);
         let mut view = View::new(t("Social"), move |ui: &mut Ui, out: &mut Vec<Msg>| {
             if !ctx.store.signed_in() { return kit::middle(ui, "no-account", |ui| kit::empty(ui, t("Friends, groups and messages need an account"), t("Sign in from the profile to talk with other cubers, join groups and find a coach."))) }
             match tab {
-                Tab::Messages => self.messages_view(ui, ctx, out),
-                Tab::Friends => self.friends_view(ui, ctx, out),
-                Tab::Groups => self.groups_view(ui, ctx, out),
+                Tab::People => self.people_view(ui, ctx, out),
                 Tab::Coaching => self.coaching_view(ui, ctx, out),
             }
         });
-        // A phone has a conversation in the whole page, a step deeper than the list.
-        if ctx.phone && ctx.store.signed_in() && tab == Tab::Messages && let Some(id) = self.open_chat {
+        if ctx.store.signed_in() && tab == Tab::People && let Some(id) = self.open_chat.filter(|_| ctx.phone) {
+            // A phone has a conversation in the whole page, a step deeper than the people; what is written is on its dock.
             view.depth = 1;
             view.title = self.name_of(id);
             let name = view.title.clone();
@@ -382,13 +397,18 @@ impl Page {
                 // The arrow itself on the page's margin.
                 ui.add_space(-11.0);
                 if press(Look::Ghost, vec![Bit::Icon(icon::BACK, 18.0, ink3())]).width(W::Fixed(40.0)).padding(0.0, 0.0).show(ui).clicked() { out.push(Msg::Close) }
-                tx1(ui, name, 24.0, 600, ink());
+                let (room, _) = ui.allocate_exact_size(vec2(ui.available_width() - 50.0, 40.0), egui::Sense::hover());
+                let g = crate::press::galley1(ui, name, 24.0, 600, ink(), room.width());
+                ui.painter().galley(pos2(room.left(), room.center().y - g.size().y / 2.0), g, egui::Color32::WHITE);
+                self.about(ui, id, out);
             }));
+            if self.writable(id) { view.tools.push(piece(move |ui: &mut Ui, out: &mut Vec<Msg>| {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::hover());
+                kit::place(ui, r.shrink2(vec2(0.0, 2.0)), Align::Min, |ui| message_field(ui, self.drafts.get(&id).cloned().unwrap_or_default(), Msg::Draft, Msg::Send, out));
+            })) }
         } else {
-            let mut tabs = vec![(Tab::Messages, "Messages"), (Tab::Friends, "Friends"), (Tab::Groups, "Groups")];
-            if coaching_shown(ctx) { tabs.push((Tab::Coaching, "Coaching")) }
-            let unread = self.unread();
-            view.tabs = tabs.into_iter().map(|(k, name)| (if k == Tab::Messages && unread > 0 { format!("{} · {unread}", t(name)) } else { t(name) }, Msg::Tab(k), k == tab)).collect();
+            if coaching_shown(ctx) { view.tabs = [(Tab::People, "Friends"), (Tab::Coaching, "Coaching")].into_iter().map(|(k, name)| (t(name), Msg::Tab(k), k == tab)).collect() }
+            if ctx.store.signed_in() && Self::docked(ctx) { view.tools.push(piece(move |ui: &mut Ui, out: &mut Vec<Msg>| self.seek(ui, out))) }
         }
         // The sheet a conversation was opened from goes away over it.
         if let Some(side) = &self.side {
@@ -420,23 +440,59 @@ impl Page {
     /// Who a conversation is with: a new one is not in the list yet, its messages say it.
     fn name_of(&self, id: i64) -> String { self.conversation(id).map(Self::conversation_name).unwrap_or_default() }
 
-    fn messages_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+    fn writable(&self, id: i64) -> bool { self.conversation(id).is_none_or(|c| c["open"].as_bool() != Some(false)) }
+
+    /// What there is to do with who a conversation is with: a group has more than its talk, a friend can be left.
+    fn about(&self, ui: &mut Ui, id: i64, out: &mut Vec<Msg>) {
+        let Some(c) = self.conversation(id) else { return };
+        let (g, tip, m) = match (c["group"]["id"].as_i64(), c["with"]["id"].as_str()) {
+            (Some(group), _) => (icon::USERS, t("The group"), Msg::Group(group)),
+            (_, Some(friend)) if self.writable(id) => (icon::USER_MINUS, t("Remove this friend"), Msg::Unfriend(friend.into())),
+            _ => return,
+        };
+        if kit::hint(press(Look::Soft, vec![Bit::Icon(g, 18.0, ink2())]).width(W::Fixed(44.0)).height(44.0).padding(0.0, 0.0).id("about").show(ui), tip).clicked() { out.push(m) }
+    }
+
+    /// The field: a cuber to find, or the name of a new group and what makes it.
+    fn seek(&self, ui: &mut Ui, out: &mut Vec<Msg>) {
+        const SIDE: f32 = 44.0;
+        let (room, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDE), egui::Sense::hover());
+        let (away, ready) = (self.naming || !self.query.is_empty(), self.group_name.trim().chars().count() >= 2);
+        let leave = Rect::from_min_size(room.min, vec2(SIDE, SIDE));
+        let make = Rect::from_min_max(pos2(room.right() - crate::press::width(ui, &t("Create"), 14.0, 600) - 36.0, room.top()), room.max);
+        let at = Rect::from_min_max(pos2(if away { leave.right() + 8.0 } else { room.left() }, room.top() + 2.0), pos2(if self.naming { make.left() - 8.0 } else { room.right() }, room.bottom() - 2.0));
+        let mut text = if self.naming { self.group_name.clone() } else { self.query.clone() };
+        let (g, what) = if self.naming { (icon::USERS, t("The group's name")) } else { (icon::SEARCH, t("Find a cuber by username")) };
+        // Drawn before what comes beside it, it is the same field all along: the keyboard stays.
+        let r = kit::place(ui, at, Align::Min, |ui| kit::icon_field(ui, g, &what, &mut text)).0;
+        if self.write.take() { r.request_focus() }
+        if r.changed() { out.push(if self.naming { Msg::NewGroup(text) } else { Msg::Search(text) }) }
+        if self.naming && ready && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { out.push(Msg::CreateGroup) }
+        if away && press(Look::Soft, vec![Bit::Icon(icon::CLOSE, 17.0, ink2())]).padding(0.0, 0.0).id("seek-away").show_at(ui, leave).clicked() { out.push(Msg::Naming(false)) }
+        if self.naming && kit::button(Look::Primary, None, t("Create"), false).enabled(ready).id("seek-create").show_at(ui, make).clicked() { out.push(Msg::CreateGroup) }
+    }
+
+    /// Whether the account knows no one yet, and no one it.
+    fn alone(&self) -> bool { matches!(&self.me, Some(Ok(me)) if ["friends", "incoming", "outgoing", "groups", "invitations"].iter().all(|k| me[*k].as_array().is_none_or(Vec::is_empty))) }
+
+    fn people_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         if ctx.phone {
             match self.open_chat {
                 Some(id) => self.thread(ui, ctx, id, out),
-                None => self.conversation_list(ui, ctx, out),
+                None => self.people(ui, ctx, out),
             }
             return;
         }
-        // The list, then the conversation in all the room it leaves.
+        // The people, then the conversation in all the room they leave.
         let room = kit::rest(ui);
-        let list = (room.width() * 0.3).clamp(270.0, 460.0);
+        let list = (room.width() * 0.3).clamp(290.0, 460.0);
         let top = room.top() + 10.0;
-        kit::place(ui, Rect::from_min_max(pos2(room.left(), top), pos2(room.left() + list, room.bottom())), Align::Min, |ui| self.conversation_list(ui, ctx, out));
+        if self.alone() && self.open_chat.is_none() { return kit::place(ui, room.with_min_y(top), Align::Min, |ui| self.people(ui, ctx, out)).0 }
+        kit::place(ui, Rect::from_min_max(pos2(room.left(), top), pos2(room.left() + list, room.bottom())), Align::Min, |ui| self.people(ui, ctx, out));
         kit::place(ui, Rect::from_min_max(pos2(room.left() + list + 40.0, top), room.max), Align::Min, |ui| match self.open_chat {
             // Nothing to choose from until they are there.
             None => kit::middle(ui, "no-thread", |ui| {
-                let there = (shown(&self.conversations) == 2) as u8 as f32;
+                let there = self.conversations.as_ref().is_some_and(|c| c.as_ref().is_ok_and(|c| !c.is_empty())) as u8 as f32;
                 ui.multiply_opacity(kit::glide(ui.ctx(), egui::Id::unique("no-thread"), there, Some(there), Spring::smooth).clamp(0.0, 1.0));
                 kit::empty(ui, t("Choose a conversation"), t("Your messages with friends and groups."))
             }),
@@ -444,46 +500,155 @@ impl Page {
         });
     }
 
-    fn conversation_list(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        let list = &self.conversations;
-        swap::fold(ui, "conversations", (shown(list), list.as_ref().is_some_and(|l| l.as_ref().is_ok_and(Vec::is_empty))), |ui| match list {
-            None => kit::middle(ui, "conversations-loading", |ui| swap::waiting(ui, t("Loading…"))),
-            Some(Err(e)) => failed(ui, "conversations-error", t("Messages"), e, Msg::Tab(Tab::Messages), out),
-            Some(Ok(list)) if list.is_empty() => kit::middle(ui, "no-conversation", |ui| kit::empty(ui, t("No conversation yet"), t("Add friends or join a group to talk."))),
-            Some(Ok(list)) => kit::scroll(ui, "conversations", |ui| {
-                egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), bottom: 12, ..Margin::ZERO }).show(ui, |ui| {
-                    let mut aside = |ui: &mut Ui| kit::aside(ui, if ctx.online { t("Syncing live") } else { t("Offline") });
-                    kit::sec(ui, t("Conversations"), Some(&mut aside), |ui| {
-                        let ids: Vec<i64> = list.iter().map(|c| n(c, "id")).collect();
-                        lines(ui, "conversations", 6.0, &ids, |ui, i| {
-                            let c = &list[i];
-                            let id = ids[i];
-                            let name = Self::conversation_name(c);
-                            let last = c["lastMessage"].as_object().map(|m| if m.get("card").and_then(Value::as_str).is_some() { t("A battle") } else { m.get("body").and_then(Value::as_str).unwrap_or("").chars().take(60).collect() }).unwrap_or_default();
-                            let unread = n(c, "unread");
-                            let who = name.clone();
-                            let mut line = kit::line(name).lead(move |ui| { kit::avatar(ui, &who, 36.0); }).sub(last).on(true);
-                            if unread > 0 {
-                                line = line.right(move |ui| { kit::chip(ui, unread.to_string(), ink(), acc_tint()); });
-                            } else if self.open_chat == Some(id) {
-                                line = line.right(|ui| { kit::icon_label(ui, icon::CHECK, 14.0, ink3()); });
-                            }
-                            if line.show(ui) { out.push(Msg::Open(id)) }
-                        });
-                    });
+    /// Everyone there is: who waits for an answer, the groups, the friends; or who was looked for, in their place.
+    fn people(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        let looking = !self.naming && self.query.trim().chars().count() >= 2;
+        // A conversation is part of who it is with: they come together.
+        let there = if matches!(self.conversations, None) { 0 } else { shown(&self.me) };
+        let alone = self.alone();
+        if !Self::docked(ctx) {
+            ui.allocate_ui(vec2(ui.available_width().min(460.0), 44.0), |ui| self.seek(ui, out));
+            ui.add_space(12.0);
+        }
+        swap::fold(ui, "people", (there, looking, alone), |ui| match &self.me {
+            _ if there == 0 => kit::middle(ui, "me", |ui| swap::waiting(ui, t("Loading…"))),
+            Some(Err(e)) => failed(ui, "me-error", t("Social"), e, Msg::Tab(Tab::People), out),
+            Some(Ok(me)) if looking => self.found_view(ui, me, out),
+            Some(Ok(_)) if alone => self.nobody(ui, out),
+            Some(Ok(me)) => self.everyone(ui, me, out),
+            None => {}
+        });
+    }
+
+    /// No one yet: the two ways to begin, in all the room.
+    fn nobody(&self, ui: &mut Ui, out: &mut Vec<Msg>) {
+        let room = kit::rest(ui);
+        let (gap, foot, wide) = (8.0, if kit::phone() { crate::block::float() } else { 12.0 }, room.width() > 640.0);
+        // One over the other on a phone, against its dock; side by side where there is room.
+        let size = if wide { vec2((room.width() - gap) / 2.0, (room.height() - foot).min(420.0)) } else { vec2(room.width(), ((room.height() - foot - gap) / 2.0).min(360.0)) };
+        let top = if wide { room.top() } else { room.bottom() - foot - 2.0 * size.y - gap };
+        let tall = size.y;
+        for (i, (name, m)) in [(t("New group"), Msg::Naming(true)), (t("Add a friend"), Msg::Finding)].into_iter().enumerate() {
+            let r = Rect::from_min_size(pos2(room.left(), top) + if wide { vec2(i as f32 * (size.x + gap), 0.0) } else { vec2(0.0, i as f32 * (size.y + gap)) }, size);
+            if kit::plot(ui, r, ("nobody", i), &name).clicked() { out.push(m) }
+            let (p, at, d) = (ui.painter(), pos2(r.center().x, r.center().y - 16.0), (tall * 0.26).clamp(34.0, 64.0));
+            // A group is several, a friend is one and oneself; the last place is free.
+            let n = if i == 0 { 4 } else { 2 };
+            for j in 0..n {
+                let x = at.x + (j as f32 - (n - 1) as f32 / 2.0) * d * 0.78;
+                p.circle_filled(pos2(x, at.y), d / 2.0 + 3.0, sunken());
+                if j + 1 == n {
+                    p.circle_filled(pos2(x, at.y), d / 2.0, acc());
+                    kit::icon_at(p, pos2(x, at.y), icon::PLUS, d * 0.42, on_acc());
+                } else {
+                    p.circle_filled(pos2(x, at.y), d / 2.0, mix(sunken(), hue(j + i * 3), 0.3));
+                    kit::icon_at(p, pos2(x, at.y), icon::USER, d * 0.42, mix(hue(j + i * 3), ink(), 0.2));
+                }
+            }
+            crate::press::label_at(p, pos2(r.center().x, at.y + d / 2.0 + 18.0), egui::Align2::CENTER_TOP, &name, 17.0, 600, ink());
+        }
+    }
+
+    /// Who waits for an answer, the groups, the friends.
+    fn everyone(&self, ui: &mut Ui, me: &Value, out: &mut Vec<Msg>) {
+        let chats: &[Value] = self.conversations.as_ref().and_then(|c| c.as_ref().ok()).map_or(&[], |c| c);
+        let of = |k: &str| me[k].as_array().cloned().unwrap_or_default();
+        whole_scroll(ui, "people", |ui| {
+            ui.spacing_mut().item_spacing.y = 24.0;
+            // Each answered where it is asked.
+            let (asking, invited) = (of("incoming"), of("invitations"));
+            let keys: Vec<String> = asking.iter().map(|p| s(p, "id")).chain(invited.iter().map(|g| format!("group:{}", n(g, "id")))).collect();
+            swap::fold(ui, "asking", keys.is_empty(), |ui| if !keys.is_empty() {
+                lines(ui, "asking", 6.0, &keys, |ui, i| {
+                    let group = i.checked_sub(asking.len()).map(|i| &invited[i]);
+                    let name = group.map_or_else(|| s(&asking[i], "username"), |g| s(g, "name"));
+                    let (said, yes) = match group { Some(g) => (tf("invited by {0}", &[&s(g, "invitedBy")]), t("Join")), None => (t("Wants to be your friend"), t("Accept")) };
+                    let (who, round, free, mut answer) = (name.clone(), if group.is_some() { 14.0 } else { 22.0 }, !self.asked.contains(&keys[i]), None);
+                    kit::line(name).lead(move |ui| { kit::tile(ui, 44.0, round, Color::TRANSPARENT, |p, r| kit::seal(p, r, round, &who)); }).sub(said).right(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if kit::hint(press(Look::Soft, vec![Bit::Icon(icon::CLOSE, 17.0, ink2())]).width(W::Fixed(44.0)).height(44.0).padding(0.0, 0.0).enabled(free).show(ui), t("Decline")).clicked() { answer = Some(false) }
+                        if kit::button(Look::Primary, None, yes, false).height(44.0).enabled(free).show(ui).clicked() { answer = Some(true) }
+                    }).show(ui);
+                    out.extend(answer.map(|yes| match (group, yes) {
+                        (Some(g), true) => Msg::Join(n(g, "id")),
+                        (Some(g), false) => Msg::Leave(n(g, "id")),
+                        (None, true) => Msg::Accept(keys[i].clone()),
+                        (None, false) => Msg::Remove(keys[i].clone()),
+                    }));
                 });
-            }),
-        })
+            });
+            let groups = of("groups");
+            kit::sec(ui, t("Groups"), None, |ui| swap::fold(ui, "groups", groups.len(), |ui| self.groups(ui, &groups, chats, out)));
+            // The last one talked with first; then who was never written to, by name.
+            let chat = |id: &str| chats.iter().find(|c| c["with"]["id"] == id);
+            let at = |c: Option<&Value>| c.filter(|c| !c["lastMessage"].is_null()).map_or(0, |c| n(c, "updatedAt"));
+            let mut friends: Vec<(String, String, Option<&Value>, bool)> = of("friends").iter().map(|f| (s(f, "id"), s(f, "username"), chat(&s(f, "id")), true)).collect();
+            friends.sort_by_key(|f| (std::cmp::Reverse(at(f.2)), f.1.to_lowercase()));
+            // What was said with one who is a friend no more is still there to read.
+            friends.extend(chats.iter().filter(|c| c["open"] == false && !c["lastMessage"].is_null()).map(|c| (s(&c["with"], "id"), Self::conversation_name(c), Some(c), false)));
+            let sent = of("outgoing");
+            let ids: Vec<String> = friends.iter().map(|f| f.0.clone()).chain(sent.iter().map(|p| s(p, "id"))).collect();
+            kit::sec(ui, t("Friends"), None, |ui| swap::fold(ui, "friend-rows", ids.is_empty(), |ui| {
+                if ids.is_empty() {
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), egui::Sense::hover());
+                    if open_place(ui, r, icon::USER_PLUS, &t("Add a friend")) { out.push(Msg::Finding) }
+                    return;
+                }
+                lines(ui, "friends", 6.0, &ids, |ui, i| {
+                    let Some((id, name, c, still)) = friends.get(i) else { return Self::person(ui, &sent[i - friends.len()], Some(t("Request sent · waiting")), |_| {}) };
+                    let (who, unread, last) = (name.clone(), c.map_or(0, |c| n(c, "unread")), at(*c));
+                    let mut line = kit::line(name.clone()).lead(move |ui| { kit::avatar(ui, &who, 44.0); }).plain();
+                    if let Some(said) = if *still { c.and_then(last_said) } else { Some(t("You are no longer friends")) } { line = line.sub(said) }
+                    if unread > 0 { line = line.right(move |ui| count(ui, unread)) } else if c.is_some_and(|c| self.open_chat == Some(n(c, "id"))) { line = line.right(|ui| { kit::icon_label(ui, icon::CHECK, 14.0, ink3()); }) } else if last > 0 { line = line.value(date::ago(last)) }
+                    if line.show(ui) { out.push(c.map_or_else(|| Msg::Chat(id.clone()), |c| Msg::Open(n(c, "id")))) }
+                });
+            }));
+        });
+    }
+
+    /// The groups, two by two: each what was last said there, how much of it was not read. The place after them is for a
+    /// new one.
+    fn groups(&self, ui: &mut Ui, groups: &[Value], chats: &[Value], out: &mut Vec<Msg>) {
+        const GAP: f32 = 8.0;
+        const TALL: f32 = 116.0;
+        // Alone on its line, the free place is a line.
+        let free = if groups.len() % 2 == 0 { 64.0 } else { 0.0 };
+        let whole = groups.len().div_ceil(2) as f32 * (TALL + GAP) + free - if free > 0.0 { 0.0 } else { GAP };
+        let (room, _) = ui.allocate_exact_size(vec2(ui.available_width(), whole), egui::Sense::hover());
+        let w = (room.width() - GAP) / 2.0;
+        let place = |i: usize| Rect::from_min_size(room.min + vec2((w + GAP) * (i % 2) as f32, (TALL + GAP) * (i / 2) as f32), vec2(w, TALL));
+        for (i, g) in groups.iter().enumerate() {
+            let (r, name) = (place(i), s(g, "name"));
+            if !ui.is_rect_visible(r) { continue }
+            let c = chats.iter().find(|c| c["group"]["id"] == g["id"]);
+            if kit::plot(ui, r, ("group", n(g, "id")), &name).clicked() { out.push(c.map_or_else(|| Msg::Group(n(g, "id")), |c| Msg::Open(n(c, "id")))) }
+            let p = ui.painter();
+            kit::seal(p, Rect::from_min_size(r.min + vec2(14.0, 14.0), vec2(40.0, 40.0)), 13.0, &name);
+            let unread = c.map_or(0, |c| n(c, "unread"));
+            let end = pos2(r.right() - 16.0, r.top() + 34.0);
+            if unread > 0 { count_at(ui, end, unread) } else {
+                let at = crate::press::label_at(p, end, egui::Align2::RIGHT_CENTER, n(g, "members").to_string(), 13.0, 600, ink3());
+                kit::icon_at(p, pos2(at.left() - 11.0, end.y), icon::USERS, 13.0, ink3());
+            }
+            let cut = r.width() - 32.0;
+            let title = crate::press::galley1(ui, name, 15.0, 600, ink(), cut);
+            p.galley(pos2(r.left() + 16.0, r.bottom() - 52.0), title, egui::Color32::WHITE);
+            let said = c.and_then(last_said).unwrap_or_else(|| qbix_core::i18n::plural(n(g, "members") as usize, "{0} member", "{0} members"));
+            let said = crate::press::galley1(ui, said, 13.0, if unread > 0 { 500 } else { 400 }, if unread > 0 { ink() } else { ink3() }, cut);
+            p.galley(pos2(r.left() + 16.0, r.bottom() - 31.0), said, egui::Color32::WHITE);
+        }
+        let r = if free > 0.0 { Rect::from_min_max(pos2(room.left(), room.bottom() - free), room.max) } else { place(groups.len()) };
+        if open_place(ui, r, icon::PLUS, &t("New group")) { out.push(Msg::Naming(true)) }
     }
 
     /// A conversation: its messages, what is written under them.
     fn thread(&self, ui: &mut Ui, ctx: &Ctx, id: i64, out: &mut Vec<Msg>) {
         let me = ctx.store.user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
-        let writable = self.conversation(id).is_none_or(|c| c["open"].as_bool() != Some(false));
+        let writable = self.writable(id);
         ui.spacing_mut().item_spacing.y = 12.0;
         if !ctx.phone {
             let (name, k) = swap::said(ui, "thread-name", self.name_of(id));
-            tx1(ui, name, 13.0, 600, fade(ink3(), k));
+            egui::Sides::new().show(ui, |ui| tx1(ui, name, 20.0, 600, fade(ink(), k)), |ui| self.about(ui, id, out));
         }
         kit::with_foot(
             ui,
@@ -491,6 +656,8 @@ impl Page {
             12.0,
             out,
             |ui, out| {
+                // A phone's is on its dock.
+                if writable && ctx.phone { return }
                 if writable { message_field(ui, self.drafts.get(&id).cloned().unwrap_or_default(), Msg::Draft, Msg::Send, out) } else { kit::small(ui, t("You are no longer friends: this conversation is closed.")); }
                 // Clear of the colour under it.
                 ui.add_space(if ctx.phone { 2.0 } else { 10.0 });
@@ -523,38 +690,9 @@ impl Page {
     fn person(ui: &mut Ui, p: &Value, sub: Option<String>, actions: impl FnOnce(&mut Ui)) {
         let name = s(p, "username");
         let who = name.clone();
-        let mut l = kit::line(name).lead(move |ui| { kit::avatar(ui, &who, 36.0); }).right(actions);
+        let mut l = kit::line(name).lead(move |ui| { kit::avatar(ui, &who, 44.0); }).right(actions);
         if let Some(sub) = sub { l = l.sub(sub) }
         l.show(ui);
-    }
-
-    /// The people of `me["list"]`, and their ids.
-    fn people(me: &Value, list: &str) -> (Vec<Value>, Vec<String>) {
-        let all = me[list].as_array().cloned().unwrap_or_default();
-        let ids = all.iter().map(|p| s(p, "id")).collect();
-        (all, ids)
-    }
-
-    /// What is shown of the account's friends and groups, once they are there.
-    fn with_me(&self, ui: &mut Ui, id: &str, out: &mut Vec<Msg>, tab: Tab, add: impl FnOnce(&mut Ui, &Value, &mut Vec<Msg>)) {
-        swap::fold(ui, id, shown(&self.me), |ui| match &self.me {
-            None => kit::middle(ui, "me", |ui| swap::waiting(ui, t("Loading…"))),
-            Some(Err(e)) => failed(ui, "me-error", t(if tab == Tab::Groups { "Groups" } else { "Friends" }), e, Msg::Tab(tab), out),
-            Some(Ok(me)) => add(ui, me, out),
-        })
-    }
-
-    fn friends_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        self.with_me(ui, "friends", out, Tab::Friends, |ui, me, out| {
-            ui.spacing_mut().item_spacing.y = 20.0;
-            let w = if ctx.phone { ui.available_width() } else { ui.available_width().min(520.0) };
-            let mut query = self.query.clone();
-            let r = ui.allocate_ui(vec2(w, 40.0), |ui| kit::field(ui, &t("Find a cuber by username"), &mut query)).inner;
-            if r.changed() { out.push(Msg::Search(query)) }
-            // Who is looked for is shown in place of one's friends, which come back once the field is empty.
-            let looking = self.query.trim().len() >= 2;
-            swap::fold(ui, "friends-below", looking, |ui| if looking { self.found_view(ui, me, out) } else { self.friend_lists(ui, ctx, me, out) });
-        });
     }
 
     fn found_view(&self, ui: &mut Ui, me: &Value, out: &mut Vec<Msg>) {
@@ -564,122 +702,25 @@ impl Page {
             Some(Ok(found)) => found,
         };
         swap::fold(ui, "found", found.is_empty(), |ui| {
-            if found.is_empty() {
-                kit::small(ui, t("No one found"));
-                return;
-            }
+            if found.is_empty() { return kit::middle(ui, "no-one", |ui| kit::empty(ui, t("No one found"), t("A username begins with what you type."))) }
             let ids: Vec<String> = found.iter().map(|f| s(f, "id")).collect();
-            let (friends, outgoing) = (Self::people(me, "friends").1, Self::people(me, "outgoing").1);
-            kit::scroll(ui, "found", |ui| {
-                egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), bottom: 20, ..Margin::ZERO }).show(ui, |ui| lines(ui, "found", 6.0, &ids, |ui, i| {
+            let [friends, outgoing, incoming] = ["friends", "outgoing", "incoming"].map(|k| me[k].as_array().map_or_else(Vec::new, |l| l.iter().map(|p| s(p, "id")).collect()));
+            whole_scroll(ui, "found", |ui| {
+                lines(ui, "found", 6.0, &ids, |ui, i| {
                     let name = s(&found[i], "username");
                     let (friend, asked) = (friends.contains(&ids[i]), outgoing.contains(&ids[i]) || self.asked.contains(&name));
-                    let mut add = false;
+                    if friend {
+                        let who = name.clone();
+                        if kit::line(name).lead(move |ui| { kit::avatar(ui, &who, 44.0); }).sub(t("Friend")).right(|ui| { kit::icon_label(ui, icon::CHAT, 18.0, ink3()); }).plain().show(ui) { out.push(Msg::Chat(ids[i].clone())) }
+                        return;
+                    }
+                    let (asks, mut pressed) = (incoming.contains(&ids[i]), false);
                     Self::person(ui, &found[i], None, |ui| {
-                        if friend || asked { kit::small(ui, if friend { t("Friend") } else { t("Request sent") }); } else { add = kit::button(Look::Primary, Some(icon::USER_PLUS), t("Add"), true).show(ui).clicked() }
+                        if asked { kit::small(ui, t("Request sent")); } else { pressed = kit::button(Look::Primary, (!asks).then_some(icon::USER_PLUS), t(if asks { "Accept" } else { "Add" }), false).show(ui).clicked() }
                     });
-                    if add { out.push(Msg::AddFriend(name)) }
-                }));
+                    if pressed { out.push(if asks { Msg::Accept(ids[i].clone()) } else { Msg::AddFriend(name) }) }
+                });
             });
-        });
-    }
-
-    fn friend_lists(&self, ui: &mut Ui, ctx: &Ctx, me: &Value, out: &mut Vec<Msg>) {
-        let (friends, ids) = Self::people(me, "friends");
-        let count = qbix_core::i18n::plural(friends.len(), "{0} friend", "{0} friends");
-        let (mut requests, mut asking) = Self::people(me, "incoming");
-        let incoming = requests.len();
-        let (outgoing, asked) = Self::people(me, "outgoing");
-        requests.extend(outgoing);
-        asking.extend(asked);
-        kit::split(
-            ui,
-            ctx.phone,
-            "friends",
-            0.0,
-            out,
-            |ui, out| {
-                let mut aside = |ui: &mut Ui| kit::aside(ui, count.clone());
-                kit::sec(ui, t("Friends"), Some(&mut aside), |ui| swap::fold(ui, "friend-rows", friends.is_empty(), |ui| {
-                    if friends.is_empty() {
-                        kit::small(ui, t("Find a cuber by their username to add them."));
-                        return;
-                    }
-                    lines(ui, "friends", 6.0, &ids, |ui, i| {
-                        let mut pressed = None;
-                        Self::person(ui, &friends[i], None, |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            let side = if ctx.phone { 44.0 } else { 36.0 };
-                            let b = |ui: &mut Ui, g| press(Look::Ghost, vec![Bit::Icon(g, 17.0, ink3())]).width(W::Fixed(side)).height(side).padding(0.0, 0.0).enabled(!self.asked.contains(&ids[i])).show(ui).clicked();
-                            if b(ui, icon::CHAT) { pressed = Some(Msg::Chat(ids[i].clone())) }
-                            if b(ui, icon::CLOSE) { pressed = Some(Msg::Unfriend(ids[i].clone())) }
-                        });
-                        out.extend(pressed);
-                    });
-                }));
-            },
-            |ui, out| {
-                kit::sec(ui, t("Requests"), None, |ui| swap::fold(ui, "request-rows", requests.is_empty(), |ui| {
-                    if requests.is_empty() {
-                        kit::small(ui, t("No request waiting."));
-                        return;
-                    }
-                    lines(ui, "requests", 6.0, &asking, |ui, i| {
-                        if i >= incoming { return Self::person(ui, &requests[i], Some(t("Request sent · waiting")), |_| {}) }
-                        let (mut pressed, free) = (None, !self.asked.contains(&asking[i]));
-                        Self::person(ui, &requests[i], Some(t("Wants to be your friend")), |ui| {
-                            if kit::button(Look::Soft, None, t("Decline"), true).enabled(free).show(ui).clicked() { pressed = Some(Msg::Remove(asking[i].clone())) }
-                            if kit::button(Look::Primary, None, t("Accept"), true).enabled(free).show(ui).clicked() { pressed = Some(Msg::Accept(asking[i].clone())) }
-                        });
-                        out.extend(pressed);
-                    });
-                }));
-            },
-        );
-    }
-
-    fn groups_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        self.with_me(ui, "groups", out, Tab::Groups, |ui, me, out| {
-            let groups = me["groups"].as_array().cloned().unwrap_or_default();
-            let invitations = me["invitations"].as_array().cloned().unwrap_or_default();
-            let of = |all: &[Value]| all.iter().map(|g| n(g, "id")).collect::<Vec<i64>>();
-            let (ids, invited) = (of(&groups), of(&invitations));
-            kit::split(
-                ui,
-                ctx.phone,
-                "groups",
-                0.0,
-                out,
-                |ui, out| {
-                    kit::sec(ui, t("Your groups"), None, |ui| {
-                        ui.spacing_mut().item_spacing.y = 14.0;
-                        swap::fold(ui, "group-rows", groups.is_empty(), |ui| {
-                            if groups.is_empty() {
-                                kit::small(ui, t("You are in no group yet: create one, or accept an invitation."));
-                                return;
-                            }
-                            lines(ui, "groups", 6.0, &ids, |ui, i| {
-                                let g = &groups[i];
-                                if kit::line(s(g, "name")).sub(format!("{} · {}", qbix_core::i18n::plural(n(g, "members") as usize, "{0} member", "{0} members"), role(g))).on(true).show(ui) { out.push(Msg::Group(ids[i])) }
-                            });
-                        });
-                        field_row(ui, &t("The group's name"), self.group_name.clone(), (icon::PLUS, t("Create a group")), self.group_name.trim().len() >= 2, Msg::NewGroup, Msg::CreateGroup, out);
-                    });
-                },
-                |ui, out| {
-                    kit::sec(ui, t("Invitations"), None, |ui| swap::fold(ui, "invitation-rows", invitations.is_empty(), |ui| {
-                        if invitations.is_empty() {
-                            kit::small(ui, t("No invitation waiting."));
-                            return;
-                        }
-                        lines(ui, "invitations", 6.0, &invited, |ui, i| {
-                            let mut join = false;
-                            kit::line(s(&invitations[i], "name")).sub(tf("invited by {0}", &[&s(&invitations[i], "invitedBy")])).right(|ui| join = kit::button(Look::Primary, None, t("Join"), true).show(ui).clicked()).show(ui);
-                            if join { out.push(Msg::Join(invited[i])) }
-                        });
-                    }));
-                },
-            );
         });
     }
 
@@ -689,11 +730,8 @@ impl Page {
         kit::scroll(ui, "group", |ui| {
             egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), bottom: 12, ..Margin::ZERO }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 28.0;
-                kit::column(ui, 12.0, |ui| {
-                    let about = s(g, "description");
-                    if !about.is_empty() { kit::body(ui, about); }
-                    if kit::button(Look::Primary, None, t("Open conversation"), false).width(W::Fill).show(ui).clicked() { out.push(Msg::Open(n(g, "conversationId"))) }
-                });
+                let about = s(g, "description");
+                if !about.is_empty() { kit::body(ui, about); }
                 // Battles: challenging the group, then those waiting or being played, then those done, the latest first.
                 kit::sec(ui, t("Group battle"), None, |ui| {
                     let battles: Vec<Value> = g["battles"].as_array().cloned().unwrap_or_default().into_iter().take(12).collect();
@@ -870,6 +908,53 @@ fn again(ui: &mut Ui, e: &str, retry: Msg, out: &mut Vec<Msg>) {
     })
 }
 
+/// A list that a phone scrolls in all its width, to right over its dock.
+fn whole_scroll(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
+    if kit::phone() { kit::wide_scroll(ui, id, |ui| kit::inset(ui, |ui| egui::Frame::new().inner_margin(Margin { bottom: 16, ..Margin::ZERO }).show(ui, add))); } else { kit::scroll(ui, id, |ui| egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), bottom: 16, ..Margin::ZERO }).show(ui, add)); }
+}
+
+/// What was last said in a conversation, and by whom in a group.
+fn last_said(c: &Value) -> Option<String> {
+    let m = c["lastMessage"].as_object()?;
+    let text = |k: &str| m.get(k).and_then(Value::as_str);
+    let said = match text("card") { Some("tournament") => t("A tournament"), Some(_) => t("A battle"), None => text("body")?.split_whitespace().take(24).collect::<Vec<_>>().join(" ") };
+    Some(match text("from") {
+        _ if m.get("mine") == Some(&Value::Bool(true)) => tf("You: {0}", &[&said]),
+        Some(from) if !c["group"].is_null() => tf("{0}: {1}", &[&from, &said]),
+        _ => said,
+    })
+}
+
+/// How many messages were not read, full of the page's colour.
+fn count(ui: &mut Ui, n: i64) {
+    let (r, _) = ui.allocate_exact_size(vec2(count_width(ui, n), 24.0), egui::Sense::hover());
+    count_at(ui, r.right_center(), n)
+}
+fn count_width(ui: &Ui, n: i64) -> f32 { (crate::press::width(ui, &n.to_string(), 13.0, 700) + 14.0).max(24.0) }
+fn count_at(ui: &Ui, end: egui::Pos2, n: i64) {
+    let r = Rect::from_min_size(end - vec2(count_width(ui, n), 12.0), vec2(count_width(ui, n), 24.0));
+    crate::surface::fill(ui.painter(), r, 12.0, acc());
+    crate::press::label_at(ui.painter(), r.center(), egui::Align2::CENTER_CENTER, n.to_string(), 13.0, 700, on_acc());
+}
+
+/// A place left for something new: outlined, its sign and its name. True when pressed.
+fn open_place(ui: &Ui, r: Rect, g: char, name: &str) -> bool {
+    let response = ui.interact(r, egui::Id::unique(("open-place", name)), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let (h, down) = crate::press::springs(ui, response.id, response.hovered() && !crate::system::android(), response.is_pointer_button_down_on());
+    let (p, round) = (ui.painter(), crate::shape::round(r.height().min(r.width())).min(28.0));
+    crate::surface::fill(p, r, round, fade(track(), h.max(down) * 0.8));
+    p.rect_stroke(r.shrink(0.75), crate::surface::radius(round), egui::Stroke::new(1.5, line2()), egui::StrokeKind::Inside);
+    if r.height() > 90.0 {
+        kit::icon_at(p, pos2(r.center().x, r.center().y - 12.0), g, 24.0, ink2());
+        crate::press::label_at(p, pos2(r.center().x, r.center().y + 20.0), egui::Align2::CENTER_CENTER, name, 14.0, 600, ink2());
+    } else {
+        let at = crate::press::label_at(p, r.center() + vec2(13.0, 0.0), egui::Align2::CENTER_CENTER, name, 15.0, 600, ink2());
+        kit::icon_at(p, pos2(at.left() - 16.0, r.center().y), g, 18.0, ink2());
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
 fn role(x: &Value) -> String { match x["role"].as_str() { Some("owner") => t("Owner"), Some("admin") => t("Admin"), _ => t("Member") } }
 
 /// What someone said, on the colour when it is one's own; true if one that did not go was pressed, to send it again.
@@ -930,7 +1015,7 @@ mod tests {
     fn signed_in(id: &str) -> Ctx {
         let mut ctx = Ctx::new(qbix_core::store::Store::memory());
         ctx.store.settings.server = "http://127.0.0.1:9".into();
-        ctx.store.settings.set_pref("social.tab", "messages");
+        ctx.store.settings.set_pref("social.tab", "people");
         ctx.store.user = Some(serde_json::from_value(json!({ "id": id, "username": id })).unwrap());
         ctx.store.token = Some("t".into());
         ctx
@@ -1007,8 +1092,9 @@ mod tests {
         let mut ctx = signed_in("me");
         let mut p = talking(&mut ctx, vec![]);
         let shown = p.enter(&ctx).0.len();
-        ctx.store.settings.set_pref("social.tab", "friends");
-        assert_eq!(p.enter(&ctx).0.len(), shown - 1);
+        ctx.store.settings.set_pref("social.tab", "coaching");
+        // The coaches and the sessions, asked for instead.
+        assert_eq!(p.enter(&ctx).0.len(), shown - 1 + 2);
     }
 
     #[test]

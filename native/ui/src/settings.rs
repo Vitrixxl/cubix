@@ -279,6 +279,7 @@ impl Page {
                     (Some(u), _) => u.coming().map_or_else(|| t(u.told()), |coming| format!("{} {coming} %", t("Downloading the update…"))),
                     (_, Search::Newest) => t("You have the latest version"),
                     (_, Search::Lost) => t("The site does not answer, try again"),
+                    (_, Search::Failed) if crate::system::stuck() => t(crate::REOPEN),
                     (_, Search::Failed) => match crate::system::locked() {
                         Some(folder) => format!("{} {}", t("Qbix may not write in its folder. Allow it to, then try again:"), folder.display()),
                         None => t("The update could not be installed"),

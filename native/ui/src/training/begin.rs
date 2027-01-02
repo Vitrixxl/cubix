@@ -5,6 +5,9 @@ use super::*;
 use crate::sketch::{Choice, Sketch, choices};
 
 const GAP: f32 = 8.0;
+/// The room around what a tile holds, and how large what it is about is drawn.
+const PAD: f32 = 20.0;
+const PICTURE: f32 = 44.0;
 
 /// What a training came to, for a phone's dock: the figure, what it is of, how it goes against before.
 struct Came {
@@ -82,44 +85,129 @@ impl Page {
         });
     }
 
-    /// A phone's modules, two by two: a case of what each trains, its name, how much of it there is. One's own first, then
-    /// those ready to go, then what puts several in a row.
-    pub(super) fn modules_tiles(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
-        const TALL: f32 = 128.0;
-        let (own, trainings) = (&ctx.store.settings.modules, &ctx.store.settings.trainings);
+    /// How much higher a phone's dock is for what its own page of trainings is about (`custom`).
+    pub(super) const CHOSEN: f32 = 44.0 + 12.0;
+
+    /// What one makes on a phone: modules, or trainings of several of them, as the dock has it, which makes another.
+    pub(super) fn custom(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        let room = kit::rest(ui);
+        let whole = ctx.store.settings.pref("custom.tab") == Some("trainings");
+        let over = Rect::from_min_max(room.min, room.max - vec2(0.0, Self::CHOSEN + block::float()));
+        kit::place(ui, over, Align::Min, |ui| crate::swap::swap(ui, "custom", whole, Some(vec2(if whole { 1.0 } else { -1.0 }, 0.0)), |ui| {
+            if whole && ctx.store.settings.trainings.is_empty() { return Self::none_yet(ui) }
+            kit::scroll(ui, if whole { "trainings" } else { "modules" }, |ui| {
+                kit::column(ui, 28.0, |ui| if whole { Self::trainings_cards(ui, ctx, out) } else { Self::modules_tiles(ui, ctx, out) });
+                ui.add_space(8.0);
+            })
+        }));
+        let line = Rect::from_min_max(pos2(room.left(), room.bottom() - 44.0), room.max);
+        block::over(line.center().y, || crate::shell::area(ui, line, line.expand(4.0), |ui| {
+            if let Some(i) = kit::segments_of(ui, &[(t("Modules"), !whole), (t("Trainings"), whole)], true) { out.push(Msg::Set("custom.tab", ["modules", "trainings"][i].into())) }
+        }));
+        block::start(ui, |ui| {
+            let (name, m) = if whole { (t("Create a training"), Msg::TrainingEdit(None)) } else { (t("Create a module"), Msg::ModuleEdit(None)) };
+            if kit::button(Look::Primary, None, name, false).width(W::Fill).height(50.0).show(ui).clicked() { out.push(m) }
+        });
+    }
+
+    /// What a module trains, drawn from the left of `at`, `s` tall: one of its cases, the step it is about.
+    fn pictured(ui: &Ui, at: egui::Pos2, s: f32, m: &Module) {
+        let middle = at + vec2(s / 2.0, 0.0);
+        if let Some(c) = m.cases.first().and_then(|c| catalog().case(c)) { return diagram::draw_case(ui, Rect::from_center_size(middle, vec2(s, s)), c) }
+        let p = ui.painter();
+        let of = |on: &[usize]| crate::sketch::lit(p, middle, s * 0.9, on, ink());
+        match (m.kind.as_str(), m.prefs.get("training.steps").map_or("", |s| s.split('-').next().unwrap_or(""))) {
+            ("steps", "xcross") => of(&[1, 3, 4, 5, 7, 8]),
+            ("steps", "eoline") => of(&[1, 4, 7]),
+            ("steps", "fb" | "f2l") => of(&[3, 4, 5, 6, 7, 8]),
+            ("steps", _) => of(&[1, 3, 4, 5, 7]),
+            ("blind", _) => crate::sketch::blind(p, middle, s * 0.69, ink()),
+            // It follows what is learned: no case is its own.
+            (kind, _) => kit::icon_at(p, at + vec2(s * 0.37, 0.0), if kind == "recognition" { icon::EYE } else { icon::TIMER }, s * 0.8, ink()),
+        }
+    }
+
+    /// What changes a module or a training, its pencil as far from the corner as what is at its left.
+    fn pencil(ui: &mut Ui, r: Rect, y: f32, id: &str) -> bool {
+        let e = press(Look::Ghost, vec![Bit::Icon(icon::PENCIL, 16.0, ink3())]).padding(0.0, 0.0).id(("module-edit", id)).show_at(ui, Rect::from_center_size(pos2(r.right() - PAD - 8.0, y), vec2(44.0, 44.0)));
+        kit::hint(e, t("Edit")).clicked()
+    }
+
+    /// The modules, two by two: what each trains, its name, how much of it there is. One's own first, then those ready to go.
+    fn modules_tiles(ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        const TALL: f32 = PAD + PICTURE + 14.0 + 38.0 + 18.0;
         // How long a case shows, and what ends it.
         let fact = |m: &Module| {
             let seconds = m.prefs.get("training.seconds").filter(|s| m.kind == "recognition" && *s != "0").map(|s| format!("{s} s"));
             let goal = (m.goal > 0).then(|| if m.minutes { format!("{} min", m.goal) } else { format!("× {}", m.goal) });
             [goal, seconds].into_iter().flatten().collect::<Vec<_>>().join(" · ")
         };
-        struct Tile { id: String, glyph: char, case: Option<&'static Case>, name: String, fact: String, start: Msg, change: Option<Msg> }
-        let of = |m: &Module| Tile { id: m.id.clone(), glyph: Self::glyph(m), case: m.cases.first().and_then(|c| catalog().case(c)), name: m.title(), fact: fact(m), start: Msg::Start(Some(m.id.clone())), change: Some(Msg::ModuleEdit(Some(m.id.clone()))) };
-        let mine: Vec<Tile> = trainings.iter().map(|x| Tile { id: x.id.clone(), glyph: icon::LAYERS, case: None, name: x.name.clone(), fact: qbix_core::i18n::plural(x.modules.len(), "{0} module", "{0} modules"), start: Msg::Run(x.id.clone()), change: Some(Msg::TrainingEdit(Some(x.id.clone()))) }).chain(own.iter().map(of)).collect();
-        let mut ready: Vec<Tile> = modules::ready(&Self::puzzle(ctx)).iter().map(|r| of(&r.0)).collect();
-        ready.push(Tile { id: "create".into(), glyph: icon::PLUS, case: None, name: t("Create a training"), fact: String::new(), start: Msg::TrainingEdit(None), change: None });
-        let grid = |ui: &mut Ui, all: Vec<Tile>, out: &mut Vec<Msg>| {
+        let grid = |ui: &mut Ui, all: &[Module], out: &mut Vec<Msg>| {
             let w = (ui.available_width() - GAP) / 2.0;
             let (room, _) = ui.allocate_exact_size(vec2(ui.available_width(), all.len().div_ceil(2) as f32 * (TALL + GAP) - GAP), egui::Sense::hover());
-            for (i, x) in all.into_iter().enumerate() {
+            for (i, m) in all.iter().enumerate() {
                 let r = Rect::from_min_size(room.min + vec2((w + GAP) * (i % 2) as f32, (TALL + GAP) * (i / 2) as f32), vec2(w, TALL));
                 if !ui.is_rect_visible(r) { continue }
-                if press(Look::Chip { on: false }, vec![]).padding(0.0, 0.0).id(("module", &x.id)).show_at(ui, r).clicked() { out.push(x.start) }
-                let at = r.left_top() + vec2(40.0, 40.0);
-                match x.case { Some(c) => diagram::draw_case(ui, Rect::from_center_size(at, vec2(48.0, 48.0)), c), None => kit::icon_at(ui.painter(), at, x.glyph, 26.0, ink()) }
-                let name = crate::press::galley(ui, x.name, 15.0, 600, ink(), w - 36.0);
-                let fact = crate::press::galley1(ui, x.fact, 13.0, 500, ink3(), w - 36.0);
-                let y = r.bottom() - 14.0 - if fact.size().x > 0.0 { fact.size().y + 2.0 } else { 0.0 };
-                ui.painter().galley(pos2(r.left() + 18.0, y - name.size().y), name, egui::Color32::WHITE);
-                ui.painter().galley(pos2(r.left() + 18.0, y + 2.0), fact, egui::Color32::WHITE);
-                if let Some(m) = x.change {
-                    let e = press(Look::Ghost, vec![Bit::Icon(icon::PENCIL, 16.0, ink3())]).padding(0.0, 0.0).id(("module-edit", &x.id)).show_at(ui, Rect::from_center_size(r.right_top() + vec2(-32.0, 32.0), vec2(44.0, 44.0)));
-                    if kit::hint(e, t("Edit")).clicked() { out.push(m) }
-                }
+                if kit::plot(ui, r, ("module", &m.id), &m.title()).clicked() { out.push(Msg::Start(Some(m.id.clone()))) }
+                let y = r.top() + PAD + PICTURE / 2.0;
+                Self::pictured(ui, pos2(r.left() + PAD, y), PICTURE, m);
+                let (name, wide) = (m.title(), w - 2.0 * PAD);
+                // A long name is written a little smaller before it is cut.
+                let size = (15.0 * wide / crate::press::width(ui, &name, 15.0, 600).max(1.0)).clamp(12.5, 15.0);
+                let name = crate::press::galley1(ui, name, size, 600, ink(), wide);
+                let fact = crate::press::galley1(ui, fact(m), 13.0, 500, ink3(), wide);
+                ui.painter().galley(pos2(r.left() + PAD, r.bottom() - 18.0 - 18.0 - name.size().y), name, egui::Color32::WHITE);
+                ui.painter().galley(pos2(r.left() + PAD, r.bottom() - 18.0 - fact.size().y), fact, egui::Color32::WHITE);
+                if Self::pencil(ui, r, y, &m.id) { out.push(Msg::ModuleEdit(Some(m.id.clone()))) }
             }
         };
-        if !mine.is_empty() { kit::sec(ui, t("My modules"), None, |ui| grid(ui, mine, out)) }
-        kit::sec(ui, t("Ready to go"), None, |ui| grid(ui, ready, out));
+        let (own, ready) = (&ctx.store.settings.modules, modules::ready(&Self::puzzle(ctx)).into_iter().map(|r| r.0).collect::<Vec<_>>());
+        // Alone, those that come with the app need no name.
+        if own.is_empty() { return grid(ui, &ready, out) }
+        kit::sec(ui, t("My modules"), None, |ui| grid(ui, own, out));
+        kit::sec(ui, t("Ready to go"), None, |ui| grid(ui, &ready, out));
+    }
+
+    /// The trainings, each with its modules in their order.
+    fn trainings_cards(ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        const TALL: f32 = PAD + 40.0 + 14.0 + PICTURE + PAD;
+        let all = &ctx.store.settings.trainings;
+        let (room, _) = ui.allocate_exact_size(vec2(ui.available_width(), all.len() as f32 * (TALL + GAP) - GAP), egui::Sense::hover());
+        for (i, x) in all.iter().enumerate() {
+            let r = Rect::from_min_size(room.min + vec2(0.0, (TALL + GAP) * i as f32), vec2(room.width(), TALL));
+            if !ui.is_rect_visible(r) { continue }
+            if kit::plot(ui, r, ("training", &x.id), &x.name).clicked() { out.push(Msg::Run(x.id.clone())) }
+            let parts = x.parts(&ctx.store);
+            let name = crate::press::galley1(ui, x.name.clone(), 18.0, 600, ink(), r.width() - 2.0 * PAD - 44.0);
+            ui.painter().galley(pos2(r.left() + PAD, r.top() + PAD - 3.0), name, egui::Color32::WHITE);
+            crate::press::label_at(ui.painter(), pos2(r.left() + PAD, r.top() + PAD + 23.0), egui::Align2::LEFT_TOP, qbix_core::i18n::plural(parts.len(), "{0} module", "{0} modules"), 13.0, 500, ink3());
+            Self::in_a_row(ui, pos2(r.left() + PAD, r.bottom() - PAD - PICTURE / 2.0), r.width() - 2.0 * PAD, &parts);
+            if Self::pencil(ui, r, r.top() + PAD + 14.0, &x.id) { out.push(Msg::TrainingEdit(Some(x.id.clone()))) }
+        }
+    }
+
+    /// Modules one after the other from `at`, as many as `wide` holds, then how many more.
+    fn in_a_row(ui: &Ui, at: egui::Pos2, wide: f32, parts: &[Module]) {
+        const STEP: f32 = PICTURE + 26.0;
+        let most = ((wide + 26.0) / STEP).floor().max(1.0) as usize;
+        let shown = if parts.len() > most { most - 1 } else { parts.len() };
+        for (i, m) in parts.iter().take(shown).enumerate() {
+            let x = at.x + STEP * i as f32;
+            if i > 0 { kit::icon_at(ui.painter(), pos2(x - 13.0, at.y), icon::CHEVRON_RIGHT, 14.0, ink3()) }
+            Self::pictured(ui, pos2(x, at.y), PICTURE, m);
+        }
+        if shown < parts.len() { crate::press::label_at(ui.painter(), pos2(at.x + STEP * shown as f32, at.y), egui::Align2::LEFT_CENTER, format!("+{}", parts.len() - shown), 16.0, 600, ink2()); }
+    }
+
+    /// No training made yet: what one is.
+    fn none_yet(ui: &mut Ui) {
+        let room = kit::rest(ui);
+        let parts: Vec<Module> = ["ready:cross", "ready:oll", "ready:pll"].iter().filter_map(|id| modules::ready("333").into_iter().find(|r| r.0.id == *id)).map(|r| r.0).collect();
+        let wide = 3.0 * PICTURE + 2.0 * 26.0;
+        Self::in_a_row(ui, pos2(room.center().x - wide / 2.0, room.center().y - 44.0), wide, &parts);
+        let said = crate::press::galley(ui, t("Several modules in one go, one after the other, in the order you want."), 15.0, 500, ink2(), 270.0);
+        // Each line in the middle.
+        kit::place(ui, Rect::from_center_size(room.center() + vec2(0.0, 36.0), vec2(280.0, said.size().y + 4.0)), Align::Center, |ui| ui.add(egui::Label::new(kit::rich(t("Several modules in one go, one after the other, in the order you want."), 15.0, 500, ink2())).halign(Align::Center).selectable(false)));
     }
 
     /// How the cases are asked, in a sheet: each choice drawn.

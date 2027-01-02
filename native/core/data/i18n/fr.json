@@ -589,7 +589,7 @@
  "Semi-final": "Demi-finale",
  "No competition found": "Aucune compétition trouvée",
  "No one by that name in this ranking": "Personne de ce nom dans ce classement",
- "No one found": "Personne trouvé",
+ "No one found": "Personne à ce nom",
  "Open on the WCA's site": "Ouvrir sur le site de la WCA",
  "Personal records": "Records personnels",
  "Where I stand": "Où je me situe",
@@ -815,5 +815,14 @@
  "Work on your {0} slowest cases": "Retravailler tes {0} cas les plus lents",
  "Hidden time": "Temps caché",
  "On the screen": "À l'écran",
- "Solve cases": "Résoudre les cas"
+ "Solve cases": "Résoudre les cas",
+ "A tournament": "Un tournoi",
+ "A username begins with what you type.": "Un nom d’utilisateur commence par ce que tu tapes.",
+ "Remove this friend": "Retirer cet ami",
+ "The group": "Le groupe",
+ "You are no longer friends": "Vous n’êtes plus amis",
+ "{0}: {1}": "{0} : {1}",
+ "Close Qbix and open it again to get the new version": "Ferme Qbix et rouvre-le pour avoir la nouvelle version",
+ "Custom": "Perso",
+ "Trainings": "Entraînements"
 }

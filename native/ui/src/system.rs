@@ -145,8 +145,20 @@ fn finish(build: u64) -> bool {
     device::apk_finish(build)
 }
 
+/// The phone's host fetched a build since it was opened, and says of another that it comes when it does not: so did those
+/// installed before January 2027, until they are closed.
+static STUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn stuck() -> bool { STUCK.load(Relaxed) }
+
+/// Whether a build that was asked for (`begun`) is on its way.
+fn comes(begun: bool, build: u64) -> bool {
+    let stuck = cfg!(target_family = "wasm") && begun && downloaded(build).is_none();
+    STUCK.store(stuck, Relaxed);
+    begun && !stuck
+}
+
 /// Fetches a build that is run, without a word: whether it is here.
-pub fn come(server: &str, build: u64) -> bool { (downloaded(build).is_some() || begin_run(server, build)) && follow(build, |_| {}) }
+pub fn come(server: &str, build: u64) -> bool { (downloaded(build).is_some() || comes(begin_run(server, build), build)) && follow(build, |_| {}) }
 
 /// Follows a build on its way, `told` how far it is each time it moves: whether it is here in the end. On a desktop that
 /// builds its app, only the page to download it from was opened.
@@ -165,7 +177,7 @@ fn follow(build: u64, told: impl Fn(u8)) -> bool {
 
 /// Fetches the build a server offers, unless it is here or on its way, then puts it in place of this one: run at once, or
 /// shown to the system's installer. False when it could not be.
-pub fn install(server: &str, build: u64, told: impl Fn(u8)) -> bool { (downloaded(build).is_some() || begin(server, build)) && follow(build, told) && finish(build) }
+pub fn install(server: &str, build: u64, told: impl Fn(u8)) -> bool { (downloaded(build).is_some() || comes(begin(server, build), build)) && follow(build, told) && finish(build) }
 
 /// The colour under the pages, for what is opened over them.
 #[cfg(any(target_os = "android", target_family = "wasm"))]

@@ -40,6 +40,9 @@ impl Spring {
         self.velocity = 0.0;
     }
 
+    /// Lets go of it at a speed.
+    pub fn fling(&mut self, target: f32, velocity: f32) { (self.target, self.velocity) = (target, velocity) }
+
     /// Moves it and where it goes, by as much.
     pub fn shift(&mut self, by: f32) {
         self.value += by;

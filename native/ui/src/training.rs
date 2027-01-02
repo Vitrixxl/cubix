@@ -4,6 +4,7 @@
 use crate::block::{self, Block};
 use crate::ctx::Ctx;
 use crate::diagram;
+use crate::faces::Face;
 use crate::icon;
 use crate::kit::{self, tx, tx1};
 use crate::page::{Drawer, View, piece};
@@ -1524,7 +1525,7 @@ impl Page {
             Kind::Review => "Review",
             Kind::Blind => "Blind",
             Kind::Daily | Kind::Average => "Daily",
-            Kind::Modules => "Modules",
+            Kind::Modules => "Custom",
             Kind::CatchUp => "Catch-up",
         }
     }
@@ -1651,7 +1652,7 @@ impl Page {
             return view;
         }
         let wide = Self::wide(ctx);
-        view.block = if wide && kind == Kind::Modules && !editing && !setting_up { Block::default() } else { Block { start: true, ..Block::tall(if wide && (setting_up || editing || kind != Kind::Daily || routine::chosen(&ctx.store).is_empty()) { Self::sum_rest(ctx) } else if !setting_up && !editing && (kind == Kind::Review || ctx.phone && matches!(kind, Kind::Cases | Kind::Recognition)) { Self::review_rest(ctx) } else { 0.0 }) } };
+        view.block = if wide && kind == Kind::Modules && !editing && !setting_up { Block::default() } else { Block { start: true, ..Block::tall(if wide && (setting_up || editing || kind != Kind::Daily || routine::chosen(&ctx.store).is_empty()) { Self::sum_rest(ctx) } else if !setting_up && !editing && (kind == Kind::Review || ctx.phone && matches!(kind, Kind::Cases | Kind::Recognition)) { Self::review_rest(ctx) } else if !setting_up && !editing && ctx.phone && kind == Kind::Modules { Self::CHOSEN } else { 0.0 }) } };
         // The setup before the training there is not yet, a step after the other; opened again, it is a page of it. So are a
         // training edited, then a module made for it.
         view.depth = if setting_up {
@@ -1678,7 +1679,14 @@ impl Page {
                 view.block = Block::default();
             }
         }
-        if !setting_up && !editing { view.tabs = vec![(t("Daily"), Msg::Kind(Kind::Daily), kind == Kind::Daily), (t("Modules"), Msg::Kind(Kind::Modules), kind == Kind::Modules), (Self::called(ctx, Kind::Cases), Msg::Kind(Kind::Cases), kind == Kind::Cases), (t("Steps"), Msg::Kind(Kind::Steps), kind == Kind::Steps), (t("Recognition"), Msg::Kind(Kind::Recognition), kind == Kind::Recognition), (if due > 0 { format!("{} · {due}", t("Review")) } else { t("Review") }, Msg::Kind(Kind::Review), kind == Kind::Review), (Self::called(ctx, Kind::Blind), Msg::Kind(Kind::Blind), kind == Kind::Blind)] }
+        if !setting_up && !editing {
+            view.tabs = vec![(t("Daily"), Msg::Kind(Kind::Daily), kind == Kind::Daily), (t("Custom"), Msg::Kind(Kind::Modules), kind == Kind::Modules), (Self::called(ctx, Kind::Cases), Msg::Kind(Kind::Cases), kind == Kind::Cases), (t("Steps"), Msg::Kind(Kind::Steps), kind == Kind::Steps), (t("Recognition"), Msg::Kind(Kind::Recognition), kind == Kind::Recognition), (if due > 0 { format!("{} · {due}", t("Review")) } else { t("Review") }, Msg::Kind(Kind::Review), kind == Kind::Review), (Self::called(ctx, Kind::Blind), Msg::Kind(Kind::Blind), kind == Kind::Blind)];
+            view.faces = Some(Box::new(move || {
+                let store = &ctx.store;
+                let parts = routine::chosen(store).iter().map(|m| routine::done(store, m)).collect();
+                vec![Face::Day(parts, routine::streak(store).0), Face::Blocks, Face::Solve, Face::Phases, Face::Recognise, Face::Count(due), Face::Blind]
+            }));
+        }
         let puzzle = Self::puzzle(ctx);
         // A module being edited keeps its puzzle: its cases are of it.
         if setting_up || (!editing && matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review | Kind::Modules)) {
@@ -2771,9 +2779,9 @@ impl Page {
     /// press; beside it, a button of its own opens its settings (a copy of a module that came with the app).
     fn modules_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         if Self::wide(ctx) { return self.modules_wide(ui, ctx, out) }
+        if ctx.phone { return self.custom(ui, ctx, out) }
         let (own, trainings) = (&ctx.store.settings.modules, &ctx.store.settings.trainings);
         Self::config(ui, "modules", out, (t("Create a module"), true, Msg::ModuleEdit(None)), |ui, out| {
-            if ctx.phone { return self.modules_tiles(ui, ctx, out) }
             let card = |ui: &mut Ui, out: &mut Vec<Msg>, id: &str, glyph: char, name: String, about: String, edit: &str, (start, change): (Msg, Msg)| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;

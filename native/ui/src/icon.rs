@@ -49,3 +49,5 @@ pub const STAR: char = '\u{e179}';
 pub const YOUTUBE: char = '\u{e1b2}';
 pub const LOG_IN: char = '\u{e110}';
 pub const BOX: char = '\u{e065}';
+pub const USERS: char = '\u{e1a3}';
+pub const USER_MINUS: char = '\u{e1a0}';

@@ -1,6 +1,7 @@
 //! The challenges: a race against someone at your level (Duel, live on the app's socket), the tournaments, the
 //! scramble of the day everyone solves (Daily), and the WCA's rankings, records, competitions and people.
 use crate::ctx::{Ctx, spawn};
+use crate::faces::Face;
 use crate::icon;
 use crate::kit::{self, tx, tx1};
 use crate::page::{View, piece};
@@ -646,6 +647,7 @@ impl Page {
             if v.depth == 0 {
                 v.title = t("Challenges");
                 v.tabs = self.tabs(tab);
+                v.faces = Some(Box::new(|| self.faces()));
             }
             return v;
         }
@@ -662,6 +664,7 @@ impl Page {
         }
         view.chrome = if ctx.phone && tab == Tab::Daily { (1.0 - 2.0 * self.gone()).max(0.0) } else { a };
         view.tabs = self.tabs(tab);
+        view.faces = Some(Box::new(|| self.faces()));
         let event = Self::event(ctx);
         match (tab, &self.duel) {
             // The lobby: one's own side, the other's in the hollow it leaves; the one gives way to the other, then the
@@ -741,6 +744,9 @@ impl Page {
         if self.timer.phase == Phase::Running { view.overlay = Some(whole_pad(Msg::Press)) }
         view
     }
+
+    /// What a phone's menu shows of each.
+    fn faces(&self) -> Vec<Face> { vec![Face::Race, Face::Bracket, Face::Date(self.day.rsplit('-').next().and_then(|d| d.parse().ok()).unwrap_or(1)), Face::Podium] }
 
     fn tabs(&self, tab: Tab) -> Vec<(String, Msg, bool)> { [(Tab::Duel, "Duel"), (Tab::Tournaments, "Tournaments"), (Tab::Daily, "Daily"), (Tab::Wca, "WCA")].into_iter().map(|(k, n)| (t(n), Msg::Tab(k), k == tab)).collect() }
 

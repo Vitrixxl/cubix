@@ -52,6 +52,16 @@ pub fn fillet(painter: &Painter, corner: Pos2, r: f32, side: Vec2, colour: Color
     painter.add(mesh);
 }
 
+/// Lets what has gone up past the top of `room` go out softly there, `k` of it.
+pub fn dim_top(painter: &Painter, room: Rect, k: f32, colour: Color) {
+    let mut mesh = Mesh::default();
+    for (y, c) in [(room.top() - 1.0, crate::theme::fade(colour, k)), (room.top() + 28.0, crate::theme::fade(colour, 0.0))] {
+        for x in [room.left(), room.right()] { mesh.vertices.push(Vertex { pos: pos2(x, y), uv: WHITE_UV, color: c.into() }) }
+    }
+    mesh.indices.extend([0, 1, 2, 2, 1, 3]);
+    painter.add(mesh);
+}
+
 /// Lets what goes on under the end of `room`, down to `end`, go out softly in `colour`.
 pub fn dim(painter: &Painter, room: Rect, end: f32, colour: Color) {
     let h = (end - room.bottom()).clamp(0.0, 32.0);

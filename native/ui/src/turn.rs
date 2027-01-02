@@ -102,11 +102,13 @@ pub struct Turn {
     fresh: Cell<bool>,
     /// The colour stays from a page to the next, as a phone's does.
     docked: Cell<bool>,
+    /// A finger takes the one away and brings the other (`held`).
+    held: Cell<bool>,
 }
 
 impl Turn {
     /// The app opens on a page a little low, which rises into place.
-    pub fn new() -> Self { Self { last: Default::default(), left: Default::default(), reach: Cell::new(Reach::Page), way: Cell::new(Vec2::new(0.0, 0.06)), fresh: Cell::new(true), docked: Cell::new(false) } }
+    pub fn new() -> Self { Self { last: Default::default(), left: Default::default(), reach: Cell::new(Reach::Page), way: Cell::new(Vec2::new(0.0, 0.06)), fresh: Cell::new(true), docked: Cell::new(false), held: Cell::new(false) } }
 
     /// The page last drawn leaves, `way` being where the next one comes from. Said twice before a frame, it is one change.
     pub fn leave(&self, reach: Reach, way: Vec2) {
@@ -118,6 +120,9 @@ impl Turn {
         self.reach.set(reach);
         self.way.set(way);
     }
+
+    /// Says, as a page leaves, whether a finger takes it: the two then go side by side, whole, as far as it does.
+    pub fn held(&self, on: bool) { self.held.set(on) }
 
     /// Says whether this frame's colour is a phone's dock, before it begins.
     pub fn dock(&self, on: bool) { self.docked.set(on && self.left.borrow().window.is_some() && self.reach.get() < Reach::Window) }
@@ -310,7 +315,9 @@ impl Frame<'_> {
             for i in self.from..self.ends[PARTS - 1] { list.reset_shape(ShapeIdx(i)) }
         });
         let leaving = e < 0.5;
-        let (from, by, seen) = if leaving { (&*left, whole(way * -ASIDE * 2.0 * e), left.seen * (1.0 - e * 2.0)) } else { (&new, whole(way * ASIDE * 2.0 * (1.0 - e)), e * 2.0 - 1.0) };
+        // Under a finger, both are seen, one right after the other.
+        let held = self.turn.held.get();
+        let (from, by, seen) = if held { (&*left, whole(way * -e), 1.0) } else if leaving { (&*left, whole(way * -ASIDE * 2.0 * e), left.seen * (1.0 - e * 2.0)) } else { (&new, whole(way * ASIDE * 2.0 * (1.0 - e)), e * 2.0 - 1.0) };
         let painter = egui::Painter::new(self.ctx.clone(), self.layer, self.window);
         // What is over the dock ends at its edge, and what lies on it within it, its round corners too.
         let (room, hill) = now.room(self.window);
@@ -335,17 +342,27 @@ impl Frame<'_> {
             s
         };
         let parts = [Part::Body, Part::Title, Part::Tools, Part::Tabs];
-        let (on, over): (Vec<_>, Vec<_>) = parts.into_iter().filter(|p| goes(*p)).flat_map(|p| from.part(p).iter().map(move |s| (p, s))).partition(|(p, s)| {
-            if leaving && left.menu.is_some() { return *p == Part::Tabs }
-            let at = s.transform_after_tessellation * s.shape.visual_bounding_rect();
-            from.stands.holds(self.window, at.intersect(s.clip_rect).center())
-        });
-        body.extend(over.into_iter().map(|(_, s)| put(s, ends, by)));
+        let of = |from: &'_ Drawing| -> (Vec<ClippedShape>, Vec<ClippedShape>) {
+            let (on, over): (Vec<_>, Vec<_>) = parts.into_iter().filter(|p| goes(*p)).flat_map(|p| from.part(p).iter().map(move |s| (p, s))).partition(|(p, s)| {
+                if leaving && left.menu.is_some() { return *p == Part::Tabs }
+                let at = s.transform_after_tessellation * s.shape.visual_bounding_rect();
+                from.stands.holds(self.window, at.intersect(s.clip_rect).center())
+            });
+            [on, over].map(|l| l.into_iter().map(|(_, s)| s.clone()).collect()).into()
+        };
+        let (on, over) = of(from);
+        body.extend(over.iter().map(|s| put(s, ends, by)));
+        // The next one begins where this one ends, to the pixel.
+        let (next, next_by) = (if held { of(&new) } else { Default::default() }, by + whole(way));
+        body.extend(next.1.iter().map(|s| put(s, ends, next_by)));
         painter.rect_filled(self.window, 0.0, fade(ground(), 1.0 - seen));
         let begins = self.ctx.graphics_mut(|g| g.entry(self.layer).next_idx().0);
         now.draw(&painter, self.window, 1.0);
         self.ctx.graphics_mut(|g| dock.extend(g.entry(self.layer).all_entries().skip(begins).cloned()));
-        for room in [Some(room), hill].into_iter().flatten() { body.extend(on.iter().map(|(_, s)| put(s, room, on_by))) }
+        for room in [Some(room), hill].into_iter().flatten() {
+            body.extend(on.iter().map(|s| put(s, room, on_by)));
+            body.extend(next.0.iter().map(|s| put(s, room, next_by)));
+        }
         if hill.is_none() { now.draw(&painter, self.window, 1.0 - seen) }
         now.round(&painter, self.window);
         for p in [Part::Title, Part::Tools, Part::Tabs, Part::Foot] {

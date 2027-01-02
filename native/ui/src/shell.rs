@@ -78,6 +78,8 @@ pub struct Me {
 
 pub struct Frame<'a, M> {
     pub section: Section,
+    /// The one a finger takes the page from.
+    pub swiped: Option<Section>,
     pub view: View<'a, M>,
     /// The change from the page left, while it slides out.
     pub turn: &'a Turn,
@@ -195,14 +197,14 @@ fn words(ui: &Ui, title: &str, say: Option<&str>, width: f32, size: f32, a: f32)
 }
 
 pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
-    let Frame { section, view, turn, motion, phone, toast, toast_close, go, sync, menu, on_menu, pick, me, signed_in, stand } = f;
+    let Frame { section, swiped, view, turn, motion, phone, toast, toast_close, go, sync, menu, on_menu, pick, me, signed_in, stand } = f;
     let a = view.chrome;
     // The whole window, under the notch and the home line too; what is placed in it keeps clear of them.
     let window = ui.ctx().viewport_rect();
     fill(ui.painter(), window, 0.0, ground());
     SHEET.set(false);
     crate::lifted::want(view.drawer.as_ref().filter(|_| phone && motion.drawer > 0.002).and_then(|d| d.from));
-    let View { title, lead, tabs, tools, body, drawer, overlay, more: about, solo, say, block, .. } = view;
+    let View { title, lead, tabs, faces, tools, body, drawer, overlay, more: about, solo, say, block, .. } = view;
     let e = motion.enter.clamp(0.0, 1.0);
     turn.dock(phone && !solo);
     let mut pen = turn.frame(ui, window, e);
@@ -276,7 +278,10 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             let cells: Vec<(Option<Section>, char, bool)> = MAIN.iter().map(|m| (m.0, m.1)).chain([(REST[0].0, REST[0].1)]).map(|(s, g)| (Some(s), g, s == section && !open)).chain([(None, icon::ELLIPSIS, !own(section) || open)]).collect();
             let step = l.nav.width() / cells.len() as f32;
             let round = |i: usize| Rect::from_center_size(pos2(l.nav.left() + step * (i as f32 + 0.5), l.nav.center().y), Vec2::splat(l.nav.height()));
-            let lit = mark(ui, cells.iter().position(|c| c.2).map(round), nav);
+            // Under a finger, the pebble goes as the page does.
+            let was = swiped.map(|s| round(phone_order().position(|m| m == s).unwrap_or(cells.len() - 1)));
+            let to = cells.iter().position(|c| c.2).map(round);
+            let lit = mark(ui, was.zip(to).map(|(a, b)| a.lerp_towards(&b, e)).or(to), was.is_some(), nav);
             for (i, (s, g, _)) in cells.into_iter().enumerate() {
                 let cell = Rect::from_min_size(pos2(l.nav.left() + step * i as f32, l.nav.top()), vec2(step, l.nav.height()));
                 if nav_button(ui, cell, g, 24.0, lit(round(i)), None, nav).clicked() { out.push(match s { Some(s) => go(s), None => on_menu(if open { Menu::Closed } else { Menu::Sections }) }) }
@@ -392,7 +397,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
             }
             // Round where there is but an icon.
             let own = |cell: Rect| if whole { cell } else { Rect::from_center_size(cell.center(), Vec2::splat(44.0)) };
-            let lit = mark(ui, all.iter().position(|x| x.0 == section).map(|i| own(cells[i])), a);
+            let lit = mark(ui, all.iter().position(|x| x.0 == section).map(|i| own(cells[i])), false, a);
             for ((s, g, name), cell) in all.into_iter().zip(cells) {
                 let label = whole.then(|| name.split(" · ").next().unwrap_or_default().to_string());
                 let r = nav_button(ui, cell, g, 21.0, lit(own(cell)), label.clone(), a);
@@ -420,11 +425,15 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         popover(ui, true, motion.menu, on_menu(Menu::Closed), 0.0, 0.0, out, |ui, out| sections(ui, section, me, signed_in, sync, about, motion.menu, |s| pick(go(s)), out));
     } else if let Some((tabs, at, wide)) = pages_list {
         popover(ui, phone, motion.menu, on_menu(Menu::Closed), at.y, at.x, out, |ui, out| {
-            if !phone { ui.set_width(wide) }
-            let (size, tall) = if phone { (16.0, 52.0) } else { (15.0, 44.0) };
+            if phone {
+                let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
+                if let Some(i) = crate::faces::pages(ui, &names, faces.map_or_else(Vec::new, |f| f()), motion.menu) { out.push(pick(tabs[i].1.clone())) }
+                return;
+            }
+            ui.set_width(wide);
             for (name, m, on) in tabs {
-                let bits = vec![Bit::Text(name, size, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill, Bit::Icon(icon::CHECK, 16.0, if on { ink() } else { Color::TRANSPARENT })];
-                if press(Look::Tab { on }, bits).width(W::Fill).height(tall).padding(16.0, 0.0).show(ui).clicked() { out.push(pick(m)) }
+                let bits = vec![Bit::Text(name, 15.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), Bit::Fill, Bit::Icon(icon::CHECK, 16.0, if on { ink() } else { Color::TRANSPARENT })];
+                if press(Look::Tab { on }, bits).width(W::Fill).height(44.0).padding(16.0, 0.0).show(ui).clicked() { out.push(pick(m)) }
             }
         });
     }
@@ -457,9 +466,13 @@ fn nav_button(ui: &mut Ui, cell: Rect, g: char, size: f32, lit: f32, label: Opti
 }
 
 /// The pebble under the section shown: it glides from the one left to the one entered, as wide as it. Answers how much
-/// of it is under a cell.
-fn mark(ui: &Ui, cell: Option<Rect>, a: f32) -> impl Fn(Rect) -> f32 + use<> {
-    let sides = cell.map(|to| [("nav-left", to.left()), ("nav-right", to.right())].map(|(id, v)| kit::glide(ui.ctx(), egui::Id::unique(id), v, Some(v), |v| crate::spring::Spring::with(v, 380.0, 0.86))));
+/// of it is under a cell. `held`, it is there at once.
+fn mark(ui: &Ui, cell: Option<Rect>, held: bool, a: f32) -> impl Fn(Rect) -> f32 + use<> {
+    let make = |v| crate::spring::Spring::with(v, 380.0, 0.86);
+    let sides = cell.map(|to| [("nav-left", to.left()), ("nav-right", to.right())].map(|(id, v)| {
+        if held { ui.data_mut(|d| { d.insert_temp(egui::Id::unique(id), make(v)); }) }
+        kit::glide(ui.ctx(), egui::Id::unique(id), v, Some(v), make)
+    }));
     if let (Some(to), Some([left, right])) = (cell, sides) { crate::shape::pebble(ui.painter(), Rect::from_min_max(pos2(left, to.top()), pos2(right.max(left + 8.0), to.bottom())), fade(marked().0, a)) }
     move |cell| sides.map_or(0.0, |[left, right]| ((right.min(cell.right()) - left.max(cell.left())) / cell.width()).clamp(0.0, 1.0))
 }
@@ -507,31 +520,17 @@ fn phone_row<M: Clone>(ui: &mut Ui, row: Rect, tabs: Vec<(String, M, bool)>, too
 #[allow(clippy::too_many_arguments)]
 fn sections<M>(ui: &mut Ui, section: Section, me: Me, signed_in: bool, sync: Option<(char, String)>, more: Option<(String, String, M)>, m: f32, go: impl Fn(Section) -> M, out: &mut Vec<M>) {
     const GAP: f32 = 8.0;
-    // How much there is of the `i`th, and its place on its way.
-    let come = |i: usize| {
-        let k = ((m - 0.1) * 2.6 - 0.12 * i as f32).clamp(0.0, 1.0);
-        k * k * (3.0 - 2.0 * k)
-    };
-    let tile = |ui: &mut Ui, i: usize, r: Rect, look: Look, add: &mut dyn FnMut(&egui::Painter, Rect)| {
-        let (k, mut pressed) = (come(i), false);
-        ui.scope(|ui| {
-            ui.multiply_opacity(k);
-            let r = r.translate(vec2(0.0, 18.0 * (1.0 - k)));
-            pressed = press(look, vec![]).padding(0.0, 0.0).id(("menu-tile", i)).show_at(ui, r).clicked();
-            add(ui.painter(), r);
-        });
-        pressed
-    };
+    let tile = |ui: &mut Ui, i: usize, r: Rect, look: Look, name: &str, add: &mut dyn FnMut(&egui::Painter, Rect, f32)| crate::faces::rising(ui, i, m, r, look, name, add);
     let write = |p: &egui::Painter, at: egui::Pos2, side: egui::Align2, s: &str, size: f32, weight: u16, c: Color| crate::press::label_at(p, at, side, s, size, weight, c);
     // One's own: the ring around it is the level on its way to the next.
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
     let (on, quiet) = (on_acc(), fade(on_acc(), 0.72));
     let (level, ratio) = me.level;
     let initials: String = me.name.chars().next().into_iter().flat_map(char::to_uppercase).collect();
-    if tile(ui, 0, r, Look::Primary, &mut |p, r| {
+    if tile(ui, 0, r, Look::Primary, &me.name, &mut |p, r, k| {
         let (at, round) = (pos2(r.left() + 20.0 + 28.0, r.center().y), 28.0);
         p.circle_stroke(at, round - 2.0, egui::Stroke::new(4.0, fade(on_acc(), 0.18)));
-        let far = ratio.clamp(0.0, 1.0) * come(0);
+        let far = ratio.clamp(0.0, 1.0) * k;
         let line: Vec<egui::Pos2> = (0..=48).map(|i| at + (round - 2.0) * Vec2::angled(-std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * far * i as f32 / 48.0)).collect();
         if far > 0.01 { p.add(egui::Shape::line(line, egui::Stroke::new(4.0, on))); }
         if signed_in { write(p, at, egui::Align2::CENTER_CENTER, &initials, 22.0, 600, on); } else { kit::icon_at(p, at, icon::USER, 22.0, on) }
@@ -556,7 +555,7 @@ fn sections<M>(ui: &mut Ui, section: Section, me: Me, signed_in: bool, sync: Opt
     let place = |i: usize| Rect::from_min_size(all.min + vec2((w + GAP) * (i % across) as f32, (84.0 + GAP) * (i / across) as f32), vec2(w, 84.0));
     let from = more.is_some() as usize;
     if let Some((name, value, m)) = more
-        && tile(ui, 1, place(0), Look::Soft, &mut |p, r| {
+        && tile(ui, 1, place(0), Look::Soft, &name, &mut |p, r, _| {
             write(p, pos2(r.left() + 18.0, r.top() + 30.0), egui::Align2::LEFT_CENTER, &value, if value.chars().count() > 9 { 16.0 } else { 26.0 }, 600, ink());
             write(p, r.left_bottom() + vec2(18.0, -14.0), egui::Align2::LEFT_BOTTOM, &name, 14.0, 600, ink2());
         })
@@ -565,7 +564,7 @@ fn sections<M>(ui: &mut Ui, section: Section, me: Me, signed_in: bool, sync: Opt
     }
     for (i, &&(s, g, name, _)) in rest.iter().enumerate() {
         let (i, cube) = (i + from, me.cube.as_ref().filter(|_| s == Section::Devices));
-        if tile(ui, i + 1, place(i), if s == section { Look::Chip { on: true } } else { Look::Soft }, &mut |p, r| {
+        if tile(ui, i + 1, place(i), if s == section { Look::Chip { on: true } } else { Look::Soft }, &t(name), &mut |p, r, _| {
             let c = if s == section { on_acc() } else { ink() };
             kit::icon_at(p, r.left_top() + vec2(30.0, 30.0), g, 24.0, c);
             // The cube that is there is a dot beside it.
@@ -576,7 +575,7 @@ fn sections<M>(ui: &mut Ui, section: Section, me: Me, signed_in: bool, sync: Opt
     ui.add_space(GAP - 2.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
     let coffee = t("Buy me a coffee");
-    if tile(ui, count + 1, r, Look::Soft, &mut |p, r| {
+    if tile(ui, count + 1, r, Look::Soft, &coffee, &mut |p, r, _| {
         let at = write(p, r.center() + vec2(13.0, 0.0), egui::Align2::CENTER_CENTER, &coffee, 15.0, 600, ink());
         kit::icon_at(p, pos2(at.left() - 18.0, r.center().y), icon::COFFEE, 19.0, ink());
     }) { crate::system::open_url(COFFEE); }

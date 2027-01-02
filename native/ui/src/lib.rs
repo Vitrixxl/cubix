@@ -16,6 +16,7 @@ mod devices;
 mod diagram;
 mod drawn;
 pub mod engine;
+mod faces;
 mod flow;
 pub mod frame;
 mod help;
@@ -79,6 +80,9 @@ const SETTLES: Duration = Duration::from_millis(600);
 
 /// How long after the site was asked for a newer build it is asked again.
 const ASK_AGAIN: Duration = Duration::from_secs(600);
+
+/// What there is to do where the next build only comes to an app opened again (`system::stuck`).
+const REOPEN: &str = "Close Qbix and open it again to get the new version";
 
 /// The builds the site offers: the one this app's host runs in its place, and the one to install.
 #[derive(Clone, Copy, Debug)]
@@ -187,6 +191,8 @@ pub struct App {
     /// press does is settled already.
     swipe: Option<Swipe>,
     settled: bool,
+    /// Where a finger that had taken one page to its end goes on from.
+    grip: Option<f32>,
     /// The field written in, and whether a phone's keyboard would be over it.
     written: Option<(egui::Id, bool)>,
     /// When the app went out of sight, until it is back; when it was last said to be used (`used`).
@@ -283,12 +289,17 @@ pub fn begin() {
     });
 }
 
-/// A page on its way under a finger: the one it leaves, which side the next one is on (1 to the right), and whether the
-/// finger let it go too soon, so that it comes back.
+/// A page on its way under a finger: the one it leaves, the next one and the side that is on (1 to the right).
 #[derive(Clone, Copy)]
 struct Swipe {
     from: Section,
+    to: Section,
     way: f32,
+    /// Where the finger would be with the page left in its place, and the speed it last had.
+    from_x: f32,
+    speed: f32,
+    /// The finger has it; let go too soon, it comes back.
+    held: bool,
     back: bool,
 }
 
@@ -353,6 +364,7 @@ impl App {
             way: 0.0,
             left: None,
             swipe: None,
+            grip: None,
             settled: false,
             written: None,
             used: 0,
@@ -520,56 +532,86 @@ impl App {
     /// Whether a phone's menu is there, which says who is here.
     fn who(&self) -> bool { self.ctx.phone && self.sub_menu == shell::Menu::Sections && self.menu.value > 0.002 }
 
-    /// On a phone a finger that goes to a side takes the window to the section beside, in the navigation's order, as far as
-    /// it goes: let go past a third of the way, or flung, it is there; before, the page comes back.
+    /// On a phone a finger that goes to a side takes the page with it, the one of the section beside coming right after, in
+    /// the navigation's order: they are where the finger is. Let go past the half, or flung, the next one goes on to its
+    /// place at the speed it had; else the page comes back. Taken again on its way, or held past its end, it goes on.
     fn slide(&mut self, ui: &Ui, window: egui::Rect) {
         const ASIDE: f32 = 0.16;
-        let (down, from, at, speed) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.latest_pos(), i.pointer.velocity().x));
-        let by = from.zip(at).map_or(Vec2::ZERO, |(a, b)| b - a);
-        if let Some(s) = self.swipe {
-            if s.back {
+        /// What a finger goes before it is known where to, and the speed of one that flings, in points a second.
+        const SLOP: f32 = 10.0;
+        const FLUNG: f32 = 320.0;
+        let (down, from, at, speed, taken) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.latest_pos(), i.pointer.velocity().x, i.events.iter().any(|e| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. }))));
+        let wide = window.width();
+        if !down { (self.settled, self.grip) = (false, None) }
+        let by = self.grip.map(|x| egui::pos2(x, 0.0)).or(from).zip(at).map_or(Vec2::ZERO, |(a, b)| egui::vec2(b.x - a.x, if self.grip.is_some() { 0.0 } else { b.y - a.y }));
+        let x = at.map_or(0.0, |p| p.x);
+        // From a side it is the system's own gesture, which goes back or puts the keyboard away.
+        let aside = self.grip.is_none() && from.is_none_or(|p| p.x < window.left() + wide * ASIDE || p.x > window.right() - wide * ASIDE);
+        // Whether this press goes to a side, once it is known.
+        let goes = down && !self.settled && !aside && by.x.abs() >= if self.grip.is_some() { 0.5 } else { SLOP } && by.x.abs() > by.y.abs() * 1.3;
+        if let Some(mut s) = self.swipe {
+            // Something else took the page elsewhere.
+            if s.to != self.section { return self.swipe = None }
+            let far = self.enter.value;
+            if s.held {
+                let now = (s.from_x - x) * s.way / wide;
+                if taken || !down {
+                    let flung = -s.speed * s.way;
+                    let on = !taken && if flung.abs() > FLUNG { flung > 0.0 } else { far > 0.5 };
+                    (s.held, s.back) = (false, !on);
+                    self.enter = Spring::with(far, 150.0, 1.0);
+                    self.enter.fling(if on { 1.0 } else { 0.0 }, if taken { 0.0 } else { (flung / wide).clamp(-6.0, 6.0) });
+                } else if now >= 1.0 || now < -0.02 {
+                    // All there, or back where it was: the finger goes on from here.
+                    self.swipe = None;
+                    (self.grip, self.settled) = (Some(x), false);
+                    if now < 0.0 { self.back_to(s.from) } else { self.enter.set(1.0) }
+                    return ui.ctx().request_repaint();
+                } else {
+                    s.speed = speed;
+                    self.enter.set(now.clamp(0.0, 0.9999));
+                }
+                self.swipe = Some(s);
+            } else if goes {
+                // Taken again where it is.
+                self.settled = true;
+                self.enter.set(far.clamp(0.0, 0.9999));
+                self.swipe = Some(Swipe { held: true, back: false, from_x: x + far * wide * s.way, speed, ..s });
+            } else if s.back && far <= 0.002 {
                 // All of the page left is seen again: it is there.
-                if self.enter.value > 0.002 { return }
                 self.swipe = None;
-                self.section = s.from;
-                (self.entered, self.place) = (false, self.page_state().1);
-                self.turn.leave(turn::Reach::Page, Vec2::ZERO);
-                self.enter.set(1.0);
-            } else if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. }))) {
-                // The system took the finger: nothing was asked.
-                self.swipe = Some(Swipe { back: true, ..s });
-                self.enter.to(0.0);
-            } else if down {
-                // As far as the finger went, less what it took to know where it goes.
-                self.enter.set(((-by.x * s.way - 14.0) / (0.48 * window.width())).clamp(0.0, 0.999));
-            } else if self.enter.value > 0.33 || -speed * s.way > 500.0 {
+                self.back_to(s.from);
+            } else if !s.back && self.enter.settled() {
                 self.swipe = None;
-                self.enter.to(1.0);
-            } else {
-                self.swipe = Some(Swipe { back: true, ..s });
-                self.enter.to(0.0);
             }
             self.moving = true;
             return ui.ctx().request_repaint();
         }
-        if !down { self.settled = false }
         if !down || self.settled || !self.ctx.phone || !kit::touched(ui) { return }
-        let (x, y) = (by.x.abs(), by.y.abs());
-        if x < 14.0 && y < 14.0 { return }
+        if self.grip.is_none() && by.x.abs() < SLOP && by.y.abs() < SLOP { return }
+        if self.grip.is_some() && !goes { return }
         self.settled = true;
         let free = match self.section { Section::Timer => self.timer.idles(), _ => !self.timing() };
         let still = self.drawer.value < 0.01 && self.menu.value < 0.01 && self.asking.value < 0.01 && self.palette.is_none() && self.enter.settled();
-        // From a side it is the system's own gesture, which goes back or puts the keyboard away.
-        let aside = from.is_none_or(|p| p.x < window.left() + window.width() * ASIDE || p.x > window.right() - window.width() * ASIDE);
-        if aside || x < y * 1.5 || !free || !still || self.place.0 || kit::gripped(ui.ctx()) { return }
+        if !goes || !free || !still || self.place.0 || kit::gripped(ui.ctx()) { return }
         // The sections behind the three points are after the last one.
         let all: Vec<Section> = shell::phone_order().collect();
         let (here, way) = (all.iter().position(|s| *s == self.section).unwrap_or(all.len()) as i32, if by.x < 0.0 { 1 } else { -1 });
         let Some(next) = usize::try_from(here + way).ok().and_then(|i| all.get(i)).copied() else { return };
         self.timer.let_go();
-        self.swipe = Some(Swipe { from: self.section, way: way as f32, back: false });
+        // What one writes in stays with the page left.
+        ui.ctx().memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
+        self.swipe = Some(Swipe { from: self.section, to: next, way: way as f32, from_x: x, held: true, back: false, speed });
         self.queue.push_back(Message::Go(next));
         ui.ctx().request_repaint();
+    }
+
+    /// The page a finger left is there again, whole.
+    fn back_to(&mut self, section: Section) {
+        self.section = section;
+        (self.entered, self.place) = (false, self.page_state().1);
+        self.turn.leave(turn::Reach::Page, Vec2::ZERO);
+        self.enter.set(1.0);
     }
 
     /// How much of a phone's foot the keyboard covers, when what one writes in would be under it. Android says nothing of it
@@ -1110,7 +1152,7 @@ impl App {
             Message::Installed(ok) => {
                 // The installer may be left without installing: the file is kept, and offered again.
                 if let Some(u) = self.ctx.update { self.offer(u.build, false) }
-                if !ok { self.ctx.toast_with(qbix_core::t("The update could not be installed"), ToastAction::Update) }
+                if !ok { if system::stuck() { self.ctx.toast(qbix_core::t(REOPEN)) } else { self.ctx.toast_with(qbix_core::t("The update could not be installed"), ToastAction::Update) } }
                 Task::none()
             }
             Message::Timer(m) => self.timer.update(m, &mut self.ctx).map(Message::Timer),
@@ -1444,7 +1486,10 @@ impl App {
             self.turn.leave(reach, way);
             // A dock that changes its height for the next page's takes a little longer: it is what is looked at.
             self.enter = if self.ctx.phone && reach < Reach::Window { Spring::with(0.0, 140.0, 0.95) } else { Spring::smooth(0.0) };
-            self.enter.to(1.0);
+            // Under a finger, it goes as that does.
+            let held = self.swipe.is_some_and(|s| s.to == self.section);
+            self.turn.held(held);
+            if !held { self.enter.to(1.0) }
             // Chosen from a phone's menu, the dock grown over the page: it goes with the page left.
             if self.ctx.phone { self.menu.set(0.0) }
         }
@@ -1562,6 +1607,7 @@ impl App {
         let pending = self.ctx.store.outbox.len();
         let frame = shell::Frame {
             section: self.section,
+            swiped: self.swipe.filter(|s| s.to == self.section).map(|s| s.from),
             view,
             turn: &self.turn,
             motion: shell::Motion { drawer: self.drawer.value, enter: self.enter.value, toast: self.toast.value, menu: self.menu.value, menu_open: self.menu.target > 0.5 },
@@ -1861,6 +1907,33 @@ mod tests {
             for _ in 0..10 { w.frame([]) }
             assert_eq!(w.app.section != Section::Algs, goes, "from {from} to {to}");
         }
+    }
+
+    /// The page is where the finger is, comes back with it, and is left for the next one only past its half.
+    #[test]
+    fn a_page_goes_as_far_as_the_finger_does() {
+        let mut w = Window::new(Section::Algs, vec2(400.0, 800.0));
+        for _ in 0..80 { w.frame([]) }
+        let go = |w: &mut Window, x: f32| {
+            let pos = pos2(x, 300.0);
+            w.frame([Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase: egui::TouchPhase::Move, pos, force: None }, Event::PointerMoved(pos)])
+        };
+        w.touch_at(pos2(300.0, 300.0), true);
+        for x in [295.0, 280.0, 240.0, 200.0, 120.0, 220.0] {
+            go(&mut w, x);
+            // From where it was known to go to a side.
+            let far = if x > 290.0 { 1.0 } else { (280.0 - x) / 400.0 };
+            assert!((w.app.enter.value - far).abs() < 0.001, "at {x}: {} for {far}", w.app.enter.value);
+        }
+        assert!(w.app.section == Section::Challenges);
+        // Past where it began, the one on the other side comes.
+        for x in [290.0, 310.0, 330.0] { go(&mut w, x) }
+        assert!(w.app.section == Section::Training);
+        // It stands still before it is let go: not flung, and less than half of the way.
+        for _ in 0..20 { w.frame([]) }
+        w.touch_at(pos2(330.0, 300.0), false);
+        for _ in 0..80 { w.frame([]) }
+        assert!(w.app.section == Section::Algs && w.app.swipe.is_none() && w.app.enter.settled());
     }
 
     #[test]

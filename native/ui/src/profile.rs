@@ -2,6 +2,7 @@
 //! (Statistics); what you learned and trained (Training); every award (Awards); your races (Battles). A guest is asked
 //! to sign in here, the device keeping its solves until then.
 use crate::ctx::{Ahead, Ctx, Memo, spawn};
+use crate::faces::Face;
 use crate::icon;
 use crate::kit::{self, tx, tx1};
 use crate::page::{Drawer, View, piece};
@@ -500,6 +501,14 @@ impl Page {
             Tab::Analysis => self.analysis(ui, ctx),
         });
         view.tabs = [(Tab::Overview, "Overview"), (Tab::Statistics, "Statistics"), (Tab::Training, "Training"), (Tab::Awards, "Awards"), (Tab::Battles, "Battles"), (Tab::Analysis, "Analysis")].into_iter().map(|(k, n)| (t(n), Msg::Tab(k), k == tab)).collect();
+        view.faces = Some(Box::new(move || {
+            let (level, share) = self.level();
+            let times: Vec<f64> = ctx.store.solves_in(&ctx.store.settings.context).rev().filter(|s| s.case_id.is_none()).filter_map(Solve::value).take(12).collect();
+            let (got, all) = self.summary.as_ref().map_or((0, 0), |s| (s.awards.iter().filter(|a| a.unlocked).count(), s.awards.len()));
+            let races = crate::challenges::Page::records(ctx);
+            let of = |what: &str| races.iter().filter(|r| r.result == what).count();
+            vec![Face::Level(level, share), Face::Times(times.into_iter().rev().collect()), Face::Icon(icon::DUMBBELL), Face::Share(got, all, Some(icon::STAR)), Face::Score(of("win"), of("loss")), Face::Stairs]
+        }));
         // A phone's overview opens on who one is and one's record, its statistics on the figures: they need no other title.
         if ctx.phone && matches!(tab, Tab::Overview | Tab::Statistics) { view.title = String::new() }
         if tab == Tab::Statistics {
