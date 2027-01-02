@@ -193,8 +193,9 @@ pub struct App {
     settled: bool,
     /// Where a finger that had taken one page to its end goes on from.
     grip: Option<f32>,
-    /// Where it was in the last moments, and when.
+    /// Where it was in the last moments, and when; where it came down.
     track: Vec<(f64, f32)>,
+    began: Option<egui::Pos2>,
     /// The field written in, and whether a phone's keyboard would be over it.
     written: Option<(egui::Id, bool)>,
     /// When the app went out of sight, until it is back; when it was last said to be used (`used`).
@@ -367,6 +368,7 @@ impl App {
             swipe: None,
             grip: None,
             track: vec![],
+            began: None,
             settled: false,
             written: None,
             used: 0,
@@ -544,6 +546,17 @@ impl App {
         const FLUNG: f32 = 200.0;
         let (down, from, at, time, taken) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.latest_pos(), i.time, i.events.iter().any(|e| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. }))));
         let wide = window.width();
+        // Down, to a side and up again before a frame could follow it (a phone that stalls): flung all the same, and nothing
+        // held on the page it was on.
+        let (began, known) = (self.began.take(), self.settled || self.grip.is_some());
+        if down { self.began = from } else if !known && self.swipe.is_none() && let Some((a, b)) = ui.input(|i| {
+            let at = |ends: bool| i.events.iter().rev().find_map(|e| match e { egui::Event::Touch { phase, pos, .. } if (*phase == egui::TouchPhase::End) == ends && (ends || *phase == egui::TouchPhase::Start) => Some(*pos), _ => None });
+            began.or(at(false)).zip(at(true))
+        }) {
+            let by = b - a;
+            let aside = a.x < window.left() + wide * ASIDE || a.x > window.right() - wide * ASIDE;
+            if !taken && !aside && by.x.abs() > 4.0 * SLOP && by.x.abs() > by.y.abs() * 1.3 { return self.turn_page(ui, by.x, b.x, false) }
+        }
         if !down { (self.settled, self.grip) = (false, None) }
         let by = self.grip.map(|x| egui::pos2(x, 0.0)).or(from).zip(at).map_or(Vec2::ZERO, |(a, b)| egui::vec2(b.x - a.x, if self.grip.is_some() { 0.0 } else { b.y - a.y }));
         // Lifted, it is nowhere: it was there last.
@@ -599,17 +612,22 @@ impl App {
         if self.grip.is_none() && by.x.abs() < SLOP && by.y.abs() < SLOP { return }
         if self.grip.is_some() && !goes { return }
         self.settled = true;
+        if goes { self.turn_page(ui, by.x, x, true) }
+    }
+
+    /// Begins to take the page to a side, as a finger now at `x` has gone `by`; not `held`, it is on its way at once.
+    fn turn_page(&mut self, ui: &Ui, by: f32, x: f32, held: bool) {
         let free = match self.section { Section::Timer => self.timer.idles(), _ => !self.timing() };
         let still = self.drawer.value < 0.01 && self.menu.value < 0.01 && self.asking.value < 0.01 && self.palette.is_none() && self.enter.settled();
-        if !goes || !free || !still || self.place.0 || kit::gripped(ui.ctx()) { return }
+        if !free || !still || !self.ctx.phone || !kit::touched(ui) || self.place.0 || kit::gripped(ui.ctx()) { return }
         // The sections behind the three points are after the last one.
         let all: Vec<Section> = shell::phone_order().collect();
-        let (here, way) = (all.iter().position(|s| *s == self.section).unwrap_or(all.len()) as i32, if by.x < 0.0 { 1 } else { -1 });
+        let (here, way) = (all.iter().position(|s| *s == self.section).unwrap_or(all.len()) as i32, if by < 0.0 { 1 } else { -1 });
         let Some(next) = usize::try_from(here + way).ok().and_then(|i| all.get(i)).copied() else { return };
         self.timer.let_go();
         // What one writes in stays with the page left.
         ui.ctx().memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
-        self.swipe = Some(Swipe { from: self.section, to: next, way: way as f32, from_x: x, held: true, back: false });
+        self.swipe = Some(Swipe { from: self.section, to: next, way: way as f32, from_x: x, held, back: false });
         self.queue.push_back(Message::Go(next));
         ui.ctx().request_repaint();
     }
@@ -1495,9 +1513,9 @@ impl App {
             // A dock that changes its height for the next page's takes a little longer: it is what is looked at.
             self.enter = if self.ctx.phone && reach < Reach::Window { Spring::with(0.0, 140.0, 0.95) } else { Spring::smooth(0.0) };
             // Under a finger, it goes as that does.
-            let held = self.swipe.is_some_and(|s| s.to == self.section);
-            self.turn.held(held);
-            if !held { self.enter.to(1.0) }
+            let swiped = self.swipe.filter(|s| s.to == self.section);
+            self.turn.held(swiped.is_some());
+            if swiped.is_none_or(|s| !s.held) { self.enter.to(1.0) }
             // Chosen from a phone's menu, the dock grown over the page: it goes with the page left.
             if self.ctx.phone { self.menu.set(0.0) }
         }
@@ -1934,6 +1952,28 @@ mod tests {
             w.touch_at(pos2(to, 300.0), false);
             for _ in 0..80 { w.frame([]) }
             assert!(w.app.section == goes.unwrap_or(Section::Algs), "to {to}, still: {still}");
+        }
+    }
+
+    /// A phone that stalls hears of a finger only once it is gone: it has turned the page, and started no time.
+    #[test]
+    fn a_page_is_flung_between_two_frames() {
+        for apart in [false, true] {
+            let mut w = Window::new(Section::Timer, vec2(400.0, 800.0));
+            for _ in 0..80 { w.frame([]) }
+            let (a, b) = (pos2(300.0, 300.0), pos2(120.0, 310.0));
+            let touch = |phase, pos| Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase, pos, force: None };
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let (down, up) = (vec![touch(egui::TouchPhase::Start, a), Event::PointerMoved(a), button(a, true)], vec![touch(egui::TouchPhase::Move, b), Event::PointerMoved(b), touch(egui::TouchPhase::End, b), button(b, false), Event::PointerGone]);
+            if apart {
+                w.frame(down);
+                // As long as a hold takes.
+                std::thread::sleep(Duration::from_millis(400));
+                w.frame(up);
+            } else { w.frame(down.into_iter().chain(up)) }
+            assert!(!w.app.timer.running() && w.app.section == Section::Training, "apart: {apart}");
+            for _ in 0..80 { w.frame([]) }
+            assert!(!w.app.timer.running() && w.app.section == Section::Training && w.app.swipe.is_none());
         }
     }
 
