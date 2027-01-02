@@ -23,6 +23,7 @@ mod intro;
 mod icon;
 mod kit;
 mod letters;
+mod lifted;
 mod page;
 mod picker;
 mod pictures;
@@ -186,8 +187,7 @@ pub struct App {
     /// press does is settled already.
     swipe: Option<Swipe>,
     settled: bool,
-    /// How much of a phone's foot is the keyboard's; the field written in, and whether it would be under it.
-    keyboard: Spring,
+    /// The field written in, and whether a phone's keyboard would be over it.
     written: Option<(egui::Id, bool)>,
     /// When the app went out of sight, until it is back; when it was last said to be used (`used`).
     left: Option<u64>,
@@ -354,7 +354,6 @@ impl App {
             left: None,
             swipe: None,
             settled: false,
-            keyboard: Spring::dialog(0.0),
             written: None,
             used: 0,
             enter: Spring::smooth(if intro < intro::REVEAL { 0.0 } else { 1.0 }),
@@ -524,6 +523,7 @@ impl App {
     /// On a phone a finger that goes to a side takes the window to the section beside, in the navigation's order, as far as
     /// it goes: let go past a third of the way, or flung, it is there; before, the page comes back.
     fn slide(&mut self, ui: &Ui, window: egui::Rect) {
+        const ASIDE: f32 = 0.16;
         let (down, from, at, speed) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.latest_pos(), i.pointer.velocity().x));
         let by = from.zip(at).map_or(Vec2::ZERO, |(a, b)| b - a);
         if let Some(s) = self.swipe {
@@ -535,6 +535,10 @@ impl App {
                 (self.entered, self.place) = (false, self.page_state().1);
                 self.turn.leave(turn::Reach::Page, Vec2::ZERO);
                 self.enter.set(1.0);
+            } else if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. }))) {
+                // The system took the finger: nothing was asked.
+                self.swipe = Some(Swipe { back: true, ..s });
+                self.enter.to(0.0);
             } else if down {
                 // As far as the finger went, less what it took to know where it goes.
                 self.enter.set(((-by.x * s.way - 14.0) / (0.48 * window.width())).clamp(0.0, 0.999));
@@ -555,7 +559,9 @@ impl App {
         self.settled = true;
         let free = match self.section { Section::Timer => self.timer.idles(), _ => !self.timing() };
         let still = self.drawer.value < 0.01 && self.menu.value < 0.01 && self.asking.value < 0.01 && self.palette.is_none() && self.enter.settled();
-        if x < y * 1.5 || !free || !still || self.place.0 || kit::gripped(ui.ctx()) { return }
+        // From a side it is the system's own gesture, which goes back or puts the keyboard away.
+        let aside = from.is_none_or(|p| p.x < window.left() + window.width() * ASIDE || p.x > window.right() - window.width() * ASIDE);
+        if aside || x < y * 1.5 || !free || !still || self.place.0 || kit::gripped(ui.ctx()) { return }
         // The sections behind the three points are after the last one.
         let all: Vec<Section> = shell::phone_order().collect();
         let (here, way) = (all.iter().position(|s| *s == self.section).unwrap_or(all.len()) as i32, if by.x < 0.0 { 1 } else { -1 });
@@ -575,14 +581,14 @@ impl App {
         match field {
             None => self.written = None,
             Some(id) if self.written.is_none_or(|w| w.0 != id) => if let Some(r) = ctx.read_response(id) {
-                self.written = Some((id, r.rect.bottom() + self.keyboard.value > window.bottom() - window.height() * TALL - 16.0));
+                self.written = Some((id, r.rect.bottom() + system::keyboard() > window.bottom() - window.height() * TALL - 16.0));
             },
             _ => {}
         }
-        self.keyboard.to(if self.written.is_some_and(|w| w.1) { window.height() * TALL } else { 0.0 });
-        if self.keyboard.step(ui.input(|i| i.stable_dt)) { ctx.request_repaint() }
-        system::set_keyboard(self.keyboard.value.max(0.0));
-        self.keyboard.value.max(0.0)
+        // At once: the keyboard has its own way of coming, nothing follows it there.
+        let high = if self.written.is_some_and(|w| w.1) { window.height() * TALL } else { 0.0 };
+        system::set_keyboard(high);
+        high
     }
 
     /// One frame: what came back from threads, the window's input, the page drawn, what was pressed.
@@ -630,6 +636,10 @@ impl App {
         // may come with it (X11, Windows), which is not one's.
         let cancelled = events.iter().any(|e| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. }));
         let taken = cancelled || events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)) || matches!(e, egui::Event::PointerGone) && ui.input(|i| i.pointer.any_down()));
+        // Taken from a side as one writes, it was the gesture that puts a phone's keyboard away, of which nothing else is said:
+        // the field is left with it, and the page goes back to its foot.
+        let side = ui.input(|i| i.pointer.press_origin()).is_some_and(|p| p.x < whole.left() + 48.0 || p.x > whole.right() - 48.0);
+        if cancelled && side && self.written.is_some() { ui.ctx().memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) }) }
         // egui would believe the finger still down.
         if cancelled { ui.input_mut(|i| i.pointer = Default::default()) }
         // Tab gives the keys to a button: where Space is a timer's, it takes them back.
@@ -1435,10 +1445,15 @@ impl App {
             // A dock that changes its height for the next page's takes a little longer: it is what is looked at.
             self.enter = if self.ctx.phone && reach < Reach::Window { Spring::with(0.0, 140.0, 0.95) } else { Spring::smooth(0.0) };
             self.enter.to(1.0);
-            // Chosen from a phone's menu, which is the dock grown over the page: it is there as the menu leaves, into its dock.
-            if self.ctx.phone && reach < Reach::Window && self.menu.value > 0.5 { self.enter.set(1.0) }
+            // Chosen from a phone's menu, the dock grown over the page: it goes with the page left.
+            if self.ctx.phone { self.menu.set(0.0) }
         }
         self.entered = false;
+        if open && self.drawer.value == 0.0 {
+            // A case that grows into its sheet is looked at on its way.
+            let grows = self.ctx.phone && self.page(self.section).drawer.is_some_and(|d| d.from.is_some());
+            self.drawer = if grows { Spring::with(0.0, 150.0, 0.92) } else { Spring::dialog(0.0) };
+        }
         self.drawer.to(if open { 1.0 } else { 0.0 });
         if let Some(t) = self.ctx.toast.take() {
             // A download is told until it ends, or its cross is pressed.
@@ -1467,7 +1482,7 @@ impl App {
                 if let Some(s) = self.profile.solve.filter(|_| self.profile.open || self.drawer.value > 0.0).and_then(|id| self.timer.open_solve(&self.ctx, id)) {
                     let id = s.id;
                     let body = page::map_piece(page::piece(move |ui: &mut Ui, out: &mut Vec<timer::Msg>| self.timer.solve_view(ui, id, &self.ctx, out)), Message::Timer);
-                    view.drawer = Some(page::Drawer { wide: false, open: self.profile.open, key: format!("solve:{id}"), title: timer::fmt_solve_of(s), sub: Some(qbix_core::date::with_time(s.at())), back: self.profile.list.map(|l| Message::Profile(profile::Msg::List(l))), close: Message::Profile(profile::Msg::Drawer(false)), body });
+                    view.drawer = Some(page::Drawer { wide: false, open: self.profile.open, key: format!("solve:{id}"), title: timer::fmt_solve_of(s), sub: Some(qbix_core::date::with_time(s.at())), back: self.profile.list.map(|l| Message::Profile(profile::Msg::List(l))), from: None, close: Message::Profile(profile::Msg::Drawer(false)), body });
                 }
                 view
             }
@@ -1811,6 +1826,41 @@ mod tests {
         assert!(w.egui.text_edit_focused());
         w.press(Key::BrowserBack);
         assert!(w.egui.memory(|m| m.focused()).is_none());
+    }
+
+    #[test]
+    fn a_phones_menu_lets_the_navigation_under_it_be_pressed() {
+        for page_menu in [false, true] {
+            let mut w = Window::new(Section::Algs, vec2(390.0, 800.0));
+            let _ = w.app.update(if page_menu { Message::Algs(algs::Msg::Menu(true)) } else { Message::SubMenu(shell::Menu::Sections) });
+            for _ in 0..60 { w.frame([]) }
+            // The timer, first of the navigation.
+            for pressed in [true, false] { w.touch_at(pos2(49.0, 756.0), pressed) }
+            w.frame([]);
+            assert!(w.app.section == Section::Timer && w.app.menu.target < 0.5, "a page's menu: {page_menu}");
+            // Back there, it is closed.
+            let _ = w.app.update(Message::Go(Section::Algs));
+            for _ in 0..60 { w.frame([]) }
+            assert!(w.app.page(Section::Algs).overlay.is_none());
+        }
+    }
+
+    #[test]
+    fn a_finger_changes_the_page_from_the_middle_not_from_a_side() {
+        for (from, to, goes) in [(6.0, 250.0, false), (384.0, 140.0, false), (300.0, 60.0, true)] {
+            let mut w = Window::new(Section::Algs, vec2(390.0, 800.0));
+            // Once the page is there.
+            for _ in 0..80 { w.frame([]) }
+            assert!(w.app.enter.settled());
+            w.touch_at(pos2(from, 300.0), true);
+            for i in 1..=8 {
+                let pos = pos2(from + (to - from) * i as f32 / 8.0, 300.0);
+                w.frame([Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase: egui::TouchPhase::Move, pos, force: None }, Event::PointerMoved(pos)])
+            }
+            w.touch_at(pos2(to, 300.0), false);
+            for _ in 0..10 { w.frame([]) }
+            assert_eq!(w.app.section != Section::Algs, goes, "from {from} to {to}");
+        }
     }
 
     #[test]

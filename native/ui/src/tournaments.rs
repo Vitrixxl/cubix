@@ -507,7 +507,7 @@ impl Page {
             // Its name is known before the rest.
             let known = self.list.as_ref().and_then(|l| l.as_ref().ok()).and_then(|l| l.iter().find(|x| n(x, "id") == id));
             let title = d.as_ref().and_then(|d| d.as_ref().ok()).or(known).map_or_else(|| t("Tournament"), |v| s(v, "name"));
-            view.drawer = Some(Drawer { wide: false, open: self.open, key: id.to_string(), title, sub: None, back: None, close: Msg::Drawer(false), body: piece(move |ui, out| swap::fold(ui, ("tournament", id), shown(d), |ui| match d {
+            view.drawer = Some(Drawer { wide: false, open: self.open, key: id.to_string(), title, sub: None, back: None, from: None, close: Msg::Drawer(false), body: piece(move |ui, out| swap::fold(ui, ("tournament", id), shown(d), |ui| match d {
                 None => swap::waiting(ui, t("Loading…")),
                 Some(Err(e)) => failed(ui, "tournament-error", t("Tournament"), e, Msg::Open(id), out),
                 Some(Ok(v)) => self.detail_view(ui, v, ctx.store.user.as_ref().map_or("", |u| &u.id), out),

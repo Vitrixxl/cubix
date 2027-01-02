@@ -2,6 +2,7 @@
 //! what is pressed: the sections' icons, and on a phone, over them, the page's puzzle, its pages, its tools
 //! and its main button. Menus and the drawer rise from the bottom of a phone, float over the desktop's page.
 use crate::icon;
+use crate::lifted::painted;
 use crate::kit;
 use crate::page::{Drawer, Piece, View};
 use crate::press::{Bit, Look, W, press};
@@ -133,7 +134,17 @@ fn clear(ui: &Ui, window: Rect) -> Rect {
     Rect::from_min_max(window.min + vec2(past(left, 40.0), past(top, if low(window) { 8.0 } else { 26.0 })), window.max - vec2(past(right, 40.0), foot))
 }
 
+/// A phone's menu as it was last drawn: what it held, how its dock stood, and when.
+struct Held {
+    at: u64,
+    on: Vec<egui::epaint::ClippedShape>,
+    stands: block::Stands,
+    /// How far the sheet chosen in it has come.
+    m: f32,
+}
+
 thread_local! {
+    static MENU: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
     /// Whether a phone's sheet stands over the window's foot, in the frame drawn.
     static SHEET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -190,6 +201,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     let window = ui.ctx().viewport_rect();
     fill(ui.painter(), window, 0.0, ground());
     SHEET.set(false);
+    crate::lifted::want(view.drawer.as_ref().filter(|_| phone && motion.drawer > 0.002).and_then(|d| d.from));
     let View { title, lead, tabs, tools, body, drawer, overlay, more: about, solo, say, block, .. } = view;
     let e = motion.enter.clamp(0.0, 1.0);
     turn.dock(phone && !solo);
@@ -418,6 +430,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     }
     if let Some(d) = opened { drawer_dialog(ui, window, d, motion.drawer, out) }
     if let Some(o) = overlay { area(ui, window, window, |ui| o(ui, out)) }
+    turn.drawn(ui);
     // The system's icons are read on what is under them: the page, its colour, or the sheet over them.
     crate::system::system_icons(block::over(window.top() + 12.0, is_dark), if SHEET.get() { is_dark() } else { block::over(window.bottom() - 12.0, is_dark) });
 }
@@ -496,7 +509,7 @@ fn sections<M>(ui: &mut Ui, section: Section, me: Me, signed_in: bool, sync: Opt
     const GAP: f32 = 8.0;
     // How much there is of the `i`th, and its place on its way.
     let come = |i: usize| {
-        let k = ((m - 0.3) * 2.2 - 0.14 * i as f32).clamp(0.0, 1.0);
+        let k = ((m - 0.1) * 2.6 - 0.12 * i as f32).clamp(0.0, 1.0);
         k * k * (3.0 - 2.0 * k)
     };
     let tile = |ui: &mut Ui, i: usize, r: Rect, look: Look, add: &mut dyn FnMut(&egui::Painter, Rect)| {
@@ -657,19 +670,26 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
     let (by, shut) = pull(ui, id, whole);
     if veil || shut { out.push(d.close.clone()) }
     let m = o * (1.0 - by / h).clamp(0.0, 1.0);
-    let (pane, room, seen) = match becomes(ui, window, id, m, whole, Some(bottom_surface().fill)) {
-        Some(b) => (whole, b.room, b.seen),
-        None => {
-            crate::blur::behind(ui, window, id, m, 0.45);
-            let pane = whole.translate(vec2(0.0, by + (h + foot + bottom_surface().blur) * (1.0 - o)));
-            draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
-            (pane, pane, 1.0)
+    // Out of what was pressed on the page, out of its dock, or from under the screen.
+    let from = d.from.and_then(|of| crate::lifted::from(ui, of, m));
+    let (pane, room, seen) = if from.is_some() {
+        crate::blur::behind(ui, window, id, m, 0.45);
+        (whole, whole, 1.0)
+    } else {
+        match becomes(ui, window, id, m, whole, Some(bottom_surface().fill)) {
+            Some(b) => (whole.translate(b.under), b.room, b.seen),
+            None => {
+                crate::blur::behind(ui, window, id, m, 0.45);
+                let pane = whole.translate(vec2(0.0, by + (h + foot + bottom_surface().blur) * (1.0 - o)));
+                draw_surface(ui.painter(), &bottom_surface(), pane, 1.0);
+                (pane, pane, 1.0)
+            }
         }
     };
     // What it shows ends right over the system's bar, no further from the screen's foot than from its sides where there is none.
     let inner = Rect::from_min_max(pane.min + vec2(block::pad(), 12.0), pane.max - vec2(block::pad(), block::pad()));
     let ctx = ui.ctx().clone();
-    let (used, spare) = kit::spared(|| kit::modal(&ctx, || {
+    let holds = |ui: &mut Ui| kit::spared(|| kit::modal(&ctx, || {
         // As wide as the pane: a band in it reaches its sides.
         afloat(ui, inner, Rect::from_min_max(pos2(pane.left(), inner.top() - 2.0), pos2(pane.right(), inner.bottom() + 2.0)).intersect(room), |ui| {
             ui.multiply_opacity(seen);
@@ -679,6 +699,7 @@ fn bottom_sheet<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f32
             ui.min_rect().bottom()
         })
     }));
+    let (used, spare) = match &from { Some(l) => l.grow(ui, whole, &bottom_surface(), m, holds), None => holds(ui) };
     let asked = (h - spare.unwrap_or(inner.bottom() - used)).ceil();
     grow(ui, id, vec2(0.0, asked.clamp(160.0_f32.min(most), most)));
 }
@@ -855,25 +876,50 @@ fn risen<M>(ui: &mut Ui, m: f32, close: M, out: &mut Vec<M>, content: impl FnOnc
 struct Becomes {
     seen: f32,
     room: Rect,
+    /// How far under its place what comes still is: it pushes what was there up and out.
+    under: Vec2,
+    /// Where the page begins in what is painted, and the shape is.
+    page: usize,
+    dock: [usize; 2],
     /// The navigation, to be drawn again over what comes.
     nav: Vec<egui::epaint::ClippedShape>,
 }
 
 fn becomes(ui: &mut Ui, window: Rect, id: egui::Id, m: f32, whole: Rect, sheet: Option<Color>) -> Option<Becomes> {
-    let [on, nav] = crate::turn::undock(ui, window)?;
-    crate::blur::behind(ui, window, id, m, if sheet.is_some() { 0.45 } else { 0.3 });
+    let ([on, nav], page) = crate::turn::undock(ui, window)?;
+    // Chosen in a menu, a sheet takes its place: the page is out of focus already.
+    let now = ui.ctx().cumulative_frame_nr();
+    let menu = MENU.with_borrow_mut(|held| {
+        if sheet.is_none() { return None }
+        if held.as_ref().is_some_and(|h| h.at + 1 < now || m < h.m || m >= 1.0) { *held = None }
+        held.as_mut().map(|h| {
+            (h.at, h.m) = (now, m);
+            (h.on.clone(), h.stands)
+        })
+    });
+    match (&menu, sheet) {
+        (Some(_), _) => crate::blur::behind(ui, window, id, 1.0, 0.3 + 0.15 * m),
+        (None, Some(_)) => crate::blur::behind(ui, window, id, m, 0.45),
+        _ => crate::blur::behind(ui, window, id, m, 0.3),
+    }
+    let (on, was) = menu.unwrap_or_else(|| (on, block::stands()));
     // Its foot goes over a keyboard as the sheet's does.
     let under = Rect::from_min_max(window.min, pos2(window.right(), whole.bottom() + block::foot()));
-    let now = block::stands().between(block::Stands { top: under.bottom() - whole.top(), hill: (0.0, 0.5), tone: 1.0 }, m);
+    let now = was.between(block::Stands { top: under.bottom() - whole.top(), hill: (0.0, 0.5), tone: 1.0 }, m);
     let from = shade_of(now.tone);
+    let begins = painted(ui);
     now.draw_in(ui.painter(), under, sheet.map_or(from, |c| mix(from, c, (m * 1.6).min(1.0))));
+    let dock = [begins, painted(ui)];
     let (room, hill) = now.room(under);
-    let gone = (1.0 - 4.0 * m).max(0.0);
+    // On the screen's own pixels: letters would shake as they go.
+    let px = ui.ctx().pixels_per_point();
+    let tall = |k: f32| vec2(0.0, (k * whole.height() * px).round() / px);
+    let (gone, up) = ((1.0 - 1.3 * m).max(0.0), tall(-m));
     for room in [Some(room), hill].into_iter().flatten() {
-        crate::turn::again(ui, &on, room, gone);
-        if sheet.is_some() { crate::turn::again(ui, &nav, room, gone) }
+        crate::turn::again(ui, &on, up, room, gone);
+        if sheet.is_some() { crate::turn::again(ui, &nav, up, room, gone) }
     }
-    Some(Becomes { seen: ((m - 0.25) / 0.75).max(0.0), room, nav: if sheet.is_some() { vec![] } else { nav } })
+    Some(Becomes { seen: (m / 0.4).clamp(0.0, 1.0), room, under: tall(1.0 - m), page, dock, nav: if sheet.is_some() { vec![] } else { nav } })
 }
 
 /// A phone's menu: the dock itself, which grows from what the page has of it to hold what there is to choose, over the
@@ -891,14 +937,16 @@ fn grown_dock<M>(ui: &mut Ui, m: f32, close: M, out: &mut Vec<M>, content: impl 
     let pane = Rect::from_min_max(pos2(window.left() + side, floor - h), pos2(window.right() - side, floor));
     let veil = ui.interact(Rect::from_min_max(window.min, pos2(window.right(), floor)), id.with("scrim"), Sense::click()).clicked();
     let (by, shut) = pull(ui, id.with("pane"), pane);
-    if veil || shut { out.push(close) }
+    // The navigation under it goes on being pressed: it leaves with what it goes to.
+    let left = ui.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| p.y > floor));
+    if veil || shut || left { out.push(close) }
     let m = m * (1.0 - by / h).clamp(0.0, 1.0);
     let whole = Rect::from_min_max(pane.min, pos2(pane.right(), window.bottom() - foot));
-    let Some(Becomes { seen, room, nav }) = becomes(ui, window, id, m, whole, None) else { return };
+    let Some(Becomes { seen, room, under, page, dock, nav }) = becomes(ui, window, id, m, whole, None) else { return };
     let inner = Rect::from_min_max(pane.min + vec2(pad, 12.0), pane.max - vec2(pad, 0.0));
     let clip = Rect::from_min_max(room.min, pos2(room.right(), floor + 4.0));
     let ctx = ui.ctx().clone();
-    let used = on_block_if(true, || kit::modal(&ctx, || afloat(ui, inner, clip, |ui| {
+    let used = on_block_if(true, || kit::modal(&ctx, || afloat(ui, inner.translate(under), clip, |ui| {
         ui.multiply_opacity(seen);
         ui.spacing_mut().item_spacing.y = 8.0;
         grab(ui);
@@ -912,7 +960,12 @@ fn grown_dock<M>(ui: &mut Ui, m: f32, close: M, out: &mut Vec<M>, content: impl 
     })));
     grow(ui, id, vec2(0.0, used + 12.0 + 12.0 + 8.0));
     // The navigation is over it, as it was drawn.
-    crate::turn::again(ui, &nav, window, 1.0);
+    let over = painted(ui);
+    crate::turn::again(ui, &nav, Vec2::ZERO, window, 1.0);
+    let stands = block::Stands { top: window.bottom() - room.top(), hill: (0.0, 0.5), tone: 1.0 };
+    let on = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).all_entries().skip(dock[1]).take(over - dock[1]).cloned().collect());
+    MENU.set(Some(Held { at: ui.ctx().cumulative_frame_nr(), on, stands, m: 0.0 }));
+    crate::turn::grew(crate::turn::Grew { page, dock, nav: over, stands, floor });
 }
 
 /// A menu closed by a press outside it: floating at a place of the window (`top`, `right`), or a phone's

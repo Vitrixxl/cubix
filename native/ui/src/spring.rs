@@ -40,6 +40,12 @@ impl Spring {
         self.velocity = 0.0;
     }
 
+    /// Moves it and where it goes, by as much.
+    pub fn shift(&mut self, by: f32) {
+        self.value += by;
+        self.target += by;
+    }
+
     pub fn settled(&self) -> bool { self.value == self.target && self.velocity == 0.0 }
 
     /// Moves on by `dt` seconds; returns whether it still moves.

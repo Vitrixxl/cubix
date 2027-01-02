@@ -690,7 +690,7 @@ impl Page {
                         if press(if unread > 0 { Look::Tonal } else { Look::Soft }, bits).padding(12.0, 0.0).id("race-chat").show(ui).clicked() { out.push(Msg::ChatOpen(true)) }
                     });
                 }));
-                if ctx.phone { view.drawer = Some(crate::page::Drawer { wide: false, open: self.chat_open, key: "race-chat".into(), title: t("Chat"), sub: None, back: None, close: Msg::ChatOpen(false), body: piece(move |ui: &mut Ui, out: &mut Vec<Msg>| self.chat_view(ui, r, out)) }) }
+                if ctx.phone { view.drawer = Some(crate::page::Drawer { wide: false, open: self.chat_open, key: "race-chat".into(), title: t("Chat"), sub: None, back: None, from: None, close: Msg::ChatOpen(false), body: piece(move |ui: &mut Ui, out: &mut Vec<Msg>| self.chat_view(ui, r, out)) }) }
             }
             (Tab::Daily, _) => {
                 if ctx.phone { view.title = String::new() }

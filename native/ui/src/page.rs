@@ -30,6 +30,8 @@ pub struct Drawer<'a, M> {
     pub title: String,
     pub sub: Option<String>,
     pub back: Option<M>,
+    /// What a phone's sheet comes out of, when the page shows it (`lifted`).
+    pub from: Option<egui::Id>,
     pub close: M,
     pub body: Piece<'a, M>,
 }
@@ -70,7 +72,7 @@ impl<'a, M: 'a> View<'a, M> {
             tabs: self.tabs.into_iter().map(|(n, m, on)| (n, f(m), on)).collect(),
             tools: self.tools.into_iter().map(|p| map_piece(p, f.clone())).collect(),
             body: map_piece(self.body, f.clone()),
-            drawer: self.drawer.map(|d| Drawer { wide: d.wide, open: d.open, key: d.key, title: d.title, sub: d.sub, back: d.back.map(&f), close: f(d.close), body: map_piece(d.body, f.clone()) }),
+            drawer: self.drawer.map(|d| Drawer { wide: d.wide, open: d.open, key: d.key, title: d.title, sub: d.sub, back: d.back.map(&f), from: d.from, close: f(d.close), body: map_piece(d.body, f.clone()) }),
             overlay: self.overlay.map(|p| map_piece(p, f.clone())),
             chrome: self.chrome,
             more: self.more.map(|(n, v, m)| (n, v, f(m))),

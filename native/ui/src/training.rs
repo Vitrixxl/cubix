@@ -1951,7 +1951,7 @@ impl Page {
 
     /// How high the number of cases due stands over the controls.
     fn review_rest(ctx: &Ctx) -> f32 { if Self::low(ctx) { 72.0 } else if ctx.phone { Self::review_size(ctx) * 0.74 + 66.0 } else { Self::review_size(ctx) + 76.0 } }
-    fn review_size(ctx: &Ctx) -> f32 { if Self::low(ctx) { return 64.0 } (ctx.height * 0.17).clamp(90.0, 150.0) }
+    fn review_size(ctx: &Ctx) -> f32 { if Self::low(ctx) { return 64.0 } if ctx.phone { (ctx.height * 0.07).clamp(48.0, 64.0) } else { (ctx.height * 0.17).clamp(90.0, 150.0) } }
 
     /// Review: the cases due today; started, each one as in Cases.
     fn review_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
@@ -2339,7 +2339,7 @@ impl Page {
             Pane::Set(_) => Some(Msg::Drawer(Some(Pane::Choose))),
             _ => None,
         };
-        Drawer { wide: matches!(pane, Pane::Set(_)), open: self.open, key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
+        Drawer { wide: matches!(pane, Pane::Set(_)), open: self.open, key: format!("{:?}", self.pane), title, sub, back, from: None, close: Msg::Drawer(None), body }
     }
 
     /// What a pane lists, as wide as what stands over it: its bar shows in the pane's margin.

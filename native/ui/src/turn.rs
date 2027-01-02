@@ -54,6 +54,18 @@ struct Drawing {
     /// How the colour stood, and how much of what lay on it and over it was seen: a page left as it came in.
     stands: Stands,
     seen: f32,
+    /// The dock had grown into a menu: what it held, its `Tabs` here, is over this height, where its navigation begins.
+    menu: Option<f32>,
+}
+
+/// A frame's dock grown into a menu, as it was painted: where the page began, its shape, its navigation (`grew`).
+#[derive(Clone, Copy)]
+pub struct Grew {
+    pub page: usize,
+    pub dock: [usize; 2],
+    pub nav: usize,
+    pub stands: Stands,
+    pub floor: f32,
 }
 
 /// How far to a side what a dock's page shows goes, as a share of the window, by the time it is out of sight.
@@ -68,6 +80,7 @@ thread_local! {
     static PAGE: Cell<Option<(usize, [usize; PARTS])>> = const { Cell::new(None) };
     /// The page being drawn was not there the frame before (`arrives`).
     static ARRIVES: Cell<bool> = const { Cell::new(false) };
+    static GREW: Cell<Option<Grew>> = const { Cell::new(None) };
     /// How far from its place the page being drawn is shown (`away`).
     static AWAY: Cell<Vec2> = const { Cell::new(Vec2::ZERO) };
 }
@@ -108,6 +121,24 @@ impl Turn {
 
     /// Says whether this frame's colour is a phone's dock, before it begins.
     pub fn dock(&self, on: bool) { self.docked.set(on && self.left.borrow().window.is_some() && self.reach.get() < Reach::Window) }
+
+    /// The frame is drawn: had its dock grown into a menu, a page left now goes from there.
+    pub fn drawn(&self, ui: &Ui) {
+        let Some(Grew { page, dock: [from, to], nav, stands, floor }) = GREW.take() else { return };
+        let mut last = self.last.borrow_mut();
+        ui.ctx().graphics_mut(|g| {
+            let list = g.entry(ui.layer_id());
+            let end = list.next_idx().0;
+            last.shapes.clear();
+            // The colour, the page out of focus, what the menu holds, the navigation.
+            for (p, (a, b)) in [(Part::Ground, (from, to)), (Part::Body, (page, from)), (Part::Tabs, (to, nav)), (Part::Foot, (nav, end))] {
+                last.shapes.extend(list.all_entries().skip(a).take(b - a).filter(|s| s.shape != egui::Shape::Noop).cloned());
+                let ends = last.shapes.len();
+                last.ends[p as usize..].fill(ends);
+            }
+        });
+        (last.stands, last.seen, last.menu) = (stands, 1.0, Some(floor));
+    }
 
     /// Whether the page drawn now is seen for the first time: its colour stands in its place at once.
     pub fn fresh(&self) -> bool { self.fresh.get() }
@@ -154,9 +185,12 @@ impl Turn {
     }
 }
 
-/// Takes a phone's dock off the page just drawn, for what it becomes: what lay on it, then its navigation. Nothing where
-/// there is none, or while it still goes from one page's to another's.
-pub fn undock(ui: &Ui, window: Rect) -> Option<[Vec<ClippedShape>; 2]> {
+/// Says that the dock has grown into a menu, once all of it is painted.
+pub fn grew(g: Grew) { GREW.set(Some(g)) }
+
+/// Takes a phone's dock off the page just drawn, for what it becomes: what lay on it, then its navigation; and where the
+/// page begins in what is painted. Nothing where there is none, or while it still goes from one page's to another's.
+pub fn undock(ui: &Ui, window: Rect) -> Option<([Vec<ClippedShape>; 2], usize)> {
     let (stands, (from, ends)) = (crate::block::stands(), PAGE.take()?);
     if stands.top <= 0.0 { return None }
     let mut off = [vec![], vec![]];
@@ -170,20 +204,22 @@ pub fn undock(ui: &Ui, window: Rect) -> Option<[Vec<ClippedShape>; 2]> {
             if i >= ends[Part::Ground as usize] { off[(i >= ends[Part::Tabs as usize]) as usize].push(s) }
         }
     });
-    Some(off)
+    Some((off, from))
 }
 
-/// Draws again what was taken off, `seen` of it, within `clip`.
-pub fn again(ui: &Ui, shapes: &[ClippedShape], clip: Rect, seen: f32) {
+/// Draws again what was taken off, moved by `by`, `seen` of it, within `clip`; each thing goes out as it comes to its top.
+pub fn again(ui: &Ui, shapes: &[ClippedShape], by: Vec2, clip: Rect, seen: f32) {
     if seen <= 0.0 { return }
     ui.ctx().graphics_mut(|g| {
         let list = g.entry(ui.layer_id());
         for s in shapes {
+            let seen = if by.y < 0.0 { seen * (((s.transform_after_tessellation * s.shape.visual_bounding_rect()).bottom() + by.y - clip.top()) / 56.0).clamp(0.0, 1.0) } else { seen };
+            if seen <= 0.0 { continue }
             let at = list.next_idx();
-            list.add(s.clip_rect.intersect(clip), s.shape.clone());
+            list.add(s.clip_rect.translate(by).intersect(clip), s.shape.clone());
             list.mutate_shape(at, |x| {
                 if seen < 1.0 { faded(&mut x.shape, seen) }
-                x.transform_after_tessellation = s.transform_after_tessellation
+                x.transform_after_tessellation = TSTransform::from_translation(by) * s.transform_after_tessellation
             });
         }
     });
@@ -247,7 +283,7 @@ impl Frame<'_> {
             last.shapes.extend(list.all_entries().skip(self.from).take(self.ends[PARTS - 1] - self.from).map(|s| ClippedShape { clip_rect: s.clip_rect.intersect(self.window), ..s.clone() }));
             last.ends = self.ends.map(|i| i - self.from);
             last.window = Some(self.window);
-            (last.tone, last.stands, last.seen) = (self.tone, self.stands, 1.0);
+            (last.tone, last.stands, last.seen, last.menu) = (self.tone, self.stands, 1.0, None);
         });
         PAGE.set(Some((self.from, self.ends)));
         self.close();
@@ -259,11 +295,12 @@ impl Frame<'_> {
     fn finish_docked(self) {
         PAGE.set(None);
         let (e, px, way) = (self.e, self.ctx.pixels_per_point(), self.turn.way.get());
-        let page = self.turn.reach.get() == Reach::Page;
         // What goes with its page; the rest stays in its place.
-        let goes = |p: Part| p == Part::Body || page && matches!(p, Part::Title | Part::Tools | Part::Tabs);
         let whole = |v: Vec2| ((v * self.window.size()) * px).round() / px;
         let (mut last, left) = (self.turn.last.borrow_mut(), self.turn.left.borrow());
+        // Out of a menu, all of the page changes.
+        let page = self.turn.reach.get() == Reach::Page || left.menu.is_some();
+        let goes = |p: Part| p == Part::Body || page && matches!(p, Part::Title | Part::Tools | Part::Tabs);
         let now = left.stands.between(self.stands, e);
         let mut new = Drawing { window: Some(self.window), stands: self.stands, ..Default::default() };
         self.ctx.graphics_mut(|g| {
@@ -277,6 +314,9 @@ impl Frame<'_> {
         let painter = egui::Painter::new(self.ctx.clone(), self.layer, self.window);
         // What is over the dock ends at its edge, and what lies on it within it, its round corners too.
         let (room, hill) = now.room(self.window);
+        // A menu goes down as the dock does, behind the navigation, and what the next page has on it comes from over it.
+        let room = left.menu.map_or(room, |floor| room.with_max_y(floor));
+        let on_by = by + Vec2::new(0.0, left.menu.map_or(0.0, |_| if leaving { left.stands.top - now.top } else { self.stands.top - now.top }));
         let ends = Rect::from_min_max(self.window.min, egui::pos2(self.window.right(), if now.top <= -3.5 { self.window.bottom() } else { room.top() }));
         // Each part of what is seen now, kept for when it leaves before it has come.
         let (mut dock, mut body, mut rest): (Vec<ClippedShape>, Vec<ClippedShape>, [Vec<ClippedShape>; PARTS]) = Default::default();
@@ -295,16 +335,17 @@ impl Frame<'_> {
             s
         };
         let parts = [Part::Body, Part::Title, Part::Tools, Part::Tabs];
-        let (on, over): (Vec<_>, Vec<_>) = parts.into_iter().filter(|p| goes(*p)).flat_map(|p| from.part(p)).partition(|s| {
+        let (on, over): (Vec<_>, Vec<_>) = parts.into_iter().filter(|p| goes(*p)).flat_map(|p| from.part(p).iter().map(move |s| (p, s))).partition(|(p, s)| {
+            if leaving && left.menu.is_some() { return *p == Part::Tabs }
             let at = s.transform_after_tessellation * s.shape.visual_bounding_rect();
             from.stands.holds(self.window, at.intersect(s.clip_rect).center())
         });
-        body.extend(over.into_iter().map(|s| put(s, ends, by)));
+        body.extend(over.into_iter().map(|(_, s)| put(s, ends, by)));
         painter.rect_filled(self.window, 0.0, fade(ground(), 1.0 - seen));
         let begins = self.ctx.graphics_mut(|g| g.entry(self.layer).next_idx().0);
         now.draw(&painter, self.window, 1.0);
         self.ctx.graphics_mut(|g| dock.extend(g.entry(self.layer).all_entries().skip(begins).cloned()));
-        for room in [Some(room), hill].into_iter().flatten() { body.extend(on.iter().map(|s| put(s, room, by))) }
+        for room in [Some(room), hill].into_iter().flatten() { body.extend(on.iter().map(|(_, s)| put(s, room, on_by))) }
         if hill.is_none() { now.draw(&painter, self.window, 1.0 - seen) }
         now.round(&painter, self.window);
         for p in [Part::Title, Part::Tools, Part::Tabs, Part::Foot] {
@@ -316,7 +357,7 @@ impl Frame<'_> {
             last.shapes.append(part);
             last.ends[i] = last.shapes.len();
         }
-        (last.window, last.tone, last.stands, last.seen) = (Some(self.window), self.tone, now, seen);
+        (last.window, last.tone, last.stands, last.seen, last.menu) = (Some(self.window), self.tone, now, seen, None);
         drop((last, left));
         self.close();
     }

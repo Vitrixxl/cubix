@@ -221,12 +221,12 @@ impl Player {
         true
     }
 
-    fn state(&self) -> (Cube, View3) {
+    fn state(&self, (yaw, pitch): (f32, f32)) -> (Cube, View3) {
         let mut cube = self.start.clone();
         for m in &self.moves[..self.at.min(self.moves.len())] {
             cube.apply(m);
         }
-        let mut view = View3 { yaw: self.yaw.value, pitch: self.pitch.value, about: Some(self.about), ..View3::default() };
+        let mut view = View3 { yaw, pitch, about: Some(self.about), ..View3::default() };
         if self.at < self.moves.len() && self.progress > 0.0 && let Some(m) = alg::parse(&self.moves[self.at], cube.n) {
             let p = self.progress.min(1.0);
             // Eased in and out.
@@ -253,10 +253,12 @@ impl Player {
     /// The cube as it stands, `size` wide; turned by a drag.
     pub fn view(&self, ui: &mut Ui, size: f32) -> Option<Turned> {
         let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::drag());
-        crate::drawn::paint(ui, rect.center(), ("player", size.to_bits()), (&self.start, &self.moves, self.at, [self.progress, self.yaw.value, self.pitch.value].map(f32::to_bits), self.mask), || {
-            let (cube, view) = self.state();
+        let (from, angle) = (crate::lifted::painted(ui), crate::lifted::turned(self.yaw.value, self.pitch.value));
+        crate::drawn::paint(ui, rect.center(), ("player", size.to_bits()), (&self.start, &self.moves, self.at, [self.progress, angle.0, angle.1].map(f32::to_bits), self.mask), || {
+            let (cube, view) = self.state(angle);
             cube3d::shapes(around(rect), &cube, &self.scheme, self.mask, &view)
         });
+        crate::lifted::large(ui, from, rect);
         let grab = if response.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab };
         let response = response.on_hover_cursor(grab);
         if response.drag_stopped() { return Some(Turned::Release) }

@@ -1547,7 +1547,7 @@ impl Page {
         let n = *self.count.get(ctx, session, || session.map_or(0, |s| ctx.store.solves_of(s).count()));
         if ctx.phone && self.picking {
             let c = Self::context(ctx);
-            return Drawer { wide: false, open: self.menu_open, key: "pick".into(), title: t("Puzzle and scramble"), sub: None, back: None, close: Msg::Menu(false), body: piece(move |ui, out| kit::scroll(ui, "pick", |ui| if let Some(next) = picker::menu(ui, c, None) { out.push(Msg::Pick(next)) })) };
+            return Drawer { wide: false, open: self.menu_open, key: "pick".into(), title: t("Puzzle and scramble"), sub: None, back: None, from: None, close: Msg::Menu(false), body: piece(move |ui, out| kit::scroll(ui, "pick", |ui| if let Some(next) = picker::menu(ui, c, None) { out.push(Msg::Pick(next)) })) };
         }
         let pane = self.pane;
         let body = piece(move |ui: &mut Ui, out: &mut Vec<Msg>| match pane {
@@ -1572,7 +1572,7 @@ impl Page {
             Pane::Solve(id) => (ctx.store.get(id).map_or_else(|| t("Solve"), fmt_solve_of), ctx.store.get(id).map(|s| date::with_time(s.at())), Some(Msg::Drawer(Some(if ctx.phone { Pane::Session } else { Pane::Solves })))),
             Pane::Sessions => (t("Sessions"), Some(Self::context(ctx).label()), Some(Msg::Drawer(Some(Pane::Session)))),
         };
-        Drawer { wide: false, open: self.is_open(), key: format!("{:?}", self.pane), title, sub, back, close: Msg::Drawer(None), body }
+        Drawer { wide: false, open: self.is_open(), key: format!("{:?}", self.pane), title, sub, back, from: None, close: Msg::Drawer(None), body }
     }
 
     /// The ways to a scramble's cross and one, two and three pairs: each with its slots and its count.

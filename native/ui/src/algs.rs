@@ -6,6 +6,7 @@ use crate::ctx::{Ctx, Memo};
 use crate::diagram::{self, Control, Player, Turned};
 use crate::icon;
 use crate::kit::{self, tx, tx1};
+use crate::lifted::{self, painted};
 use crate::page::{View, piece};
 use crate::press::{Bit, Look, W, press};
 use crate::shell;
@@ -119,9 +120,14 @@ impl Lesson {
 
     fn player(&self, alg: &str) -> Option<Player> { Some(Player::new(self.n?, &self.setup(), alg, self.mask)) }
 
-    fn draw(&self, ui: &Ui, rect: Rect) {
+    fn id(&self) -> egui::Id { egui::Id::unique(("lesson-tile", &self.step.title, &self.alg.name, &self.alg.alg)) }
+
+    /// Draws it about `rect`: where exactly, and how much larger it is in 3D when it is seen from above.
+    fn draw(&self, ui: &Ui, rect: Rect) -> (Rect, Option<f32>) {
         let top = matches!(self.mask, crate::cube3d::Mask::Oll | crate::cube3d::Mask::Pll);
-        if let Some(n) = self.n { diagram::draw_moves(ui, if top { rect.shrink(rect.width() * 0.08) } else { rect.expand(rect.width() * 0.05) }, &self.setup(), n, self.mask, top) }
+        let at = if top { rect.shrink(rect.width() * 0.08) } else { rect.expand(rect.width() * 0.05) };
+        if let Some(n) = self.n { diagram::draw_moves(ui, at, &self.setup(), n, self.mask, top) }
+        (at, self.n.filter(|_| top).map(lifted::over_top))
     }
 
     /// The step it is of, and what else it is called.
@@ -166,6 +172,9 @@ struct Ask {
     set: String,
     query: String,
 }
+
+/// A case's tile, which its sheet comes out of.
+fn tile_id(c: &Case) -> egui::Id { egui::Id::unique(("case-tile", &c.id)) }
 
 /// What a case is called in the grid: its number or its name in its set, in full in a search.
 fn called(c: &Case, title: bool) -> String { if title { c.said() } else { said(c.short()) } }
@@ -492,7 +501,6 @@ impl Shelf {
 }
 
 /// The place in what is painted where the next thing goes.
-fn painted(ui: &Ui) -> usize { ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx().0) }
 
 /// Paints again what was seen, `by` further, within `clip`.
 fn again(ui: &Ui, seen: &[egui::epaint::ClippedShape], by: egui::Vec2, clip: Rect) {
@@ -873,7 +881,7 @@ impl Page {
                     },
                 )
             });
-            view.drawer = Some(crate::page::Drawer { wide: false, open: self.open, key: c.id.clone(), title: c.said(), sub: Some(told(c)), back: None, close: Msg::Close, body });
+            view.drawer = Some(crate::page::Drawer { wide: false, open: self.open, key: c.id.clone(), title: c.said(), sub: Some(told(c)), back: None, from: Some(tile_id(c)), close: Msg::Close, body });
         }
         if phone && let Some(l) = self.lesson {
             let body = piece(move |ui: &mut Ui, out: &mut Vec<Msg>| {
@@ -888,7 +896,7 @@ impl Page {
                     })
                 })
             });
-            view.drawer = Some(crate::page::Drawer { wide: false, open: self.open, key: format!("{}/{}", l.step.title, l.alg.name), title: t(&l.alg.name), sub: Some(l.told()), back: None, close: Msg::Close, body });
+            view.drawer = Some(crate::page::Drawer { wide: false, open: self.open, key: format!("{}/{}", l.step.title, l.alg.name), title: t(&l.alg.name), sub: Some(l.told()), back: None, from: Some(l.id()), close: Msg::Close, body });
         }
         let (case, lesson) = (opened.filter(|_| !phone && shown > 0.002), self.lesson.filter(|_| !phone && shown > 0.002));
         let context_m = self.context_m.value;
@@ -964,7 +972,7 @@ impl Page {
 
     /// A case in the grid: its diagram, as large as its place, and its name under it, on the page's colour once learned.
     fn tile(&self, ui: &mut Ui, ctx: &Ctx, tile: &Tile, rect: Rect, title: bool, live: bool, out: &mut Vec<Msg>) {
-        let c = tile.case;
+        let (c, back) = (tile.case, painted(ui));
         if live {
             let on = self.selected.contains(&c.id) || (self.open && self.case.as_deref() == Some(c.id.as_str()));
             let response = press(if on { Look::Tonal } else { Look::Tab { on } }, vec![]).padding(0.0, 0.0).id(("case", c.id.as_str())).show_at(ui, rect);
@@ -980,7 +988,10 @@ impl Page {
         let size = Plan::picture(rect.width());
         let pic = Rect::from_min_size(pos2(rect.center().x - size / 2.0, rect.top() + 6.0), vec2(size, size));
         // A cube in 3D keeps a fifth of its square around it, a drawing from above none, another puzzle's a little.
-        diagram::draw_case(ui, if crate::cube3d::top_view(&c.stage) { pic.shrink(size * 0.06) } else if c.size().is_some() { pic.expand(size * 0.05) } else { pic }, c);
+        let (top, from) = (crate::cube3d::top_view(&c.stage), painted(ui));
+        let pic_at = if top { pic.shrink(size * 0.06) } else if c.size().is_some() { pic.expand(size * 0.05) } else { pic };
+        diagram::draw_case(ui, pic_at, c);
+        let words = painted(ui);
         kit::case_lines(ui, &c.id, pos2(rect.center().x, pic.bottom() + 16.0), &called(c, title), tile.name, tile.said.rows, ctx.store.is_learned(&c.id));
         if tile.said.also > 0 && let Some(d) = c.detail() {
             // Within its tile, on two lines where one would leave it.
@@ -988,8 +999,9 @@ impl Page {
             (job.wrap.max_rows, job.halign) = (tile.said.also, Align::Center);
             for section in &mut job.sections { section.format.line_height = Some(LINES) }
             let d = ui.fonts_mut(|f| f.layout_job(job));
-            ui.painter().galley(pos2(rect.center().x, pic.bottom() + 13.0 + 18.0 * tile.said.rows as f32), d, egui::Color32::WHITE)
+            ui.painter().galley(pos2(rect.center().x, pic.bottom() + 13.0 + 18.0 * tile.said.rows as f32), d, egui::Color32::WHITE);
         }
+        if lifted::wanted(tile_id(c)) { lifted::take(ui, tile_id(c), rect, if title { fade(sunken(), 0.0) } else { sunken() }, pic_at, c.size().filter(|_| top).map(lifted::over_top), [back, from, words]) }
     }
 
     /// Draws what is seen in `view` of a plan whose top left is at `at`. While it comes (`most`), a few more cases each
@@ -1379,16 +1391,20 @@ impl Page {
                 if !ui.is_rect_visible(rect) { continue }
                 let on = self.open && self.lesson.is_some_and(|x| std::ptr::eq(x.alg, l.alg));
                 let look = if on { Look::Tonal } else if phone { Look::Soft } else { Look::Tab { on } };
+                let back = painted(ui);
                 let r = press(look, vec![]).padding(0.0, 0.0).id(("lesson", &l.step.title, &l.alg.name, &l.alg.alg)).show_at(ui, rect);
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { out.push(Msg::Lesson(l.step, l.alg)) }
                 let picture = if phone { Rect::from_min_size(rect.min + vec2(14.0, (h - side) / 2.0), vec2(side, side)) } else { Rect::from_min_size(pos2(rect.center().x - side / 2.0, rect.top() + 14.0), vec2(side, side)) };
-                l.draw(ui, picture);
+                let from = painted(ui);
+                let (picture, top) = l.draw(ui, picture);
+                let words_from = painted(ui);
                 let mut at = if phone { pos2(rect.right() - 14.0 - words, rect.center().y - tall(lines) / 2.0) } else { pos2(rect.center().x, rect.top() + 14.0 + side + if side > 0.0 { 12.0 } else { 0.0 }) };
                 for (g, over) in lines {
                     at.y += over;
                     ui.painter().galley(at, g.clone(), egui::Color32::WHITE);
                     at.y += g.size().y;
                 }
+                if lifted::wanted(l.id()) { lifted::take(ui, l.id(), rect, track(), picture, top, [back, from, words_from]) }
             }
         }
     }
@@ -1496,7 +1512,11 @@ impl Page {
     fn player_view(&self, ui: &mut Ui, c: Option<&Case>, size: f32, room: f32, out: &mut Vec<Msg>) {
         ui.spacing_mut().item_spacing.y = 12.0;
         let Some(p) = &self.player else {
-            if let Some(c) = c { diagram::case(ui, c, size.min(200.0)); }
+            let from = painted(ui);
+            if let Some(c) = c {
+                let rect = diagram::case(ui, c, size.min(200.0)).rect;
+                lifted::large(ui, from, rect)
+            }
             return;
         };
         let around = ((room - size - 52.0) / 2.0).max(0.0);

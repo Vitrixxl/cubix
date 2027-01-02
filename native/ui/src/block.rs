@@ -145,6 +145,8 @@ impl Stands {
 /// it, its tone.
 pub struct Standing {
     at: Cell<[Spring; 3]>,
+    /// How far from the window's foot it floated: what changes there (a keyboard) takes it along at once.
+    foot: Cell<f32>,
 }
 
 thread_local! {
@@ -157,7 +159,7 @@ thread_local! {
 }
 
 impl Standing {
-    pub fn new() -> Self { Self { at: Cell::new([Spring::with(0.0, 150.0, 0.82), Spring::smooth(0.0), Spring::smooth(1.0)]) } }
+    pub fn new() -> Self { Self { at: Cell::new([Spring::with(0.0, 150.0, 0.82), Spring::smooth(0.0), Spring::smooth(1.0)]), foot: Cell::new(0.0) } }
 
     /// Whether it still has somewhere to go.
     pub fn restless(&self) -> bool { self.at.get().iter().any(|s| !s.settled()) }
@@ -171,6 +173,8 @@ impl Standing {
     /// (`fresh`), as the window opening, has it already in its place. Answers how it stands.
     pub fn draw(&self, painter: &Painter, window: Rect, block: &Block, foot: f32, fresh: bool) -> Stands {
         let mut at = self.at.get();
+        let under = self::foot();
+        at[0].shift(under - self.foot.replace(under));
         // Out of the window when there is none, its edge just under it.
         let tall = block.height.map_or(-4.0, |h| foot + h);
         let aims = [block.live.map_or(tall, |share| tall * share - 4.0 * (1.0 - share).max(0.0)), block.hill.0, if block.height.is_some() { block.tone } else { at[2].target }];

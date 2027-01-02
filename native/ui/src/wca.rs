@@ -352,7 +352,7 @@ impl Page {
                     _ => { let (title, sub) = seen(x); (title, sub, true) }
                 },
             };
-            view.drawer = Some(Drawer { wide, open: self.shown, key: "wca".into(), title, sub, back, close: Msg::Close, body: piece(move |ui, out| self.dialog(ui, ctx, out)) });
+            view.drawer = Some(Drawer { wide, open: self.shown, key: "wca".into(), title, sub, back, from: None, close: Msg::Close, body: piece(move |ui, out| self.dialog(ui, ctx, out)) });
         }
         view
     }
