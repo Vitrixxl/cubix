@@ -243,6 +243,9 @@ pub fn split(painter: &Painter, mut draw: impl FnMut(&Painter)) {
     }
 }
 
+/// How tall a phone's main button is, and what lies beside it.
+pub const LINE: f32 = 44.0;
+
 const START: &str = "block-start";
 
 /// Where a phone's page draws its main button among the controls, when it has one.

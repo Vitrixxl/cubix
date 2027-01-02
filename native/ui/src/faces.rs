@@ -61,8 +61,9 @@ pub fn rising(ui: &mut Ui, i: usize, m: f32, r: Rect, look: Look, name: &str, ad
 
 const GAP: f32 = 8.0;
 
-/// A section's pages, two by two, the day's across the first line, the one shown full of colour; the one pressed.
-pub fn pages(ui: &mut Ui, all: &[(String, bool)], faces: Vec<Face>, m: f32) -> Option<usize> {
+/// A section's pages, two by two, the day's across the first line, the one shown full of colour, then what they are of (its
+/// name, what is chosen), nearest the thumb; the one pressed, past the last page for that.
+pub fn pages(ui: &mut Ui, all: &[(String, bool)], faces: Vec<Face>, of: Option<(&str, &str)>, m: f32) -> Option<usize> {
     let day = matches!(faces.first(), Some(Face::Day(..)));
     let tall = if all.len() > 9 { 78.0 } else { 94.0 };
     // One that is alone on its line has all of it.
@@ -88,6 +89,15 @@ pub fn pages(ui: &mut Ui, all: &[(String, bool)], faces: Vec<Face>, m: f32) -> O
             label_at(p, r.left_bottom() + vec2(20.0, -14.0), Align2::LEFT_BOTTOM, name, size, 600, c);
             if let Some(what) = &what { draw(p, r, what, c, k) }
         }) { pressed = Some(i) }
+    }
+    if let Some((name, value)) = of {
+        ui.add_space(GAP - 2.0);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+        if rising(ui, n, m, r, Look::Soft, name, &mut |p, r, _| {
+            label_at(p, r.left_center() + vec2(20.0, 0.0), Align2::LEFT_CENTER, name, 15.0, 600, ink2());
+            kit::icon_at(p, r.right_center() - vec2(26.0, 0.0), crate::icon::CHEVRON_RIGHT, 16.0, ink3());
+            label_at(p, r.right_center() - vec2(44.0, 0.0), Align2::RIGHT_CENTER, value, 17.0, 600, ink());
+        }) { pressed = Some(n) }
     }
     pressed
 }

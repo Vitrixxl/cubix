@@ -848,12 +848,7 @@ impl Page {
             view.say = Some(if searching && ctx.phone { qbix_core::i18n::plural(self.found(), "{0} case", "{0} cases") } else { tf("{0} of {1} learned", &[&learned.0, &learned.1]) });
         }
         let (menu_open, phone) = (self.menu_open, ctx.phone);
-        // On a phone, it is the puzzle alone where the names of the steps, beside it, would have no room.
-        view.tools = vec![piece(move |ui, out| {
-            let step = |ui: &Ui| method.map_or(0.0, |m| m.steps.iter().map(|s| width_of(ui, t(&s.title), 14.0)).fold(0.0, f32::max));
-            let label = if phone && width_of(ui, &label, 14.0) + 53.0 + 8.0 + step(ui) + 61.0 > ui.available_width() { label.split(" · ").next().unwrap_or_default().to_string() } else { label };
-            if crate::picker::button(ui, label, menu_open, 1.0) { out.push(Msg::Menu(!menu_open)) }
-        })];
+        if phone { view.more = Some((t("Puzzle"), label, Msg::Menu(true))) } else { view.tools = vec![piece(move |ui, out| if crate::picker::button(ui, label, menu_open, 1.0) { out.push(Msg::Menu(!menu_open)) })] }
         // The menu of methods, and the case opened, each over the page as it comes and goes: in a dialog on the
         // desktop, in the sheet that rises from the bottom on a phone.
         let (m, shown) = (self.menu.value, self.shown.value);
@@ -963,7 +958,7 @@ impl Page {
                         kit::column(ui, 2.0, |ui| {
                             for m in methods::of(puzzle) {
                                 let on = current.as_deref() == Some(&m.id);
-                                let lines = Bit::Lines(vec![(t(&m.name), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), (t(&m.level), 12.0, 400, ink3())], 1.0);
+                                let lines = Bit::Lines(vec![(t(&m.name), 14.0, if on { 600 } else { 500 }, if on { ink() } else { ink2() }), (t(match m.level.as_str() { "beginner" => "Beginner", "intermediate" => "Intermediate", _ => "Advanced" }), 12.0, 400, ink3())], 1.0);
                                 if press(Look::Tab { on }, vec![lines, Bit::Fill]).width(W::Fixed(rw)).height(48.0).padding(10.0, 0.0).show(ui).clicked() { out.push(Msg::Method(m.id.clone())) }
                             }
                         });
@@ -1289,10 +1284,10 @@ impl Page {
         block::start(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let w = ui.available_width() - 8.0 - width_of(ui, t("Train"), 16.0) - 44.0;
+                let w = ui.available_width() - 8.0 - width_of(ui, t("Train"), 14.0) - 44.0;
                 let mut query = self.query.clone();
-                if ui.allocate_ui(vec2(w, 46.0), |ui| kit::field(ui, &t("Search"), &mut query)).inner.changed() { out.push(Msg::Query(query)) }
-                if press(Look::Primary, vec![Bit::Text(t("Train"), 16.0, 600, on_acc())]).height(46.0).padding(22.0, 0.0).show(ui).clicked() { out.push(Msg::Train(train_ids())) }
+                if ui.allocate_ui(vec2(w, block::LINE), |ui| kit::field(ui, &t("Search"), &mut query)).inner.changed() { out.push(Msg::Query(query)) }
+                if press(Look::Primary, vec![Bit::Text(t("Train"), 14.0, 600, on_acc())]).height(block::LINE).padding(22.0, 0.0).show(ui).clicked() { out.push(Msg::Train(train_ids())) }
             });
         });
     }

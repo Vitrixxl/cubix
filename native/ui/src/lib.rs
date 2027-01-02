@@ -1955,17 +1955,18 @@ mod tests {
         }
     }
 
-    /// On a phone a finger takes the thumb of what a page shows to the other side, and the page stays; brought back, or going
-    /// up, it changes nothing.
+    /// On a phone a finger draws the colour of what a page shows to the other side, and the page stays; let go too soon, or
+    /// going up, it changes nothing.
     #[test]
-    fn a_finger_takes_the_thumb_along_and_not_the_page() {
-        for (by, goes) in [(vec2(60.0, 0.0), true), (vec2(14.0, 0.0), false), (vec2(0.0, 90.0), false)] {
+    fn a_finger_draws_the_colour_along_and_not_the_page() {
+        for (by, goes) in [(vec2(150.0, 0.0), true), (vec2(14.0, 0.0), false), (vec2(0.0, -90.0), false)] {
             let mut w = Window::new(Section::Training, vec2(420.0, 800.0));
             // Its first choices are made.
             w.app.ctx.store.settings.set_pref("training.plan.333", String::new());
             let _ = w.app.update(Message::Training(training::Msg::Kind(training::Kind::Modules)));
             for _ in 0..80 { w.frame([]) }
-            let (from, tab) = (pos2(240.0, 34.0), |w: &Window| w.app.ctx.store.settings.pref("custom.tab").map(str::to_string));
+            // Right over the dock, whose two lines they stand on.
+            let (from, tab) = (pos2(120.0, 634.0), |w: &Window| w.app.ctx.store.settings.pref("custom.tab").map(str::to_string));
             w.touch_at(from, true);
             for i in 1..=8 {
                 let pos = from + by * (i as f32 / 8.0);

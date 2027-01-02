@@ -1533,9 +1533,6 @@ impl Page {
     /// The same where there is room to say what is done in it: a phone's title, and the list it is chosen from.
     fn called(ctx: &Ctx, kind: Kind) -> String { t(match kind { Kind::Cases if ctx.phone => "Solve cases", Kind::Blind if ctx.phone => "Blindfolded", k => Self::name_of(k) }) }
 
-    /// What a kind of training is, as a picture.
-    fn glyph_of(kind: Kind) -> char { match kind { Kind::Recognition => icon::EYE, Kind::Review => icon::RESET, Kind::Steps => icon::GRID, Kind::Blind | Kind::Modules => icon::LAYERS, _ => icon::TIMER } }
-
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let (kind, acts) = (Self::kind(ctx), self.acts(ctx));
         let a = self.chrome();
@@ -1652,7 +1649,9 @@ impl Page {
             return view;
         }
         let wide = Self::wide(ctx);
-        view.block = if wide && kind == Kind::Modules && !editing && !setting_up { Block::default() } else { Block { start: true, ..Block::tall(if wide && (setting_up || editing || kind != Kind::Daily || routine::chosen(&ctx.store).is_empty()) { Self::sum_rest(ctx) } else if !setting_up && !editing && (kind == Kind::Review || ctx.phone && matches!(kind, Kind::Cases | Kind::Recognition)) { Self::review_rest(ctx) } else { 0.0 }) } };
+        // A phone with nothing to review has nothing to begin.
+        let idle = ctx.phone && !setting_up && !editing && kind == Kind::Review && due == 0;
+        view.block = if idle || wide && kind == Kind::Modules && !editing && !setting_up { Block::default() } else { Block { start: true, ..Block::tall(if wide && (setting_up || editing || kind != Kind::Daily || routine::chosen(&ctx.store).is_empty()) { Self::sum_rest(ctx) } else if !setting_up && !editing && kind == Kind::Review { Self::review_rest(ctx) } else { 0.0 }) } };
         // The setup before the training there is not yet, a step after the other; opened again, it is a page of it. So are a
         // training edited, then a module made for it.
         view.depth = if setting_up {
@@ -1692,28 +1691,20 @@ impl Page {
         // A module being edited keeps its puzzle: its cases are of it.
         if setting_up || (!editing && matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review | Kind::Modules)) {
             let (label, menu_open) = (t(&qbix_core::puzzles::puzzle(&puzzle).label), self.menu_open);
-            view.tools.push(piece(move |ui, out| if crate::picker::button(ui, label, menu_open, a) { out.push(Msg::Menu(!menu_open)) }));
+            // A phone's setup has it beside its button.
+            if !ctx.phone { view.tools.push(piece(move |ui, out| if crate::picker::button(ui, label, menu_open, a) { out.push(Msg::Menu(!menu_open)) })) } else if !setting_up { view.more = Some((t("Puzzle"), label, Msg::Menu(true))) }
         }
-        if !setting_up && kind == Kind::Daily {
-            let open = self.open && self.pane == Pane::Daily;
-            view.tools.push(piece(move |ui, out| {
-                let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::SETTINGS, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).padding(0.0, 0.0).opacity(a).show(ui);
-                if kit::hint(r, t("Settings")).clicked() { out.push(Msg::Drawer(Some(Pane::Daily))) }
-            }));
-        }
+        let round = |glyph: char, pane: Pane, tip: &'static str| -> crate::page::Piece<'a, Msg> {
+            let open = self.open && self.pane == pane;
+            piece(move |ui, out| {
+                let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(glyph, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).padding(0.0, 0.0).opacity(a).show(ui);
+                if kit::hint(r, t(tip)).clicked() { out.push(Msg::Drawer(Some(pane))) }
+            })
+        };
+        if !setting_up && kind == Kind::Daily { view.aside.push(round(icon::SETTINGS, Pane::Daily, "Settings")) }
         if !setting_up && !editing && matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review) {
-            if ctx.phone && acts != Kind::Review {
-                let open = self.open && self.pane == Pane::Options;
-                view.tools.push(piece(move |ui, out| {
-                    let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::SLIDERS, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).padding(0.0, 0.0).opacity(a).show(ui);
-                    if kit::hint(r, t("Options")).clicked() { out.push(Msg::Drawer(Some(Pane::Options))) }
-                }));
-            }
-            let open = self.open && self.pane == Pane::ByCase;
-            view.tools.push(piece(move |ui, out| {
-                let r = press(if open { Look::Tonal } else { kit::tool_look() }, vec![Bit::Icon(icon::CHART, 18.0, fade(if open { acc_ink() } else { ink3() }, a))]).width(W::Fixed(kit::tool_size())).height(kit::tool_size()).padding(0.0, 0.0).opacity(a).show(ui);
-                if kit::hint(r, t(if acts == Kind::Recognition { "Progress" } else { "By case" })).clicked() { out.push(Msg::Drawer(Some(Pane::ByCase))) }
-            }));
+            if ctx.phone && acts != Kind::Review { view.aside.push(round(icon::SLIDERS, Pane::Options, "Options")) }
+            view.aside.push(round(icon::CHART, Pane::ByCase, if acts == Kind::Recognition { "Progress" } else { "By case" }));
         }
         // Kept while the setup opens from it: it closes as it does.
         if !matches!(acts, Kind::Steps | Kind::Blind | Kind::Average | Kind::Modules) { view.drawer = Some(self.drawer(ctx)) }
@@ -1888,7 +1879,7 @@ impl Page {
                 }
             }
         };
-        Self::config(ui, "setup", out, start, |ui, out| {
+        Self::config_of(ui, "setup", out, ctx.phone.then(|| (p, self.menu_open)), start, |ui, out| {
             kit::column(ui, 0.0, |ui| head(ui, out));
             kit::column(ui, 0.0, |ui| choices(ui, out));
         });
@@ -1901,12 +1892,21 @@ impl Page {
     }
 
     /// A training's settings, one column read from the top, and what starts it at their foot, under the thumb.
-    fn config(ui: &mut Ui, id: &str, out: &mut Vec<Msg>, start: (String, bool, Msg), settings: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
+    fn config(ui: &mut Ui, id: &str, out: &mut Vec<Msg>, start: (String, bool, Msg), settings: impl FnOnce(&mut Ui, &mut Vec<Msg>)) { Self::config_of(ui, id, out, None, start, settings) }
+
+    /// The same, the puzzle it is of chosen beside the button, when told: its name, and whether its menu is open.
+    fn config_of(ui: &mut Ui, id: &str, out: &mut Vec<Msg>, of: Option<(String, bool)>, start: (String, bool, Msg), settings: impl FnOnce(&mut Ui, &mut Vec<Msg>)) {
         // What cannot start yet says why, in ink: the accent is for what can be pressed.
         let button = |ui: &mut Ui, out: &mut Vec<Msg>| {
             let (label, enabled, m) = start;
-            ui.scope(|ui| {
-                if kit::button(if enabled { Look::Primary } else { Look::Soft }, None, label, false).width(W::Fill).height(50.0).enabled(enabled).show(ui).clicked() { out.push(m) }
+            let mut line = ui.max_rect();
+            if let Some((name, open)) = of {
+                let (pressed, rest) = crate::picker::before(ui, name, open);
+                if pressed { out.push(Msg::Menu(!open)) }
+                line = rest;
+            }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(line), |ui| {
+                if kit::button(if enabled { Look::Primary } else { Look::Soft }, None, label, false).width(W::Fill).height(if kit::phone() { block::LINE } else { 50.0 }).enabled(enabled).show(ui).clicked() { out.push(m) }
             });
         };
         let settings = |ui: &mut Ui, out: &mut Vec<Msg>| egui::Frame::new().inner_margin(Margin { right: kit::bar_room(), bottom: 8, ..Margin::ZERO }).show(ui, |ui| kit::column(ui, 32.0, |ui| settings(ui, out)));
@@ -1937,7 +1937,7 @@ impl Page {
         let (pool, learned, recommended) = (&*choice.pool, &choice.given.learned, &choice.given.recommended);
         let start = if pool.is_empty() { (t("Choose cases first"), false, Msg::Begin) } else { (tf("Train {0}", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]), true, Msg::Begin) };
         if Self::wide(ctx) { return self.cases_wide(ui, ctx, start, out) }
-        if ctx.phone { return self.gallery(ui, ctx, pool, qbix_core::i18n::plural(pool.len(), "case to train", "cases to train"), t("Start"), out) }
+        if ctx.phone { return self.gallery(ui, pool, start.0, out) }
         Self::config(ui, "cases", out, start, |ui, out| {
             let (is_learned, is_recommended) = (!pool.is_empty() && pool == learned, !pool.is_empty() && pool == recommended);
             let what = if pool.is_empty() { t("None chosen") } else if is_learned { tf("{0} · learned", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]) } else if is_recommended { tf("{0} · recommended", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]) } else { qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases") };
@@ -1959,8 +1959,9 @@ impl Page {
     }
 
     /// How high the number of cases due stands over the controls.
-    fn review_rest(ctx: &Ctx) -> f32 { if Self::low(ctx) { 72.0 } else if ctx.phone { Self::review_size(ctx) * 0.74 + 66.0 } else { Self::review_size(ctx) + 76.0 } }
-    fn review_size(ctx: &Ctx) -> f32 { if Self::low(ctx) { return 64.0 } if ctx.phone { (ctx.height * 0.07).clamp(48.0, 64.0) } else { (ctx.height * 0.17).clamp(90.0, 150.0) } }
+    /// A phone's is on its button.
+    fn review_rest(ctx: &Ctx) -> f32 { if ctx.phone { 0.0 } else if Self::low(ctx) { 72.0 } else { Self::review_size(ctx) + 76.0 } }
+    fn review_size(ctx: &Ctx) -> f32 { if Self::low(ctx) { 64.0 } else { (ctx.height * 0.17).clamp(90.0, 150.0) } }
 
     /// Review: the cases due today; started, each one as in Cases.
     fn review_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
@@ -1970,14 +1971,14 @@ impl Page {
         // How many, large on the page's colour; what they are made of over it.
         let (n, room) = (due.len(), ui.available_height());
         let said = if n == 0 { t("Every learned case is fresh. Come back tomorrow.") } else { qbix_core::i18n::plural(n, "case to review today", "cases to review today") };
-        {
+        if ctx.phone && n == 0 { return kit::middle(ui, "no-review", |ui| kit::empty(ui, t("Nothing to review today"), said)) }
+        if !ctx.phone {
             let edge = ui.available_rect_before_wrap().bottom() - Self::review_rest(ctx);
             let (size, low) = (Self::review_size(ctx), Self::low(ctx));
             // Over its button, wherever that is.
-            let x = if ctx.phone { ui.max_rect().left() } else { ui.max_rect().center().x - ui.max_rect().width().min(600.0) / 2.0 };
+            let x = ui.max_rect().center().x - ui.max_rect().width().min(600.0) / 2.0;
             let y = edge + if low { 12.0 } else { 24.0 } + size * 0.37;
             kit::digits(ui, pos2(x, y), &n.to_string(), size, false, ink);
-            if ctx.phone { Self::told_by(ui, edge, size, Kind::Review) }
             block::over(edge + 40.0, || {
                 let g = crate::press::galley(ui, said, 17.0, 500, ink3(), ui.max_rect().width());
                 // Under the figure, or beside it where the window is low.
@@ -1986,7 +1987,7 @@ impl Page {
             });
         }
         // What they are made of keeps over the colour.
-        let over = Rect::from_min_max(ui.max_rect().min, pos2(ui.max_rect().right(), ui.available_rect_before_wrap().bottom() - Self::review_rest(ctx) - 14.0));
+        let over = Rect::from_min_max(ui.max_rect().min, pos2(ui.max_rect().right(), ui.available_rect_before_wrap().bottom() - Self::review_rest(ctx) - if ctx.phone { 0.0 } else { 14.0 }));
         kit::place(ui, over, Align::Min, |ui| Self::config(ui, "review", out, start, |ui, _| {
             // Where they come from: their sets, the largest first.
             // As many as there is room for; none in a low window, which the number fills.
@@ -2064,7 +2065,7 @@ impl Page {
     fn recognition_config(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         if ctx.phone {
             let pool = self.choice(ctx).pool.clone();
-            return self.gallery(ui, ctx, &pool, qbix_core::i18n::plural(pool.len(), "case to recognise", "cases to recognise"), t("Start"), out);
+            return self.gallery(ui, &pool, tf("Recognise {0}", &[&qbix_core::i18n::plural(pool.len(), "{0} case", "{0} cases")]), out);
         }
         let pool = self.choice(ctx).pool.len();
         let start = if pool == 0 { (t("Choose cases first"), false, Msg::Begin) } else { (t("Start"), true, Msg::Begin) };
@@ -2514,14 +2515,16 @@ impl Page {
         let [yesterday, week, _] = routine::evolution(store);
         let mean = routine::today(store).average().filter(|_| routine::done(store, "avg"));
         let average = chosen.iter().any(|m| m == "avg") && (mean.is_some() || yesterday.is_some() || week.is_some());
-        let least = |i: usize| match tones[i] { None => 60.0, Some(0) if !all => 190.0, _ => 84.0 };
+        // The next one's name, as large as it is, on as many lines as it takes.
+        let lines = |m: &str| if ctx.phone { crate::press::galley(ui, routine::name(store, m), 28.0, 600, ink(), ui.available_width() - 2.0 * (kit::margin() + 24.0)).size().y } else { 0.0 };
+        let least: Vec<f32> = chosen.iter().zip(&tones).map(|(m, tone)| match tone { None => 60.0, Some(0) if !all => 190.0 + (lines(m) - 38.0).max(0.0), _ => 84.0 }).collect();
         let figures = if average { 132.0 } else { 0.0 };
-        let need: f32 = (0..chosen.len()).map(least).sum::<f32>() + figures;
+        let need: f32 = least.iter().sum::<f32>() + figures;
         // What the window leaves is shared by those to come, the next one more than the others.
         let share = |i: usize| match tones[i] { None => 0.0, Some(0) if !all => 1.8, _ => 1.0 };
         let spare = ((ui.available_height() - need) / (0..chosen.len()).map(share).sum::<f32>().max(1.0)).clamp(0.0, 90.0);
         let mut parts: Vec<(String, Option<usize>, f32)> = chosen.iter().enumerate().map(|(i, m)| {
-            (m.clone(), tones[i], least(i) + spare * share(i))
+            (m.clone(), tones[i], least[i] + spare * share(i))
         }).collect();
         // One taken away, in the settings, folds where it was; one more unfolds in its place.
         let (kept, now) = (egui::Id::unique("daily-parts"), ui.ctx().cumulative_frame_nr());

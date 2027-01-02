@@ -43,6 +43,9 @@ impl Spring {
     /// Lets go of it at a speed.
     pub fn fling(&mut self, target: f32, velocity: f32) { (self.target, self.velocity) = (target, velocity) }
 
+    /// The same seen from where it goes, when it goes from none to one: back from where it is, its speed turned.
+    pub fn turned(self) -> Self { Self { value: 1.0 - self.value, velocity: -self.velocity, target: 1.0, ..self } }
+
     /// Moves it and where it goes, by as much.
     pub fn shift(&mut self, by: f32) {
         self.value += by;

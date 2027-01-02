@@ -578,67 +578,93 @@ pub fn segments(ui: &mut Ui, items: &[(String, bool)]) -> Option<usize> { segmen
 /// Whether segments have room for their names, at the smallest they are written.
 pub fn segments_fit(ui: &Ui, items: &[(String, bool)], room: f32) -> bool { items.iter().map(|(name, _)| press::width(ui, name, 11.0, 600) + 14.0 + 2.0).sum::<f32>() + 6.0 <= room }
 
-/// Whether they have room for their names as large as they are written where nothing presses them.
-pub fn segments_ease(ui: &Ui, items: &[(String, bool)], room: f32) -> bool { items.iter().map(|(name, _)| press::width(ui, name, 14.0, 600) + 14.0 + 2.0).sum::<f32>() + 6.0 <= room }
-
-/// How wide segments are in `room`, as wide as their names.
-pub fn segments_width(ui: &Ui, items: &[(String, bool)], room: f32) -> f32 {
-    let names: f32 = items.iter().map(|(name, _)| press::width(ui, name, 14.0, 600)).sum();
-    (names + items.len() as f32 * 36.0 + 2.0 * items.len().saturating_sub(1) as f32 + 8.0).min(room)
-}
-
 /// What the chosen segment stands on: its place from the track's left and its width, a spring each, in a track that wide.
 #[derive(Clone, Copy)]
 struct Thumb {
     left: crate::spring::Spring,
     wide: crate::spring::Spring,
     room: f32,
-    taken: Option<Taken>,
+    /// The finger that takes it, and where it was as that began to go to a side.
+    taken: Option<(Along, Option<f32>)>,
 }
 
-/// A finger on segments: where it came down, where it is, its speed; where the thumb was as it began to take it to a side.
+/// A finger that takes something of the page along to a side: where it came down, where it is, its speed.
 #[derive(Clone, Copy)]
-struct Taken {
+pub struct Along {
     from: egui::Pos2,
     x: f32,
     speed: f32,
-    along: Option<f32>,
+    /// It is known to go to a side.
+    goes: bool,
+}
+
+/// Where such a finger has gone in a frame.
+pub enum Went {
+    /// Not known yet.
+    Nowhere,
+    /// That far to the right, held.
+    By(f32),
+    /// Let go that far, at that speed.
+    Off { by: f32, speed: f32 },
+    /// Up, or down the page, or taken by the system: it is not for this.
+    Away,
+}
+
+impl Along {
+    /// A finger that comes down on one of `answers`.
+    pub fn begun(ui: &Ui, answers: &[Response]) -> Option<Self> {
+        let from = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.primary_pressed()))?;
+        (touched(ui) && answers.iter().any(Response::is_pointer_button_down_on)).then_some(Self { from, x: from.x, speed: 0.0, goes: false })
+    }
+
+    /// Where it is now: the page does not go with it meanwhile.
+    pub fn follow(&mut self, ui: &Ui) -> Went {
+        grips(ui.ctx());
+        let (down, finger, lost, dt) = ui.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos(), i.events.iter().any(|e| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. })), i.stable_dt.min(1.0 / 20.0)));
+        if let Some(p) = finger.filter(|_| down) {
+            self.speed += ((p.x - self.x) / dt.max(0.001) - self.speed) * 0.5;
+            self.x = p.x;
+            let by = p - self.from;
+            if !self.goes && by.length() > 8.0 {
+                if by.y.abs() > by.x.abs() { return Went::Away }
+                (self.from, self.goes) = (p, true);
+            }
+        }
+        match (down, self.goes) {
+            _ if lost => Went::Away,
+            (true, false) => Went::Nowhere,
+            (false, false) => Went::Away,
+            (true, true) => Went::By(self.x - self.from.x),
+            (false, true) => Went::Off { by: self.x - self.from.x, speed: self.speed },
+        }
+    }
 }
 
 impl Thumb {
     /// Goes with the finger to a side, from where it is. Let go, answers which of `places` (left and width of each) it is
     /// for: the one it is over, or a third of the way to.
-    fn follow(&mut self, ui: &Ui, places: &[(f32, f32)], chosen: usize, dt: f32) -> Option<usize> {
-        let mut t = self.taken?;
-        grips(ui.ctx());
-        let (down, finger, lost) = ui.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos(), i.events.iter().any(|e| matches!(e, egui::Event::Touch { phase: egui::TouchPhase::Cancel, .. }))));
-        if let Some(p) = finger.filter(|_| down) {
-            t.speed += ((p.x - t.x) / dt.max(0.001) - t.speed) * 0.5;
-            t.x = p.x;
-            let by = p - t.from;
-            if t.along.is_none() && by.length() > 8.0 {
-                // Up or down, it is the page's.
-                if by.y.abs() > by.x.abs() {
-                    self.taken = None;
-                    return None;
-                }
-                (t.from, t.along) = (p, Some(self.left.value));
+    fn follow(&mut self, ui: &Ui, places: &[(f32, f32)], chosen: usize) -> Option<usize> {
+        let (mut along, at) = self.taken?;
+        let (at, last) = (at.unwrap_or(self.left.value), places.last()?.0);
+        let went = along.follow(ui);
+        self.taken = match went { Went::Nowhere => Some((along, None)), Went::By(_) => Some((along, Some(at))), _ => None };
+        match went {
+            Went::By(by) => {
+                let to = (at + by).clamp(0.0, last);
+                self.left.set(to);
+                // As wide as what it is between.
+                if let Some(w) = places.windows(2).find(|w| to <= w[1].0) { self.wide.to(egui::lerp(w[0].1..=w[1].1, (to - w[0].0) / (w[1].0 - w[0].0))) }
+                None
             }
+            Went::Off { by, speed } => {
+                let near = (at + by).clamp(0.0, last) + by * 0.5;
+                let i = (0..places.len()).min_by(|a, b| (places[*a].0 - near).abs().total_cmp(&(places[*b].0 - near).abs()))?;
+                self.left.fling(places[i].0, speed.clamp(-2000.0, 2000.0));
+                self.wide.to(places[i].1);
+                (i != chosen).then_some(i)
+            }
+            _ => None,
         }
-        self.taken = down.then_some(t);
-        let (at, last) = (t.along?, places.last()?.0);
-        let to = (at + t.x - t.from.x).clamp(0.0, last);
-        if down {
-            self.left.set(to);
-            // As wide as what it is between.
-            if let Some(w) = places.windows(2).find(|w| to <= w[1].0) { self.wide.to(egui::lerp(w[0].1..=w[1].1, (to - w[0].0) / (w[1].0 - w[0].0))) }
-            return None;
-        }
-        let near = to + (t.x - t.from.x) * 0.5;
-        let i = if lost { chosen } else { (0..places.len()).min_by(|a, b| (places[*a].0 - near).abs().total_cmp(&(places[*b].0 - near).abs()))? };
-        self.left.fling(places[i].0, t.speed.clamp(-2000.0, 2000.0));
-        self.wide.to(places[i].1);
-        (i != chosen).then_some(i)
     }
 }
 
@@ -684,13 +710,13 @@ pub fn segments_of(ui: &mut Ui, items: &[(String, bool)], fill: bool) -> Option<
         // moves it.
         let places: Vec<(f32, f32)> = rects.iter().map(|r| (r.left() - inner.left(), r.width())).collect();
         let (left, wide) = places[chosen];
-        let (dt, came) = ui.input(|i| (i.stable_dt.min(1.0 / 20.0), i.pointer.press_origin().filter(|_| i.pointer.primary_pressed())));
+        let dt = ui.input(|i| i.stable_dt.min(1.0 / 20.0));
         let new = Thumb { left: crate::spring::Spring::smooth(left), wide: crate::spring::Spring::smooth(wide), room: inner.width(), taken: None };
         let mut thumb = ui.data(|d| d.get_temp::<Thumb>(id)).filter(|t| t.room == inner.width()).unwrap_or(new);
         thumb.left.to(left);
         thumb.wide.to(wide);
-        if let Some(from) = came.filter(|_| touched(ui) && answers.iter().any(Response::is_pointer_button_down_on)) { thumb.taken = Some(Taken { from, x: from.x, speed: 0.0, along: None }) }
-        pressed = pressed.or(thumb.follow(ui, &places, chosen, dt));
+        if let Some(finger) = Along::begun(ui, &answers) { thumb.taken = Some((finger, None)) }
+        pressed = pressed.or(thumb.follow(ui, &places, chosen));
         if thumb.left.step(dt) | thumb.wide.step(dt) { ui.ctx().request_repaint() }
         ui.data_mut(|d| d.insert_temp(id, thumb));
         under = Rect::from_min_size(egui::pos2(inner.left() + thumb.left.value, inner.top()), vec2(thumb.wide.value, h));

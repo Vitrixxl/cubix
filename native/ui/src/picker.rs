@@ -15,6 +15,14 @@ pub fn button(ui: &mut Ui, label: String, open: bool, a: f32) -> bool {
     press(tool_look(), bits).height(tool_size()).padding(if phone { 16.0 } else { 8.0 }, 0.0).spacing(6.0).opacity(a).show(ui).clicked()
 }
 
+/// The same beside a phone's main button, before it: whether it is pressed, and the room left for that one.
+pub fn before(ui: &mut Ui, label: String, open: bool) -> (bool, egui::Rect) {
+    let line = ui.max_rect();
+    let wide = crate::press::width(ui, &label, 14.0, 600) + 6.0 + 15.0 + 32.0;
+    let r = press(tool_look(), vec![Bit::Text(label, 14.0, 600, ink()), Bit::Icon(if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, 15.0, ink3())]).padding(16.0, 0.0).spacing(6.0).id("picker-before").show_at(ui, line.with_max_x(line.left() + wide));
+    (r.clicked(), line.with_min_x(line.left() + wide + 8.0))
+}
+
 /// The menu, `width` wide (all the room given when `None`); the context chosen, if one was.
 pub fn menu(ui: &mut Ui, current: &Context, width: Option<f32>) -> Option<Context> {
     let mut picked = None;

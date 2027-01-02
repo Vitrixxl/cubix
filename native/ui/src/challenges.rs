@@ -645,7 +645,7 @@ impl Page {
             let mut v = self.tournaments.view(ctx).map(Msg::Tournaments);
             // A match is a page of its own, over the list.
             if v.depth == 0 {
-                v.title = t("Challenges");
+                v.title = t(if ctx.phone { "Tournaments" } else { "Challenges" });
                 v.tabs = self.tabs(tab);
                 v.faces = Some(Box::new(|| self.faces()));
             }
@@ -664,6 +664,7 @@ impl Page {
         }
         view.chrome = if ctx.phone && tab == Tab::Daily { (1.0 - 2.0 * self.gone()).max(0.0) } else { a };
         view.tabs = self.tabs(tab);
+        if ctx.phone && let Some(t) = view.tabs.iter().find(|t| t.2) { view.title = t.0.clone() }
         view.faces = Some(Box::new(|| self.faces()));
         let event = Self::event(ctx);
         match (tab, &self.duel) {
@@ -707,10 +708,11 @@ impl Page {
         if can_pick {
             let label = if tab == Tab::Daily { label_of(&Self::daily_event(ctx)) } else { label_of(&event) };
             let open = self.menu_open;
-            view.tools.push(piece(move |ui, out| {
+            // A phone's duel has it beside its button.
+            if ctx.phone && tab != Tab::Duel { view.more = Some((t("Event"), label, Msg::Menu(true))) } else if !ctx.phone { view.tools.push(piece(move |ui, out| {
                 let k = kit::glide(ui.ctx(), egui::Id::unique("pick-event"), 1.0, Some(if searching { 0.4 } else { 1.0 }), Spring::smooth).clamp(0.0, 1.0);
                 if crate::picker::button(ui, label, open, a * k) && !searching { out.push(Msg::Menu(!open)) }
-            }));
+            })) }
         }
         if self.menu.value > 0.002 {
             let events: Vec<&qbix_core::puzzles::Event> = qbix_core::puzzles::events().iter().filter(|e| !e.puzzle.starts_with('r') && (tab != Tab::Daily || e.solve_mode == "standard") && (tab != Tab::Duel || !qbix_core::puzzles::attempt_mode(&e.solve_mode))).collect();
@@ -765,6 +767,13 @@ impl Page {
         let phone = ctx.phone;
         // Who is there, or how the search goes; on a phone its button lies on the page's colour.
         let find = |ui: &mut Ui, out: &mut Vec<Msg>| {
+            // What is played is chosen beside it, until an opponent is looked for.
+            if phone && search.is_none() {
+                let (pressed, rest) = crate::picker::before(ui, label_of(&Self::event(ctx)), self.menu_open);
+                if pressed { out.push(Msg::Menu(!self.menu_open)) }
+                if kit::button(Look::Primary, None, t("Find an opponent"), false).id("find-one").show_at(ui, rest).clicked() { out.push(Msg::FaceOff) }
+                return;
+            }
             let (look, name, m) = if search.is_some() { (Look::Soft, t("Cancel"), Msg::Leave) } else { (Look::Primary, t("Find an opponent"), Msg::FaceOff) };
             let b = swap::button(ui, "find", look, name, &[], false).width(if phone { W::Fill } else { W::Fixed(340.0) }).height(ui.available_height().min(54.0));
             if b.show(ui).clicked() { out.push(m) }

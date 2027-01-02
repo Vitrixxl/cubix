@@ -157,13 +157,19 @@ fn low(window: Rect) -> bool { window.height() < 480.0 }
 /// Where things lie in the window: what is pressed at the bottom, then the page's floor over it.
 struct Lay {
     nav: Rect,
-    /// A phone's row (the puzzle, the pages, the tools) and the room of its page's main button.
+    /// A phone's row (the puzzle, the pages, the tools) and the room of its page's main button, the round tools beside it.
     row: Option<Rect>,
     start: Option<Rect>,
+    aside: Option<Rect>,
     floor: f32,
 }
 
-fn lay(window: Rect, phone: bool, bottom: f32, start: bool, row: bool) -> Lay {
+/// Between things side by side on a phone's dock.
+const APART: f32 = 8.0;
+/// How wide `n` round tools are.
+fn rounds(n: usize) -> f32 { n as f32 * (block::LINE + APART) - APART }
+
+fn lay(window: Rect, phone: bool, bottom: f32, start: bool, row: bool, aside: usize) -> Lay {
     let side = if phone { 20.0 } else { 40.0 };
     let across = |top: f32, bottom: f32| Rect::from_min_max(pos2(window.left() + side, top), pos2(window.right() - side, bottom));
     if !phone {
@@ -171,7 +177,7 @@ fn lay(window: Rect, phone: bool, bottom: f32, start: bool, row: bool) -> Lay {
         let nav = across(window.bottom() - 44.0, window.bottom()).translate(vec2(0.0, -block::float() - block::pad()));
         let gap = if low { 8.0 } else { 12.0 };
         let start = start.then(|| across(nav.top() - gap - if low { 46.0 } else { 54.0 }, nav.top() - gap));
-        return Lay { nav, row: None, start, floor: start.map_or(nav.top(), |s| s.top()) - block::pad() };
+        return Lay { nav, row: None, start, aside: None, floor: start.map_or(nav.top(), |s| s.top()) - block::pad() };
     }
     let mut y = window.bottom() - bottom;
     let mut take = |h: f32, gap: f32| {
@@ -179,16 +185,25 @@ fn lay(window: Rect, phone: bool, bottom: f32, start: bool, row: bool) -> Lay {
         y -= h + gap;
         r
     };
-    let nav = take(48.0, 12.0);
+    let nav = take(48.0, 10.0);
     let row = row.then(|| take(44.0, 10.0));
-    let start = start.then(|| take(54.0, 10.0));
-    Lay { nav, row, start, floor: start.or(row).unwrap_or(nav).top() - block::pad() }
+    let mut start = start.then(|| take(if row.is_some() { 54.0 } else { block::LINE }, 10.0));
+    let floor = start.or(row).unwrap_or(nav).top() - block::pad();
+    // What is round lies at its end.
+    let aside = start.as_mut().filter(|_| aside > 0).map(|s| {
+        let at = s.with_min_x(s.right() - rounds(aside));
+        s.max.x = at.left() - APART;
+        at
+    });
+    Lay { nav, row, start, aside, floor }
 }
 
 /// How large a phone's page says its title.
 const TITLE: f32 = 34.0;
-/// How far from it, at the least, what its page shows is chosen.
-const BESIDE: f32 = 16.0;
+/// How tall is what chooses which of two things a phone's page shows, over its dock.
+const PANES: f32 = 48.0;
+/// How much wider a phone's section is in the navigation when it opens its pages: room for what says so.
+const OPENS: f32 = 22.0;
 
 /// A page's title, what it says under it, wrapped in `width`: laid out, so that the page knows where to begin.
 fn words(ui: &Ui, title: &str, say: Option<&str>, width: f32, size: f32, a: f32) -> Vec<std::sync::Arc<egui::Galley>> {
@@ -206,7 +221,11 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
     fill(ui.painter(), window, 0.0, ground());
     SHEET.set(false);
     crate::lifted::want(view.drawer.as_ref().filter(|_| phone && motion.drawer > 0.002).and_then(|d| d.from));
-    let View { title, lead, tabs, panes, faces, tools, body, drawer, overlay, more: about, solo, say, block, .. } = view;
+    let View { title, lead, tabs, panes, faces, mut tools, aside, body, drawer, overlay, more: about, solo, say, block, .. } = view;
+    let aside = if phone { aside } else {
+        tools.extend(aside);
+        vec![]
+    };
     let e = motion.enter.clamp(0.0, 1.0);
     turn.dock(phone && !solo);
     let mut pen = turn.frame(ui, window, e);
@@ -245,28 +264,32 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         }
     } else if phone {
         let (top, bottom) = bars(ui);
-        // What the page shows, one or the other, is chosen beside its title, or under it where that leaves no room.
-        let beside = window.width() - 40.0 - crate::press::width(ui, &next, TITLE, 600) - BESIDE;
-        let named: Vec<(String, bool)> = panes.iter().map(|t| (t.0.clone(), t.2)).collect();
-        let eased = kit::segments_ease(ui, &named, beside);
-        let l = lay(window, true, bottom, block.start, !tools.is_empty() || !tabs.is_empty());
+        // A section of the navigation has its pages behind its own place there, and what it is of; another, on a row.
+        let own = |s: Section| phone_order().any(|m| m == s);
+        let folds = own(section) && (!tabs.is_empty() || about.is_some() && section != Section::Timer);
+        let (listed, tabs) = if folds { (tabs, vec![]) } else { (vec![], tabs) };
+        let l = lay(window, true, bottom, block.start, !tools.is_empty() || !tabs.is_empty(), aside.len());
         pen.stands(stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh()));
         pen.end(Part::Ground);
         block::set_start_room(ui, l.start);
         let page = Rect::from_min_max(window.min + vec2(20.0, top), pos2(window.right() - 20.0, l.floor));
-        let said = words(ui, if lead.is_some() { "" } else { &title }, say.as_deref(), page.width(), TITLE, told);
+        // Without a main button, what is round is at the end of the title's line.
+        let high = if aside.is_empty() || l.aside.is_some() { 0.0 } else { rounds(aside.len()) };
+        let room = page.width() - if high > 0.0 { high + 12.0 } else { 0.0 };
+        // Beside them it keeps to its line, a little smaller if it must.
+        let size = if high > 0.0 { (TITLE * room / crate::press::width(ui, &title, TITLE, 600).max(1.0)).clamp(18.0, TITLE) } else { TITLE };
+        let said = words(ui, if lead.is_some() { "" } else { &title }, say.as_deref(), page.width(), size, told);
         let head = if lead.is_some() { 54.0 } else if said.is_empty() { 0.0 } else { said.iter().map(|g| g.size().y + 4.0).sum::<f32>() + 16.0 };
-        let low = if panes.is_empty() || eased { 0.0 } else { 44.0 + 16.0 };
-        show(ui, Rect::from_min_max(page.min + vec2(0.0, head + low), page.max), out);
-        // They go and come with what they choose.
-        if !panes.is_empty() {
-            let wide = if eased { kit::segments_width(ui, &named, beside) } else { page.width() };
-            let middle = page.top() + if eased { said.first().map_or(44.0, |g| g.size().y) / 2.0 } else { head + 22.0 };
-            let at = Rect::from_min_max(pos2(page.right() - wide, middle - 22.0), pos2(page.right(), middle + 22.0));
-            let pressed = area(ui, at, at.expand(4.0), |ui| {
+        // What the page shows, one or the other, is chosen right over the dock, as wide as it: they go and come with the page.
+        let edge = l.floor - block.height.unwrap_or(0.0) - block::float();
+        let chosen = (!panes.is_empty()).then(|| Rect::from_min_max(pos2(window.left() + block::float(), edge - PANES), pos2(window.right() - block::float(), edge)));
+        show(ui, Rect::from_min_max(page.min + vec2(0.0, head), chosen.map_or(page.max, |r| pos2(page.right(), r.top()))), out);
+        if let Some(at) = chosen {
+            let named: Vec<(String, bool)> = panes.iter().map(|t| (t.0.clone(), t.2)).collect();
+            let pressed = block::over(at.center().y, || area(ui, at, at.expand(8.0), |ui| {
                 ui.multiply_opacity(a);
-                kit::segments_of(ui, &named, !eased)
-            });
+                crate::flow::choose(ui, at, "panes", &named)
+            }));
             if let Some(i) = pressed.filter(|_| a > 0.5) { out.push(panes[i].1.clone()) }
         }
         pen.end(Part::Body);
@@ -276,6 +299,13 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         if changing { strip(ui, window, controls, tone) }
         pen.end(Part::Strip);
         let mut at = page.min;
+        let middle = at.y + said.first().map_or(40.0, |g| g.size().y) / 2.0;
+        let round = |ui: &mut Ui, tools: Vec<Piece<'_, M>>, r: Rect, out: &mut Vec<M>| area(ui, r, r.expand(4.0), |ui| ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = APART;
+            for tool in tools { tool(ui, out) }
+        }));
+        let mut aside = Some(aside);
+        if high > 0.0 { round(ui, aside.take().unwrap_or_default(), Rect::from_center_size(pos2(page.right() - high / 2.0, middle), vec2(high, block::LINE)), out); }
         for g in said {
             let h = g.size().y;
             ui.painter().galley(at, g, egui::Color32::WHITE);
@@ -283,6 +313,7 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         }
         if let Some(lead) = lead { area(ui, Rect::from_min_size(page.min, vec2(page.width(), 40.0)), window, |ui| ui.horizontal_centered(|ui| lead(ui, out))); }
         pen.end(Part::Title);
+        if let Some((r, tools)) = l.aside.filter(|_| a > 0.02).zip(aside) { on_controls(r.center().y, (changing && stays).then_some(tone), || round(ui, tools, r, out)); }
         // The row leaves with the navigation while a solve runs: nothing there takes a touch meant for the pad.
         if let Some(row) = l.row.filter(|_| a > 0.02) { pages_list = on_controls(row.center().y, (changing && stays).then_some(tone), || phone_row(ui, row, tabs, tools, a, menu, on_menu, &mut pen, out)).map(|t| (t, Vec2::ZERO, 0.0)) }
         pen.end(Part::Tabs);
@@ -292,24 +323,50 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         if a > 0.0 || note.is_some() { on_controls(l.nav.center().y, changing.then_some(tone), || {
             if let Some(n) = note.take() { n.show(ui, l.nav, telling, out) }
             let open = menu == Menu::Sections && motion.menu_open;
-            let own = |s: Section| phone_order().any(|m| m == s);
             let cells: Vec<(Option<Section>, char, bool)> = MAIN.iter().map(|m| (m.0, m.1)).chain([(REST[0].0, REST[0].1)]).map(|(s, g)| (Some(s), g, s == section && !open)).chain([(None, icon::ELLIPSIS, !own(section) || open)]).collect();
-            let step = l.nav.width() / cells.len() as f32;
-            let round = |i: usize| Rect::from_center_size(pos2(l.nav.left() + step * (i as f32 + 0.5), l.nav.center().y), Vec2::splat(l.nav.height()));
+            // The section shown is wider where it opens its pages; which did is kept, for the one a finger leaves.
+            let opens = |s: Option<Section>| egui::Id::unique(("nav-opens", s.map(|s| s as u8)));
+            if !open { ui.data_mut(|d| { d.insert_temp(opens(Some(section)), folds); }) }
+            let more = |i: usize| if ui.data(|d| d.get_temp::<bool>(opens(cells[i].0))).unwrap_or(false) { OPENS } else { 0.0 };
+            let place = |more: &[f32]| -> Vec<Rect> {
+                let step = (l.nav.width() - more.iter().sum::<f32>()) / more.len() as f32;
+                let mut x = l.nav.left();
+                more.iter().map(|m| {
+                    let cell = Rect::from_min_size(pos2(x, l.nav.top()), vec2(step + m, l.nav.height()));
+                    x = cell.right();
+                    cell
+                }).collect()
+            };
+            let only = |i: usize| -> Vec<f32> { (0..cells.len()).map(|j| if i == j { more(i) } else { 0.0 }).collect() };
+            let round = |cell: Rect, more: f32| Rect::from_center_size(cell.center(), vec2(l.nav.height() + more, l.nav.height()));
+            let to = cells.iter().position(|c| c.2).unwrap_or(cells.len() - 1);
+            let whole = |i: usize| round(place(&only(i))[i], more(i));
             // Under a finger, the pebble goes as the page does.
-            let was = swiped.map(|s| round(phone_order().position(|m| m == s).unwrap_or(cells.len() - 1)));
-            let to = cells.iter().position(|c| c.2).map(round);
-            let lit = mark(ui, was.zip(to).map(|(a, b)| a.lerp_towards(&b, e)).or(to), was.is_some(), nav);
-            for (i, (s, g, _)) in cells.into_iter().enumerate() {
-                let cell = Rect::from_min_size(pos2(l.nav.left() + step * i as f32, l.nav.top()), vec2(step, l.nav.height()));
-                if nav_button(ui, cell, g, 24.0, lit(round(i)), None, nav).clicked() { out.push(match s { Some(s) => go(s), None => on_menu(if open { Menu::Closed } else { Menu::Sections }) }) }
+            let was = swiped.map(|s| phone_order().position(|m| m == s).unwrap_or(cells.len() - 1));
+            let lit = mark(ui, Some(was.map_or(whole(to), |i| whole(i).lerp_towards(&whole(to), e))), was.is_some(), nav);
+            let wide: Vec<f32> = (0..cells.len()).map(|i| {
+                let (id, make) = (egui::Id::unique(("nav-more", i)), |v| crate::spring::Spring::with(v, 380.0, 0.86));
+                let aim = if let Some(was) = was { if i == was { more(i) * (1.0 - e) } else if i == to { more(i) * e } else { 0.0 } } else if i == to { more(i) } else { 0.0 };
+                if was.is_some() { ui.data_mut(|d| { d.insert_temp(id, make(aim)); }) }
+                kit::glide(ui.ctx(), id, aim, Some(aim), make).max(0.0)
+            }).collect();
+            let listing = menu == Menu::Pages && motion.menu_open;
+            for (i, ((s, g, _), cell)) in cells.iter().zip(place(&wide)).enumerate() {
+                if !phone_cell(ui, cell, *g, lit(round(cell, wide[i])), wide[i], listing, nav).clicked() { continue }
+                out.push(match s {
+                    // Without pages, what it is of is all there is to choose.
+                    Some(s) if *s == section && folds && !open => match &about { Some(x) if listed.is_empty() => x.2.clone(), _ => on_menu(if listing { Menu::Closed } else { Menu::Pages }) },
+                    Some(s) => go(*s),
+                    None => on_menu(if open { Menu::Closed } else { Menu::Sections }),
+                })
             }
         }) }
+        if folds && menu == Menu::Pages { pages_list = Some((listed, Vec2::ZERO, 0.0)) }
         sheet = drawer;
     } else {
         // What a page opens over itself comes as a dialog: the page keeps all its room.
         let clear = clear(ui, window);
-        let l = lay(clear, false, 0.0, block.start, false);
+        let l = lay(clear, false, 0.0, block.start, false, 0);
         pen.stands(stand.draw(ui.painter(), window, &block, window.bottom() - l.floor, turn.fresh()));
         pen.end(Part::Ground);
         block::set_start_room(ui, l.start);
@@ -445,7 +502,12 @@ pub fn frame<M: Clone>(ui: &mut Ui, f: Frame<'_, M>, out: &mut Vec<M>) {
         popover(ui, phone, motion.menu, on_menu(Menu::Closed), at.y, at.x, out, |ui, out| {
             if phone {
                 let names: Vec<(String, bool)> = tabs.iter().map(|t| (t.0.clone(), t.2)).collect();
-                if let Some(i) = crate::faces::pages(ui, &names, faces.map_or_else(Vec::new, |f| f()), motion.menu) { out.push(pick(tabs[i].1.clone())) }
+                let of = about.as_ref().map(|a| (a.0.as_str(), a.1.as_str()));
+                match crate::faces::pages(ui, &names, faces.map_or_else(Vec::new, |f| f()), of, motion.menu) {
+                    Some(i) if i < tabs.len() => out.push(pick(tabs[i].1.clone())),
+                    Some(_) => out.extend(about.map(|a| pick(a.2))),
+                    None => {}
+                }
                 return;
             }
             ui.set_width(wide);
@@ -481,6 +543,16 @@ fn nav_button(ui: &mut Ui, cell: Rect, g: char, size: f32, lit: f32, label: Opti
     let mut bits = vec![Bit::Icon(g, size, c)];
     if let Some(name) = label { bits.push(Bit::Text(name, 14.0, 600, c)) }
     press(Look::Nav { on: false }, bits).spacing(8.0).padding(0.0, 0.0).opacity(a).enabled(a > 0.02).id(("nav", g)).show_at(ui, cell)
+}
+
+/// A section in a phone's navigation: its icon and, `more` wider than round, what says that it opens its pages.
+fn phone_cell(ui: &mut Ui, cell: Rect, g: char, lit: f32, more: f32, open: bool, a: f32) -> egui::Response {
+    let (c, seen) = (mix(ink3(), marked().1, lit), (more / OPENS).clamp(0.0, 1.0));
+    let drawn = Bit::Paint(vec2(24.0 + more, 24.0), Box::new(move |p, r| {
+        kit::icon_at(p, r.left_center() + vec2(12.0, 0.0), g, 24.0, fade(c, a));
+        if seen > 0.02 { kit::icon_at(p, r.right_center() - vec2(7.0, 0.0), if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, 15.0, fade(c, a * seen * seen)) }
+    }));
+    press(Look::Nav { on: false }, vec![drawn]).padding(0.0, 0.0).opacity(a).enabled(a > 0.02).id(("nav", g)).show_at(ui, cell)
 }
 
 /// The pebble under the section shown: it glides from the one left to the one entered, as wide as it. Answers how much
