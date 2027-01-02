@@ -28,6 +28,8 @@ pub enum Msg {
     Method(String),
     Step(usize),
     Set(String),
+    /// The groups folded to their names, each on a line.
+    Folded(String),
     Case(String),
     /// The case's dialog closed.
     Close,
@@ -146,6 +148,9 @@ const GAP: f32 = 4.0;
 const LINE: f32 = 6.0;
 const UNDER: f32 = 8.0;
 const NEXT: f32 = 14.0;
+/// A phone's groups hold their cases: the room at their sides, and how tall what says them is.
+const WITHIN: f32 = 8.0;
+const HEAD: f32 = 52.0;
 /// How many more cases a frame draws of a grid not yet in sight: a picture in 3D takes a good part of a millisecond.
 const AHEAD: usize = 6;
 
@@ -171,7 +176,7 @@ fn told(c: &Case) -> String { c.detail().map_or_else(|| format!("{} · {}", t(&c
 /// How large what else a case is called is written, from one of its lines to the next, and how much of the tile it leaves.
 const ALSO: f32 = 12.0;
 const LINES: f32 = 14.0;
-fn aside() -> f32 { if kit::phone() { 3.0 } else { 12.0 } }
+fn aside() -> f32 { if kit::phone() { 14.0 } else { 12.0 } }
 
 /// The most lines a case's name takes: over that, it is cut.
 const NAME: usize = 3;
@@ -205,8 +210,9 @@ struct Group {
 
 impl Group {
     fn new(ui: &Ui, name: String, cases: Vec<&'static Case>, title: bool) -> Self {
-        // Kept for all of them once one is called anything else than its name says.
-        let also = if cases.iter().any(|c| c.named()) { cases.iter().filter_map(|c| c.detail()).map(|d| words_of(ui, &said(d), ALSO, 500)).collect() } else { vec![] };
+        // Kept for all of them once one is called anything else than its name says. A phone's OLL go by their numbers: what
+        // they are called is in their sheet.
+        let also = if (!kit::phone() || title || !cases.iter().all(|c| c.set_label.contains("OLL"))) && cases.iter().any(|c| c.named()) { cases.iter().filter_map(|c| c.detail()).map(|d| words_of(ui, &said(d), ALSO, 500)).collect() } else { vec![] };
         let count = tf("{0} of {1}", &[&cases.len(), &cases.len()]);
         let wide = width_of(ui, &name, 16.0) + 20.0 + width_of(ui, count, 15.0);
         let long = cases.iter().map(|c| called(c, title)).filter(|s| s.chars().count() > 4).map(|s| words_of(ui, &s, 14.0, 600)).filter(|w| w.iter().sum::<f32>() > 36.0).collect();
@@ -249,6 +255,14 @@ struct Band {
     name: String,
     cases: Vec<&'static Case>,
     rect: Rect,
+    /// On a phone, all it holds: its name, then its cases, whose places among the plan's are `tiles`.
+    card: Option<Rect>,
+    tiles: std::ops::Range<usize>,
+}
+
+impl Band {
+    /// What a group is known by, folded or not.
+    fn key(&self, ask: &Ask) -> String { format!("{}/{}", ask.set, self.name) }
 }
 
 /// A line of a grid: the columns of each of its groups, how many rows they take, and what is said under their cases.
@@ -282,23 +296,29 @@ impl Plan {
         }).collect()
     }
 
-    fn new(ui: &Ui, step: &Step, ask: Ask, room: egui::Vec2) -> Self {
+    fn new(ui: &Ui, step: &Step, ask: Ask, whole: egui::Vec2) -> Self {
         let groups = Self::groups(ui, step, &ask);
+        // A phone's groups are cards, their cases within them.
+        let cards = kit::phone() && (groups.len() > 1 || !ask.query.is_empty());
+        let within = if cards { WITHIN } else { 0.0 };
+        let room = vec2(whole.x - 2.0 * within, whole.y);
         // A search keeps the size its set's cases have.
         let per = if ask.query.is_empty() { Self::per(&groups, &ask.set, room) } else { Self::per(&Self::groups(ui, step, &Ask { query: String::new(), ..ask.clone() }), &ask.set, room) };
         let (w, side) = (Self::wide(per, room.x), kit::margin());
-        let bands_h = Self::bands_h(&groups, !ask.query.is_empty());
+        let bands_h = if cards { HEAD } else { Self::bands_h(&groups, !ask.query.is_empty()) };
         let (mut tiles, mut bands, mut y) = (vec![], vec![], 0.0);
         let lines = Self::lines(&groups, per, room.x);
         let mut groups = groups.into_iter();
         for line in lines {
-            if y > 0.0 { y += NEXT }
+            if y > 0.0 { y += if cards { 8.0 } else { NEXT } }
             let step = Self::step(line.cols.iter().sum(), per, room.x);
             let tall = Self::tall(w, line.said);
-            let column = |i: usize| side + (step * i as f32).round();
-            let mut from = 0;
+            let column = |i: usize| side + within + (step * i as f32).round();
+            let (mut from, top) = (0, y);
+            let tall_of = bands_h + Self::rows_h(line.rows, w, line.said) + within;
             for (i, &cols) in line.cols.iter().enumerate() {
                 let Some(g) = groups.next() else { break };
+                let first = tiles.len();
                 for (k, &case) in g.cases.iter().enumerate() {
                     let at = pos2(column(from + k % cols), y + bands_h + (k / cols) as f32 * (tall + LINE));
                     let mut name = w;
@@ -311,12 +331,13 @@ impl Plan {
                 }
                 // Its band as wide as its cases, to the page's margin at the end of the line.
                 let ends = column(from)..=(if i + 1 == line.cols.len() { room.x - side } else { column(from + cols) - NEXT });
-                if bands_h > 0.0 { bands.push(Band { name: g.name, cases: g.cases, rect: Rect::from_x_y_ranges(ends, y..=y + bands_h - UNDER) }) }
+                let card = cards.then(|| Rect::from_x_y_ranges(side..=whole.x - side, top..=top + tall_of));
+                if bands_h > 0.0 { bands.push(Band { name: g.name, cases: g.cases, card, tiles: first..tiles.len(), rect: card.map_or_else(|| Rect::from_x_y_ranges(ends, y..=y + bands_h - UNDER), |c| c.with_max_y(top + HEAD)) }) }
                 from += cols;
             }
-            y += bands_h + Self::rows_h(line.rows, w, line.said);
+            y += bands_h + Self::rows_h(line.rows, w, line.said) + within;
         }
-        Self { ask, room, tongue: qbix_core::i18n::language(), tiles, bands, height: y }
+        Self { ask, room: whole, tongue: qbix_core::i18n::language(), tiles, bands, height: y }
     }
 
     /// What the names of the groups take over their cases: nothing over one group alone, but in a search, which says where
@@ -377,7 +398,7 @@ impl Plan {
     fn per(groups: &[Group], set: &str, room: egui::Vec2) -> usize {
         let names = |per: usize| groups.iter().map(|g| g.rows(Self::wide(per, room.x))).max().unwrap_or(1);
         if kit::phone() {
-            let most = if groups.iter().any(|g| !g.also.is_empty()) || catalog().cases_of_set(set).any(|c| !crate::cube3d::top_view(&c.stage)) { 4 } else { 5 };
+            let most = if groups.iter().any(|g| !g.also.is_empty() || g.cases.iter().all(|c| c.set_label.contains("OLL"))) || catalog().cases_of_set(set).any(|c| !crate::cube3d::top_view(&c.stage)) { 4 } else { 5 };
             return (2..=most).rev().find(|&per| names(per) <= 2).unwrap_or(2);
         }
         let score = |per: usize| {
@@ -424,14 +445,38 @@ struct Shelf {
     places: std::collections::HashMap<String, f32>,
     /// The frame it was last drawn in: one laid out twice is one moment.
     frame: u64,
+    /// How open each group that was folded is, from 1 to nothing but its name.
+    folds: std::collections::HashMap<String, Spring>,
 }
 
+/// Where the groups folded are kept, each on a line.
+const FOLDED: &str = "algs.folded";
+
 impl Shelf {
+    /// How open each group of `plan` is, and how much of its height they all leave. A search opens them all.
+    fn opens(&mut self, ctx: &Ctx, plan: &Plan) -> (Vec<f32>, f32) {
+        let folded = ctx.store.settings.pref(FOLDED).unwrap_or_default();
+        let mut left = 0.0;
+        let opens = plan.bands.iter().map(|b| {
+            let Some(card) = b.card.filter(|_| plan.ask.query.is_empty()) else { return 1.0 };
+            let key = b.key(&plan.ask);
+            let to = if folded.lines().any(|f| f == key) { 0.0 } else { 1.0 };
+            let f = self.folds.entry(key).or_insert(Spring::smooth(to));
+            f.to(to);
+            let k = f.value.max(0.0);
+            left += (card.height() - HEAD) * (1.0 - k);
+            k
+        }).collect();
+        (opens, left)
+    }
+
     fn step(&mut self, ctx: &egui::Context) {
         let frame = ctx.cumulative_frame_nr();
         if frame == self.frame { return }
         self.frame = frame;
-        let moving = self.m.step(ctx.input(|i| i.stable_dt));
+        let dt = ctx.input(|i| i.stable_dt);
+        if self.folds.values_mut().fold(false, |moving, f| f.step(dt) | moving) { ctx.request_repaint() }
+        let moving = self.m.step(dt);
         self.pass = match self.pass {
             Pass::Shut if self.m.value > 0.97 && self.ready => {
                 self.m = Spring::quick(1.0);
@@ -465,7 +510,7 @@ fn again(ui: &Ui, seen: &[egui::epaint::ClippedShape], by: egui::Vec2, clip: Rec
 
 impl Page {
     pub fn new() -> Self {
-        let shelf = Shelf { plan: None, pass: Pass::Still, m: Spring::smooth(0.0), left: vec![], whole: false, drawn: 0, ready: true, places: Default::default(), frame: 0 };
+        let shelf = Shelf { plan: None, pass: Pass::Still, m: Spring::smooth(0.0), left: vec![], whole: false, drawn: 0, ready: true, places: Default::default(), frame: 0, folds: Default::default() };
         Self { case: None, lesson: None, shown: Spring::dialog(0.0), open: false, player: None, alg: String::new(), goal: None, back: None, next: None, play_next: false, speed: 1.0, opened: Default::default(), menu: Spring::dialog(0.0), menu_open: false, query: String::new(), selected: vec![], context: None, context_m: Spring::dialog(0.0), context_open: false, learned: Default::default(), shelf: shelf.into() }
     }
 
@@ -637,6 +682,10 @@ impl Page {
             Msg::Set(s) => {
                 if let Some(step) = Self::step(ctx) { ctx.store.settings.set_pref(&format!("algs.set.{}", step.title), s) }
                 self.query.clear();
+                ctx.changed();
+            }
+            Msg::Folded(groups) => {
+                ctx.store.settings.set_pref(FOLDED, groups);
                 ctx.changed();
             }
             Msg::Case(id) => {
@@ -868,7 +917,7 @@ impl Page {
             out.push(Msg::Context(None));
             out.push(Msg::Case(ids[0].clone()));
         }
-        if item(ui, icon::TARGET, if n == 1 { t("Train this case") } else { tf("Train these {0} cases", &[&n]) }, acc_ink()) {
+        if item(ui, icon::DUMBBELL, if n == 1 { t("Train this case") } else { tf("Train these {0} cases", &[&n]) }, acc_ink()) {
             out.push(Msg::Context(None));
             out.push(Msg::Train(ids.to_vec()));
         }
@@ -947,30 +996,78 @@ impl Page {
     /// frame, those the window shows already first, and all of those unless they are still `hidden`. How many were drawn,
     /// and whether they are all there.
     #[allow(clippy::too_many_arguments)]
-    fn plan(&self, ui: &mut Ui, ctx: &Ctx, plan: &Plan, at: egui::Pos2, view: Rect, most: Option<usize>, hidden: bool, out: &mut Vec<Msg>) -> (usize, bool) {
+    fn plan(&self, ui: &mut Ui, ctx: &Ctx, plan: &Plan, opens: &[f32], at: egui::Pos2, view: Rect, most: Option<usize>, hidden: bool, out: &mut Vec<Msg>) -> (usize, bool) {
         let (window, away) = (ui.ctx().viewport_rect(), crate::turn::away());
-        let place = |r: Rect| r.translate(at.to_vec2());
         // How far a rectangle is from what the window shows, the page itself being on its way in.
         let far = |r: Rect| {
             let r = r.translate(away);
             (window.left() - r.right()).max(r.left() - window.right()).max(window.top() - r.bottom()).max(r.top() - window.bottom()).max(0.0)
         };
-        for b in &plan.bands {
+        // What is under a group that folds goes up with it; its cases are cut where it ends now.
+        let (mut up, mut moved) = (0.0, vec![(0.0, Rect::EVERYTHING); plan.tiles.len()]);
+        for (b, open) in plan.bands.iter().zip(opens) {
+            let place = |r: Rect| r.translate(at.to_vec2() - vec2(0.0, up));
             let rect = place(b.rect);
-            if !rect.y_range().intersects(view.y_range()) || far(rect) > 0.0 { continue }
-            // As full as it is learned.
             let known = b.cases.iter().filter(|c| ctx.store.is_learned(&c.id)).count();
-            kit::share_at(ui, rect, (&plan.ask.set, &b.name), b.name.clone(), tf("{0} of {1}", &[&known, &b.cases.len()]), known as f32 / b.cases.len().max(1) as f32, 20.0);
+            let count = tf("{0} of {1}", &[&known, &b.cases.len()]);
+            let Some(card) = b.card else {
+                // As full as it is learned.
+                if rect.y_range().intersects(view.y_range()) && far(rect) <= 0.0 { kit::share_at(ui, rect, (&plan.ask.set, &b.name), b.name.clone(), count, known as f32 / b.cases.len().max(1) as f32, 20.0) }
+                continue;
+            };
+            let less = (card.height() - HEAD) * (1.0 - open);
+            let card = place(card);
+            let card = card.with_max_y(card.max.y - less);
+            for m in &mut moved[b.tiles.clone()] { *m = (up, card.with_min_y(rect.bottom())) }
+            if card.y_range().intersects(view.y_range()) && far(card) <= 0.0 { self.card(ui, ctx, plan, b, card, rect, *open, (known, count), !hidden, out) }
+            up += less;
         }
-        let mut seen: Vec<(f32, &Tile, Rect)> = plan.tiles.iter().map(|t| (t, place(t.rect))).filter(|(_, r)| r.y_range().intersects(view.y_range())).map(|(t, r)| (far(r), t, r)).collect();
+        let mut seen: Vec<(f32, &Tile, Rect, Rect)> = plan.tiles.iter().zip(&moved).map(|(t, (up, clip))| (t, t.rect.translate(at.to_vec2() - vec2(0.0, *up)), *clip)).filter(|(_, r, clip)| r.y_range().intersects(view.y_range()) && r.top() < clip.bottom()).map(|(t, r, clip)| (far(r), t, r, clip)).collect();
         let all = seen.len();
         if let Some(most) = most {
             let now = if hidden { 0 } else { seen.iter().filter(|s| s.0 <= 0.0).count() };
             seen.sort_by(|a, b| a.0.total_cmp(&b.0));
             seen.truncate(most.max(now));
         }
-        for (_, t, rect) in &seen { self.tile(ui, ctx, t, *rect, !plan.ask.query.is_empty(), !hidden, out) }
+        let clip = ui.clip_rect();
+        for (_, t, rect, within) in &seen {
+            ui.set_clip_rect(clip.intersect(*within));
+            self.tile(ui, ctx, t, *rect, !plan.ask.query.is_empty(), !hidden, out)
+        }
+        ui.set_clip_rect(clip);
         (seen.len(), seen.len() == all)
+    }
+
+    /// A phone's group: what holds its cases, its name on it, how many are learned, a tick once all of them are. Pressed
+    /// there, it folds to its name, or opens.
+    #[allow(clippy::too_many_arguments)]
+    fn card(&self, ui: &mut Ui, ctx: &Ctx, plan: &Plan, b: &Band, card: Rect, head: Rect, open: f32, (known, count): (usize, String), live: bool, out: &mut Vec<Msg>) {
+        let round = HEAD / 2.0;
+        crate::surface::fill(ui.painter(), card, round, sunken());
+        if live && plan.ask.query.is_empty() {
+            let r = press(Look::Tab { on: false }, vec![]).padding(0.0, 0.0).id(("group", &plan.ask.set, &b.name)).show_at(ui, head);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &b.name));
+            if r.clicked() {
+                let (key, folded) = (b.key(&plan.ask), ctx.store.settings.pref(FOLDED).unwrap_or_default());
+                let mut all: Vec<&str> = folded.lines().filter(|f| *f != key).collect();
+                if all.len() == folded.lines().count() { all.push(&key) }
+                out.push(Msg::Folded(all.join("\n")));
+            }
+        }
+        let (p, y) = (ui.painter(), head.center().y);
+        let mut x = head.right() - 18.0;
+        if plan.ask.query.is_empty() {
+            crate::press::paint_turned(p, pos2(x - 8.0, y), crate::words::icon(ui.ctx(), icon::CHEVRON_DOWN, 17.0), ink3(), -std::f32::consts::FRAC_PI_2 * (1.0 - open));
+            x -= 26.0;
+        }
+        let all = known == b.cases.len();
+        x = crate::press::label_at(p, pos2(x, y), egui::Align2::RIGHT_CENTER, count, 14.0, 500, ink3()).left() - 8.0;
+        if all {
+            kit::icon_at(p, pos2(x - 7.0, y), icon::CHECK, 15.0, ok());
+            x -= 22.0;
+        }
+        let name = crate::press::galley1(ui, b.name.clone(), 16.0, 600, ink(), x - head.left() - 18.0);
+        p.galley(pos2(head.left() + 18.0, y - name.size().y / 2.0), name, egui::Color32::WHITE);
     }
 
     /// On the desktop, a press and a drag from anywhere draws a frame: the cases it touches are chosen (Ctrl keeps those
@@ -1025,6 +1122,7 @@ impl Page {
             }
         }
         let Some(plan) = shelf.plan.clone() else { return };
+        let (opens, less) = shelf.opens(ctx, &plan);
         kit::wide_scroll(ui, "cases", |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let (start, view, before, held) = (ui.cursor().min, ui.clip_rect(), painted(ui), head.is_some());
@@ -1039,7 +1137,7 @@ impl Page {
             let over = ui.cursor().min.y - start.y;
             let foot = if ctx.phone { 10.0 } else { 20.0 };
             let least = (view.height() - over).max(0.0);
-            let (area, _) = ui.allocate_exact_size(vec2(room.x, if plan.tiles.is_empty() { least } else { plan.height + foot }), Sense::hover());
+            let (area, _) = ui.allocate_exact_size(vec2(room.x, if plan.tiles.is_empty() { least } else { plan.height - less + foot }), Sense::hover());
             // What is under the head alone changes, or all that is seen where the head was partly gone.
             let place = Rect::from_min_max(pos2(view.left(), view.top().max(area.top())), view.max);
             let cover = if shelf.whole { view } else { place };
@@ -1067,7 +1165,7 @@ impl Page {
                 kit::middle(ui, "nothing", |ui| kit::empty(ui, t("Nothing found"), t("Try a case's name (Sune, T, OLL 21) or a few moves.")));
                 (shelf.drawn, shelf.ready) = (0, true);
             } else {
-                (shelf.drawn, shelf.ready) = self.plan(ui, ctx, &plan, at, view, most, hidden, out);
+                (shelf.drawn, shelf.ready) = self.plan(ui, ctx, &plan, &opens, at, view, most, hidden, out);
             }
             if let Some(r) = frame {
                 ui.painter().rect(r, 4.0, fade(acc(), 0.12), egui::Stroke::new(1.0, acc()), egui::StrokeKind::Inside);

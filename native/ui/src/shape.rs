@@ -131,14 +131,38 @@ impl Row {
 
 /// The higher left side of a block, `rect` over its edge: round at its right, hollow where it comes down to the rest.
 pub fn hill(painter: &Painter, rect: Rect, colour: Color) {
-    let r = soft().min(rect.height() / 2.0);
+    let (r, h) = (soft(), rect.height());
+    // Two arcs of the same round, one into the other: each a quarter turn where it is high enough, less where it is low,
+    // which makes of it a slope, then nothing.
+    let turn = (1.0 - (h / (2.0 * r)).min(1.0)).acos();
+    let (top, foot) = (pos2(rect.right() - r * turn.sin(), rect.top()), pos2(rect.right() + r * turn.sin(), rect.bottom()));
+    let mut line = vec![pos2(top.x - 1.0, top.y)];
+    line.extend(arc(top + vec2(0.0, r), r, -FRAC_PI_2, turn));
+    line.extend(arc(foot - vec2(0.0, r), r, FRAC_PI_2 + turn, -turn));
+    let feather = 1.0 / painter.ctx().pixels_per_point();
+    // Out of it, across the line: up at its two ends, to the right where it is upright.
+    let out = |i: usize| {
+        let along = line[(i + 1).min(line.len() - 1)] - line[i.saturating_sub(1)];
+        vec2(along.y, -along.x).normalized()
+    };
+    let (near, far): (Vec<Pos2>, Vec<Pos2>) = (0..line.len()).map(|i| (line[i] - out(i) * feather / 2.0, line[i] + out(i) * feather / 2.0)).unzip();
+    let (within, fill) = (Rect::from_min_max(rect.min - vec2(feather, feather), pos2(foot.x + feather, rect.bottom() + UNDER)), colour);
+    let painter = painter.with_clip_rect(within.intersect(painter.clip_rect()));
     // At the window's side it is as round as what it stands on, however low it is.
-    painter.rect_filled(Rect::from_min_max(rect.min, rect.max + vec2(0.0, UNDER)), CornerRadius { nw: hill_round(rect.height()).round() as u8, ..corners(r, 0.0) }, colour);
-    fillet(painter, rect.right_bottom(), r, vec2(1.0, -1.0), colour);
+    let body = painter.with_clip_rect(Rect::from_min_max(painter.clip_rect().min, pos2(top.x, painter.clip_rect().bottom())));
+    body.rect_filled(Rect::from_min_max(rect.min, pos2(top.x + 2.0, rect.bottom() + UNDER + 2.0)), CornerRadius { nw: hill_round(h).round() as u8, ..CornerRadius::ZERO }, colour);
+    let colour: Color32 = fill.into();
+    let mut mesh = Mesh::default();
+    let down: Vec<Pos2> = near.iter().map(|p| pos2(p.x, rect.bottom())).collect();
+    strip(&mut mesh, &near, &down, colour, false);
+    strip(&mut mesh, &near, &far, colour, true);
+    // Down into what it stands on, to the side of it alone.
+    strip(&mut mesh, &[pos2(top.x, rect.bottom()), pos2(rect.right(), rect.bottom())], &[pos2(top.x, rect.bottom() + UNDER), pos2(rect.right(), rect.bottom() + UNDER)], colour, false);
+    painter.with_clip_rect(Rect::from_min_max(pos2(top.x, painter.clip_rect().top()), painter.clip_rect().max)).add(mesh);
 }
 
 /// How far a hill goes down into what it stands on, and how round that leaves its corner at the window's side.
-const UNDER: f32 = 60.0;
+pub const UNDER: f32 = 60.0;
 pub fn hill_round(height: f32) -> f32 { soft().min((height + UNDER) / 2.0) }
 
 /// How round the largest shapes are.

@@ -41,6 +41,11 @@ pub fn bars(ctx: &egui::Context) -> [f32; 4] {
     std::array::from_fn(|i| BARS[i].load(Relaxed) as f32 / scale)
 }
 
+/// How much of the window's foot the keyboard covers, in points, as the app knows it (`App::lift`).
+static KEYBOARD: AtomicU32 = AtomicU32::new(0);
+pub fn set_keyboard(high: f32) { KEYBOARD.store(high.to_bits(), Relaxed) }
+pub fn keyboard() -> f32 { f32::from_bits(KEYBOARD.load(Relaxed)) }
+
 /// The system's dark mode as a platform without it in the window reports it (Android): 0 not said, 1 light, 2 dark.
 static SYSTEM_DARK: AtomicU8 = AtomicU8::new(0);
 

@@ -721,6 +721,8 @@ impl Page {
 
     /// The window or the finger is taken away: nothing will say that what was held is let go of.
     pub fn let_go(&mut self) { self.timer.cancel() }
+    /// Whether a finger on it is not yet anything of a solve: it may still go to another page.
+    pub fn idles(&self) -> bool { matches!(self.timer.phase, Phase::Idle | Phase::Stopped | Phase::Holding) && self.timer.inspection_elapsed(self.now).is_none() }
 
     pub fn key(&mut self, event: keyboard::Event, ctx: &mut Ctx) -> Task<Msg> {
         let now = qbix_core::clock::now();
@@ -812,7 +814,7 @@ impl Page {
         });
         view.tools = self.tools(ctx);
         if ctx.phone {
-            view.more = Some((t("Puzzle and scramble"), c.label(), Msg::Menu(true)));
+            view.more = Some((t("Puzzle"), c.label(), Msg::Menu(true)));
         } else {
             let (label, open) = (c.label(), self.menu_open);
             view.lead = Some(piece(move |ui, out| {
@@ -1595,32 +1597,8 @@ impl Page {
     /// The timer's settings, chosen where it is used: the phases, the inspection, the time hidden, the hold.
     fn options_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
         let s = &ctx.store.settings;
-        kit::scroll(ui, "timer-options", |ui| {
+        let settings = |ui: &mut Ui, out: &mut Vec<Msg>| kit::scroll(ui, "timer-options", |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            // What the desktop has as tools beside its title.
-            if ctx.phone {
-                let comp = Self::comp(ctx);
-                let mut all = vec![];
-                if Self::mode(ctx) != "multi-blind" { all.push((icon::PENCIL, t("Enter a time"), false, Msg::Drawer(Some(Pane::Entry)))) }
-                if !comp && steps::crossable(Self::context(ctx), &self.scramble) { all.push((icon::EYE, "XCross".to_string(), false, Msg::Drawer(Some(Pane::Cross)))) }
-                all.push((icon::FLAG, t("Competition"), comp, Msg::Comp(!comp)));
-                let w = (ui.available_width() - 8.0 * (all.len() - 1) as f32) / all.len() as f32;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    for (g, name, on, m) in all {
-                        let c = if on { on_acc() } else { ink() };
-                        let (rect, _) = ui.allocate_exact_size(vec2(w, 84.0), Sense::hover());
-                        // Its name is under it, smaller where it has no room.
-                        let size = (13.5 * (w - 16.0) / crate::press::width(ui, &name, 13.5, 600).max(1.0)).min(13.5);
-                        let r = press(Look::Chip { on }, vec![]).width(W::Fixed(w)).height(84.0).id(("timer-do", g)).show_at(ui, rect);
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-                        kit::icon_at(ui.painter(), rect.center() - vec2(0.0, 13.0), g, 22.0, c);
-                        crate::press::label_at(ui.painter(), rect.center() + vec2(0.0, 17.0), Align2::CENTER_CENTER, &name, size, 600, c);
-                        if r.clicked() { out.push(m) }
-                    }
-                });
-                ui.add_space(12.0);
-            }
             kit::label(ui, t("Phases"));
             let n = Self::phases(ctx);
             let choices = [(t("One phase"), t("The whole solve, one time")), (tf("{0} phases", &[&2]), t("F2L, last layer")), (tf("{0} phases", &[&3]), t("Cross, F2L, last layer")), (tf("{0} phases", &[&4]), t("Cross, F2L, OLL, PLL"))];
@@ -1643,6 +1621,30 @@ impl Page {
             let items: Vec<(String, bool)> = holds.iter().map(|ms| (if *ms == 0 { "0".to_string() } else { format!("{:.2}", *ms as f64 / 1000.0) }, s.hold_ms == *ms)).collect();
             if let Some(i) = kit::segments_of(ui, &items, ctx.phone) { out.push(Msg::Hold(holds[i])) }
         });
+        // What the desktop has as tools beside its title stands under a phone's thumb.
+        if ctx.phone { kit::with_foot(ui, "timer-do", 20.0, out, |ui, out| self.doings(ui, ctx, out), settings) } else { settings(ui, out) }
+    }
+
+    /// What else there is to do on a phone's timer: a time typed, the scramble's crosses, a round as in competition.
+    fn doings(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {
+        let comp = Self::comp(ctx);
+        let mut all = vec![];
+        if Self::mode(ctx) != "multi-blind" { all.push((icon::PENCIL, t("Enter a time"), false, Msg::Drawer(Some(Pane::Entry)))) }
+        if !comp && steps::crossable(Self::context(ctx), &self.scramble) { all.push((icon::EYE, "XCross".to_string(), false, Msg::Drawer(Some(Pane::Cross)))) }
+        all.push((icon::FLAG, t("Competition"), comp, Msg::Comp(!comp)));
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 84.0), Sense::hover());
+        let w = (row.width() - 8.0 * (all.len() - 1) as f32) / all.len() as f32;
+        for (i, (g, name, on, m)) in all.into_iter().enumerate() {
+            let c = if on { on_acc() } else { ink() };
+            let rect = Rect::from_min_size(row.min + vec2((w + 8.0) * i as f32, 0.0), vec2(w, row.height()));
+            // Its name is under it, smaller where it has no room.
+            let size = (13.5 * (w - 16.0) / crate::press::width(ui, &name, 13.5, 600).max(1.0)).min(13.5);
+            let r = press(Look::Chip { on }, vec![]).id(("timer-do", g)).show_at(ui, rect);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+            kit::icon_at(ui.painter(), rect.center() - vec2(0.0, 13.0), g, 22.0, c);
+            crate::press::label_at(ui.painter(), rect.center() + vec2(0.0, 17.0), Align2::CENTER_CENTER, &name, size, 600, c);
+            if r.clicked() { out.push(m) }
+        }
     }
 
     /// A time typed instead of timed: it joins the session with the scramble shown.
@@ -1654,10 +1656,19 @@ impl Page {
         if r.changed() { out.push(Msg::Typed(typed)) }
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && ok { out.push(Msg::SaveTyped) }
         kit::small(ui, t("Accepted: 12.34, 1:02.30, 12.34+ for a +2, DNF."));
-        if press(Look::Primary, vec![Bit::Text(t("Add to session"), 14.0, 600, on_acc())]).enabled(ok).show(ui).clicked() { out.push(Msg::SaveTyped) }
+        let add = |ui: &mut Ui, out: &mut Vec<Msg>| {
+            let b = press(Look::Primary, vec![Bit::Text(t("Add to session"), if kit::phone() { 16.0 } else { 14.0 }, 600, on_acc())]).enabled(ok);
+            if if kit::phone() { b.width(W::Fill).height(52.0) } else { b }.show(ui).clicked() { out.push(Msg::SaveTyped) }
+        };
+        if !kit::phone() { add(ui, out) }
         ui.add_space(12.0);
         kit::label(ui, t("Scramble for this solve"));
         tx(ui, self.scramble.clone(), 15.0, 500, ink2());
+        // Under a phone's thumb, at the foot of its sheet.
+        if kit::phone() {
+            ui.add_space(12.0);
+            add(ui, out)
+        }
     }
 
     fn session_view(&self, ui: &mut Ui, ctx: &Ctx, out: &mut Vec<Msg>) {

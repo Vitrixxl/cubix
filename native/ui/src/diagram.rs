@@ -124,6 +124,7 @@ pub fn turnable(ui: &mut Ui, n: usize, setup: &str, room: egui::Vec2) -> egui::R
     let (rect, response) = fit(ui, room, cube3d::REACH, Sense::drag());
     let id = response.id.with("angle");
     let (mut yaw, mut pitch) = ui.data(|d| d.get_temp::<(f32, f32, String)>(id)).filter(|a| a.2 == setup).map_or((View3::default().yaw, View3::default().pitch), |a| (a.0, a.1));
+    if response.is_pointer_button_down_on() { crate::kit::grips(ui.ctx()) }
     let d = response.drag_delta();
     if d != egui::Vec2::ZERO {
         let k = 3.0 / rect.width().max(1.0);
@@ -259,7 +260,8 @@ impl Player {
         let grab = if response.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab };
         let response = response.on_hover_cursor(grab);
         if response.drag_stopped() { return Some(Turned::Release) }
-        let d = response.drag_delta();
+        if response.is_pointer_button_down_on() { crate::kit::grips(ui.ctx()) }
+    let d = response.drag_delta();
         let k = 3.0 / rect.width().max(1.0);
         (d != egui::Vec2::ZERO).then(|| Turned::Drag(d.x * k, d.y * k))
     }

@@ -1,6 +1,7 @@
 //! Lucide icons (ISC licence), drawn from its font like text so they stay sharp and tinted at any size.
 pub const TIMER: char = '\u{e1df}';
 pub const TARGET: char = '\u{e183}';
+pub const DUMBBELL: char = '\u{e3a4}';
 pub const GRID: char = '\u{e0ec}';
 pub const BLUETOOTH: char = '\u{e060}';
 pub const HELP: char = '\u{e082}';

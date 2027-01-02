@@ -332,6 +332,12 @@ impl Page {
         Task::batch(tasks)
     }
 
+    /// The level reached, and how far it is on its way to the next.
+    pub fn level(&self) -> (u32, f32) {
+        let (level, into, span) = achievements::level(self.summary.as_ref().map_or(0, |s| s.xp));
+        (level, into as f32 / span.max(1) as f32)
+    }
+
     pub fn refresh(&mut self, ctx: &Ctx) { self.summary = self.awarded.get(ctx, (), achievements::compute) }
 
     /// What the page opens on, worked out before it is asked for.

@@ -76,6 +76,7 @@ fn reading(ui: &Ui, id: Id, r: Rect) -> Option<Pos2> {
         f.slides = false;
         if !over { f.held = None }
     }
+    if down && f.from.is_some() { crate::kit::grips(ui.ctx()) }
     if let (true, Some(from), Some(p)) = (down, f.from, at) {
         let d = p - from;
         if !f.slides && d.x.abs() > 8.0 && d.x.abs() > d.y.abs() * 1.5 {

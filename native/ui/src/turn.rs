@@ -64,6 +64,8 @@ impl Drawing {
 }
 
 thread_local! {
+    /// Where the page drawn in this frame is in what is painted, and where each part of it ends (`undock`).
+    static PAGE: Cell<Option<(usize, [usize; PARTS])>> = const { Cell::new(None) };
     /// The page being drawn was not there the frame before (`arrives`).
     static ARRIVES: Cell<bool> = const { Cell::new(false) };
     /// How far from its place the page being drawn is shown (`away`).
@@ -152,6 +154,41 @@ impl Turn {
     }
 }
 
+/// Takes a phone's dock off the page just drawn, for what it becomes: what lay on it, then its navigation. Nothing where
+/// there is none, or while it still goes from one page's to another's.
+pub fn undock(ui: &Ui, window: Rect) -> Option<[Vec<ClippedShape>; 2]> {
+    let (stands, (from, ends)) = (crate::block::stands(), PAGE.take()?);
+    if stands.top <= 0.0 { return None }
+    let mut off = [vec![], vec![]];
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(ui.layer_id());
+        let page: Vec<ClippedShape> = list.all_entries().skip(from).take(ends[PARTS - 1] - from).cloned().collect();
+        for (i, s) in page.into_iter().enumerate().map(|(i, s)| (from + i, s)) {
+            let at = s.transform_after_tessellation * s.shape.visual_bounding_rect();
+            if i >= ends[Part::Ground as usize] && !stands.holds(window, at.intersect(s.clip_rect).center()) { continue }
+            list.reset_shape(ShapeIdx(i));
+            if i >= ends[Part::Ground as usize] { off[(i >= ends[Part::Tabs as usize]) as usize].push(s) }
+        }
+    });
+    Some(off)
+}
+
+/// Draws again what was taken off, `seen` of it, within `clip`.
+pub fn again(ui: &Ui, shapes: &[ClippedShape], clip: Rect, seen: f32) {
+    if seen <= 0.0 { return }
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(ui.layer_id());
+        for s in shapes {
+            let at = list.next_idx();
+            list.add(s.clip_rect.intersect(clip), s.shape.clone());
+            list.mutate_shape(at, |x| {
+                if seen < 1.0 { faded(&mut x.shape, seen) }
+                x.transform_after_tessellation = s.transform_after_tessellation
+            });
+        }
+    });
+}
+
 /// A frame being drawn, part after part.
 pub struct Frame<'a> {
     turn: &'a Turn,
@@ -212,6 +249,7 @@ impl Frame<'_> {
             last.window = Some(self.window);
             (last.tone, last.stands, last.seen) = (self.tone, self.stands, 1.0);
         });
+        PAGE.set(Some((self.from, self.ends)));
         self.close();
     }
 
@@ -219,6 +257,7 @@ impl Frame<'_> {
     /// it fades; in the second, what comes, from the other side. Each is hidden by the colour it lies on, drawn over it as
     /// much as it is gone: what lies on the dock is cut at its edge, which goes from the one's height to the other's.
     fn finish_docked(self) {
+        PAGE.set(None);
         let (e, px, way) = (self.e, self.ctx.pixels_per_point(), self.turn.way.get());
         let page = self.turn.reach.get() == Reach::Page;
         // What goes with its page; the rest stays in its place.

@@ -382,12 +382,12 @@ pub fn confetti(ctx: &egui::Context, from: Rect, t: f32, scale: f32) {
     }
 }
 
-/// A case's name, its line's middle at `at`: on a pill of the page's colour once the case is learned, which comes and
-/// goes as it is.
+/// A case's name, its line's middle at `at`, a tick after it once the case is learned, which comes and goes as it is.
 pub fn case_name(ui: &Ui, case: &str, at: egui::Pos2, name: &str, width: f32, learned: bool) { case_lines(ui, case, at, name, width, 1, learned) }
 
 /// The same, a long name going on under its first line, whose middle is at `at`: `rows` lines at most.
 pub fn case_lines(ui: &Ui, case: &str, at: egui::Pos2, name: &str, width: f32, rows: usize, learned: bool) {
+    const TICK: f32 = 14.0;
     let on = if learned { 1.0 } else { 0.0 };
     let k = glide(ui.ctx(), egui::Id::unique(("learned", case)), on, Some(on), |v| crate::spring::Spring::with(v, 420.0, 0.62)).clamp(0.0, 1.15);
     // Over one line, its lines are centred: what `words` keeps begins at the left.
@@ -399,10 +399,15 @@ pub fn case_lines(ui: &Ui, case: &str, at: egui::Pos2, name: &str, width: f32, r
         words::laid(ui.ctx(), name, 14.0, 600, Fit::Single(width - 14.0))
     };
     let line = g.rows.first().map_or(0.0, |r| r.height());
-    let whole = Rect::from_min_size(egui::pos2(at.x - g.size().x / 2.0, at.y - line / 2.0), g.size());
-    let pill = Rect::from_center_size(whole.center(), vec2((whole.width() + 18.0).max(32.0), whole.height() - line + 24.0) * (0.7 + 0.3 * k));
-    fill_rect(ui.painter(), pill, 12.0, fade(shade_of(1.0), k));
-    words::paint(ui.painter(), egui::pos2(whole.left() - g.rect.left(), whole.top()), g, mix(ink3(), on_shade(1.0), k));
+    // The two together in the middle; where they have no room side by side, it stands under the name's last line.
+    let beside = g.rows.len() == 1 && g.size().x + TICK + 4.0 <= width;
+    let x = at.x - if beside { (TICK + 4.0) / 2.0 * k.min(1.0) } else { 0.0 };
+    let whole = Rect::from_min_size(egui::pos2(x - g.size().x / 2.0, at.y - line / 2.0), g.size());
+    words::paint(ui.painter(), egui::pos2(whole.left() - g.rect.left(), whole.top()), g, mix(ink2(), ink(), k.min(1.0)));
+    if k > 0.01 {
+        let tick = if beside { egui::pos2(whole.right() + 4.0 + TICK / 2.0, whole.center().y) } else { egui::pos2(at.x + width / 2.0 - TICK / 2.0, at.y - line - 4.0) };
+        icon_at(ui.painter(), tick, icon::CHECK, TICK * k, fade(ok(), k));
+    }
 }
 
 pub fn icon_at(painter: &egui::Painter, at: egui::Pos2, g: char, size: f32, colour: Color) {
@@ -696,7 +701,25 @@ pub fn bar(ui: &mut Ui, ratio: f32, colour: Color, height: f32) -> Response {
 pub fn scroll<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R { scroll_of(ui, id, false, add) }
 
 /// A scroll as tall as what it holds, up to `max`.
-pub fn scroll_upto<R>(ui: &mut Ui, id: &str, max: f32, add: impl FnOnce(&mut Ui) -> R) -> R { area(ui, id, beside(), egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]), add) }
+pub fn scroll_upto<R>(ui: &mut Ui, id: &str, max: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let spare = SPARE.get();
+    let r = area(ui, id, beside(), egui::ScrollArea::vertical().max_height(max).auto_shrink([false, true]), add);
+    SPARE.set(spare);
+    r
+}
+
+thread_local! {
+    /// How much of the room given to what was drawn last, which takes all of it, it had no use for; how much it lacked,
+    /// under nothing.
+    static SPARE: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Draws `f`, which may take all the room it is given (a scroll, what stands against its foot), and answers how much of
+/// that it had no use for, if it did.
+pub fn spared<R>(f: impl FnOnce() -> R) -> (R, Option<f32>) {
+    SPARE.set(None);
+    (f(), SPARE.take())
+}
 
 /// A scroll kept at its bottom while it is there (a conversation, whose newest message is last).
 pub fn scroll_of<R>(ui: &mut Ui, id: &str, bottom: bool, add: impl FnOnce(&mut Ui) -> R) -> R { area(ui, id, beside(), egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(bottom), add) }
@@ -759,6 +782,7 @@ fn area<R>(ui: &mut Ui, id: &str, past: f32, scroll: egui::ScrollArea, add: impl
             add(ui)
         });
         ui.data_mut(|d| d.insert_temp(key, (o.id, o.content_size.y - o.inner_rect.height())));
+        SPARE.set(Some(o.inner_rect.height() - o.content_size.y));
         o.inner
     }).inner
 }
@@ -913,6 +937,8 @@ pub fn middle<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, f: imp
     let (r, used) = place(ui, Rect::from_min_max(egui::pos2(room.left(), top), room.max), Align::Center, f);
     // Only the height places it: a width that moves (a text easing in) does not measure the frame again.
     remembered(ui, key, Some(vec2(0.0, used.y)));
+    // With some air over it and under it.
+    SPARE.set(Some(room.height() - used.y - 2.0 * 40.0));
     ui.advance_cursor_after_rect(room);
     r
 }
@@ -927,10 +953,18 @@ pub fn with_foot<S: ?Sized, R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt:
     let ((), used) = place(ui, foot_rect, Align::Min, |ui| foot(ui, state));
     remembered(ui, key, Some(vec2(room.width(), used.y)));
     let above = Rect::from_min_max(room.min, egui::pos2(room.right(), (foot_rect.top() - gap).max(room.top())));
-    let (r, _) = place(ui, above, Align::Min, |ui| rest(ui, state));
+    let ((r, kept), spare) = spared(|| place(ui, above, Align::Min, |ui| rest(ui, state)));
+    SPARE.set(Some(room.height() - used.y - gap - spare.map_or(kept.y, |s| above.height() - s)));
     ui.advance_cursor_after_rect(room);
     r
 }
+
+/// Says that what is pressed here follows the finger from side to side: the page does not go to the next one with it.
+pub fn grips(ctx: &egui::Context) {
+    let now = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("gripped"), now));
+}
+pub fn gripped(ctx: &egui::Context) -> bool { ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("gripped"))).is_some_and(|at| at + 1 >= ctx.cumulative_frame_nr()) }
 
 /// The room a scroll's bar is left at the right of what it scrolls: none on a phone, where it shows as it goes.
 pub fn bar_room() -> i8 { if phone() { 0 } else { 10 } }
@@ -1054,6 +1088,7 @@ pub fn slide(ui: &mut Ui, name: &str, value: f32, range: std::ops::RangeInclusiv
     let (lo, hi) = (*range.start(), *range.end());
     // As tall as a finger, the line thin in its middle.
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click_and_drag());
+    if r.is_pointer_button_down_on() { grips(ui.ctx()) }
     r.widget_info(|| egui::WidgetInfo::slider(true, value as f64, name));
     let (left, width, y) = (rect.left() + 12.0, rect.width() - 24.0, rect.center().y);
     let mut next = value;

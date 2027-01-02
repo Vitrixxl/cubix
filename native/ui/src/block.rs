@@ -119,13 +119,25 @@ impl Stands {
     }
 
     /// Draws it, `seen` of it: over what lies on it, it hides that much.
-    pub fn draw(&self, painter: &Painter, window: Rect, seen: f32) {
+    pub fn draw(&self, painter: &Painter, window: Rect, seen: f32) { self.draw_in(painter, window, fade(shade_of(self.tone), seen)) }
+
+    /// The same in a colour of its own, on its way to being another thing.
+    pub fn draw_in(&self, painter: &Painter, window: Rect, c: Color) {
         if self.top <= -4.0 + 0.5 { return }
         let edge = window.bottom() - self.top;
-        let (c, (at, r)) = (fade(shade_of(self.tone), seen), body(window, edge));
+        let (at, r) = body(window, edge);
         if at.height() <= 0.0 { return }
-        painter.rect_filled(at, crate::surface::radius(r), c);
-        if self.hill.0 > 0.5 { crate::shape::hill(painter, Rect::from_min_max(pos2(at.left(), edge - self.hill.0), pos2(window.left() + window.width() * self.hill.1, edge)), c) }
+        if self.hill.0 <= 0.5 {
+            painter.rect_filled(at, crate::surface::radius(r), c);
+            return;
+        }
+        // Its left side goes down into it: each place is drawn once, as it may be seen through.
+        let side = Rect::from_min_max(pos2(at.left(), edge - self.hill.0), pos2(window.left() + window.width() * self.hill.1, edge));
+        let (under, all) = (edge + crate::shape::UNDER, painter.clip_rect());
+        for part in [Rect::from_min_max(pos2(side.right(), all.top()), pos2(all.right(), under)), Rect::from_min_max(pos2(all.left(), under), all.max)] {
+            painter.with_clip_rect(part.intersect(all)).rect_filled(at, crate::surface::radius(r), c);
+        }
+        crate::shape::hill(painter, side, c)
     }
 }
 
@@ -138,6 +150,8 @@ pub struct Standing {
 thread_local! {
     /// Where its edge is in the window drawn, for what a page draws over it (`covers`, `split`).
     static EDGE: Cell<f32> = const { Cell::new(f32::INFINITY) };
+    /// How it stands there, for what grows out of it (`shell::popover`).
+    static NOW: Cell<Stands> = const { Cell::new(Stands { top: -4.0, hill: (0.0, 0.5), tone: 1.0 }) };
     /// How much of it is seen there.
     static SEEN: Cell<f32> = const { Cell::new(1.0) };
 }
@@ -169,6 +183,7 @@ impl Standing {
         EDGE.set(window.bottom() - top);
         SEEN.set(block.seen);
         let stands = Stands { top, hill: (hill, block.hill.1), tone };
+        NOW.set(stands);
         stands.draw(painter, window, block.seen);
         stands
     }
@@ -180,6 +195,9 @@ pub fn under(block: &Block) -> f32 { if block.height.is_some() && block.live.is_
 
 /// Where its edge is, now.
 pub fn edge() -> f32 { EDGE.get() }
+
+/// How it stands, now, or will once the page that comes has come.
+pub fn stands() -> Stands { NOW.get() }
 
 /// How much of it is seen, now: what lies on it is gone first (`on`).
 pub fn seen() -> f32 { SEEN.get() }

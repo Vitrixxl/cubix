@@ -7,6 +7,7 @@
 mod algs;
 mod ble;
 mod block;
+mod blur;
 mod challenges;
 mod charts;
 mod ctx;
@@ -180,6 +181,13 @@ pub struct App {
     /// Where the section just entered comes from: 1 from the right, -1 from the left.
     way: f32,
     enter: Spring,
+    /// The page a finger is taking the window from, how far to a side it has to go for the next one; whether what this
+    /// press does is settled already.
+    swipe: Option<Swipe>,
+    settled: bool,
+    /// How much of a phone's foot is the keyboard's; the field written in, and whether it would be under it.
+    keyboard: Spring,
+    written: Option<(egui::Id, bool)>,
     /// When the app went out of sight, until it is back; when it was last said to be used (`used`).
     left: Option<u64>,
     used: u64,
@@ -274,6 +282,15 @@ pub fn begin() {
     });
 }
 
+/// A page on its way under a finger: the one it leaves, which side the next one is on (1 to the right), and whether the
+/// finger let it go too soon, so that it comes back.
+#[derive(Clone, Copy)]
+struct Swipe {
+    from: Section,
+    way: f32,
+    back: bool,
+}
+
 impl App {
     pub fn new() -> Self {
         begin();
@@ -334,6 +351,10 @@ impl App {
             before: Default::default(),
             way: 0.0,
             left: None,
+            swipe: None,
+            settled: false,
+            keyboard: Spring::dialog(0.0),
+            written: None,
             used: 0,
             enter: Spring::smooth(if intro < intro::REVEAL { 0.0 } else { 1.0 }),
             intro,
@@ -496,6 +517,73 @@ impl App {
     /// When the events the next frame is given came: a solve is timed on its presses, not on the frames that answer them.
     pub fn came(&mut self, at: Vec<Instant>) { self.came = at }
 
+    /// Whether a phone's menu is there, which says who is here.
+    fn who(&self) -> bool { self.ctx.phone && self.sub_menu == shell::Menu::Sections && self.menu.value > 0.002 }
+
+    /// On a phone a finger that goes to a side takes the window to the section beside, in the navigation's order, as far as
+    /// it goes: let go past a third of the way, or flung, it is there; before, the page comes back.
+    fn slide(&mut self, ui: &Ui, window: egui::Rect) {
+        let (down, from, at, speed) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.latest_pos(), i.pointer.velocity().x));
+        let by = from.zip(at).map_or(Vec2::ZERO, |(a, b)| b - a);
+        if let Some(s) = self.swipe {
+            if s.back {
+                // All of the page left is seen again: it is there.
+                if self.enter.value > 0.002 { return }
+                self.swipe = None;
+                self.section = s.from;
+                (self.entered, self.place) = (false, self.page_state().1);
+                self.turn.leave(turn::Reach::Page, Vec2::ZERO);
+                self.enter.set(1.0);
+            } else if down {
+                // As far as the finger went, less what it took to know where it goes.
+                self.enter.set(((-by.x * s.way - 14.0) / (0.48 * window.width())).clamp(0.0, 0.999));
+            } else if self.enter.value > 0.33 || -speed * s.way > 500.0 {
+                self.swipe = None;
+                self.enter.to(1.0);
+            } else {
+                self.swipe = Some(Swipe { back: true, ..s });
+                self.enter.to(0.0);
+            }
+            self.moving = true;
+            return ui.ctx().request_repaint();
+        }
+        if !down { self.settled = false }
+        if !down || self.settled || !self.ctx.phone || !kit::touched(ui) { return }
+        let (x, y) = (by.x.abs(), by.y.abs());
+        if x < 14.0 && y < 14.0 { return }
+        self.settled = true;
+        let free = match self.section { Section::Timer => self.timer.idles(), _ => !self.timing() };
+        let still = self.drawer.value < 0.01 && self.menu.value < 0.01 && self.asking.value < 0.01 && self.palette.is_none() && self.enter.settled();
+        if x < y * 1.5 || !free || !still || self.place.0 || kit::gripped(ui.ctx()) { return }
+        // The sections behind the three points are after the last one.
+        let all: Vec<Section> = shell::phone_order().collect();
+        let (here, way) = (all.iter().position(|s| *s == self.section).unwrap_or(all.len()) as i32, if by.x < 0.0 { 1 } else { -1 });
+        let Some(next) = usize::try_from(here + way).ok().and_then(|i| all.get(i)).copied() else { return };
+        self.timer.let_go();
+        self.swipe = Some(Swipe { from: self.section, way: way as f32, back: false });
+        self.queue.push_back(Message::Go(next));
+        ui.ctx().request_repaint();
+    }
+
+    /// How much of a phone's foot the keyboard covers, when what one writes in would be under it. Android says nothing of it
+    /// to an app that draws itself: it is taken to be as tall as the tallest usual ones.
+    fn lift(&mut self, ui: &Ui, window: egui::Rect) -> f32 {
+        const TALL: f32 = 0.42;
+        let ctx = ui.ctx();
+        let field = ctx.memory(|m| m.focused()).filter(|_| system::android() && self.ctx.phone && ctx.text_edit_focused());
+        match field {
+            None => self.written = None,
+            Some(id) if self.written.is_none_or(|w| w.0 != id) => if let Some(r) = ctx.read_response(id) {
+                self.written = Some((id, r.rect.bottom() + self.keyboard.value > window.bottom() - window.height() * TALL - 16.0));
+            },
+            _ => {}
+        }
+        self.keyboard.to(if self.written.is_some_and(|w| w.1) { window.height() * TALL } else { 0.0 });
+        if self.keyboard.step(ui.input(|i| i.stable_dt)) { ctx.request_repaint() }
+        system::set_keyboard(self.keyboard.value.max(0.0));
+        self.keyboard.value.max(0.0)
+    }
+
     /// One frame: what came back from threads, the window's input, the page drawn, what was pressed.
     pub fn ui(&mut self, ui: &mut Ui) {
         if self.egui.is_none() { self.setup(ui.ctx()) }
@@ -507,7 +595,11 @@ impl App {
         self.subscriptions();
         let now = qbix_core::clock::now();
         let (whole, safe) = (ui.ctx().viewport_rect(), ui.ctx().content_rect());
-        block::set_float(self.ctx.phone, whole.height(), if system::android() { system::bars(ui.ctx())[3] } else { (whole.bottom() - safe.bottom()).max(0.0) });
+        self.slide(ui, whole);
+        let bar = if system::android() { system::bars(ui.ctx())[3] } else { (whole.bottom() - safe.bottom()).max(0.0) };
+        // The page's own foot goes over the keyboard for a field of the page; a sheet over it goes there itself.
+        let covered = self.lift(ui, whole);
+        block::set_float(self.ctx.phone, whole.height(), if self.drawer.target > 0.5 { bar } else { bar.max(covered) });
         let size = ui.max_rect().size();
         if size != self.size {
             // A menu lies where the window it was opened in had room for it: another may not show it at all.
@@ -569,7 +661,7 @@ impl App {
         }
         if self.moving || self.beat().is_some() || self.toast_until.is_some_and(|u| now >= u) || self.agree_at.is_some_and(|a| now >= a.1) { self.queue.push_back(Message::Frame(now)) }
         self.drain();
-        if self.section == Section::Profile { self.profile.refresh(&self.ctx) }
+        if self.section == Section::Profile || self.who() { self.profile.refresh(&self.ctx) }
 
         // The year told has colours of its own, for as long as it is there.
         match self.profile.wrapped.wears().filter(|_| self.section == Section::Profile) {
@@ -1328,22 +1420,22 @@ impl App {
         // window rises over it, and goes back down.
         use turn::Reach;
         let side = |on: bool| Vec2::new(if on { 1.0 } else { -1.0 }, 0.0);
-        // On a phone what the dock holds goes the way its mark does: to the right for a section further right.
-        let along = if self.ctx.phone && !was.0 && !place.0 { -1.0 } else { 1.0 };
         let change = if self.entered {
-            Some((if was.0 || place.0 { Reach::Window } else { Reach::Page }, Vec2::new(self.way * along, 0.0)))
+            Some((if was.0 || place.0 { Reach::Window } else { Reach::Page }, Vec2::new(self.way, 0.0)))
         } else if place.0 != was.0 {
             Some((Reach::Window, Vec2::new(0.0, if place.0 { 1.0 } else { -1.0 })))
         } else if place.1 != was.1 {
             Some((if place.0 { Reach::Window } else { Reach::Page }, side(place.1 > was.1)))
         } else {
-            (place.2 != was.2).then(|| (Reach::Body, side(place.2 > was.2) * along))
+            (place.2 != was.2).then(|| (Reach::Body, side(place.2 > was.2)))
         };
         if let Some((reach, way)) = change.filter(|c| c.1 != Vec2::ZERO) {
             self.turn.leave(reach, way);
             // A dock that changes its height for the next page's takes a little longer: it is what is looked at.
             self.enter = if self.ctx.phone && reach < Reach::Window { Spring::with(0.0, 140.0, 0.95) } else { Spring::smooth(0.0) };
             self.enter.to(1.0);
+            // Chosen from a phone's menu, which is the dock grown over the page: it is there as the menu leaves, into its dock.
+            if self.ctx.phone && reach < Reach::Window && self.menu.value > 0.5 { self.enter.set(1.0) }
         }
         self.entered = false;
         self.drawer.to(if open { 1.0 } else { 0.0 });
@@ -1468,11 +1560,13 @@ impl App {
             go: Message::Go,
             sync: shell::sync_badge(&self.ctx.sync, pending),
             menu: if self.menu.value > 0.002 { self.sub_menu } else { shell::Menu::Closed },
-            user: self.ctx.username(),
+            me: if self.who() {
+                let c = &self.ctx.store.settings.context;
+                let record = self.ctx.store.tally_in(c).best().map(|b| (c.label(), qbix_core::time::fmt_time(Some(b))));
+                shell::Me { name: self.ctx.username(), level: self.profile.level(), record, cube: self.ctx.smart.name.clone().filter(|_| self.ctx.smart.cube.is_some()) }
+            } else { shell::Me::default() },
             signed_in: self.ctx.store.signed_in(),
             on_menu: Message::SubMenu,
-            mix: self.ctx.store.settings.pref("theme.pair").unwrap_or(""),
-            on_mix: |id| Message::Settings(settings::Msg::Pair(id)),
             pick: |m| Message::Pick(Box::new(m)),
         };
         shell::frame(ui, frame, out);
