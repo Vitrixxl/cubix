@@ -25,6 +25,12 @@ impl Page {
         });
     }
 
+    /// What kind of training it is, as large as the number it stands across from.
+    pub(super) fn told_by(ui: &Ui, edge: f32, size: f32, kind: Kind) {
+        let tall = size * 0.66;
+        block::over(edge + 40.0, || kit::icon_at(ui.painter(), pos2(ui.max_rect().right() - tall / 2.0 - 4.0, edge + 24.0 + size * 0.37), Self::glyph_of(kind), tall, ink()));
+    }
+
     /// Cases in a grid that has all of `room`: as large as they can be, `most` of them at most on a line, in tiles whose
     /// colour is `tint`'s; `under`, what is written under each. What has no room is only counted in the last tile, unless it
     /// scrolls (`all`).
@@ -69,6 +75,7 @@ impl Page {
             if kit::hint(r.on_hover_cursor(egui::CursorIcon::PointingHand), t("Choose cases")).clicked() { out.push(Msg::Drawer(Some(Pane::Choose))) }
         }
         Self::counted(ui, edge, Self::review_size(ctx), cases.len().to_string(), said);
+        Self::told_by(ui, edge, Self::review_size(ctx), Self::kind(ctx));
         block::start(ui, |ui| {
             let (name, m) = if cases.is_empty() { (t("Choose cases"), Msg::Drawer(Some(Pane::Choose))) } else { (name, Msg::Begin) };
             if kit::button(Look::Primary, None, name, false).width(W::Fill).height(50.0).show(ui).clicked() { out.push(m) }

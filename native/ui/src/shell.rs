@@ -616,11 +616,13 @@ fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f3
     if m <= 0.002 { return }
     if scrim(ui, window, 0.45 * m, egui::Id::unique("drawer")) { out.push(d.close.clone()) }
     let w = (if d.wide { DRAWER_WIDE } else { DRAWER }).min(window.width() - 64.0);
-    let h = if low(window) { window.height() - 24.0 } else { (window.height() * 0.84).min(780.0) };
+    // As tall as what it shows, up to most of the window.
+    let (most, id) = (if low(window) { window.height() - 24.0 } else { (window.height() * 0.84).min(780.0) }, egui::Id::unique("drawer-size"));
+    let h = grown(ui, id, vec2(0.0, most)).y.min(most);
     // As wide as the pane shown, which it follows; what it shows is laid out at once in the width it will have.
     let whole = Rect::from_center_size(window.center(), vec2(w, h));
     let rect = Rect::from_center_size(window.center(), vec2(crate::shelf::follow(ui, "drawer-width", w), h));
-    float(ui, egui::Id::unique("drawer-layer"), rect, m, |ui| {
+    let (used, spare) = kit::spared(|| float(ui, egui::Id::unique("drawer-layer"), rect, m, |ui| {
         // The pane's colour, under which its cards and lists were made to show.
         draw_surface(ui.painter(), &dialog_surface(), rect, 1.0);
         ui.interact(rect, egui::Id::unique("drawer-panel"), Sense::click());
@@ -630,9 +632,12 @@ fn drawer_dialog<M: Clone>(ui: &mut Ui, window: Rect, d: Drawer<'_, M>, open: f3
             area(ui, inner, rect, |ui| {
                 ui.spacing_mut().item_spacing.y = 18.0;
                 drawer_pane(ui, d, out);
+                ui.min_rect().bottom()
             })
-        });
-    });
+        })
+    }));
+    let edge = whole.bottom() - if low(window) { 14.0 } else { 22.0 };
+    grow(ui, id, vec2(0.0, (h - spare.unwrap_or(edge - used)).ceil().clamp(220.0_f32.min(most), most)));
 }
 
 /// A page's drawer on a phone: the dock that becomes a sheet, as tall as what it shows and no more, up to most of the

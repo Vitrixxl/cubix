@@ -1529,6 +1529,12 @@ impl Page {
         }
     }
 
+    /// The same where there is room to say what is done in it: a phone's title, and the list it is chosen from.
+    fn called(ctx: &Ctx, kind: Kind) -> String { t(match kind { Kind::Cases if ctx.phone => "Solve cases", Kind::Blind if ctx.phone => "Blindfolded", k => Self::name_of(k) }) }
+
+    /// What a kind of training is, as a picture.
+    fn glyph_of(kind: Kind) -> char { match kind { Kind::Recognition => icon::EYE, Kind::Review => icon::RESET, Kind::Steps => icon::GRID, Kind::Blind | Kind::Modules => icon::LAYERS, _ => icon::TIMER } }
+
     pub fn view<'a>(&'a self, ctx: &'a Ctx) -> View<'a, Msg> {
         let (kind, acts) = (Self::kind(ctx), self.acts(ctx));
         let a = self.chrome();
@@ -1567,7 +1573,7 @@ impl Page {
         // A training running takes the whole window: what leaves it at the top left, then how far it is.
         let module = self.module.and_then(|m| routine::MODULES.iter().find(|x| x.0 == m)).copied();
         let zen = self.zen && self.module.is_none();
-        let mut view = View::new(t("Training"), move |ui: &mut Ui, out: &mut Vec<Msg>| {
+        let mut view = View::new(if ctx.phone && kind != Kind::Daily { Self::called(ctx, kind) } else { t("Training") }, move |ui: &mut Ui, out: &mut Vec<Msg>| {
             let progress: Option<(String, Option<f32>, String)> = match module {
                 _ if let Some(p) = self.catch_progress(ctx) => Some(p),
                 Some((m, name)) => {
@@ -1672,7 +1678,7 @@ impl Page {
                 view.block = Block::default();
             }
         }
-        if !setting_up && !editing { view.tabs = vec![(t("Daily"), Msg::Kind(Kind::Daily), kind == Kind::Daily), (t("Modules"), Msg::Kind(Kind::Modules), kind == Kind::Modules), (t("Cases"), Msg::Kind(Kind::Cases), kind == Kind::Cases), (t("Steps"), Msg::Kind(Kind::Steps), kind == Kind::Steps), (t("Recognition"), Msg::Kind(Kind::Recognition), kind == Kind::Recognition), (if due > 0 { format!("{} · {due}", t("Review")) } else { t("Review") }, Msg::Kind(Kind::Review), kind == Kind::Review), (t("Blind"), Msg::Kind(Kind::Blind), kind == Kind::Blind)] }
+        if !setting_up && !editing { view.tabs = vec![(t("Daily"), Msg::Kind(Kind::Daily), kind == Kind::Daily), (t("Modules"), Msg::Kind(Kind::Modules), kind == Kind::Modules), (Self::called(ctx, Kind::Cases), Msg::Kind(Kind::Cases), kind == Kind::Cases), (t("Steps"), Msg::Kind(Kind::Steps), kind == Kind::Steps), (t("Recognition"), Msg::Kind(Kind::Recognition), kind == Kind::Recognition), (if due > 0 { format!("{} · {due}", t("Review")) } else { t("Review") }, Msg::Kind(Kind::Review), kind == Kind::Review), (Self::called(ctx, Kind::Blind), Msg::Kind(Kind::Blind), kind == Kind::Blind)] }
         let puzzle = Self::puzzle(ctx);
         // A module being edited keeps its puzzle: its cases are of it.
         if setting_up || (!editing && matches!(acts, Kind::Cases | Kind::Recognition | Kind::Review | Kind::Modules)) {
@@ -1944,7 +1950,7 @@ impl Page {
     }
 
     /// How high the number of cases due stands over the controls.
-    fn review_rest(ctx: &Ctx) -> f32 { if Self::low(ctx) { 72.0 } else if ctx.phone { Self::review_size(ctx) * 0.74 + 82.0 } else { Self::review_size(ctx) + 76.0 } }
+    fn review_rest(ctx: &Ctx) -> f32 { if Self::low(ctx) { 72.0 } else if ctx.phone { Self::review_size(ctx) * 0.74 + 66.0 } else { Self::review_size(ctx) + 76.0 } }
     fn review_size(ctx: &Ctx) -> f32 { if Self::low(ctx) { return 64.0 } (ctx.height * 0.17).clamp(90.0, 150.0) }
 
     /// Review: the cases due today; started, each one as in Cases.
@@ -1962,6 +1968,7 @@ impl Page {
             let x = if ctx.phone { ui.max_rect().left() } else { ui.max_rect().center().x - ui.max_rect().width().min(600.0) / 2.0 };
             let y = edge + if low { 12.0 } else { 24.0 } + size * 0.37;
             kit::digits(ui, pos2(x, y), &n.to_string(), size, false, ink);
+            if ctx.phone { Self::told_by(ui, edge, size, Kind::Review) }
             block::over(edge + 40.0, || {
                 let g = crate::press::galley(ui, said, 17.0, 500, ink3(), ui.max_rect().width());
                 // Under the figure, or beside it where the window is low.
